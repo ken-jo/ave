@@ -1,3 +1,8 @@
+import { getPolicyHome } from "../../shared/policy-home.js";
+import { placesBeyondLinuxLimit } from "../../permissions/linux-saved-file-denies.js";
+import { seatbeltHoldsFileDeny } from "../../permissions/seatbelt-profile.js";
+import { posixPolicyLookups } from "../../permissions/mxc-posix.js";
+import { isolatedFileDenies, savedFileDenies } from "../../permissions/rules/scoped-rule-matcher.js";
 import { desktopCalls, desktopProxy, wireObject } from "../../boot/desktop-loopback.js";
 import { createCoreChannels, createCoreCommands, GESTURE_REFUSED } from "../core-command.js";
 import { announcePermissionChange } from "../permission-changes.js";
@@ -11,7 +16,7 @@ import { broadcastSettingsSnapshot, rendererSettingsSnapshot } from "./settings.
 /** Permissions domain IPC handlers. Covers: ave:permission:*, ave:approval:*, ave:policy:* */
 import { isBrowserSiteChoice, isExtensionStartChoices } from "../../shared/permissions-events.js";
 import { ipcMain, session, type IpcMainInvokeEvent } from "electron";
-import { isRuleSpecifier, parseRuleSpecifier } from "../../permissions/rules/rule-specifier.js";
+import { formatRuleSpecifier, isRuleSpecifier, parseRuleSpecifier } from "../../permissions/rules/rule-specifier.js";
 import { validatePermissionRule } from "../../permissions/rules/rule-files.js";
 import { ProjectRuleScopeChangedError } from "../../permissions/rules/project-rule-files.js";
 import { planApprovalCardRule, saveApprovalCardRule } from "../../permissions/approval-rule-save.js";
@@ -131,6 +136,8 @@ function validateRulePatternInput(pattern: unknown, action: "allow" | "ask" | "d
   if (isRuleSpecifier(normalized)) {
     try {
       const spec = parseRuleSpecifier(normalized);
+      // A path as Windows shows it, with backslashes, is stored as rules are written.
+      if (spec.kind === "read" || spec.kind === "edit") return { ok: true, pattern: formatRuleSpecifier(spec) };
       validatePermissionRule({ pattern: normalized, action: spec.kind === "bash" && spec.gitBash !== undefined ? action : "deny" });
     } catch {
       return { ok: false, error: "invalid-pattern", message: "Invalid command rule" };
@@ -766,6 +773,10 @@ export function registerPermissionsHandlers(deps: IpcDeps): void {
       try { validatePermissionRule({ pattern: parsed.pattern, action: parsed.action }); } catch (error) {
         return { ok: false, error: "invalid-rule", message: errorMessage(error) };
       }
+      if (process.platform === "darwin" && parsed.action === "deny" && /^(?:Read|Edit)\(/u.test(parsed.pattern)
+        && !isolatedFileDenies(savedFileDenies(conversationLoop.getSessionExecutionCwd(), [parsed])).every(seatbeltHoldsFileDeny)) {
+        return { ok: false, error: "invalid-rule", message: "the path is too long for the isolation to hold" };
+      }
     }
     try {
       if (isRuleSpecifier(parsed.pattern)) {
@@ -779,7 +790,12 @@ export function registerPermissionsHandlers(deps: IpcDeps): void {
       }
       deps.toolRegistry.setDenyRules(pm.getVisibilityDenyRules());
       // No explicit broadcast; PermissionManager.addAlwaysAllowed/DeniedPersist fire broadcastConfigChanged via the boot-wired setter.
-      return { ok: true, rule: { pattern: parsed.pattern, action: parsed.action } };
+      let places: number | undefined;
+      if (process.platform === "linux" && parsed.action === "deny" && /^(?:Read|Edit)\(.*[*?]/u.test(parsed.pattern)) {
+        const project = conversationLoop.getSessionExecutionCwd();
+        places = await placesBeyondLinuxLimit(isolatedFileDenies(savedFileDenies(project, [parsed])), project, posixPolicyLookups(getPolicyHome(), false));
+      }
+      return { ok: true, rule: { pattern: parsed.pattern, action: parsed.action }, ...(places === undefined ? {} : { placesBeyondLimit: places }) };
     } catch (err) {
       return { ok: false, error: "add-failed", message: (err as Error).message };
     }

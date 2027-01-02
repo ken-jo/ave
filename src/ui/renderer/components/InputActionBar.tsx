@@ -44,6 +44,8 @@ import { OnboardingSurfaceVisibilityContext, useOnboardingBlocker } from "../../
 
 export interface InputActionBarProps {
   statusSlot?: ReactNode;
+  /** The context ring: a readout that sits with the turn control, so the composer keeps one row of controls. */
+  trailingSlot?: ReactNode;
   // Leading; slash/command picker (folds plugins/mcp/skills inside its own categories, so
   // there is no separate plugin grid button: the sidebar already surfaces plugins + marketplace).
   plugins: PluginEntry[];
@@ -61,6 +63,8 @@ export interface InputActionBarProps {
 
   attachDisabledReason?: "limit" | ChatSetup | "subscription-unsupported" | "runtime-pending";
   attachDisabledSubscriptionProvider?: string;
+  /** Every attachment slot is taken: the row says what to do about it, beside the attach button it disables. */
+  attachLimitReached?: boolean;
   // Leading; role preset (persona). Chosen inside the command menu, as its first submenu; there is no button of its own.
   rolePresets: RolePreset[];
   activePresetId: string;
@@ -107,6 +111,16 @@ function attachButtonLabel(
   return t("inputActionBar.attachDisabledLimit");
 }
 
+/**
+ * What to do when every attachment slot is taken, beside the attach button it explains. One line in a row that is always
+ * there, so its coming moves nothing; cut with an ellipsis, whole on hover and to a screen reader.
+ */
+export function AttachLimitHint() {
+  const { t } = useTranslation();
+  const hint = t("composer.attachLimitHint");
+  return <span data-testid="composer-limit-warning" className="min-w-0 max-w-[45%] shrink truncate text-caption text-foreground" title={hint}>{hint}</span>;
+}
+
 const PERMISSION_LABEL_KEYS: Record<ExecutionModeDisplay, string> = {
   strict: "permissionModeBadge.labelStrict",
   auto: "permissionModeBadge.labelAuto",
@@ -115,15 +129,25 @@ const PERMISSION_LABEL_KEYS: Record<ExecutionModeDisplay, string> = {
 };
 
 // Per-mode TEXT color (no pill/outline).
+/** A worded control of the status row: the dense control box (`sm`), flat until hovered, with the shared focus outline. */
+const STATUS_CELL_CLASS = "inline-flex h-7 items-center rounded-md px-1.5 transition-colors duration-(--motion-fast) ease-standard hover:bg-accent focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring motion-reduce:transition-none";
+
+/** Owner decision 2027-01-01: the asking and the reviewing mode are written in the text colour; the mode that allows
+ * everything carries the caution mark. A mode is never told by colour alone: the word is always there. */
 const PERMISSION_TEXT_COLOR: Record<ExecutionModeDisplay, string> = {
-  strict: "text-destructive",
-  auto: "text-warning",
-  allow: "text-success",
+  strict: "text-foreground",
+  auto: "text-foreground",
+  allow: "text-foreground",
   unknown: "text-input-bar-placeholder",
 };
+/** The caution mark before the word of the mode that allows everything. */
+function PermissionModeMark({ mode }: { mode: ExecutionModeDisplay }) {
+  return mode === "allow" ? <TriangleAlert className="h-3 w-3 shrink-0 text-warning-fill" aria-hidden="true" /> : null;
+}
 
 export function InputActionBar({
   statusSlot,
+  trailingSlot,
   plugins,
   onSelectPlugin,
   onInsertSlashCommand,
@@ -136,6 +160,7 @@ export function InputActionBar({
   attachDisabled,
   attachDisabledReason = "limit",
   attachDisabledSubscriptionProvider,
+  attachLimitReached = false,
   rolePresets,
   activePresetId,
   onSelectPreset,
@@ -166,7 +191,7 @@ export function InputActionBar({
     <div
       ref={setActionBar}
       data-testid="input-action-bar"
-      className="flex min-w-0 flex-nowrap items-center gap-1.5 px-3 py-2"
+      className="flex min-w-0 flex-nowrap items-center gap-1.5 p-(--composer-corner-gap)"
     >
       <div
         ref={leadingRef}
@@ -203,6 +228,8 @@ export function InputActionBar({
         )}
       </div>
 
+      {attachLimitReached ? <AttachLimitHint /> : null}
+
       {statusSlot}
 
       {/* Help and the turn control keep their width while the labels shrink. */}
@@ -210,6 +237,7 @@ export function InputActionBar({
         className="ml-auto flex shrink-0 flex-nowrap items-center gap-1.5 overflow-hidden pr-2"
         data-testid="iab-trailing"
       >
+        {trailingSlot ? <span className="mr-1.5 inline-flex shrink-0 empty:hidden" data-testid="iab-status-ring">{trailingSlot}</span> : null}
         <TurnControlButton
           isBusy={isBusy}
           hasDraft={hasDraft}
@@ -283,7 +311,7 @@ function TurnControl({ showStop, disabled, onClick, label, disabledReason }: {
       type="button"
       /* Quiet whenever it cannot act: a disabled SOLID button is a near-black disc at 50% opacity, which reads as a broken grey blob rather than "waiting". Inert it borrows the leading cluster's outline treatment, so an idle composer shows one calm row of controls; it goes solid the instant the button can actually do something. */
       variant={disabled ? "outline" : "default"}
-      size="icon-sm"
+      size="icon"
       onClick={onClick}
       disabled={disabled}
       data-testid={showStop ? "composer-cancel-button" : "composer-send-button"}
@@ -292,12 +320,7 @@ function TurnControl({ showStop, disabled, onClick, label, disabledReason }: {
       // Enter sends (or, while busy, takes the action the label names); the opposite busy action stays on the guide.
       aria-keyshortcuts={showStop ? undefined : "Enter"}
       aria-description={disabledReason}
-      className={
-        "rounded-full " +
-        (disabled
-          ? "text-input-bar-action"
-          : "")
-      }
+      className={disabled ? "text-input-bar-action" : undefined}
     >
       {/* Keyed so the send↔stop swap is a crossfade on the SAME button,
           not an instant glyph substitution that reads as two buttons
@@ -340,7 +363,7 @@ export function AttachButton({
   return (
     <Button
       variant="outline"
-      size="icon-sm"
+      size="icon"
       onClick={() => void onAttach()}
       disabled={disabled}
       data-testid="iab-attach-button"
@@ -414,7 +437,7 @@ export function ComposerStatusRow({
           type="button"
           onClick={onOpenApprovalQueue}
           data-testid="iab-status-pending"
-          className="min-w-5 truncate rounded-full border border-warning px-1.5 tabular-nums text-warning transition-opacity duration-(--motion-fast) ease-standard hover:opacity-80 focus:outline-none focus-visible:ring-1 focus-visible:ring-input-bar-focus motion-reduce:transition-none"
+          className="-my-px min-w-5 truncate rounded-full border border-warning-fill px-1.5 tabular-nums text-foreground [&>svg]:text-warning-fill transition-opacity duration-(--motion-fast) ease-standard hover:opacity-80 focus:outline-none focus-visible:ring-1 focus-visible:ring-input-bar-focus motion-reduce:transition-none"
           title={t("permissionModeBadge.queueButtonLabel", {
             pendingText: t("permissionModeBadge.pendingTextCount", { count: pendingApprovals }),
           })}
@@ -426,7 +449,7 @@ export function ComposerStatusRow({
       ) : (
         <span
           data-testid="iab-status-pending"
-          className="min-w-5 truncate rounded-full border border-warning px-1.5 tabular-nums text-warning"
+          className="-my-px min-w-5 truncate rounded-full border border-warning-fill px-1.5 tabular-nums text-foreground [&>svg]:text-warning-fill"
           title={t("permissionModeBadge.pendingTextCount", { count: pendingApprovals })}
         >
           <span data-testid="permission-pending-badge">
@@ -438,7 +461,7 @@ export function ComposerStatusRow({
       {isHostRoute ? (
         <button
           type="button"
-          className="shrink-0 rounded-full border border-warning px-1.5 text-caption text-warning focus-visible:ring-1"
+          className="shrink-0 rounded-full border border-warning-fill px-1.5 text-caption text-foreground [&>svg]:text-warning-fill focus-visible:ring-1"
           data-testid="composer-host-commands"
           aria-describedby={restoreError === undefined ? undefined : routeErrorId}
           title={t("inputActionBar.conversationIsolationRestore")}
@@ -450,7 +473,7 @@ export function ComposerStatusRow({
         </button>
       ) : null}
       {restoreError === undefined ? null : (
-        <span id={routeErrorId} role="alert" className="shrink-0 text-destructive">
+        <span id={routeErrorId} role="alert" className="shrink-0 ave-mark-destructive">
           {restoreError}
         </span>
       )}
@@ -489,8 +512,7 @@ export function ComposerStatusRow({
   );
 }
 
-export function ComposerSandboxRow({ statusRow, ringSlot, children }: Pick<ComposerStatusRowProps, "statusRow"> & {
-  ringSlot: ReactNode;
+export function ComposerSandboxRow({ statusRow, children }: Pick<ComposerStatusRowProps, "statusRow"> & {
   children?: ReactNode;
 }) {
   return (
@@ -498,7 +520,6 @@ export function ComposerSandboxRow({ statusRow, ringSlot, children }: Pick<Compo
       data-testid="iab-sandbox-row"
       className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 whitespace-nowrap px-3 pt-1 text-caption text-muted-foreground empty:hidden"
     >
-      {ringSlot && <span className="shrink-0 empty:hidden" data-testid="iab-status-ring">{ringSlot}</span>}
       <SandboxStatusBadge
         showAllStates={statusRow.sandboxCapability?.platform === "win32"}
         capability={statusRow.sandboxCapability}
@@ -563,10 +584,22 @@ function PermissionQuickPicker({
           type="button"
           data-testid="iab-status-permission"
           data-mode={permissionMode}
-          className={`shrink-0 transition-opacity duration-(--motion-fast) ease-standard hover:opacity-80 focus:outline-none focus-visible:ring-1 focus-visible:ring-input-bar-focus motion-reduce:transition-none ${PERMISSION_TEXT_COLOR[permissionMode]}`}
+          className={`${STATUS_CELL_CLASS} shrink-0 gap-1 font-medium ${PERMISSION_TEXT_COLOR[permissionMode]}`}
           title={permissionLabel}
         >
-          {permissionLabel}
+          {/* Every mode's label lies in the same cell, unseen, so the cell is as wide as the longest: choosing another mode moves nothing beside it. */}
+          <span className="inline-grid">
+            {(Object.keys(PERMISSION_LABEL_KEYS) as ExecutionModeDisplay[]).filter((mode) => mode !== permissionMode).map((mode) => (
+              // Drawn from an attribute, so the unseen labels are not part of the cell's text.
+              // The allowing mode's mark is 10.5px with a 3.5px gap: its unseen label keeps that room too.
+              <span key={mode} aria-hidden="true" data-label={t(PERMISSION_LABEL_KEYS[mode])}
+                className={`invisible col-start-1 row-start-1 after:content-[attr(data-label)] ${mode === "allow" ? "pl-4" : ""}`} />
+            ))}
+            <span className="col-start-1 row-start-1 inline-flex items-center gap-1">
+              <PermissionModeMark mode={permissionMode} />
+              {permissionLabel}
+            </span>
+          </span>
         </button>
       </PopoverTrigger>
       <PopoverContent align="end" side="top" sideOffset={6} className="w-72 p-0" data-testid="permission-quick-picker">
@@ -584,8 +617,9 @@ function PermissionQuickPicker({
                   title={opt.description}
                   className="flex w-full min-w-0 items-center gap-2 rounded-md px-2 py-1.5 text-left text-body-sm hover:bg-accent focus:outline-none focus-visible:bg-accent disabled:opacity-50"
                 >
-                  <span className={`min-w-0 flex-1 truncate ${PERMISSION_TEXT_COLOR[opt.value]}`}>
-                    {t(PERMISSION_LABEL_KEYS[opt.value])}
+                  <span className={`flex min-w-0 flex-1 items-center gap-1.5 ${PERMISSION_TEXT_COLOR[opt.value]}`}>
+                    <PermissionModeMark mode={opt.value} />
+                    <span className="min-w-0 truncate">{t(PERMISSION_LABEL_KEYS[opt.value])}</span>
                   </span>
                   {current ? <Check className="h-3.5 w-3.5 shrink-0 text-primary" aria-hidden="true" /> : null}
                 </button>
@@ -639,7 +673,7 @@ function ConversationShellRouteRow({ shellRoute }: { shellRoute: ReturnType<type
       </div>
       {detail === undefined ? null : <p id={detailId} className="mt-1 pl-6 text-caption text-muted-foreground">{detail}</p>}
       {checked || error === undefined ? null : (
-        <p role="alert" className="mt-1 pl-6 text-caption text-destructive">
+        <p role="alert" className="mt-1 pl-6 text-caption ave-mark-destructive">
           {formatIpcError(error, undefined)}
         </p>
       )}
@@ -686,13 +720,13 @@ function sandboxStatusText(status: ShellSandboxStatusInfo): string {
 const SANDBOX_STATUS_TONE: Record<ShellSandboxStatusInfo["state"], string> = {
   on: "text-muted-foreground",
   off: "text-muted-foreground",
-  starting: "text-info",
-  "pending-on": "text-info",
-  "pending-off": "text-info",
+  starting: "ave-mark-info",
+  "pending-on": "ave-mark-info",
+  "pending-off": "ave-mark-info",
   unknown: "text-muted-foreground",
-  unavailable: "text-warning",
-  unsupported: "text-warning",
-  error: "text-destructive",
+  unavailable: "ave-mark-warning",
+  unsupported: "ave-mark-warning",
+  error: "ave-mark-destructive",
 };
 
 /** The shell sandbox checkbox at the foot of the permission card (design I3: a silent off or a sandbox that did not start is visible here and one click away). The host decides the state; `sandboxCapability().shell`; and this row renders
@@ -767,12 +801,12 @@ function SandboxCheckboxRow({ statusRow, onRestartRequired }: { statusRow: Input
         role="status"
         aria-live="polite"
         data-testid="permission-quick-picker-sandbox-status"
-        className={`mt-1 pl-6 text-caption ${loadFailed ? "text-destructive" : status ? SANDBOX_STATUS_TONE[status.state] : "text-muted-foreground"}`}
+        className={`mt-1 pl-6 text-caption ${loadFailed ? "ave-mark-destructive" : status ? SANDBOX_STATUS_TONE[status.state] : "text-muted-foreground"}`}
       >
         {statusText}
       </p>
       {saveFailed ? (
-        <p role="alert" data-testid="permission-quick-picker-sandbox-error" className="mt-1 pl-6 text-caption text-destructive">
+        <p role="alert" data-testid="permission-quick-picker-sandbox-error" className="mt-1 pl-6 text-caption ave-mark-destructive">
           {t("inputActionBar.sandboxToggleFailed")}
         </p>
       ) : null}
@@ -901,7 +935,7 @@ function ModelQuickPicker({
   return (
     <Popover open={open} onOpenChange={changeOpen}>
       {refusal === null || open ? null : (
-        <span role="alert" className="shrink-0 text-destructive" data-testid="iab-status-model-refusal">{refusal}</span>
+        <span role="alert" className="shrink-0 ave-mark-destructive" data-testid="iab-status-model-refusal">{refusal}</span>
       )}
       <PopoverTrigger asChild>
         <button
@@ -909,7 +943,7 @@ function ModelQuickPicker({
           data-testid="iab-status-model"
           aria-label={modelLabel}
           title={modelLabel}
-          className={`inline-flex shrink items-center gap-1 text-left transition-opacity duration-(--motion-fast) ease-standard hover:opacity-80 focus:outline-none focus-visible:ring-1 focus-visible:ring-input-bar-focus motion-reduce:transition-none ${reasoningAvailable ? "min-w-10" : "min-w-4"}`}
+          className={`${STATUS_CELL_CLASS} shrink gap-1 text-left ${reasoningAvailable ? "min-w-10" : "min-w-4"}`}
         >
           <Brain className="h-3 w-3 shrink-0 text-input-bar-placeholder" aria-hidden="true" />
           <span className="min-w-0 truncate">{displayModel}</span>
@@ -1006,11 +1040,11 @@ export function ComposerShellTasksHelp(props: Parameters<typeof useShellTasks>[0
     <Popover open={open} onOpenChange={handleOpenChange}>
       <PopoverTrigger asChild>
         <Button type="button" variant="ghost" size="sm" data-testid="composer-shell-tasks-button"
-          className="shrink-0 gap-1 px-1 text-caption text-muted-foreground" aria-label={title}
+          className="shrink-0 gap-1 text-muted-foreground" aria-label={title}
           aria-describedby={open ? statusId : undefined} title={list ? status : title}>
           <Terminal className="size-3.5" aria-hidden="true" />
           {!!tasks?.length && <span>{t("shellTasks.shortTitle")}{running > 0 && ` ${running}`}</span>}
-          {(list?.status === "failed" || list?.status === "stale") && <TriangleAlert className="size-3.5 text-warning" aria-hidden="true" />}
+          {(list?.status === "failed" || list?.status === "stale") && <TriangleAlert className="size-3.5 text-warning-fill" aria-hidden="true" />}
         </Button>
       </PopoverTrigger>
       <PopoverContent align="end" side="top" aria-label={title} aria-describedby={statusId}
@@ -1022,7 +1056,7 @@ export function ComposerShellTasksHelp(props: Parameters<typeof useShellTasks>[0
           ? <ShellTasksScope api={props.api.shellTasks} sessionId={props.sessionId} open={open}
               tasks={tasks} working={working} handleAction={handleAction} refresh={refresh} loadOutput={loadOutput} />
           : tasks && <ShellTaskCommands tasks={tasks} working={working} handleAction={handleAction} loadOutput={loadOutput} />}
-        {actionError && <p role="alert" className="text-destructive">{t("shellTasks.unavailable")}</p>}
+        {actionError && <p role="alert" className="ave-mark-destructive">{t("shellTasks.unavailable")}</p>}
       </PopoverContent>
     </Popover>
   );

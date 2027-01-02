@@ -116,7 +116,7 @@ function fixture(
     const releaseBoundary = changedAtRelease ?? availabilityReleaseBoundary;
     return {
       fromWaiting: false, waits: undefined,
-      proxyPort: 43115, narrowedWriteRoots: [], carvedReadLimitedAt: undefined, holdsHostGit: false,
+      proxyPort: 43115, unheldRules: [], narrowedWriteRoots: [], carvedReadLimitedAt: undefined, heldFolders: [], holdsHostGit: false,
       retryStop: async () => false,
       spendsPermitAtGrant: releaseBoundary === "grant", checkBackend: () => {},
       start: (_label, authorize, authorizeEnvironmentRelease) => {
@@ -151,7 +151,7 @@ function fixture(
       ...(seconds === undefined ? {} : { timeoutSeconds: seconds }) });
     const running = runAdmittedAgentWork({ ...owner, commandRoute: route }, () =>
       runWithEffectGateContext({ headless, sessionId: owner.sessionId, toolName: "bash" }, () =>
-        spawnWithSandbox(parsed.command, cwd, [cwd], parsed.timeoutSeconds, prepared, controller.signal, undefined,
+        spawnWithSandbox(parsed.command, cwd, [cwd], parsed.timeoutSeconds, prepared, undefined, undefined, controller.signal, undefined,
           undefined, owner.sessionId, undefined, plan, { start: startInBackground, headless })));
     if (availabilityFlipAt === "directory-hold") preparedAvailability.current = false;
     return running;

@@ -171,7 +171,7 @@ function SurfaceWorkPanel({
             </div>
             <Tooltip>
               <TooltipTrigger asChild>
-                <Button type="button" size="icon-xs" variant="ghost" data-testid="pane-work-panel-close" aria-label={t("chatPreviewRail.close")} onClick={onClose}>
+                <Button type="button" size="icon-sm" variant="ghost" data-testid="pane-work-panel-close" aria-label={t("chatPreviewRail.close")} onClick={onClose}>
                   <X className="h-3.5 w-3.5" aria-hidden="true" />
                 </Button>
               </TooltipTrigger>

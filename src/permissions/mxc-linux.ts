@@ -1,3 +1,5 @@
+import { heldLinuxFileDenies } from "./linux-saved-file-denies.js";
+import { assertSavedRulesHeld, type StartFileDenies } from "./rules/scoped-rule-matcher.js";
 import { type ChildProcess, execFile, spawn, type StdioOptions } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { accessSync, constants, realpathSync, statSync } from "node:fs";
@@ -29,7 +31,7 @@ import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
 import { INVOCATION_PROXY_REFUSED_STATUS, openInvocationProxyListener, openInvocationProxySocketListener } from "./egress-invocation-listener.js";
 import {
   appOwnedSandboxPrivateRoots, aveHomeReadBoundaryRoots, getDefaultSensitiveReadDenyPaths, getDefaultSensitiveWriteDenyEntries,
-  getProtectedReadDenyFloor, getUserReadDenies, getUserWriteDenies, isOfflineHolderConfinementActive, runWithSandboxWritePreflight,
+  getProtectedReadDenyFloor, getUserReadDenies, isOfflineHolderConfinementActive, runWithSandboxWritePreflight,
 } from "./os-sandbox.js";
 import { assertContainedHolderEnvironment, assertShellExportableName } from "./launcher-environment.js";
 import { launcherPathFor, pinnedLauncherSha256 } from "./mxc-launcher.js";
@@ -373,13 +375,18 @@ function bubblewrapRequestCore(input: {
   }
   const helper = canonicalPath(input.helper, true, lookups);
   const helperFolder = posix.dirname(helper);
-  if (grants.denied.some((path) => atOrUnder(helper, path, false) || atOrUnder(path, helperFolder, false))) {
+  const coveringHelper = (paths: readonly string[]) => Math.max(-1, ...paths.filter(path => atOrUnder(helper, path, false)).map(path => path.length));
+  const helperClosed = coveringHelper(grants.denied);
+  // A rule on a folder above leaves the helper itself open, by a row of its own.
+  if (helperClosed >= 0 && coveringHelper(grants.readonly) <= helperClosed) {
     throw new Error("Container filter helper is covered by a filesystem deny");
   }
+  // Its folder would open again what a rule closes beside it.
+  const besideHelperClosed = helperClosed >= 0 || grants.denied.some(path => atOrUnder(path, helperFolder, false));
   const own = (input.ownEndpoints ?? []).map(({ sockets, endpoint }) => ownLinuxSocketEndpoint(sockets, endpoint));
-  const readonlyPaths = [...new Set([...grants.readonly, helperFolder, ...own])];
+  const readonlyPaths = [...new Set([...grants.readonly, besideHelperClosed ? helper : helperFolder, ...own])];
   assertSocketNamespaceMasked({ readwrite: grants.readwrite, readonly: readonlyPaths, denied: grants.denied }, own);
-  if (grants.readwrite.length + readonlyPaths.length + grants.denied.length > 400) {
+  if (grants.readwrite.length + readonlyPaths.length + grants.denied.length > 400 + (lookups.savedRuleMounts ?? 0)) {
     throw new Error("Container grant limit exceeded by the filter helper");
   }
   const env: Record<string, string> = Object.fromEntries(Object.entries(input.env).filter(([key]) => !PROXY_VARIABLES.test(key)));
@@ -544,9 +551,6 @@ export function linuxContainerPolicyModel(input: {
   const floors = [
     ...input.derivedRows,
     ...getDefaultSensitiveWriteDenyEntries().map(entry => policyFloorRow(typeof entry === "string" ? entry : entry.path, "ro", "protected-name", true)),
-    ...getUserWriteDenies().map(entry => policyFloorRow(
-      typeof entry === "string" ? entry : entry.path, "ro", "protected-name", typeof entry !== "string" && entry.literal === true,
-    )),
     ...[input.programs.launcher, input.programs.helper].map(path => policyFloorRow(posix.dirname(path), "ro", "protected-name", true)),
     ...denyRead.map(path => policyFloorRow(path, "denied", "read-boundary", named(path))),
     ...protectedFloor.map(path => policyFloorRow(path, "denied", "secrets", named(path))),
@@ -589,7 +593,9 @@ export async function linuxHolderPolicyModel(input: {
   readonly programs: { readonly launcher: string; readonly helper: string };
   readonly runtimeRoot: string;
   readonly signal?: AbortSignal;
-}): Promise<{ readonly model: PolicyModel; readonly mandatory: ReturnType<typeof buildMandatorySandboxWritePolicy> }> {
+  /** The person's saved rules this start holds, and the start's own folders. */
+  readonly fileDenies: StartFileDenies;
+}): Promise<{ readonly model: PolicyModel; readonly mandatory: ReturnType<typeof buildMandatorySandboxWritePolicy>; readonly savedRuleMounts: number }> {
   const sensitive = getDefaultSensitiveWriteDenyEntries();
   const routingPaths = sensitive.map(entry => typeof entry === "string" ? entry : entry.path);
   const signal = input.signal ?? new AbortController().signal;
@@ -599,16 +605,21 @@ export async function linuxHolderPolicyModel(input: {
   // The read boundaries a shell's caller states for it, which a holder caller never passes: the sensitive read floor,
   // the Ave home and the sandbox private roots (the same set as a macOS holder's floor).
   const denyRead = [...getDefaultSensitiveReadDenyPaths(), ...aveHomeReadBoundaryRoots(), ...appOwnedSandboxPrivateRoots()];
+  const saved = await heldLinuxFileDenies({
+    denies: input.fileDenies.rules, own: [...input.fileDenies.own, input.programs.launcher, input.programs.helper],
+    lookups: input.lookups, signal, allowRead: input.allowRead, allowWrite: mandatory.allowWrite, floorPierces: input.floorPierces,
+  });
+  assertSavedRulesHeld(saved.unheld);
   const reads = await projectLinuxSavedSessionDenies({
     denyRead, userDenyRead, lookups: input.lookups,
-    grants: ["/", ...input.allowRead, ...mandatory.allowWrite, ...input.floorPierces], signal,
+    grants: ["/", ...saved.allowRead, ...saved.allowWrite, ...saved.floorPierces], signal,
   });
   const literalRows = mandatory.denyWrite.map(entry => policyFloorRow(typeof entry === "string" ? entry : entry.path, "ro", "protected-name", true));
   return {
-    mandatory,
+    mandatory, savedRuleMounts: saved.mounts,
     model: linuxContainerPolicyModel({
-      allowRead: input.allowRead, allowWrite: mandatory.allowWrite, denyRead: reads.denyRead, userDenyRead: reads.userDenyRead,
-      floorPierces: input.floorPierces, derivedRows: [...reads.rows, ...literalRows], closedGitContainers: mandatory.closedGitContainers,
+      allowRead: saved.allowRead, allowWrite: saved.allowWrite, denyRead: reads.denyRead, userDenyRead: reads.userDenyRead,
+      floorPierces: saved.floorPierces, derivedRows: [...saved.rows, ...reads.rows, ...literalRows], closedGitContainers: mandatory.closedGitContainers,
       programs: input.programs, runtimeRoot: input.runtimeRoot,
     }),
   };

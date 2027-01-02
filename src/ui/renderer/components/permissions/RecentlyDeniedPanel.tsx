@@ -35,7 +35,7 @@ export function RecentlyDeniedPanel({ showEmpty = false, onRerun }: { showEmpty?
   return <section className="min-w-0 space-y-3" data-testid="recently-denied-panel">
     <h3 className="text-body font-semibold">{t("recentlyDenied.title")}</h3>
     <p className="text-body-sm text-muted-foreground">{t("recentlyDenied.description")}</p>
-    {error && <p role="alert" className="text-body-sm text-destructive">{t("recentlyDenied.error")}</p>}
+    {error && <p role="alert" className="text-body-sm ave-mark-destructive">{t("recentlyDenied.error")}</p>}
     {!entries.length && <EmptyState className="p-0" title={t("recentlyDenied.empty")} />}
     <ul className="space-y-3">{entries.map((entry) => <li key={entry.id} data-testid={`recently-denied-entry-${entry.id}`} className="min-w-0 rounded border p-3 space-y-2">
       <div className="flex justify-between gap-2"><code>{entry.toolName}</code><time className="text-micro text-muted-foreground" dateTime={entry.ts}>{new Date(entry.ts).toLocaleString(locale)}</time></div>

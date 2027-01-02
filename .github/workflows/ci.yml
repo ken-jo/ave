@@ -2216,7 +2216,9 @@ jobs:
           src/tools/__tests__/command-line-allow.native.test.ts
           src/tools/__tests__/unattended-git.native.test.ts
           src/tools/__tests__/linked-worktree-commit.native.test.ts
-          src/tools/__tests__/person-write-deny.native.test.ts
+          src/tools/__tests__/closed-file-folders.native.test.ts
+          src/tools/__tests__/saved-file-denies.native.test.ts
+          src/tools/__tests__/unattended-secret-files.native.test.ts
           src/tools/__tests__/deleted-allowed-folder.native.test.ts
           src/engine/__tests__/typed-own-address.native.test.ts
           src/tools/__tests__/shell-native-termination.test.ts
@@ -2446,7 +2448,9 @@ jobs:
           src/tools/__tests__/command-line-allow.native.test.ts
           src/tools/__tests__/unattended-git.native.test.ts
           src/tools/__tests__/linked-worktree-commit.native.test.ts
-          src/tools/__tests__/person-write-deny.native.test.ts
+          src/tools/__tests__/closed-file-folders.native.test.ts
+          src/tools/__tests__/saved-file-denies.native.test.ts
+          src/tools/__tests__/unattended-secret-files.native.test.ts
           src/tools/__tests__/deleted-allowed-folder.native.test.ts
           src/tools/__tests__/shell-native-termination.test.ts
           src/tools/__tests__/host-script-policy.test.ts

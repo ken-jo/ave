@@ -83,7 +83,7 @@ export function NgrokOpening({ ngrok, problem, time, onTime, busy, checking, onC
         : problem === null ? null
         : problem === "not-installed" ? <NgrokInstallGuide checking={checking} onCheckAgain={onCheckAgain} onRun={onRun} />
         : problem === "not-signed-in" ? <NgrokSignInHelp testId="work-ngrok-sign-in" />
-        : <p role="alert" className="text-body-sm text-destructive" data-testid="work-ngrok-problem">{t(PROBLEM_KEYS[problem])}</p>}
+        : <p role="alert" className="text-body-sm ave-mark-destructive" data-testid="work-ngrok-problem">{t(PROBLEM_KEYS[problem])}</p>}
     </>
   );
 }

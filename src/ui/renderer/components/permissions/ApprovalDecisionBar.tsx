@@ -158,7 +158,7 @@ export function ApprovalDecisionBar({
         type="button"
         size="sm"
         variant="outline"
-        className={`h-auto shrink-0 rounded-l-none border-l-0 px-1 ${buttonSize}`}
+        className={`h-auto w-7 shrink-0 rounded-l-none border-l-0 px-1 ${buttonSize}`}
         aria-label={t(ariaKey)}
         data-testid={testId}
       >
@@ -166,7 +166,7 @@ export function ApprovalDecisionBar({
       </Button>
     </DropdownMenuTrigger>
   );
-  const mainClass = `h-auto min-w-0 flex-1 whitespace-normal [overflow-wrap:anywhere] leading-tight ${compact ? buttonSize : "px-1 py-2 text-dense"}`;
+  const mainClass = `h-auto min-w-0 flex-1 whitespace-normal break-keep [overflow-wrap:anywhere] leading-tight ${compact ? buttonSize : "min-h-9 px-2 py-1.5 text-body-sm"}`;
   return (
     <div className={`min-w-0 space-y-1.5 ${stackWhenNarrow ? "@container" : ""}`} data-testid="approval-decision-bar" data-approval-variant={model.variant} data-selected-choice={state.selected ?? undefined}>
       {showEdit ? (
@@ -181,14 +181,14 @@ export function ApprovalDecisionBar({
               ) : editing === "settings" && outcome ? choiceOutcomeText(t, outcome, "settings") : null}
             </p>
             {editing === "inline" && !editorOpen ? (
-              <Button type="button" size="sm" variant="outline" className="h-7 px-2 text-micro" disabled={lockAll}
+              <Button type="button" size="sm" variant="outline" disabled={lockAll}
                 data-testid="approval-edit-rule"
                 onClick={() => state.setDraft(selectedOption?.rule ?? "")}>
                 {t("toolApprovalDialog.editRule")}
               </Button>
             ) : null}
             {editing === "settings" ? (
-              <Button type="button" size="sm" variant="outline" className="h-7 px-2 text-micro" disabled={editInSettingsDisabled || !onEditInSettings}
+              <Button type="button" size="sm" variant="outline" disabled={editInSettingsDisabled || !onEditInSettings}
                 data-testid={TEST_IDS.openPermanentDenySettings}
                 onClick={() => onEditInSettings?.()}>
                 {t("toolApprovalDialog.editRule")}
@@ -200,7 +200,7 @@ export function ApprovalDecisionBar({
               <label className="block text-dense text-muted-foreground" htmlFor={inputId}>{t("toolApprovalDialog.editRuleLabel")}</label>
               <Input
                 id={inputId}
-                className="h-7 font-mono text-micro"
+                className="font-mono"
                 value={draftText}
                 disabled={lockAll}
                 spellCheck={false}
@@ -217,7 +217,7 @@ export function ApprovalDecisionBar({
                 </p>
               ) : null}
               {warnWildcard ? (
-                <p role="note" className="text-tiny font-medium text-warning" data-testid="approval-rule-wildcard-warning">
+                <p role="note" className="text-tiny font-medium ave-mark-warning" data-testid="approval-rule-wildcard-warning">
                   {scopeHint ?? t(warnWildcard)}
                 </p>
               ) : null}

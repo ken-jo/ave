@@ -221,7 +221,7 @@ describe("ApprovalsBell", () => {
     expect(screen.getByTestId("notification-bell-count")).toHaveClass("top-0");
     expect(screen.getByTestId("notification-bell-count").className).not.toMatch(/(^|\s)-top-/);
     expect(screen.getByTestId("notification-bell")).toHaveAccessibleName(/2.*1/);
-    expect(screen.getByTestId("notification-bell-error")).toHaveClass("bg-destructive");
+    expect(screen.getByTestId("notification-bell-error")).toHaveClass("bg-destructive-fill");
     expect(screen.queryByTestId("notification-bell-unread")).toBeNull();
     expect(screen.queryByTestId("notification-center")).toBeNull();
     expect(screen.queryByTestId("notification-history-row")).toBeNull();

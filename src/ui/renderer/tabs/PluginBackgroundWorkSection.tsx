@@ -59,12 +59,12 @@ export function PluginBackgroundWorkSection({ pluginId, revision }: { pluginId: 
             {t(approved ? "backgroundWork.stateAllowed" : reviewSha256 === null ? "backgroundWork.stateUnpinned" : allowedWork ? "backgroundWork.statePendingNew" : "backgroundWork.statePending")}
           </p>
           {!approved && reviewSha256 !== null && (
-            <Button size="sm" className="h-7 shrink-0 px-2 text-micro" disabled={saving} onClick={() => void allow(reviewSha256)}>
+            <Button className="shrink-0" disabled={saving} onClick={() => void allow(reviewSha256)}>
               {t("backgroundWork.allow")}
             </Button>
           )}
         </div>
-        {error && <p role="alert" className="text-dense text-destructive">{error}</p>}
+        {error && <p role="alert" className="text-dense ave-mark-destructive">{error}</p>}
       </div>
     </>
   );

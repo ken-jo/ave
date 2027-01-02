@@ -63,8 +63,8 @@ export function WorkspaceStatsSection({ api, onNavigate }: WorkspaceStatsSection
 
   const marketplaceStatus: { dot: string; label: string } = useMemo(() => {
     if (!stats.marketplace.configured) return { dot: "bg-muted-foreground/(--opacity-medium)", label: t("generalTab.marketplaceNotConnected") };
-    if (stats.marketplace.online) return { dot: "bg-success", label: t("generalTab.marketplaceOnline") };
-    return { dot: "bg-destructive", label: t("generalTab.marketplaceNoResponse") };
+    if (stats.marketplace.online) return { dot: "bg-success-fill", label: t("generalTab.marketplaceOnline") };
+    return { dot: "bg-destructive-fill", label: t("generalTab.marketplaceNoResponse") };
   }, [stats.marketplace.configured, stats.marketplace.online, locale, t]);
 
   const lastSyncedLabel = useMemo(() => {
@@ -83,7 +83,6 @@ export function WorkspaceStatsSection({ api, onNavigate }: WorkspaceStatsSection
           <Button
             size="sm"
             variant="outline"
-            className="h-7 px-2 text-micro"
             onClick={() => void refresh()}
             disabled={loading}
             aria-label={t("generalTab.refreshStatsAriaLabel")}

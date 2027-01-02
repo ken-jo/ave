@@ -72,7 +72,7 @@ export function EmptyState({
               key={link.label}
               type="button"
               variant="link"
-              className="h-auto gap-1 p-0 text-dense"
+              className="gap-1"
               onClick={link.onClick}
               disabled={link.disabled}
               data-testid={link.testId}

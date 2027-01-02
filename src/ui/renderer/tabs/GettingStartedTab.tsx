@@ -80,7 +80,7 @@ export function GettingStartedTab() {
                   data-complete={done ? "true" : "false"}
                 >
                   {done
-                    ? <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-success" aria-hidden />
+                    ? <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-success-fill" aria-hidden />
                     : <Circle className="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground" aria-hidden />}
                   <div className="min-w-0 flex-1 space-y-1">
                     <p className="text-body-sm font-medium">
@@ -152,7 +152,7 @@ export function GettingStartedTab() {
           />
         </div>
         {tipsFailed ? (
-          <p role="alert" className="text-body-sm text-destructive" data-testid="getting-started:tips-save-failed">
+          <p role="alert" className="text-body-sm ave-mark-destructive" data-testid="getting-started:tips-save-failed">
             {t("gettingStarted.saveFailed")}
           </p>
         ) : null}
@@ -162,7 +162,6 @@ export function GettingStartedTab() {
         <p className="text-body-sm text-muted-foreground">{t("gettingStarted.approvalsBody")}</p>
         <Button
           type="button"
-          size="sm"
           variant="outline"
           aria-expanded={approvalSampleShown}
           onClick={() => setApprovalSampleShown((shown) => !shown)}
@@ -190,9 +189,9 @@ export function GettingStartedTab() {
         {progress?.allComplete ? (
           <p className="text-body-sm text-muted-foreground">{t("gettingStarted.allDone")}</p>
         ) : null}
-        {visibilityFailed ? <p role="alert" className="text-body-sm text-destructive">{t("gettingStarted.saveFailed")}</p> : null}
+        {visibilityFailed ? <p role="alert" className="text-body-sm ave-mark-destructive">{t("gettingStarted.saveFailed")}</p> : null}
         <div className="flex flex-wrap items-center gap-2">
-          <Button type="button" size="sm" variant="outline" onClick={guide.replayWelcome} data-testid="getting-started:replay-welcome">
+          <Button type="button" variant="outline" onClick={guide.replayWelcome} data-testid="getting-started:replay-welcome">
             {t("gettingStarted.replayWelcome")}
           </Button>
         </div>
@@ -215,7 +214,6 @@ export function GettingStartedTab() {
         <p className="text-body-sm text-muted-foreground">{t("gettingStarted.documentEngineBody")}</p>
         <Button
           type="button"
-          size="sm"
           variant="outline"
           onClick={() => guide.open("document-engine")}
           data-testid="getting-started:open-document-engine"

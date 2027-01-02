@@ -2053,8 +2053,8 @@ function inspectPowerShellPermissionPathsInDecision(input: PowerShellCommandInpu
   /** The paths of its commands, without the words of its expressions. */
   commandPaths?: readonly PermissionPathEvidence[];
   credentialStore: string | null;
-  /** As `isOnePlainSend` for a Bash line. */
-  onePlainSend?: true;
+  /** As `onePlainTransfer` for a Bash line. */
+  onePlainTransfer?: PlainTransfer;
   /** A sender takes something from the pipe or in a word that the text does not show. */
   unreadTransfer?: true;
   unknownProtectedWrite?: string;
@@ -2406,7 +2406,7 @@ function inspectPowerShellPermissionPathsInDecision(input: PowerShellCommandInpu
   const planned = plan && !unproven && !work.unresolvedPath && !unknownProtectedWrite && !evidenceLimitExceeded ? plan : undefined;
   return { paths, unproven: unproven || nativeUnproven || (program.work ?? program.shown ?? program.code) !== undefined && program.dynamic, credentialStore, ...(unknownProtectedWrite ? { unknownProtectedWrite } : {}),
     ...(!planned ? {} : program.shown ? { shown: planned } : nativeUnproven ? {} : program.code ? { code: planned, commandPaths } : { work: planned }),
-    ...(isOnePlainPowerShellSend(parsed.command, program.stages) ? { onePlainSend: true as const } : {}), ...(unreadTransfer ? { unreadTransfer: true as const } : {}), ...(evidenceLimitExceeded ? { evidenceLimitExceeded: true as const } : {}), ...(createsRepository ? { createsRepository: true as const } : {}), ...(deletesDriveRoot ? { deletesDriveRoot: true as const } : {}),
+    onePlainTransfer: onePlainPowerShellTransfer(parsed.command, program.stages), ...(unreadTransfer ? { unreadTransfer: true as const } : {}), ...(evidenceLimitExceeded ? { evidenceLimitExceeded: true as const } : {}), ...(createsRepository ? { createsRepository: true as const } : {}), ...(deletesDriveRoot ? { deletesDriveRoot: true as const } : {}),
     ...(gitWorkOnly && !unknownProtectedWrite ? { gitWorkOnly: true as const } : {}) };
 }
 
@@ -2682,7 +2682,7 @@ const PLAIN_OPTIONS: Readonly<Record<"curl" | "wget", Readonly<Record<"flags" | 
     flags: ["--silent", "--show-error", "--fail", "--location", "--disable"], files: ["-T", "--upload-file"], data: ["-d", "--data", "--data-ascii", "--data-binary", "--json"],
     text: ["-X", "--request", "-H", "--header", "--data-raw", "--form-string"], named: ["--data-urlencode"], form: ["-F", "--form"],
   },
-  wget: { flags: ["--quiet"], files: ["--post-file", "--body-file"], data: [], text: ["--method", "--header", "--post-data", "--body-data"], named: [], form: [] },
+  wget: { flags: ["-q", "--quiet"], files: ["--post-file", "--body-file"], data: [], text: ["--method", "--header", "--post-data", "--body-data"], named: [], form: [] },
 };
 
 /** A plain send names its file plainly: no option, no folder, no data stream, and no name that Windows opens as another one. */
@@ -2690,12 +2690,15 @@ function isPlainFileName(path: string): boolean {
   return path !== "" && path !== "." && !path.startsWith("-") && !/[^\\/. ][. ]+(?:[\\/]|$)|[\\/]$|(?<!^[A-Za-z]):/u.test(path);
 }
 
-/** One curl or wget that sends a file, in the short form below. Every option that is not in these lists is out. */
-function isPlainTransfer(argv: readonly string[], piped: boolean): boolean {
+/** "send": it sends a file that it names. "fetch": it only gets what an address holds. */
+export type PlainTransfer = "send" | "fetch";
+
+/** One curl or wget in the short form below. Every option that is not in these lists is out. */
+function plainTransferIn(argv: readonly string[], piped: boolean): PlainTransfer | undefined {
   const name = argv[0]?.replace(/\.exe$/u, "");
-  if (name !== "curl" && name !== "wget") return false;
+  if (name !== "curl" && name !== "wget") return undefined;
   const options = PLAIN_OPTIONS[name];
-  let sends = false, address = false;
+  let sends = false, changes = false, address = false;
   const file = (path: string): boolean => {
     sends = true;
     return path === "-" ? piped && name === "curl" : isPlainFileName(path);
@@ -2704,74 +2707,76 @@ function isPlainTransfer(argv: readonly string[], piped: boolean): boolean {
     const word = argv[index] ?? "";
     if (options.flags.includes(word) || name === "curl" && /^-[sSfLq]+$/u.test(word)) continue;
     if (/^https?:\/\//iu.test(word)) {
-      if (address) return false;
+      if (address) return undefined;
       address = true;
       continue;
     }
     const equals = name === "wget" && word.startsWith("--") ? word.indexOf("=") : -1;
     const option = equals < 0 ? word : word.slice(0, equals), value = equals < 0 ? argv[index + 1] : word.slice(equals + 1);
     if (equals < 0) index += 1;
-    if (value === undefined) return false;
-    if (options.files.includes(option)) { if (!file(value)) return false; }
-    else if (options.data.includes(option)) { if (value.startsWith("@") && !file(value.slice(1))) return false; }
+    if (value === undefined) return undefined;
+    changes ||= !["-H", "--header"].includes(option) && !(["-X", "--request", "--method"].includes(option) && /^(?:GET|HEAD)$/u.test(value));
+    if (options.files.includes(option)) { if (!file(value)) return undefined; }
+    else if (options.data.includes(option)) { if (value.startsWith("@") && !file(value.slice(1))) return undefined; }
     else if (options.named.includes(option)) {
       const named = /^[^=@]*@(.*)$/su.exec(value)?.[1];
-      if (named !== undefined && !file(named)) return false;
+      if (named !== undefined && !file(named)) return undefined;
     } else if (options.form.includes(option)) {
       const field = /^[\w.-]+=([@<]?)([^;,"]*)$/u.exec(value);
-      if (!field || field[1] !== "" && !file(field[2] ?? "")) return false;
-    } else if (!options.text.includes(option) || value.startsWith("@")) return false;
+      if (!field || field[1] !== "" && !file(field[2] ?? "")) return undefined;
+    } else if (!options.text.includes(option) || value.startsWith("@")) return undefined;
   }
-  return sends && address;
+  return !address ? undefined : sends ? "send" : changes ? undefined : "fetch";
 }
 
 /** The same for a web cmdlet, with its parameters written in full. */
-function isPlainWebCmdlet(argv: readonly string[], piped: boolean): boolean {
-  let sends = piped, address = false;
+function plainWebCmdlet(argv: readonly string[], piped: boolean): PlainTransfer | undefined {
+  let sends = piped, changes = false, address = false;
   for (let index = 1; index < argv.length; index += 1) {
     const word = argv[index] ?? "", parameter = word.toLowerCase();
     if (parameter === "-usebasicparsing") continue;
     const value = word.startsWith("-") ? argv[index + 1] : word;
     if (word.startsWith("-")) index += 1;
-    if (value === undefined || word.startsWith("-") && !["-uri", "-method", "-infile", "-contenttype"].includes(parameter)) return false;
+    if (value === undefined || word.startsWith("-") && !["-uri", "-method", "-infile", "-contenttype"].includes(parameter)) return undefined;
     if (parameter === "-uri" || !word.startsWith("-")) {
-      if (address || !/^https?:\/\//iu.test(value)) return false;
+      if (address || !/^https?:\/\//iu.test(value)) return undefined;
       address = true;
-    } else if (parameter === "-infile") {
-      if (piped || !isPlainFileName(value)) return false;
+    } else if (parameter === "-method") changes ||= !/^(?:get|head)$/iu.test(value);
+    else if (parameter === "-infile") {
+      if (piped || !isPlainFileName(value)) return undefined;
       sends = true;
     }
   }
-  return sends && address;
+  return !address ? undefined : sends ? "send" : changes ? undefined : "fetch";
 }
 
-/** Whether a Bash line is one curl or wget that sends files it names, alone or behind `cat FILE |`, or with `< FILE`.
- * It does not follow a line: with any other command, a variable, a substitution or a pattern the answer is no. */
-export function isOnePlainSend(program: ShellStatement): boolean {
+/** What a Bash line does that is one curl or wget, alone or behind `cat FILE |`, or with `< FILE`.
+ * It does not follow a line: with any other command, a variable, a substitution or a pattern there is no answer. */
+export function onePlainTransfer(program: ShellStatement): PlainTransfer | undefined {
   const word = ({ parts, source }: ShellWord): string | undefined => parts.every((part) => part.kind === "literal") && !/[[\]{}~$`\\]|\.\./u.test(source.raw)
     ? parts.map((part) => part.kind === "literal" ? part.value : "").join("") : undefined;
   const line = program.kind === "sequence" && program.statements.length === 1 ? program.statements[0] : program;
   const stages = line?.kind === "pipeline" ? line.statements : [line];
   const commands = stages.flatMap((stage) => stage?.kind === "command" && stage.assignments.length === 0 && stage.testForm === undefined ? [stage] : []);
   const sender = commands.at(-1);
-  if (sender === undefined || commands.length !== stages.length || commands.length > 2) return false;
+  if (sender === undefined || commands.length !== stages.length || commands.length > 2) return undefined;
   const argvs = commands.map(({ words }) => words.map(word));
-  if (argvs.some((argv) => argv.includes(undefined))) return false;
+  if (argvs.some((argv) => argv.includes(undefined))) return undefined;
   const [input] = sender.redirects, source = argvs.length === 2 ? argvs[0] : undefined;
-  if (source && (source.length !== 2 || source[0] !== "cat" || !isPlainFileName(source[1] ?? "") || commands[0]?.redirects.length !== 0)) return false;
-  if (input && (source || sender.redirects.length > 1 || input.effect !== "read" || input.descriptor || input.data || input.fileDescriptor || input.target === undefined || !isPlainFileName(word(input.target) ?? ""))) return false;
-  return isPlainTransfer(argvs.at(-1)?.flatMap((value) => value ?? []) ?? [], source !== undefined || input !== undefined);
+  if (source && (source.length !== 2 || source[0] !== "cat" || !isPlainFileName(source[1] ?? "") || commands[0]?.redirects.length !== 0)) return undefined;
+  if (input && (source || sender.redirects.length > 1 || input.effect !== "read" || input.descriptor || input.data || input.fileDescriptor || input.target === undefined || !isPlainFileName(word(input.target) ?? ""))) return undefined;
+  return plainTransferIn(argvs.at(-1)?.flatMap((value) => value ?? []) ?? [], source !== undefined || input !== undefined);
 }
 
 /** The same for a PowerShell line, with `Get-Content FILE |` as the one pipe. */
-function isOnePlainPowerShellSend(text: string, stages: readonly { readonly argv: readonly (string | undefined)[] }[]): boolean {
+function onePlainPowerShellTransfer(text: string, stages: readonly { readonly argv: readonly (string | undefined)[] }[]): PlainTransfer | undefined {
   const shown = text.trim().replace(/(['"])https?:\/\/[^'"$`{}[\]\\]*\1/iu, "https://address");
-  if (/[;&\r\n$`*?[\]{}()~,>]|\.\./u.test(shown) || shown.split("|").length !== stages.length || stages.length > 2) return false;
+  if (/[;&\r\n$`*?[\]{}()~,>]|\.\./u.test(shown) || shown.split("|").length !== stages.length || stages.length > 2) return undefined;
   const argvs = stages.map(({ argv }) => argv.flatMap((value) => value ?? []));
-  if (argvs.some((argv, index) => argv.length !== stages[index]?.argv.length)) return false;
+  if (argvs.some((argv, index) => argv.length !== stages[index]?.argv.length)) return undefined;
   const source = argvs.length === 2 ? argvs[0] : undefined, sender = argvs.at(-1) ?? [];
-  if (source && (source.length !== 2 || source[0]?.toLowerCase() !== "get-content" || !isPlainFileName(source[1] ?? ""))) return false;
+  if (source && (source.length !== 2 || source[0]?.toLowerCase() !== "get-content" || !isPlainFileName(source[1] ?? ""))) return undefined;
   const name = sender[0]?.toLowerCase() ?? "";
-  return ["invoke-webrequest", "invoke-restmethod", "iwr", "irm"].includes(name) ? isPlainWebCmdlet(sender, source !== undefined)
-    : name.endsWith(".exe") && isPlainTransfer([name, ...sender.slice(1)], source !== undefined);
+  return ["invoke-webrequest", "invoke-restmethod", "iwr", "irm"].includes(name) ? plainWebCmdlet(sender, source !== undefined)
+    : name.endsWith(".exe") ? plainTransferIn([name, ...sender.slice(1)], source !== undefined) : undefined;
 }

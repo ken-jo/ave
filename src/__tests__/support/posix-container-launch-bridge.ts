@@ -18,7 +18,7 @@ export async function bridgedPosixContainerLaunch() {
     ) {
       lifecycle.signal.throwIfAborted();
       return {
-        carvedReadLimitedAt: undefined, proxyPort: 1, narrowedWriteRoots: [],
+        carvedReadLimitedAt: undefined, proxyPort: 1, unheldRules: [], narrowedWriteRoots: [],
         start() {
           const child = childProcess.spawn(BRIDGED_CONTAINER_LAUNCHER, ["--config", "request.json"], { cwd: input.cwd, env: { ...input.env } });
           // As the real supervisor: a child error is a refused start, decided when the child closes.

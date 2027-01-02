@@ -419,7 +419,7 @@ describe("after-turn composer submissions", () => {
     expect(composer.command.mock.calls.some(([input]) => input.kind === "add")).toBe(false);
     const count = screen.getByTestId("message-queue-count");
     expect(count).toHaveTextContent("50/50");
-    expect(count).toHaveClass("border-warning");
+    expect(count).toHaveClass("border-warning-fill");
     expect(screen.getByTestId("message-queue-notice")).toHaveTextContent(t("messageQueuePanel.fullNotice"));
   });
 

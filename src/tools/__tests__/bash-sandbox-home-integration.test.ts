@@ -13,7 +13,7 @@ import { egressInvocationOwner } from "../../permissions/egress-invocations.js";
 vi.mock("../mxc-posix-shell-launch.js", () => ({ prepareMxcPosixShellLaunch: vi.fn() }));
 
 function start(command: string, cwd: string, prepared: PreparedShellInvocation, signal?: AbortSignal) {
-  return spawnWithSandbox(command, cwd, [cwd], 15, prepared, signal, undefined, undefined, undefined, undefined, getHostShellExecutionPlan());
+  return spawnWithSandbox(command, cwd, [cwd], 15, prepared, undefined, undefined, signal, undefined, undefined, undefined, undefined, getHostShellExecutionPlan());
 }
 
 describe.skipIf(process.platform === "win32")("spawnWithSandbox isolated HOME", () => {
@@ -59,7 +59,7 @@ describe.skipIf(process.platform === "win32")("spawnWithSandbox isolated HOME", 
     const command = "printf must-not-run", cwd = process.cwd();
     const prepared = prepareSandboxFixture(command, cwd);
     const home = preparedShellCommand(prepared).homePath!;
-    vi.mocked(prepareMxcPosixShellLaunch).mockImplementationOnce(async () => { current = false; return {} as Awaited<ReturnType<typeof prepareMxcPosixShellLaunch>>; });
+    vi.mocked(prepareMxcPosixShellLaunch).mockImplementationOnce(async () => { current = false; return { unheldRules: [] as readonly string[] } as Awaited<ReturnType<typeof prepareMxcPosixShellLaunch>>; });
     await expect(runWithEffectGateContext({ headless: false, toolName: "bash", sessionId: "main", permissionContext: { remoteControllerAuthority: authority } }, () => start(command, cwd, prepared))).rejects.toThrow("remote-controller-revoked");
     expect(refreshCurrent).toHaveBeenCalledOnce();
     expect(existsSync(home)).toBe(false);

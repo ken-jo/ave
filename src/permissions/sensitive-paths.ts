@@ -1231,7 +1231,7 @@ interface SensitivePatternIndex {
 }
 const sensitivePatternIndexes = new Map<string, SensitivePatternIndex>();
 // `.env.*` names that hold no secrets by convention: templates, and `.env.test`, which is committed test defaults (its secret-bearing sibling `.env.test.local` still asks).
-const ENV_TEMPLATE_NAMES: ReadonlySet<string> = new Set([".env.example", ".env.sample", ".env.template", ".env.dist", ".env.test"]);
+export const ENV_TEMPLATE_NAMES: ReadonlySet<string> = new Set([".env.example", ".env.sample", ".env.template", ".env.dist", ".env.test"]);
 
 function isEnvironmentTemplatePath(path: string, insensitive: boolean): boolean {
   const name = basename(normalizePath(path).replace(/\/+$/u, ""));

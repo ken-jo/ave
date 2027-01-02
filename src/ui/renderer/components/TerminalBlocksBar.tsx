@@ -160,7 +160,7 @@ export function TerminalBlocksBar({
                       <span
                         className={cn(
                           "shrink-0",
-                          failed ? "text-destructive" : block.status === "running" ? "text-muted-foreground" : "text-success",
+                          failed ? "ave-mark-destructive" : block.status === "running" ? "text-muted-foreground" : "ave-mark-success",
                         )}
                       >
                         {blockStatusLabel(block, t)}
@@ -184,7 +184,7 @@ export function TerminalBlocksBar({
                           type="button"
                           size="sm"
                           variant="outline"
-                          className="h-6 gap-1 px-2"
+                          className="gap-1"
                           title={t("terminalBlocks.copyTitle")}
                           onClick={() => void withBlock(block.id, (text) => copy(text.copy))}
                           data-testid="terminal-block-copy"
@@ -197,7 +197,7 @@ export function TerminalBlocksBar({
                             type="button"
                             size="sm"
                             variant="outline"
-                            className="h-6 gap-1 px-2"
+                            className="gap-1"
                             title={t("terminalBlocks.attachTitle")}
                             onClick={() => attach(block.id)}
                             data-testid="terminal-block-attach"
@@ -232,7 +232,7 @@ export function TerminalBlocksBar({
         <Button type="button" variant="ghost" size="icon" className={HEADER_BUTTON_CLASS}
           aria-label={attachedId === latestDone.id ? t("terminalBlocks.attached") : t("terminalBlocks.attachLast")}
           title={notice ?? t("terminalBlocks.attachLastTitle")} onClick={() => attach(latestDone.id)} data-testid="terminal-blocks-attach-last">
-          <MessageSquarePlus className={cn("h-4 w-4", attachedId === latestDone.id && "text-success", notice && "text-destructive")} aria-hidden />
+          <MessageSquarePlus className={cn("h-4 w-4", attachedId === latestDone.id && "text-success-fill", notice && "text-destructive-fill")} aria-hidden />
         </Button>
       ) : null}
       {notice ? <span className="sr-only" role="status">{notice}</span> : null}

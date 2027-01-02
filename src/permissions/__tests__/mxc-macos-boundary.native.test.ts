@@ -508,7 +508,7 @@ describe.runIf(NATIVE)("native product shell launch", () => {
       context: { approvalSurface: "unavailable", sessionId: undefined, workspaceRoot: project },
     }, options.signal ? { abortSignal: options.signal } : {});
     lease.onRevoke(egress.release);
-    const prepared = await prepareMxcPosixShellLaunch({
+    const prepared = await prepareMxcPosixShellLaunch({ savedFileDenies: undefined, secretsClosedIn: undefined,
       egressToken: egress.token, commandLine, timeoutMs: options.timeoutMs ?? 10_000,
       cwd: options.cwd ?? project, project: options.project, allowRead: options.allowRead ?? [], allowWrite: options.allowWrite ?? [project],
       denyRead: options.denyRead ?? [], floorPierces: [],

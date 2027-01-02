@@ -545,8 +545,7 @@ export function PaneFrame({
                 <Button
                   key={axis}
                   variant="ghost"
-                  size="sm"
-                  className="h-8 gap-2 px-2 text-micro"
+                  className="gap-2"
                   disabled={splitChoice ? !splitChoice[axis] : false}
                   data-testid={`pane-split-${axis}`}
                   onClick={() => {
