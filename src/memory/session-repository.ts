@@ -1074,7 +1074,7 @@ function compareSessionFiles(a: SessionFile, b: SessionFile): number {
   return b.modifiedAt.getTime() - a.modifiedAt.getTime() || b.id.localeCompare(a.id);
 }
 
-type SessionOrder = { directory: string; files: SessionFile[] };
+type SessionOrder = { directory: string; files: SessionFile[]; current?: () => void };
 
 // Windows can coalesce two updates into a single change-time tick. A
 // metadata-only check cannot prove that an unchanged save still owns the
@@ -3323,6 +3323,7 @@ export class SessionRepository {
   prepareSessionListPage(limit: number): Promise<((options: ListSessionsOptions) => SessionListEntry[]) | undefined> {
     this.ranking ??= this.rankSessionFiles(limit).finally(() => { this.ranking = undefined; });
     return this.ranking.then(order => order && ((options: ListSessionsOptions) => {
+      order.current?.();
       if (this.listDirectoryVersion() !== order.directory) return this.listSessionsPage(options);
       return this.readSessionPage(options, id => this.loadSessionMetadata(id), order.files);
     }));
@@ -3331,6 +3332,10 @@ export class SessionRepository {
   private listDirectoryVersion(): string {
     if (realpathSync(this.sessionsDir) !== this.sessionDirectoryIdentity) throw new Error("Session directory changed");
     return versionOf(statSync(this.sessionsDir, { bigint: true }));
+  }
+
+  protected sessionCatalog(_names: string[]): { read: () => Promise<SessionFile[] | undefined>; current: () => void } | undefined {
+    return undefined;
   }
 
   private async rankSessionFiles(limit: number, retry = true): Promise<SessionOrder | undefined> {
@@ -3349,34 +3354,12 @@ export class SessionRepository {
     } catch { return; }
     watcher.on("error", invalidate);
     try {
-      const files: SessionFile[] = [];
-      // Each lane reuses one callback and owns one outstanding stat. The
-      // directory supplies the leaf names, not caller-controlled paths.
-      const prefix = this.sessionsDir + sep;
-      let next = 0;
-      const lane = () => new Promise<void>((done, reject) => {
-        let name: string;
-        const request = () => {
-          if (changed || next >= names.length) return done();
-          name = names[next++];
-          try { statFile(prefix + name, received); }
-          catch (error) { invalidate(); reject(error); }
-        };
-        const received = (error: NodeJS.ErrnoException | null, file: Stats) => {
-          if (error) {
-            invalidate();
-            if (isMissingPathError(error)) done();
-            else reject(error);
-            return;
-          }
-          files.push({ id: name.slice(0, -6), size: file.size, modifiedAt: file.mtime });
-          request();
-        };
-        request();
-      });
-      await Promise.all(Array.from({ length: Math.min(32, names.length) }, lane));
+      const catalog = this.sessionCatalog(names);
+      const files = await catalog?.read() ?? await this.statSessionFiles(names, () => changed, invalidate);
+      catalog?.current();
       if (!changed && this.listDirectoryVersion() === directory) {
-        return { directory, files: files.sort(compareSessionFiles) };
+        // Resolve ties with the same locale for both native and local pages.
+        return { directory, files: files.sort(compareSessionFiles), current: catalog?.current };
       }
     } finally {
       watcher.close();
@@ -3384,6 +3367,36 @@ export class SessionRepository {
     // At most one more async pass for an overlapping save. Under sustained
     // churn leave the decision to the existing checked synchronous reader.
     if (retry) return this.rankSessionFiles(limit, false);
+  }
+
+  private async statSessionFiles(names: string[], changed: () => boolean, invalidate: () => void) {
+    const files: SessionFile[] = [];
+    // Each lane reuses one callback and owns one outstanding stat. The
+    // directory supplies the leaf names, not caller-controlled paths.
+    const prefix = this.sessionsDir + sep;
+    let next = 0;
+    const lane = () => new Promise<void>((done, reject) => {
+      let name: string;
+      const request = () => {
+        if (changed() || next >= names.length) return done();
+        name = names[next++];
+        try { statFile(prefix + name, received); }
+        catch (error) { invalidate(); reject(error); }
+      };
+      const received = (error: NodeJS.ErrnoException | null, file: Stats) => {
+        if (error) {
+          invalidate();
+          if (isMissingPathError(error)) done();
+          else reject(error);
+          return;
+        }
+        files.push({ id: name.slice(0, -6), size: file.size, modifiedAt: file.mtime });
+        request();
+      };
+      request();
+    });
+    await Promise.all(Array.from({ length: Math.min(32, names.length) }, lane));
+    return files;
   }
 
   listSessionsPage(options: ListSessionsOptions = {}): SessionListEntry[] {

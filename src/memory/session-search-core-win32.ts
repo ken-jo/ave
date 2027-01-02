@@ -68,6 +68,31 @@ export async function publishWindowsIndex(owner: SearchOwner, current: (phase?: 
   }
 }
 
+/** Same admitted channel as index reads. Only the legacy null response permits a local ranking. */
+export async function readWindowsSessionCatalog(owner: SearchOwner, names: string[]) {
+  owner.current();
+  const raw = await owner.read('{"catalog":"sessions-v1"}');
+  owner.current();
+  if (raw === "null") return;
+  if (Buffer.byteLength(raw) > 6 * 1024 * 1024) invalid();
+  const rows = parseStrictJsonText(raw, {
+    maxDepth: 3, maxArrayItems: 20_000, maxNodes: 80_001, maxObjectMembers: 0, forbiddenKeys: new Set(),
+    nullPrototypeObjects: true, rejectNonFiniteNumbers: true, fail: invalid,
+  });
+  if (!Array.isArray(rows)) return invalid();
+  const expected = new Set(names);
+  const files = rows.map(row => {
+    if (!Array.isArray(row) || row.length !== 3) return invalid();
+    const [id, size, time] = row;
+    if (typeof id !== "string" || !isValidSessionId(id) || !Number.isSafeInteger(size) || size < 0
+      || !Number.isSafeInteger(time) || Math.abs(time) > 8_640_000_000_000_000) return invalid();
+    if (!expected.delete(id + ".jsonl")) return invalid();
+    return { id, size, modifiedAt: new Date(time) };
+  });
+  if (expected.size) invalid();
+  return files;
+}
+
 function invalid(): never {
   throw new Error("Session index read unavailable");
 }

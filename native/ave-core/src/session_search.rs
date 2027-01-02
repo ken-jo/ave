@@ -377,6 +377,17 @@ fn admitted(home: &Path, request: &str) -> Option<String> {
         return None;
     }
     let units: Vec<u16> = home.as_os_str().encode_wide().collect();
+    // Directory ranking is independent of the optional full-text index.
+    // This channel is already bound to the owning profile, never a caller path.
+    if request == r#"{"catalog":"sessions-v1"}"# {
+        let Some(mut rows) = ave_windows_effects::session_catalog(&units) else {
+            // Reserve null for older cores that do not recognize this request.
+            return Some("false".to_owned());
+        };
+        rows.sort_unstable_by(|a, b| b.2.cmp(&a.2));
+        let answer = serde_json::to_string(&rows).ok()?;
+        return (answer.len() <= MAX_ANSWER).then_some(answer);
+    }
     let pin = SearchIndexPin::acquire(&units)?;
     let path = home.join("search").join("index.db");
     let out = if let Ok(search) = serde_json::from_str::<Search>(request) {

@@ -248,6 +248,32 @@ describe("SessionRepository", () => {
       vi.unstubAllEnvs();
     });
 
+    it.runIf(process.platform === "win32")("checks the complete catalog and binds the shared ranking to its owner", async () => {
+      const ids = ["a", "b", "c"].map(c => c.repeat(8) + "-1111-2222-3333-444444444444");
+      const rows = ids.map(leaf => {
+        const path = join(dir, "sessions", leaf + ".jsonl");
+        writeFileSync(path, JSON.stringify(first) + "\n");
+        utimesSync(path, 1_700_000_000, 1_700_000_000);
+        const stat = statSync(path);
+        return [leaf, stat.size, stat.mtime.getTime()];
+      });
+      const read = vi.spyOn(core, "searchSessions").mockResolvedValue(JSON.stringify(rows));
+      const [one, two] = await Promise.all([repository.prepareSessionListPage(1), repository.prepareSessionListPage(1)]);
+      expect(read).toHaveBeenCalledExactlyOnceWith('{"catalog":"sessions-v1"}');
+      expect(one?.({ limit: 1 }).map(row => row.id)).toEqual([ids[2]]);
+      expect(two?.({ before: new Date(1_700_000_000_000), beforeId: ids[2], limit: 1 }).map(row => row.id)).toEqual([ids[1]]);
+      for (const invalid of [rows.slice(1), [rows[0], rows[0], rows[2]], [...rows.slice(1), [ids[0], -1, 0]]]) {
+        read.mockResolvedValueOnce(JSON.stringify(invalid));
+        await expect(repository.prepareSessionListPage(1)).rejects.toThrow();
+      }
+      read.mockResolvedValueOnce("null");
+      const legacy = await repository.prepareSessionListPage(1);
+      expect(legacy?.({ limit: 1 }).map(row => row.id)).toEqual([ids[2]]);
+      setAveHomeConfigurationOwner(undefined);
+      expect(() => one?.({ limit: 1 })).toThrow();
+      expect(() => legacy?.({ limit: 1 })).toThrow();
+    });
+
     it.runIf(process.platform === "win32").each(["inline", "stream"])("binds %s metadata and project detach to the exact sidecar bytes", async mode => {
       const folder = join(dir, "sessions");
       const path = join(folder, `${id}.meta.json`);

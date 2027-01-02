@@ -259,6 +259,7 @@ fn owner_binding_holds_across_recovery_commit_and_revocation() -> std::io::Resul
         b'X'
     );
     assert!(stages().is_empty());
+    session_catalog_checks(&path)?;
     session_replacement(&path, &home, &sid, &root_id)?;
     crate::faults::remove_fixture_tree(&path)
 }
@@ -294,6 +295,76 @@ fn check_pre_repair_lock(parent: &std::path::Path) -> std::io::Result<()> {
     crate::faults::link_fixture_entry(&mutex, &runtime.join("alias"))?;
     assert!(ProfilePin::acquire(&root, &units).is_none());
     crate::faults::remove_fixture_tree(&path)
+}
+
+fn session_catalog_checks(path: &std::path::Path) -> std::io::Result<()> {
+    use super::session_catalog::session_catalog;
+    use std::{
+        io::Write,
+        time::{Duration, UNIX_EPOCH},
+    };
+
+    let home = path.as_os_str().encode_wide().collect::<Vec<_>>();
+    let dir = path.join("sessions");
+    assert!(session_catalog(&home).is_none());
+    fs::create_dir(&dir)?;
+    fs::write(dir.join("state.json"), b"{}")?;
+    assert_eq!(session_catalog(&home), Some(Vec::new()));
+
+    // Force at least two 64 KiB batches. Compare against individual stats,
+    // including timestamps immediately on either side of Node's rounding tie.
+    let row = |id: &str, meta: fs::Metadata| -> std::io::Result<_> {
+        let age = meta.modified()?.duration_since(UNIX_EPOCH).unwrap();
+        let ms = age.as_secs() as f64 * 1000.0 + age.subsec_nanos() as f64 / 1e6;
+        Ok((id.to_owned(), meta.len(), ms.round() as i64))
+    };
+    let stat = |id: &str| row(id, fs::metadata(dir.join(format!("{id}.jsonl")))?);
+    let mut expected = Vec::new();
+    for i in 0..450 {
+        let id = format!("12345678-4321-1234-1234-{i:012x}");
+        let file = dir.join(format!("{id}.jsonl"));
+        fs::write(&file, i.to_string())?;
+        if let Some(nanos) = [499800, 499900, 500000, 999900].get(i) {
+            let time = UNIX_EPOCH + Duration::new(1_767_872_078, *nanos);
+            fs::OpenOptions::new()
+                .write(true)
+                .open(&file)?
+                .set_modified(time)?;
+        }
+        expected.push(stat(&id)?);
+    }
+    let mut actual = session_catalog(&home).unwrap();
+    actual.sort_unstable();
+    assert_eq!(actual, expected);
+
+    let id = &expected[0].0;
+    let mut writer = fs::OpenOptions::new()
+        .write(true)
+        .open(dir.join(format!("{id}.jsonl")))?;
+    writer.write_all(b"longer")?;
+    let hint = || {
+        session_catalog(&home)
+            .unwrap()
+            .into_iter()
+            .find(|row| row.0 == *id)
+            .unwrap()
+    };
+    // NTFS can report a stale directory entry before explicit time
+    // changes or close. The catalog must match stat in all three states.
+    for explicit_time in [false, true] {
+        if explicit_time {
+            writer.set_modified(UNIX_EPOCH + Duration::from_secs(1_767_872_100))?;
+        }
+        let open = hint();
+        assert_eq!(open.1, 6);
+        assert_eq!(open, stat(id)?);
+        assert_eq!(open, row(id, writer.metadata()?)?);
+    }
+    drop(writer);
+    assert_eq!(hint(), stat(id)?);
+    fs::write(dir.join("invalid.jsonl"), b"")?;
+    assert!(session_catalog(&home).is_none());
+    crate::faults::remove_fixture_tree(&dir)
 }
 
 fn session_replacement(
