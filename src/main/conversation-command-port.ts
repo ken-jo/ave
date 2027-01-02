@@ -173,7 +173,7 @@ type ConversationCommandResult =
 
 // A turn lease already acquired by the command port, with async completion.
 interface ConversationCommandSubmission {
-  /** A profile-bound immediate turn must be admitted before the sender acknowledges it. */
+  /** An immediate paired send is admitted when it enters the turn, before any model response. */
   readonly admitted?: Promise<boolean>;
   readonly completion: Promise<ConversationCommandResult>;
   // Returned only for a host-minted remote public turn.
@@ -220,8 +220,15 @@ export function createConversationCommandPort(
     onTurnSettled: (listener) => runtime.activity.onTurnSettled(listener),
   };
   // `submit` already owns the activity lease. Re-entering `trackStreamTurn` from handleChatSend would reject its own reservation as streaming-active.
-  const reservedContext = (signal: AbortSignal): ChatSendContext => ({
+  const reservedContext = (signal: AbortSignal, started?: () => void): ChatSendContext => ({
     ...context,
+    createStreamEventSink: (streamId, requestId) => {
+      const sink = context.createStreamEventSink(streamId, requestId);
+      return event => {
+        if (event.kind === "turn.started") started?.();
+        sink(event);
+      };
+    },
     trackStreamTurn: (factory) => factory(signal),
   });
 
@@ -348,21 +355,28 @@ export function createConversationCommandPort(
       const registration = publicTurn && registerTurn(publicTurn);
       if (publicTurn !== undefined && registration === null) return wait(actor, command);
 
-      const admitted = registration?.admitted;
+      // Reservation precedes the last share, session and cancellation checks.
+      // The first signal wins, so later failures cannot make a started turn retryable.
+      let decide: ((started: boolean) => void) | undefined;
+      const admitted = publicTurn && new Promise<boolean>(resolve => { decide = resolve; });
       const releaseWaiting = () => {
         if (actor.kind === "tailnet-controller" && !isRemoteConnection(remoteControllerAuthorityFor(actor))) {
           runtime.waitingMessages?.(deps.conversationLoop.getSessionId())?.releaseAfterAnswer();
         }
       };
+      const onStarted = admitted && (() => {
+        decide?.(true);
+        releaseWaiting();
+      });
       const completion = runtime.activity.tryTrackTurn(
         async (signal) => {
           try {
-            if (admitted) {
-              if (!await admitted) return { ok: false as const, error: "remote-controller-revoked" };
-              releaseWaiting();
+            if (registration?.admitted && !await registration.admitted) {
+              return { ok: false as const, error: "remote-controller-revoked" };
             }
-            return await executeCommand(actor, command, reservedContext(signal));
+            return await executeCommand(actor, command, reservedContext(signal, onStarted));
           } finally {
+            decide?.(false);
             await registration?.complete();
           }
         },

@@ -260,7 +260,7 @@ describe("ConversationCommandPort", () => {
     await turnStarted;
 
     expect(submission?.publicTurnId).toBe(turnId);
-    expect(submission).not.toHaveProperty("admitted");
+    await expect(submission?.admitted).resolves.toBe(true);
     expect(runTurn).toHaveBeenCalledOnce();
     expect(observedSignal).toBeInstanceOf(AbortSignal);
     await expect(port.execute(otherActor, { kind: "turn.cancel-own", turnId }))

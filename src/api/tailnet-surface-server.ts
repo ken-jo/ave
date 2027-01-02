@@ -3123,7 +3123,8 @@ function createTailnetControllerBroker(
       const decision = registration.then(async (started): Promise<ControllerSubmitResult> => {
         if (started) return accept();
         if (image !== undefined) attachmentStore.release(image);
-        return await releaseReceipt(keyDigest) ? "receipt-unavailable" : "command-outcome-unknown";
+        if (!await releaseReceipt(keyDigest)) return "command-outcome-unknown";
+        return isPairedShareCurrent(pairedShare) ? "receipt-unavailable" : "authority-revoked";
       }, () => {
         outcomeUnknownKeys.add(keyDigest);
         return "command-outcome-unknown" as const;

@@ -22,7 +22,9 @@ import {
 import { TailnetControllerReceiptStore } from "../tailnet-controller-receipt-store.js";
 import { createPlatformConversationTimeline } from "../../engine/conversation-platform-protocol.js";
 import { createSharedConversationProjectionStore } from "../../engine/shared-conversation-projection.js";
-import type { ConversationCommandPort } from "../../main/conversation-command-port.js";
+import { createConversationCommandPort, type ConversationCommandPort } from "../../main/conversation-command-port.js";
+import { createConversationSurfaceRuntime } from "../../engine/conversation-surface-runtime.js";
+import type { IpcDeps } from "../../ipc/types.js";
 import type { TailnetPairedShareAuthorizer } from "../../main/tailnet-paired-share-authorizer.js";
 import type { TailnetAuthorization } from "../../shared/tailnet-observer-config.js";
 import { unavailableSecretEncryption } from "../../__tests__/support/host-runtime.js";
@@ -1342,6 +1344,64 @@ describe("Tailnet observer HTTP boundary", () => {
     expect(await queued.json()).toMatchObject({ accepted: true, waiting: true });
     expect(submit).toHaveBeenCalledTimes(2);
     pending.resolve();
+  });
+
+  it.each(["revoked", "deleted", "stopped"] as const)("does not acknowledge an image when the reserved turn is %s before entry", async (reason) => {
+    const sharing = pairedSharing({ observe: true, control: true });
+    const runtime = createConversationSurfaceRuntime();
+    const finish = deferred<void>();
+    const runTurn = vi.fn(async () => {
+      await finish.promise;
+      return { text: "done", toolCalls: [], route: "default", stopReason: "end_turn" };
+    });
+    let deleted = false;
+    const commandPort = createConversationCommandPort({
+      conversationLoop: {
+        getSessionId: () => CONVERSATION_ID,
+        getSessionKind: () => "main",
+        holdsDeletedSession: () => deleted,
+        getHistory: () => [],
+        runTurn,
+      },
+      settingsService: { get: () => ({ piiRedactEnabled: false }) },
+      memoryManager: { sessions: { markMainActiveResume: vi.fn() } },
+    } as unknown as IpcDeps, runtime);
+    const release = runtime.activity.onTurnAcquired(() => {
+      if (reason === "revoked") sharing.revoke();
+      if (reason === "deleted") deleted = true;
+      if (reason === "stopped") runtime.activity.abortActiveTurn();
+    });
+    const { server } = await fixture({ pairedSharing: sharing.authorizer, controllerCommandPort: commandPort });
+    const snapshot = await fetch(url(server, "/tailnet/v1/status"), { headers: observerHeaders() });
+    const scope = (await snapshot.json() as { conversation: { scope: string } }).conversation.scope;
+    const upload = await fetch(url(server, "/tailnet/v3/attachments"), {
+      method: "POST", headers: { ...controllerHeaders(), "content-type": "image/png", "x-ave-tailnet-scope": scope }, body: PNG,
+    });
+    const { attachment } = await upload.json() as { attachment: { id: string } };
+    const send = () => fetch(url(server, "/tailnet/v1/commands"), {
+      method: "POST", headers: { ...controllerHeaders(), "content-type": "application/json" },
+      body: JSON.stringify({ id: "early-refusal-image-0001", type: "conversation.send", input: "read image", attachmentIds: [attachment.id], scope }),
+    });
+    const refused = await send();
+    expect(runTurn).not.toHaveBeenCalled();
+    release();
+    if (reason === "revoked") {
+      expect(refused.status).toBe(403);
+      return;
+    }
+    deleted = false;
+    try {
+      const retried = await within(send(), "acknowledge before the model finishes");
+      expect(refused.status).toBe(503);
+      expect(retried.status).toBe(202);
+      expect(runTurn).toHaveBeenCalledOnce();
+      expect(await retried.json()).not.toHaveProperty("duplicate");
+      expect(await (await send()).json()).toMatchObject({ accepted: true, duplicate: true });
+      expect(runTurn).toHaveBeenCalledOnce();
+    } finally {
+      finish.resolve();
+      await runtime.activity.activeTurn();
+    }
   });
 
   it("stages a paired native image outside the command receipt and consumes it exactly once", async () => {
