@@ -203,7 +203,7 @@ export function PageDocumentPreview({ path, sessionId, workspaceRoot, canOpenExt
     <PreviewDocumentLiveStrip status={state.phase === "ok" ? state.status : undefined} summary={summary} ts={latest?.ts}
       error={openFailed ? t(openFailed) : undefined} />
     {state.phase === "loading" ? <div role="status">{t("chatPreviewRail.filePreviewLoading")}</div>
-      : state.phase === "error" ? <div role="alert" className="text-micro text-destructive" data-testid="chat-side-panel-file-error">
+      : state.phase === "error" ? <div role="alert" className="text-micro ave-mark-destructive" data-testid="chat-side-panel-file-error">
         <p>{t(state.code === "superseded" ? "pagePreview.superseded"
           : state.code === "corrupt-document" ? "pagePreview.corrupt" : state.code === "too-large" ? "pagePreview.tooLarge" : tableErrorKey(state.code),
         { mb: PREVIEW_DOCUMENT_LIMITS.maxFileBytes / (1024 * 1024) })}</p>
@@ -236,9 +236,9 @@ export function PageDocumentPreview({ path, sessionId, workspaceRoot, canOpenExt
     {state.phase === "ok" ? <PreviewDocumentFooter>
       <span>{previewFormatLabel(path)} · {t("pagePreview.count", { index: state.document.page.index + 1, total: state.document.totalPages })}</span>
       <span className="ml-auto flex items-center gap-0.5">
-        <Button type="button" size="icon-xs" variant="ghost" aria-label={t("pagePreview.previous")} disabled={index === 0}
+        <Button type="button" size="icon-sm" variant="ghost" aria-label={t("pagePreview.previous")} disabled={index === 0}
           onClick={() => setIndex((current) => Math.max(0, current - 1))}><ChevronLeft aria-hidden="true" className="h-3.5 w-3.5" /></Button>
-        <Button type="button" size="icon-xs" variant="ghost" aria-label={t("pagePreview.next")} disabled={index + 1 >= total}
+        <Button type="button" size="icon-sm" variant="ghost" aria-label={t("pagePreview.next")} disabled={index + 1 >= total}
           onClick={() => setIndex((current) => Math.min(total - 1, current + 1))}><ChevronRight aria-hidden="true" className="h-3.5 w-3.5" /></Button>
       </span>
       {state.document.page.png === null ? <span>{t(state.document.format === "pptx" ? "pagePreview.outline" : "documentEngine.documentOutline")}</span> : null}

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { existsSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { deferred } from "../../__tests__/support/deferred.js";
 import { useTempDirs } from "../../__tests__/test-helpers.js";
@@ -310,6 +310,35 @@ describe("conversation search while conversations change", () => {
     unlinkSync(join(aveDir, "search", "index.db"));
     await repository.touchSessionTranscript(ID, { bump: true });
     expect(await repository.searchSessionsWithCurrentPolicy("needle")).toHaveLength(2);
+  });
+
+  it.each(["normal", "interrupted"] as const)("repairs a replaced index before retiring a save marker (%s)", async mode => {
+    const { repository, aveDir, marker } = await indexed();
+    await repository.saveSession(OTHER, [NEXT]);
+    await repository.searchIndexIdle();
+    expect(await repository.searchSessionsWithCurrentPolicy("written meanwhile")).toHaveLength(1);
+
+    // A populated older database passes a simple row count check.
+    const replacement = new SessionSearchIndex(aveDir);
+    renameSync(replacement.getDbPath(), join(aveDir, "original.db"));
+    expect(replacement.open()).toBe(true);
+    try {
+      replacement.upsertSession({ sessionId: OTHER, content: "obsolete body", sessionKind: "main", timestamp: "2025-01-01" });
+      expect(replacement.rowCount()).toBe(1);
+    } finally {
+      replacement.close();
+    }
+
+    if (mode === "interrupted") {
+      vi.spyOn(SessionSearchIndex.prototype, "writeRebuiltSessions").mockImplementationOnce(() => { throw new Error("interrupted"); });
+    }
+    await repository.saveSession(ID, [ROW]);
+    await repository.searchIndexIdle();
+    expect(existsSync(marker)).toBe(mode === "interrupted");
+    expect(await repository.searchSessionsWithCurrentPolicy("needle")).toHaveLength(1);
+    expect(await repository.searchSessionsWithCurrentPolicy("written meanwhile")).toHaveLength(1);
+    expect(await repository.searchSessionsWithCurrentPolicy("obsolete body")).toEqual([]);
+    expect(existsSync(marker)).toBe(false);
   });
 
   it("projects accepted input, the answer, and its summary under one check after the journal closes", async () => {

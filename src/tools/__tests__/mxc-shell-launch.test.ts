@@ -279,11 +279,11 @@ vi.mock("../../permissions/windows-directory-hold.js", async importOriginal => {
 });
 vi.mock("../../permissions/windows-confinement-evidence.js", () => {
   const observation = { backend: "container" };
-  return { observeWindowsBackend: vi.fn(() => observation), reportWindowsBackendLoss: vi.fn() };
+  return { observeWindowsBackend: vi.fn(() => observation), reportWindowsBackendLoss: vi.fn(), parserStartsWithoutProxy: vi.fn(() => false) };
 });
 
 import { prepareMxcShellLaunch, rowsWithinLaunchScope, type PrepareMxcShellLaunchInput } from "../mxc-shell-launch.js";
-import { observeWindowsBackend, reportWindowsBackendLoss } from "../../permissions/windows-confinement-evidence.js";
+import { observeWindowsBackend, parserStartsWithoutProxy, reportWindowsBackendLoss } from "../../permissions/windows-confinement-evidence.js";
 import { createContainedShellLifecycle } from "../contained-shell-lifecycle.js";
 import { buildMxcShellRequest, MXC_REQUEST_CHARACTER_LIMIT, openMxcRequestTransport, probeMxcPowerShellStart } from "../../permissions/mxc-windows.js";
 import { admitMxcGitDiscoveryProject, measureMxcGitMarkers } from "../../permissions/mxc-git-discovery.js";
@@ -1533,6 +1533,32 @@ describe("prepareMxcShellLaunch", () => {
     const lifecycle = createContainedShellLifecycle();
     await expect(prepareMxcShellLaunch(INPUT, lifecycle)).rejects.toThrow("not held");
     expect(await lifecycle.dispose()).toEqual([]);
+  });
+
+  it.each([
+    { launch: "a parser whose start without a proxy is proven", proven: true, parser: true, proxy: false },
+    { launch: "a parser whose start without a proxy is not proven", proven: false, parser: true, proxy: true },
+    { launch: "a command", proven: true, parser: false, proxy: true },
+  ])("gives $launch a proxy entry: $proxy", async ({ proven, parser, proxy }) => {
+    relay();
+    vi.mocked(parserStartsWithoutProxy).mockReturnValue(proven);
+    const openListener = vi.spyOn(invocationProxy, "openInvocationProxyListener");
+    const lifecycle = createContainedShellLifecycle();
+    try {
+      const launch = await prepareMxcShellLaunch({ ...INPUT, ...(parser ? { rowScope: [WS] } : {}) }, lifecycle);
+      const request = decodeRequest(launch.argv);
+      expect(request.runtimeConfig).toEqual(proxy ? { networkProxy: `http://127.0.0.1:${launch.proxyPort}` } : undefined);
+      expect(request.network.ingress).toEqual(proxy ? { default: "allow", hostLoopback: "allow" } : { default: "deny", hostLoopback: "deny" });
+      expect(launch.proxyPort > 0).toBe(proxy);
+      expect(openListener).toHaveBeenCalledTimes(proxy ? 1 : 0);
+      expect(h.openRelay).toHaveBeenCalledTimes(proxy ? 1 : 0);
+      if (parser) expect(parserStartsWithoutProxy).toHaveBeenCalledWith("verified-launcher");
+      expect(launch.activate()).toBeDefined();
+    } finally {
+      vi.mocked(parserStartsWithoutProxy).mockReturnValue(false);
+      openListener.mockRestore();
+      expect(await lifecycle.dispose()).toEqual([]);
+    }
   });
 
   it("opens the invocation's own listener and points the container's only network path at it", async () => {

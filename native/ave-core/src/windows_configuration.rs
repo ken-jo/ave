@@ -676,8 +676,16 @@ mod tests {
         };
         assert_eq!(ask("settleJournal", &id, r#","message":"""#), "settling");
         assert_eq!(ask("cancel", &"b".repeat(32), ""), "refused");
-        // The first comparison is gone. This one finds nothing to retire.
-        assert_eq!(ask("settleJournal", &id, r#","message":"""#), "retained");
+        // A new comparison may take several 10 ms poll intervals to run.
+        // The cancelled worker would return "retired" if reused.
+        loop {
+            let status = ask("settleJournal", &id, r#","message":"""#);
+            if status != "settling" {
+                assert_eq!(status, "retained");
+                break;
+            }
+            assert!(started.elapsed() < Duration::from_secs(5));
+        }
         assert!(started.elapsed() < Duration::from_secs(5));
     }
 }

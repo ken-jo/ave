@@ -48,6 +48,7 @@ export interface WindowsDacl {
 export interface WindowsDaclFacts extends WindowsPathFacts {
   readonly currentUserSid: string;
   readonly elevated: boolean;
+  readonly defaultOwnerIsUser?: boolean;
   readonly dacl: WindowsDacl | null;
   readonly parent?: WindowsDacl | null;
   readonly contentHex?: string | null;
@@ -216,7 +217,8 @@ export function decodeWindowsPathFacts(output: string, expectedRows: number, mod
   for (const row of rows as WindowsDaclFacts[]) {
     if (!isComponent(row) || !Array.isArray(row.ancestors) || !row.ancestors.every(isComponent)) throw new Error("Invalid Windows path pin");
     if (mode !== "--dacl") continue;
-    if (typeof row.currentUserSid !== "string" || !SID_PATTERN.test(row.currentUserSid) || typeof row.elevated !== "boolean") {
+    if (typeof row.currentUserSid !== "string" || !SID_PATTERN.test(row.currentUserSid) || typeof row.elevated !== "boolean"
+      || (row.defaultOwnerIsUser !== undefined && typeof row.defaultOwnerIsUser !== "boolean")) {
       throw new Error("Invalid Windows DACL identity");
     }
     if (row.exists === true ? !isDescriptor(row.dacl) : row.dacl !== null) throw new Error("Invalid Windows DACL descriptor");

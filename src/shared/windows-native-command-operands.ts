@@ -34,7 +34,7 @@ const PATHLESS_SWITCHES: Readonly<Record<string, RegExp>> = {
   robocopy: /^\/(?:l|v|x|np|nfl|ndl|njh|njs|ns|nc|fp|ts|bytes|eta|tee|z|j|xo|xn|xc|xx|xl|xd|xf|is|it|(?:r|w|lev|mt):\d+|mt)$/i,
   xcopy: /^\/(?:-?y|[acdfhiklnpqruvwz])$/i,
 };
-const CMD_SWITCH = /^\/[adqsu]$/i;
+const CMD_SWITCHES = /^(?=.)(?:\s*\/[adqsu])*(?:\s*\/[cr])?$/iu;
 /** Commands of cmd itself, which exist only in its text. */
 const CMD_BUILTIN_SWITCHES: Readonly<Record<string, RegExp>> = {
   dir: /^\/(?:-?[bcdlnpqrwx4]|a(?::?(?:-?[dhsrailo])+)?|o(?::?(?:-?[negsd])+)?|t:?[caw])$/i,
@@ -44,18 +44,30 @@ const CMD_BUILTIN_SWITCHES: Readonly<Record<string, RegExp>> = {
 
 const programName = (word: string | undefined): string => (word ?? "").toLowerCase().replace(/\.(?:exe|com)$/u, "");
 
-/** Where the text that `cmd /c` runs begins in `argv`. */
-export function cmdTextStart(argv: readonly (string | undefined)[]): number | undefined {
-  if (programName(argv[0]) !== "cmd") return undefined;
-  const at = argv.findIndex((word, index) => index > 0 && !CMD_SWITCH.test(word ?? ""));
-  return at > 0 && argv[at]?.toLowerCase() === "/c" ? at + 1 : undefined;
+// `cmd /?` names /R as another spelling of /C. cmd also takes switches joined to each other and to the text.
+const CMD_RUN = /^(?:\s*\/{1,2}(?![ckr])[a-z](?::[a-z0-9]+)?)*\s*\/{1,2}[ckr]/iu;
+
+/**
+ * Where the text that cmd runs begins in its arguments: `words` is that text, `at` the argument that holds its first word. `plain`: in front stand only switches that
+ * neither keep cmd open nor change how it reads the text. Undefined when cmd runs no text.
+ */
+export function cmdRunText<T>(args: readonly T[]): { at: number; words: (T | string)[]; plain: boolean } | undefined {
+  let plain = true;
+  for (const [index, word] of args.entries()) {
+    const run = typeof word === "string" ? CMD_RUN.exec(word)?.[0] : undefined;
+    plain &&= typeof word === "string" && CMD_SWITCHES.test(run ?? word);
+    if (typeof word !== "string" || run === undefined) continue;
+    const joined = word.slice(run.length);
+    return { at: joined === "" ? index + 1 : index, words: [...joined === "" ? [] : [joined], ...args.slice(index + 1)], plain };
+  }
+  return undefined;
 }
 
 /** Whether `argv[index]` is a switch of the Windows program named without a folder in `argv[0]`. */
 export function isWindowsProgramSwitch(argv: readonly (string | undefined)[], index: number, inCmdText = false): boolean {
-  const text = cmdTextStart(argv);
-  if (text !== undefined) return index < text || isWindowsProgramSwitch(argv.slice(text), index - text, true);
   const name = programName(argv[0]);
+  const run = name === "cmd" ? cmdRunText(argv.slice(1)) : undefined;
+  if (run?.plain) return index > 0 && (index <= run.at || isWindowsProgramSwitch(run.words, index - 1 - run.at, true));
   const table = inCmdText && Object.hasOwn(CMD_BUILTIN_SWITCHES, name) ? CMD_BUILTIN_SWITCHES : PATHLESS_SWITCHES;
   return index > 0 && Object.hasOwn(table, name) && table[name]?.test(argv[index] ?? "") === true;
 }
@@ -63,14 +75,16 @@ export function isWindowsProgramSwitch(argv: readonly (string | undefined)[], in
 type CmdToken = { kind: "blank" | "delimiter" | "separator" | "open" | "close" | "redirect" | "word"; at: number; end: number; target?: string };
 /** One command: the program's name and its arguments without quotes, and the files its redirects name. `unclear`: another program than this may start. */
 interface CmdCommand { name: string; args: string[]; targets: string[]; unclear: boolean }
-/** A change that makes the text readable for another parser: what stands from `at` to `end` becomes `text`. */
-type CmdEdit = [at: number, end: number, text: string];
+/** A change that makes the text readable for another parser: what stands from `at` to `end` becomes `text`; `bash`: only for Bash. */
+type CmdEdit = [at: number, end: number, text: string, bash?: true];
 
 const CMD_WORD = String.raw`(?:"[^"\r\n]*"?|\^[\s\S]?|[^\s"&|()<>,;=^])+`;
 const CMD_TOKEN = new RegExp(String.raw`(?<blank>[^\S\r\n]+)|(?<delimiter>[,;=])|(?<separator>&&?|\|\|?|[\r\n]+)|(?<open>\()|(?<close>\))|(?<redirect>\d?[<>]{1,2}(?:&\d?|[^\S\r\n]*(?<target>${CMD_WORD})?))|(?<word>${CMD_WORD})`, "gu");
 const CMD_BUILTIN = /^(type|copy|move|ren|rename|del|erase|dir|md|mkdir|rd|rmdir|cd|chdir|pushd|echo|call|start|mklink)(?=[.\\/:]|$)/iu;
-// `cmd /?` names /R as another spelling of /C. cmd also takes switches joined to each other and to the text.
-const CMD_RUN = /^(?:\s*\/{1,2}(?![ckr])[a-z](?::[a-z0-9]+)?)*\s*\/{1,2}[ckr]/iu;
+/** cmd's `cd /d` goes where a plain `cd` goes. */
+const CMD_ENTERS = /^(?:cd|chdir)\s*\/d\s+(?=[^\s&|])/iu;
+/** cmd's `set NAME=value` is no Bash `set`; it does nothing to a path. */
+const CMD_SETS = /set\s+\w+=[^&|<>"'$`\r\n]*/iuy;
 const MAX_SHOWN_WORDS = 16;
 /** Characters in which the switches of a cmd inside the text are looked for. */
 const MAX_SWITCHES = 200;
@@ -85,6 +99,17 @@ const withoutOuterQuotes = (text: string): string => {
 /** What a second cmd gets of this text: the first has taken one `^` off outside quotes. */
 const readOnceMore = (text: string): string => text.replace(/("[^"\r\n]*"?)|\^([\s\S]?)/gu, (_, quoted?: string, escaped?: string) => quoted ?? escaped ?? "");
 
+/** A name in front of a folder whose last part is written out: `%CD%\b.bat`. */
+const CMD_FOLDER = /^[\s\S]*\\|^"[^"]*\//u;
+
+/** Whether a program's name is known only when cmd runs. The value of a `%name%` may stand for a folder; `loops` holds the variables of `for`, whose values come from the text. */
+function opensName(word: string, loops: string): boolean {
+  if (/![^!]+!/u.test(word)) return true;
+  const folder = CMD_FOLDER.exec(word)?.[0] ?? "";
+  const rest = folder.replace(/%([a-z_][\w ()]*)%/giu, (found, name: string) => loops.includes(name.charAt(0)) ? found : "");
+  return `${rest}${word.slice(folder.length)}`.includes("%");
+}
+
 /** cmd text from left to right, nothing left out. Inside quotes everything is part of the word. */
 function scanCmdText(text: string): CmdToken[] {
   return Array.from(text.matchAll(CMD_TOKEN), ({ index, 0: found, groups = {} }) => {
@@ -97,7 +122,7 @@ function scanCmdText(text: string): CmdToken[] {
  * The commands of cmd text. The loop stands where a program may start: at the beginning, behind a separator or `(`, behind `call`, `start`, `if`, `for`, `else`, `do` with
  * what belongs to them, and behind `cmd /c`. Each such word is a command of its own too, with the first words behind it. `edits` takes the changes for `bareCmdText`.
  */
-function readCmdText(text: string, edits: CmdEdit[] = [], budget = { left: 32 }): CmdCommand[] {
+function readCmdText(text: string, edits: CmdEdit[] = [], budget = { left: 32, loops: "" }): CmdCommand[] {
   const tokens = scanCmdText(text);
   const commands: CmdCommand[] = [];
   const groups: boolean[] = [];
@@ -124,11 +149,15 @@ function readCmdText(text: string, edits: CmdEdit[] = [], budget = { left: 32 })
     const args = [first];
     const files: string[] = [];
     let next = from;
+    let begun = first !== "";
     for (let token = tokens[next]; token !== undefined && args.length <= most; token = tokens[++next]) {
       if (token.kind === "separator" || token.kind === "close" && groups.length > 0) break;
       if (token.kind === "redirect") files.push(token.target ?? "");
       if (token.kind === "blank" || token.kind === "redirect") args.push("");
-      else if (token.kind !== "delimiter" || args.some((word) => word !== "")) args[args.length - 1] += withoutQuotes(spelled(token));
+      else if (token.kind !== "delimiter" || begun) {
+        args[args.length - 1] += withoutQuotes(spelled(token));
+        begun = true;
+      }
     }
     return { args: args.filter((word) => word !== ""), files, next };
   };
@@ -154,8 +183,10 @@ function readCmdText(text: string, edits: CmdEdit[] = [], budget = { left: 32 })
     const path = slash >= 0 && builtin === undefined && /[\\:]|^\.*$/u.test(cut);
     const name = builtin ?? (path ? withoutQuotes(word) : cut);
     const rest = withoutQuotes(word).slice(name.length);
-    const unclear = /[%^]|![^!]+!/u.test(unquoted) || word.includes("%");
-    if (bare && slash > 0 && !path) edits.push([at + slash, at + slash, " "]);
+    const unclear = /\^(?![\w.-])/u.test(unquoted) || opensName(word, budget.loops);
+    const enters = bare ? CMD_ENTERS.exec(text.slice(at, at + MAX_SWITCHES))?.[0] : undefined;
+    if (enters !== undefined) edits.push([at, at + enters.length, "cd "]);
+    else if (bare && slash > 0 && !path) edits.push([at + slash, at + slash, " "]);
     if (bare && /^"[\w.-]+"$/u.test(word)) edits.push([at, token.end, name]);
     const keyword = /^(?:call|start|if|else|for|do)$/iu.test(name) ? name.toLowerCase() : undefined;
     const behind = at + (path || slash < 0 ? word.length : slash);
@@ -176,6 +207,9 @@ function readCmdText(text: string, edits: CmdEdit[] = [], budget = { left: 32 })
       continue;
     }
     const { args, files, next } = argumentsFrom(i, rest, keyword === undefined ? Infinity : MAX_SHOWN_WORDS);
+    CMD_SETS.lastIndex = at;
+    const sets = bare ? CMD_SETS.exec(text)?.[0] : undefined;
+    if (sets !== undefined) edits.push([at, Math.min(at + sets.length, tokens[next]?.at ?? text.length), ": ", true]);
     commands.push({ name, args, targets: [...targets, ...files], unclear });
     targets = [];
     if (path) commands.push({ name: cut, args: [withoutQuotes(word.slice(slash)), ...args], targets: [], unclear });
@@ -183,10 +217,12 @@ function readCmdText(text: string, edits: CmdEdit[] = [], budget = { left: 32 })
     if (keyword === "call") { if (bare) edits.push([token.at, token.end, ""]); continue; }
     bare = false;
     if (keyword === "start") {
-      if (tokens[i]?.kind === "blank" && text[tokens[i]?.end ?? 0] === '"') operand();
+      // The first word in quotes is the title, in front of the options or behind them.
+      let titled = false;
       let before = i;
-      for (let option: string | undefined = rest || operand(); option?.startsWith("/"); option = operand()) {
-        if (/^\/(?:d|node|affinity|machine)$/iu.test(option)) operand();
+      for (let option: string | undefined = rest || operand(); option?.startsWith("/") || !titled && option?.startsWith('"'); option = operand()) {
+        if (option?.startsWith('"')) titled = true;
+        else if (/^\/(?:d|node|affinity|machine)$/iu.test(option)) operand();
         before = i;
       }
       i = before;
@@ -200,6 +236,9 @@ function readCmdText(text: string, edits: CmdEdit[] = [], budget = { left: 32 })
       let set = i;
       while (set < i + MAX_SHOWN_WORDS * 2 && tokens[set] !== undefined && tokens[set]?.kind !== "open") set++;
       if (tokens[set]?.kind !== "open" || set > lastClose) continue;
+      const head = withoutQuotes(text.slice(token.end, tokens[set]?.at));
+      // `for /f` also fills the letters behind the one it names.
+      budget.loops += /^\s*\/f/iu.test(head) ? "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ" : Array.from(head.matchAll(/%([^%\s])/gu), ([, name]) => name).join("");
       let end = set;
       while (tokens[end]?.kind !== "close") end++;
       const list = text.slice(tokens[set]?.end, tokens[end]?.at).trim();
@@ -224,15 +263,6 @@ function readCmdWords(words: readonly string[]): CmdCommand[] {
   return [...texts].flatMap((reading) => readCmdText(reading));
 }
 
-/** The words that `cmd` runs as text, from its arguments; undefined when it runs none. */
-export function cmdRunWords(args: readonly string[]): string[] | undefined {
-  for (const [index, word] of args.entries()) {
-    const run = CMD_RUN.exec(word);
-    if (run !== null) return [...run[0].length < word.length ? [word.slice(run[0].length)] : [], ...args.slice(index + 1)];
-  }
-  return undefined;
-}
-
 /** For the path check: each command's program and every part of the rest that could name a path; undefined where cmd itself would still change the text. */
 export function cmdTextCommands(words: readonly string[]): string[][] | undefined {
   if (words.some((word) => /[%^]/u.test(word))) return undefined;
@@ -248,6 +278,10 @@ export function cmdTextCommands(words: readonly string[]): string[][] | undefine
 function setsNamedValue(words: readonly string[], source: string): boolean {
   const text = words.join(" ");
   const names = Array.from(text.matchAll(/v:on/iu.test(source) ? /%([^%]+)(?=%)|!([^!\s]+)(?=!)/giu : /%([^%]+)(?=%)/gu), ([, name, late]) => (name ?? late ?? "").replace(/:.*$/su, "").trim()).filter(Boolean);
+  // `%CD%` takes the name of the folder that the command went to.
+  const entersNamed = names.some((name) => /^cd$/iu.test(name)) && /\b(?:cd|chdir|pushd|sl|(?:set|push)-location)\b/iu.test(source.replaceAll(text, " "))
+    && (source.replaceAll(text, " ").match(/"[^"]*"|'[^']*'/gu) ?? []).some((quoted) => /[&|]/u.test(quoted));
+  if (entersNamed) return true;
   const setHere = /\bset\b/iu.test(text) && /\b(?:call|start|cmd|for)\b|(?<!\|)\|(?!\|)/iu.test(text);
   if (names.length === 0 || !setHere && !/env/iu.test(source)) return false;
   if (/env:\{?["']?\$|environmentvariable\W*\(\s*[^'"\s]/iu.test(source)) return true;
@@ -264,9 +298,12 @@ export function cmdTextPrograms(words: readonly string[], source = ""): { comman
   };
 }
 
-/** For a reader of PowerShell or Bash text: the same text without what cmd skips in front of a name, the quotes around a plain one and the `)` that closes a group. */
-export function bareCmdText(text: string): string {
+/**
+ * For a reader of PowerShell or Bash text: the same text without what cmd skips in front of a name, the quotes around a plain one, the `)` that closes a group and the `/d`
+ * of `cd /d`; for Bash also without cmd's `set`.
+ */
+export function bareCmdText(text: string, bash = false): string {
   const edits: CmdEdit[] = [];
   readCmdText(text, edits);
-  return edits.sort(([left], [right]) => right - left).reduce((changed, [at, end, by]) => changed.slice(0, at) + by + changed.slice(end), text).trim();
+  return edits.filter(([, , , onlyBash]) => bash || !onlyBash).sort(([left], [right]) => right - left).reduce((changed, [at, end, by]) => changed.slice(0, at) + by + changed.slice(end), text).trim();
 }

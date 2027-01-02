@@ -39,6 +39,7 @@ const h = vi.hoisted(() => ({
   runtimeActive: vi.fn(),
   detectMxc: vi.fn(),
   startProbe: vi.fn(),
+  parserProbe: vi.fn(),
   resolvePowerShell: vi.fn(() => null),
   provenPowerShell: vi.fn(),
   proofState: vi.fn(),
@@ -92,6 +93,7 @@ vi.mock("../../permissions/mxc-windows.js", async (importOriginal) => ({
   ...await importOriginal<typeof import("../../permissions/mxc-windows.js")>(),
   detectHostMxcPrerequisites: h.detectMxc,
   probeHostMxcPowerShellStart: h.startProbe,
+  probeHostMxcStartWithoutProxy: h.parserProbe,
   getHostWxcExecIdentity: h.requireLauncher,
   assertHostWxcExecPin: h.assertLauncherPin,
   resolveHostWxcExecPath: h.verifyLauncher,
@@ -160,8 +162,12 @@ import { WindowsSessionRepository } from "../../memory/session-repository-win32.
 import { SessionSearchIndex } from "../../memory/session-search-index.js";
 import { detectMxcPrerequisites, pinnedWxcExecSha256 } from "../../permissions/mxc-windows.js";
 import { refreshWindowsBackgroundAdmission, sessionSearchIndexPolicySource } from "../../permissions/windows-background-features.js";
-import { invalidateWindowsBackendEvidence, joinWindowsBootProbe } from "../../permissions/windows-confinement-evidence.js";
+import { invalidateWindowsBackendEvidence, joinWindowsBootProbe, parserStartsWithoutProxy } from "../../permissions/windows-confinement-evidence.js";
 import { decidePermission } from "../../permissions/decision-pipeline.js";
+import {
+  __resetExtensionStartsForTest, deferExtensionStart, grantInstalledStart, setExtensionStartAsker, settlePendingExtensionStarts, type ExtensionStartAsker,
+} from "../../permissions/extension-start-consent.js";
+import { MxcNativeEntryRequiredError } from "../../permissions/mxc-extension-errors.js";
 import { requiresUnsandboxedShellAsk } from "../../permissions/host-shell-execution-plan.js";
 import { ObligationRefusedError, setWindowsDenyUnenforceableAtBoot, windowsDenyUnenforceableAtBoot } from "../../permissions/admitted-obligation.js";
 import { assertAveHomePrivacyForConfinement, aveHome, getAveHomePrivacyFailure, isAveHomeConfigurationRefused, setAveHomePrivacyAtBoot, _resetAveHomePrivacyForTest } from "../../shared/ave-home.js";
@@ -181,6 +187,7 @@ import {
   waitForShellRouteSettled,
   getSandboxBootOutcome,
   getSandboxGeneration,
+  getWindowsHolderBackendPlan,
   getWindowsMxcShellEgressMeasurement,
   getWindowsSandboxSubstrate,
   markMcpServerWrapped,
@@ -234,6 +241,7 @@ beforeEach(() => {
   h.checkDeps.mockReset();
   h.detectMxc.mockReset().mockResolvedValue(MXC_OLD);
   h.startProbe.mockReset();
+  h.parserProbe.mockReset().mockResolvedValue({ state: "available", windowsBuild: "10.0.26300.9711" });
   h.provenPowerShell.mockReset().mockResolvedValue(null);
   h.proofState.mockReset().mockReturnValue(undefined);
   h.endProof.mockReset();
@@ -1055,6 +1063,33 @@ describe("initSandboxGate — Windows MXC substrate", () => {
     expect(getWindowsSandboxSubstrate()).toMatchObject({ shells: "approved-host", mxc: { state: "unavailable", reason: "launcher-mismatch" } });
     expect(getWindowsSandboxSubstrate()?.shellEgressProtocolCoverage).toBeUndefined();
     expect(getWindowsMxcShellEgressMeasurement()).toBeUndefined();
+  });
+
+  it("checks the parser's start without a proxy after the shell route is out, and a refusal leaves that route", async () => {
+    h.detectMxc.mockResolvedValue(MXC_OK);
+    const shell = deferred<typeof MXC_OK>();
+    const parser = deferred<unknown>();
+    h.startProbe.mockReturnValue(shell.promise);
+    h.parserProbe.mockReturnValue(parser.promise);
+    await initSandboxGate(harness.context(true, false));
+    await vi.waitFor(() => expect(h.startProbe).toHaveBeenCalledOnce());
+    await afterQueuedCallbacks();
+    expect(h.parserProbe).not.toHaveBeenCalled();
+    shell.resolve(MXC_OK);
+    await vi.waitFor(() => expect(h.parserProbe).toHaveBeenCalledOnce());
+    const launcher = h.parserProbe.mock.calls[0]?.[0] as string;
+    expect(getHostShellExecutionPlan()).toMatchObject({ substrate: "mxc", sandboxed: true });
+    parser.resolve({ state: "unavailable", reason: "powershell-start-failed", detail: "base-container-start-failed", windowsBuild: null });
+    await afterQueuedCallbacks();
+    expect(parserStartsWithoutProxy(launcher)).toBe(false);
+    expect(getHostShellExecutionPlan()).toMatchObject({ substrate: "mxc", sandboxed: true });
+  });
+
+  it("reaches the parser's form without a proxy once its start is proven", async () => {
+    h.detectMxc.mockResolvedValue(MXC_OK);
+    await initSandboxGate(harness.context(true, false));
+    await vi.waitFor(() => expect(h.parserProbe).toHaveBeenCalledOnce());
+    await vi.waitFor(() => expect(parserStartsWithoutProxy(h.parserProbe.mock.calls[0]?.[0] as string)).toBe(true));
   });
 
   it("starts the real container probe at boot with nothing saved and carries shells in containers once it passes", async () => {
@@ -2162,26 +2197,76 @@ describe("Windows holder runtime at boot", () => {
     expect(detectSandboxCapability()).toMatchObject({ kind: "none" });
   });
 
-  it("settles an unanswered container probe", async () => {
-    h.assertHolderRuntime.mockImplementation(() => {});
-    h.detectMxc.mockResolvedValue(MXC_OK);
-    const probe = deferred<unknown>();
-    h.startProbe.mockReturnValue(probe.promise);
-    const policy = TOOL_TIMEOUT_POLICY as { mxcExtensionReadinessMs: number };
-    const deadline = policy.mxcExtensionReadinessMs;
-    policy.mxcExtensionReadinessMs = 20;
-    try {
-      await initSandboxGate(harness.context(false, true));
-    } finally { policy.mxcExtensionReadinessMs = deadline; }
-    expect(getWindowsSandboxSubstrate()).toMatchObject({
-      extensions: "none", extensionPlan: { selectedBackend: "none", readiness: "unavailable", reason: "readiness-deadline" },
+  describe("when the container probe answers after the extension deadline", () => {
+    const bootPastDeadline = async (signal?: AbortSignal) => {
+      h.assertHolderRuntime.mockImplementation(() => {});
+      h.detectMxc.mockResolvedValue(MXC_OK);
+      const probe = deferred<unknown>();
+      h.startProbe.mockReturnValue(probe.promise);
+      const policy = TOOL_TIMEOUT_POLICY as { mxcExtensionReadinessMs: number };
+      const deadline = policy.mxcExtensionReadinessMs;
+      policy.mxcExtensionReadinessMs = 20;
+      try {
+        await initSandboxGate(harness.context(false, true), signal);
+      } finally { policy.mxcExtensionReadinessMs = deadline; }
+      expect(getWindowsSandboxSubstrate()).toMatchObject({
+        extensions: "none", extensionPlan: { selectedBackend: "none", readiness: "unavailable", reason: "readiness-deadline" },
+      });
+      expect(getWindowsHolderBackendPlan()).toBeUndefined();
+      return probe;
+    };
+
+    it("isolates the starts that follow, also one a person had allowed without isolation", async () => {
+      const { assertExtensionStartAllowed, probeExtensionStart } = await vi.importActual<typeof import("../../permissions/os-sandbox.js")>("../../permissions/os-sandbox.js");
+      setAveHomePrivacyAtBoot({ enforcement: "win32-dacl", home: tmpdir(), sid: "S-1-5-21-1000" });
+      const probe = await bootPastDeadline();
+      const cause = probeExtensionStart();
+      expect(cause).toBe("readiness-deadline");
+      const allowed = { key: "mcp-stdio:late", identity: "late" };
+      const start = { ...allowed, authority: grantInstalledStart(allowed, cause) };
+      expect(() => assertExtensionStartAllowed({ start })).not.toThrow();
+      const ask = vi.fn<ExtensionStartAsker["ask"]>();
+      setExtensionStartAsker({ ask, notify: vi.fn() });
+      onTestFinished(__resetExtensionStartsForTest);
+      const isolated = vi.fn();
+      // The container entry passes the gate again; the ordinary one is still refused there.
+      const waits = (key: string, entry: { backend: "mxc" } | undefined) => deferExtensionStart({
+        key, identity: key, kind: "mcp-stdio", label: key, cause: "readiness-deadline", recheck: () => probeExtensionStart(),
+        retry: async () => { assertExtensionStartAllowed(entry); isolated(key); },
+      });
+      waits("mcp-stdio:container", { backend: "mxc" });
+      waits("mcp-stdio:ordinary", undefined);
+
+      probe.resolve(MXC_OK);
+      await vi.waitFor(() => expect(getWindowsSandboxSubstrate()).toMatchObject({
+        mxc: { state: "available" }, extensions: "mxc", extensionPlan: { selectedBackend: "mxc", readiness: "ready" },
+      }));
+      expect(getWindowsHolderBackendPlan()).toMatchObject({ selectedBackend: "mxc", readiness: "ready" });
+      expect(probeExtensionStart()).toBe("confined");
+      expect(() => assertExtensionStartAllowed({ start })).toThrow(MxcNativeEntryRequiredError);
+      expect(() => assertExtensionStartAllowed({ backend: "mxc" })).not.toThrow();
+      await settlePendingExtensionStarts({ sessionId: "s", attended: true });
+      expect(isolated.mock.calls).toEqual([["mcp-stdio:container"]]);
+      expect(ask).not.toHaveBeenCalled();
+      expect(h.startProbe).toHaveBeenCalledOnce();
     });
-    probe.resolve(MXC_OK);
-    await vi.waitFor(() => expect(getWindowsSandboxSubstrate()).toMatchObject({ mxc: { state: "available" } }));
-    expect(getWindowsSandboxSubstrate()).toMatchObject({ extensionPlan: { selectedBackend: "none", readiness: "unavailable", reason: "readiness-deadline" } });
+
+    it.each(["the app quits", "the relay changes", "the launcher changes", "another boot owns the route"] as const)("isolates nothing when %s meanwhile", async (change) => {
+      const relay = vi.fn().mockReturnValue(true);
+      h.initialize.mockResolvedValue({ isCurrent: relay });
+      const quit = new AbortController();
+      const probe = await bootPastDeadline(quit.signal);
+      if (change === "the app quits") quit.abort();
+      if (change === "the relay changes") relay.mockReturnValue(false);
+      if (change === "the launcher changes") h.requireLauncher.mockReturnValue("C:/replacement.exe");
+      if (change === "another boot owns the route") __resetWindowsSandboxSubstrateForTest();
+      probe.resolve(MXC_OK);
+      await afterQueuedCallbacks();
+      expect(getWindowsSandboxSubstrate()?.extensions).not.toBe("mxc");
+      expect(getWindowsSandboxSubstrate()?.extensionPlan?.readiness).not.toBe("ready");
+      expect(getWindowsHolderBackendPlan()).toBeUndefined();
+    });
   });
-
-
 });
 
 describe("boot messages follow the effective plan", () => {

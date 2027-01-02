@@ -114,7 +114,7 @@ for (const width of [360, 1243]) {
 
     await showInstallNotice(app, page, "bell-error-result", false);
     const errorDot = page.getByTestId("notification-bell-error");
-    await expect(errorDot).toHaveClass(/bg-destructive/);
+    await expect(errorDot).toHaveClass(/bg-destructive-fill/);
     await expect(page.getByTestId("window-notice-strip").getByTestId("notice-live-assertive")).toContainText("bell-error-result");
     await expect(page.getByTestId("status-toast")).toHaveCount(0);
     await bell.click();

@@ -21,7 +21,7 @@ function Switch({
       className={cn(
         // A recessed track (its fill eases on the standard curve) under a raised thumb that springs across; the focus
         // outline is drawn at once and never in the transition.
-        "peer group/switch relative inline-flex shrink-0 items-center rounded-full bg-sink p-px shadow-(--depth-sink) transition-[background-color] duration-(--motion-fast) ease-standard after:absolute after:-inset-x-3 after:-inset-y-2 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring aria-invalid:outline aria-invalid:outline-destructive data-[size=default]:h-[18.4px] data-[size=default]:w-[32px] data-[size=sm]:h-[14px] data-[size=sm]:w-[24px] data-[state=checked]:bg-primary disabled:cursor-not-allowed disabled:opacity-50",
+        "peer group/switch relative inline-flex shrink-0 items-center rounded-full bg-sink p-px shadow-(--depth-sink) transition-[background-color] duration-(--motion-fast) ease-standard after:absolute after:-inset-x-3 after:-inset-y-2 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring aria-invalid:outline aria-invalid:outline-destructive-fill data-[size=default]:h-[18.4px] data-[size=default]:w-[32px] data-[size=sm]:h-[14px] data-[size=sm]:w-[24px] data-[state=checked]:bg-primary disabled:cursor-not-allowed disabled:opacity-50",
         className
       )}
       {...props}

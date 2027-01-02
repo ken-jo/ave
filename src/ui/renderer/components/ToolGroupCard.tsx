@@ -28,7 +28,7 @@ import { DocumentToolLink } from "./DocumentToolLink.js";
 import { ScheduleToolResultLine } from "./schedule/ScheduleChatChip.js";
 import { WorkflowTemplateProposalCard } from "./work-board/WorkflowTemplateProposalCard.js";
 import { useOptionalChatContext } from "../context/ChatContext.js";
-import { PermissionReviewStatusCard } from "./PermissionReviewStatusCard.js";
+import { PermissionReviewDetail, PermissionReviewStatusCard } from "./PermissionReviewStatusCard.js";
 import { commandRouteBackendDetail, commandRouteLabel } from "../../../shared/shell-execution-environment.js";
 import type { CommandRoute, TerminalObservedCommand } from "../../../shared/agent-observation.js";
 import { useEntersLive } from "../../../components/ui/motion/enter-scope.js";
@@ -96,8 +96,6 @@ function liveOutputTail(text: string, lines = LIVE_OUTPUT_VISIBLE_LINES): string
   return visible.slice(-lines).join("\n");
 }
 
-/** Live output of a running shell tool, shown under its row without expanding it, so a long build visibly progresses. The
- * completed result replaces it. */
 // Page pixels are untrusted: only a validated JPEG data URL reaches an <img>.
 function ToolBrowserPreview({ tool, inset = "px-3" }: { tool: Extract<ChatEntry, { kind: "tool_group" }>["tools"][number]; inset?: string }) {
   const image = tool.status === "done" ? parseBrowserPreviewImage(tool.browserPreview) : null;
@@ -114,9 +112,22 @@ function BrowserCodeIsolationNotice({ tool, inset = "px-3" }: { tool: ToolItem; 
   const { t } = useTranslation();
   if (tool.source !== "builtin" || tool.name !== BROWSER_TOOL.execute || (tool.status !== "done" && tool.status !== "error") || typeof tool.result !== "string") return null;
   if (browserToolResultHeader(tool.result)?.confinement !== "none") return null;
-  return <p className={`${inset} py-1 text-tiny text-warning`} role="status" data-testid="browser-code-unconfined">{t("toolGroupCard.browserCodeUnconfined")}</p>;
+  return <p className={`${inset} py-1 text-tiny ave-mark-warning`} role="status" data-testid="browser-code-unconfined">{t("toolGroupCard.browserCodeUnconfined")}</p>;
 }
 
+/** The newest output line of a running tool, in the free end of its row. The row stays, so nothing moves when the line comes
+ * and goes. It takes only width that is left over: the margin takes back the gap of the row, so cells wrap as they do without it. */
+function LiveOutputLine({ tools }: { tools: readonly ToolItem[] }) {
+  const line = useMemo(() => tools.reduce((latest, tool) =>
+    tool.status === "running" ? tool.liveNote || liveOutputTail(tool.liveOutput ?? "", 1) || latest : latest, ""), [tools]);
+  return line ? (
+    <span className="-ml-2 min-w-0 flex-1 basis-0 truncate indent-2 text-left font-mono text-tiny" data-testid="tool-live-line" aria-live="off" title={line}>
+      {line}
+    </span>
+  ) : null;
+}
+
+/** The last output lines of a running tool whose details are open. The completed result replaces them. */
 function LiveToolOutput({ tool }: { tool: Extract<ChatEntry, { kind: "tool_group" }>["tools"][number] }) {
   const tail = useMemo(() => liveOutputTail(tool.liveOutput ?? ""), [tool.liveOutput]);
   if (tool.status !== "running") return null;
@@ -260,7 +271,7 @@ function ToolStatusBadge({
   return (
     <Badge
       variant={isError ? "secondary" : "default"}
-      className={`shrink-0 px-1 py-0 text-tiny ${isError ? "text-destructive" : ""} ${isCancelled ? "text-muted-foreground" : ""}`}
+      className={`shrink-0 px-1 py-0 text-tiny ${isError ? "ave-mark-destructive" : ""} ${isCancelled ? "text-muted-foreground" : ""}`}
       data-testid="tool-status"
     >
       {isError
@@ -280,7 +291,7 @@ function WorkflowOutputRefusal({ tool }: { tool: ToolItem }) {
   if (!isRecord(result) || typeof result.reasonCode !== "string") return null;
   const key = `reasonCodes.${result.reasonCode}`;
   const message = t(key);
-  return message === key ? null : <p className="px-3 py-1 text-destructive" role="status">{message}</p>;
+  return message === key ? null : <p className="px-3 py-1 ave-mark-destructive" role="status">{message}</p>;
 }
 
 // Completed tools are immutable. Share parsed hunks across group expansion and live sibling updates.
@@ -291,6 +302,38 @@ function fileDiffFor(tool: ToolItem) {
   const diff = extractFileEditDiff(tool);
   if (diff) completedDiffs.set(tool, diff);
   return diff;
+}
+
+/** Everything after the name of a tool row, for a row of its own and a row inside an open group alike. */
+function ToolRowTail({ tool, open, review, sandbox }: {
+  tool: Extract<ChatEntry, { kind: "tool_group" }>["tools"][number];
+  open: boolean;
+  review: PermissionReviewEntry | undefined;
+  sandbox: ToolSandboxDisplay | undefined;
+}) {
+  const isRunning = tool.status === "running";
+  return (
+    <>
+      {/* What comes later stands after what is already there, in the order it comes: the verdict, then where the call runs.
+          So neither pushes anything aside when it arrives. */}
+      {review && <PermissionReviewStatusCard entry={review} variant="attached" />}
+      <ToolSandboxBadge mode={sandbox} />
+      {open ? null : <LiveOutputLine tools={[tool]} />}
+      {/* State, time and the fold mark keep the row's right end from the first moment: a late label on the left cannot move them. */}
+      {/* As tall as the verdict chip, so the row has its height before the chip comes. */}
+      <span className="ml-auto flex min-h-[calc(1lh+--spacing(1)+2px)] shrink-0 items-center gap-2 text-tiny">
+        {isRunning ? (
+          <Loader size={12} />
+        ) : (
+          tool.safetyFilter ? <SafetyFilterBadge mark={tool.safetyFilter} /> : <ToolStatusBadge status={tool.status} />
+        )}
+        {isRunning
+          ? <RunningDurationBadge startedAt={tool.startedAt} />
+          : <ToolDurationBadge durationMs={tool.durationMs} />}
+        {open ? <ChevronDown className="h-3 w-3 flex-shrink-0" /> : <ChevronRight className="h-3 w-3 flex-shrink-0" />}
+      </span>
+    </>
+  );
 }
 
 /** Single-tool inline indicator — no collapsible wrapper */
@@ -354,41 +397,31 @@ function SingleToolInline({
   const fileDiff = fileDiffFor(tool);
   return (
     <div ref={transcriptRow(control)} data-chat-entry-index={entryIndex} data-transcript-row={control.key} className="min-w-0 w-full max-w-full rounded-md text-dense text-muted-foreground">
-      {/* The header is a wrapping flex surface rather than one <button>: the
+      {/* The header is a flex surface rather than one <button>: the
           review chip is a focusable tooltip trigger, and interactive content
           cannot nest inside a button. The name group stays the real button
           (keyboard toggle, aria-expanded); its click bubbles up to the row,
-          which is the pointer target. Cells wrap in DOM order when the row is
-          too narrow — the chip is the widest cell, so it drops first. */}
+          which is the pointer target. The row stays one line: when it is too
+          narrow the chip shrinks first, then the name. */}
       <div
-        className="flex w-full min-w-0 flex-wrap items-center gap-x-2 gap-y-1 px-3 py-1.5 hover:bg-muted/(--opacity-muted)"
+        className="flex w-full min-w-0 items-center gap-2 px-3 py-1.5 hover:bg-muted/(--opacity-muted)"
         onClick={toggle}
         data-testid="tool-row-header"
       >
         <button
           type="button"
-          className="flex min-w-0 max-w-full items-center gap-2 text-left"
+          className="flex min-w-0 max-w-full items-center gap-2 overflow-hidden text-left"
           aria-expanded={open}
         >
           <Wrench className="h-3 w-3 flex-shrink-0" />
           <span className="min-w-0 truncate font-medium">{getToolCallLabel(tool.name, tool.input)}</span>
           <ToolSourceBadge tool={tool} />
-          <ToolSandboxBadge mode={sandbox} />
         </button>
-        {review && <PermissionReviewStatusCard entry={review} variant="attached" />}
-        {isRunning ? (
-          <Loader size={12} />
-        ) : (
-          tool.safetyFilter ? <SafetyFilterBadge mark={tool.safetyFilter} /> : <ToolStatusBadge status={tool.status} />
-        )}
-        {isRunning
-          ? <RunningDurationBadge startedAt={tool.startedAt} />
-          : <ToolDurationBadge durationMs={tool.durationMs} />}
-        {open ? <ChevronDown className="h-3 w-3 flex-shrink-0" /> : <ChevronRight className="h-3 w-3 flex-shrink-0" />}
+        <ToolRowTail tool={tool} open={open} review={review} sandbox={sandbox} />
       </div>
       <WorkflowOutputRefusal tool={tool} />
       <SafetyFilterNote mark={tool.safetyFilter} sessionId={sessionId} open={open} />
-      <LiveToolOutput tool={tool} />
+      {open ? <LiveToolOutput tool={tool} /> : null}
       <BrowserCodeIsolationNotice tool={tool} />
       <ToolBrowserPreview tool={tool} />
       <DocumentToolLink name={tool.name} result={tool.result} sessionId={sessionId} failed={isError} />
@@ -402,9 +435,10 @@ function SingleToolInline({
               <ToolPayloadBlock source={tool.input} value={tool.input} />
             </div>
           )}
+          {review && <PermissionReviewDetail entry={review} />}
           {tool.result !== undefined && (
             <div>
-              <div className={`mb-0.5 text-tiny uppercase opacity-60 ${isError ? "text-destructive" : ""}`}>{isError ? t("toolGroupCard.error") : t("toolGroupCard.result")}</div>
+              <div className={`mb-0.5 text-tiny uppercase opacity-60 ${isError ? "ave-mark-destructive" : ""}`}>{isError ? t("toolGroupCard.error") : t("toolGroupCard.result")}</div>
               <ToolPayloadBlock result={reveal} source={tool} value={tool.result} isError={isError} />
             </div>
           )}
@@ -543,18 +577,18 @@ export const ToolGroupCard = memo(function ToolGroupCard({
         ) : (
           <Badge
             variant={groupStatus === "error" ? "secondary" : "default"}
-            className={`px-1 py-0 text-tiny flex-shrink-0 ${groupStatus === "error" ? "text-destructive" : ""}`}
+            className={`px-1 py-0 text-tiny flex-shrink-0 ${groupStatus === "error" ? "ave-mark-destructive" : ""}`}
           >
             {groupStatus === "error" ? t("toolGroupCard.hasErrors") : t("toolGroupCard.done")}
           </Badge>
         )}
         {!open && worst ? <SafetyFilterBadge mark={worst} /> : null}
         {open ? <ChevronDown className="h-3 w-3 flex-shrink-0" /> : <ChevronRight className="h-3 w-3 flex-shrink-0" />}
+        {/* A collapsed group still shows what its running tools print. */}
+        {open ? null : <LiveOutputLine tools={tools} />}
       </button>
       {tools.map(tool => <WorkflowOutputRefusal key={tool.toolUseId} tool={tool} />)}
       {!open && tools.map((tool) => <BrowserCodeIsolationNotice key={tool.toolUseId} tool={tool} />)}
-      {/* A collapsed group still shows what its running tools print. */}
-      {!open && tools.map((tool) => <LiveToolOutput key={tool.toolUseId} tool={tool} />)}
       {/* A collapsed group shows only its latest page thumbnail. */}
       {!open && latestPreviewTool && <ToolBrowserPreview tool={latestPreviewTool} />}
       {open && (
@@ -566,32 +600,22 @@ export const ToolGroupCard = memo(function ToolGroupCard({
               <div key={tool.toolUseId} ref={transcriptRow(control.calls?.[index])} data-transcript-row={control.calls?.[index]?.key} className="min-w-0 rounded border border-dashed/50">
                 {/* Same row contract as the single-tool header above. */}
                 <div
-                  className="flex w-full min-w-0 flex-wrap items-center gap-x-2 gap-y-1 px-2 py-1 hover:bg-muted/(--opacity-light)"
+                  className="flex w-full min-w-0 items-center gap-2 px-2 py-1 hover:bg-muted/(--opacity-light)"
                   onClick={() => control.view.toggleCall(control, index)}
                   data-testid="tool-row-header"
                 >
                   <button
                     type="button"
-                    className="flex min-w-0 max-w-full items-center gap-2 text-left"
+                    className="flex min-w-0 max-w-full items-center gap-2 overflow-hidden text-left"
                     aria-expanded={isExpanded}
                   >
-                    {isExpanded ? <ChevronDown className="h-3 w-3 flex-shrink-0" /> : <ChevronRight className="h-3 w-3 flex-shrink-0" />}
                     <span className="min-w-0 truncate">{getToolCallLabel(tool.name, tool.input)}</span>
                     <ToolSourceBadge tool={tool} />
-                    <ToolSandboxBadge mode={sandboxModes?.get(tool.toolUseId)} />
                   </button>
-                  {review && <PermissionReviewStatusCard entry={review} variant="attached" />}
-                  {tool.status === "running" ? (
-                    <Loader size={12} />
-                  ) : (
-                    tool.safetyFilter ? <SafetyFilterBadge mark={tool.safetyFilter} /> : <ToolStatusBadge status={tool.status} />
-                  )}
-                  {tool.status === "running"
-                    ? <RunningDurationBadge startedAt={tool.startedAt} />
-                    : <ToolDurationBadge durationMs={tool.durationMs} />}
+                  <ToolRowTail tool={tool} open={isExpanded} review={review} sandbox={sandboxModes?.get(tool.toolUseId)} />
                 </div>
                 <SafetyFilterNote mark={tool.safetyFilter} sessionId={sessionId} open={isExpanded} />
-                <LiveToolOutput tool={tool} />
+                {isExpanded ? <LiveToolOutput tool={tool} /> : null}
                 <BrowserCodeIsolationNotice tool={tool} inset="px-2" />
                 <ToolBrowserPreview tool={tool} inset="px-2" />
                 <DocumentToolLink name={tool.name} result={tool.result} sessionId={sessionId} failed={tool.status === "error"} />
@@ -605,9 +629,10 @@ export const ToolGroupCard = memo(function ToolGroupCard({
                         <ToolPayloadBlock source={tool.input} value={tool.input} />
                       </div>
                     )}
+                    {review && <PermissionReviewDetail entry={review} />}
                     {tool.result !== undefined && (
                       <div>
-                        <div className={`mb-0.5 text-tiny uppercase opacity-60 ${tool.status === "error" ? "text-destructive" : ""}`}>
+                        <div className={`mb-0.5 text-tiny uppercase opacity-60 ${tool.status === "error" ? "ave-mark-destructive" : ""}`}>
                           {tool.status === "error" ? t("toolGroupCard.error") : t("toolGroupCard.result")}
                         </div>
                         {/* Stub results render as collapsible CompactedToolResult. */}

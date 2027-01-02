@@ -180,7 +180,7 @@ import { t } from "../i18n/index.js";
 // delegated to their named stages below.
 import { extractTargetFilePaths, isRecursiveCopyRefusal, shellPathPolicyViolation, withPathFieldDefaults } from "./pipeline/path-extraction.js";
 import { withHostRouteRequirement } from "./host-route-requirement.js";
-import { canonicalFilePathEffect, scopedRuleSubjectFor } from "./pipeline/scoped-rule-subject.js";
+import { canonicalFileMoves, canonicalFilePathEffect, scopedRuleSubjectFor } from "./pipeline/scoped-rule-subject.js";
 import { hasShellCommandArgument } from "../shared/shell-command-fields.js";
 import { buildApprovalPurposeSuggestion } from "./pipeline/approval-purpose.js";
 import { pluginTurnScopeTarget } from "./pipeline/plugin-turn-scope.js";
@@ -1209,7 +1209,7 @@ async function runToolInvocationAttempt(
     const msg = t("be_executor.hookBlockScript", { reason: scriptPre.reason });
     const durationMs = Date.now() - startTime;
     emitToolStart(callbacks, toolUse.name, finalInput, meta);
-    callbacks?.onToolEnd?.(toolUse.name, msg, true, meta, undefined, durationMs);
+    callbacks?.onToolEnd?.(toolUse.name, msg, true, scriptPre.unjudged ? { ...meta, refusalNotice: scriptPre.reason } : meta, undefined, durationMs);
     await auditCurrentToolCall(sessionId, toolUse.name, source, trust, finalInput, msg, true, startTime, denied, Infinity, permissionContext, invocationCategory, executionCwd, undefined, undefined, hookChainFromDispatch("pre", scriptPre));
     return withHostShellExecutionPlan({ tool_use_id: toolUse.id, content: msg, is_error: true, hostRefused: true, durationMs });
   }
@@ -1866,7 +1866,8 @@ async function runToolInvocationAttempt(
     };
     const requestOutOfAllowedDirectoryAccess = async (
       // `realPath`: the resolved location in its on-disk spelling; `canonicalPath` is the case-folded matching form.
-      outOfAllowedTarget: { filePath: string; canonicalPath: string; realPath: string; outsideWrite?: true | undefined },
+      // `outsidePaths`: display data for the card, every path of the call that lies outside; a shell command's ask carries none.
+      outOfAllowedTarget: { filePath: string; canonicalPath: string; realPath: string; outsideWrite?: true | undefined; outsidePaths?: readonly string[] },
       dirLayerResult: PermissionCheckResult,
       requestSensitivePathPattern: string | null,
       reviewerPathFields: readonly string[],
@@ -1966,6 +1967,9 @@ async function runToolInvocationAttempt(
           emitToolStart(callbacks, toolUse.name, finalInput, meta);
           callbacks?.onToolEnd?.(toolUse.name, unansweredNotice(toolUse.name, source, { ...directoryPermission, outsideFolders: true }, undefined), true,
             { ...meta, hostDenial: "no-approver", hostDenialReason: "no-approver" }, undefined, Date.now() - startTime);
+        } else if (directoryPermission.reasonCode === "policy-unreadable") {
+          emitToolStart(callbacks, toolUse.name, finalInput, meta);
+          callbacks?.onToolEnd?.(toolUse.name, msg, true, { ...meta, refusalNotice: manager.unreadableRulesNotice(projectRulesCwd) ?? msg }, undefined, Date.now() - startTime);
         }
         await auditCurrentToolCall(sessionId, toolUse.name, source, trust, finalInput, msg, true, startTime, directoryPermission, Infinity, invocationPermissionContext, invocationCategory, executionCwd);
         return { allowed: false, result: withHostShellExecutionPlan({ tool_use_id: toolUse.id, content: msg, is_error: true, hostRefused: true,
@@ -2211,6 +2215,7 @@ async function runToolInvocationAttempt(
           }),
           outOfAllowedDir: {
             candidatePath: outOfAllowedTarget.filePath,
+            ...(outOfAllowedTarget.outsidePaths === undefined ? {} : { outsidePaths: outOfAllowedTarget.outsidePaths }),
             suggestedParent,
             currentAllowed: directoryScope,
             adjacencyWarnings: validation.adjacencyWarnings,
@@ -3042,14 +3047,20 @@ async function runToolInvocationAttempt(
       }
     }
     const declaredPaths = (tool.pathFields ?? []).flatMap((field) => selectDeclaredPathValues(finalInput, field)).filter((path): path is string => typeof path === "string");
+    const moves = canonicalFileMoves(tool, finalInput);
+    const lexicalOf = (path: string): string => {
+      const expanded = expandLeadingTilde(path);
+      // A leading `.` names the working directory itself; spelling it as a dot component would make a share cwd ambiguous.
+      const relative = expanded.replace(isWindows ? /^(?:\.(?:[\\/]+|$))+/u : /^(?:\.(?:\/+|$))+/u, "");
+      return isAbsolute(expanded) ? expanded : relative === "" ? executionCwd : executionCwd + "/" + relative;
+    };
     invocationPermissionContext.paths = canonicalTargets.flatMap((target) => {
       const operands = declaredPaths.filter((path) => resolveToolPathForPermission(path, executionCwd) === target.filePath);
       return (operands.length > 0 ? operands : [target.filePath]).map((path) => {
-        const expanded = expandLeadingTilde(path);
-        // A leading `.` names the working directory itself; spelling it as a dot component would make a share cwd ambiguous.
-        const relative = expanded.replace(isWindows ? /^(?:\.(?:[\\/]+|$))+/u : /^(?:\.(?:\/+|$))+/u, "");
-        return { lexical: isAbsolute(expanded) ? expanded : relative === "" ? executionCwd : executionCwd + "/" + relative, canonical: target.canonicalPath, runtimePath: target.runtimePath,
-          effect: canonicalFileTool !== undefined ? canonicalFilePathEffect(tool, finalInput, target.filePath, executionCwd) : requiredTier(invocationCategory) };
+        const newName = moves.get(path);
+        return { lexical: lexicalOf(path), canonical: target.canonicalPath, runtimePath: target.runtimePath,
+          effect: canonicalFileTool !== undefined ? canonicalFilePathEffect(tool, finalInput, target.filePath, executionCwd) : requiredTier(invocationCategory),
+          ...(newName === undefined ? {} : { newName: lexicalOf(newName) }) };
       });
     });
     // A guest's file has no host target. With nobody here to ask, an edit is judged by the guest path it spells.
@@ -3238,7 +3249,8 @@ async function runToolInvocationAttempt(
       const { scopeTargets, pathScope } = currentFileScope;
       if (isWindows && pathScope.sensitiveHit) return await denyFileTargets(`sensitive path hard-block: ${pathScope.sensitiveHit.pattern}`);
       const outOfAllowed = pathScope.outOfAllowed;
-      const outOfAllowedTarget = outOfAllowed === null ? null : { ...outOfAllowed,
+      // `outsidePaths` is display data for the card alone: every path of this call that the one check above found outside.
+      const outOfAllowedTarget = outOfAllowed === null ? null : { ...outOfAllowed, outsidePaths: pathScope.outsidePaths,
         realPath: scopeTargets.find((target) => target.filePath === outOfAllowed.filePath)?.runtimePath ?? outOfAllowed.canonicalPath };
       if (!outOfAllowedTarget) {
         // The person allowed this work in this folder, or to this file, for the conversation; the later checks alone would ask about it again.

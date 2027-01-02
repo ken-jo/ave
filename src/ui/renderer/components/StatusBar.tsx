@@ -1,3 +1,4 @@
+import { Button } from "../../../components/ui/button.js";
 import { chatSurface } from "./chat-surface.js";
 import { useRef, useState, type AnimationEvent } from "react";
 import type { PersistentItem, StatusBarSeverity, ToastItem } from "../hooks/use-status-bar.js";
@@ -32,17 +33,17 @@ export interface StatusBarProps {
 }
 
 const SEVERITY_DOT: Record<StatusBarSeverity, string> = {
-  info: "bg-info",
-  success: "bg-success",
-  warning: "bg-warning",
-  error: "bg-destructive",
+  info: "bg-info-fill",
+  success: "bg-success-fill",
+  warning: "bg-warning-fill",
+  error: "bg-destructive-fill",
 };
 
 const SEVERITY_TEXT: Record<StatusBarSeverity, string> = {
   info: "text-muted-foreground",
-  success: "text-success",
-  warning: "text-warning",
-  error: "text-destructive",
+  success: "ave-mark-success",
+  warning: "ave-mark-warning",
+  error: "ave-mark-destructive",
 };
 
 export function StatusBar(props: StatusBarProps) {
@@ -249,15 +250,18 @@ export function NoticeToast({
           {t("statusBar.toastSuppressAction")}
         </button>
       ) : null}
-      <button
+      {/* One line of toast stays as tall as it was: the margin takes back what the 24.5px box adds over the old 21px one. */}
+      <Button
         type="button"
+        variant="ghost"
+        size="icon-sm"
         onClick={() => onDismiss(toast)}
-        className={`mt-[-0.125rem] h-6 w-6 inline-flex shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground focus:outline-none focus-visible:ring-1 focus-visible:ring-ring`}
+        className="-mb-0.5 -mt-1 text-muted-foreground hover:text-foreground"
         aria-label={t("statusBar.toastDismissAriaLabel")}
         data-testid="status-toast-dismiss"
       >
-        <X className="h-3.5 w-3.5" aria-hidden="true" />
-      </button>
+        <X aria-hidden="true" />
+      </Button>
       {pendingCount > 0 ? (
         <Badge
           variant="outline"

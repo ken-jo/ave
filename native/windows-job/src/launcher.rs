@@ -192,7 +192,7 @@ unsafe extern "system" fn watch_owner(pipe: *mut c_void) -> u32 {
 }
 
 // Completion messages only wake the wait; the job query alone decides.
-fn wait_for_empty_job(job: Handle, port: Handle) -> bool {
+fn wait_for_empty_job(job: Handle, port: Handle, diagnose: bool) -> bool {
     // SAFETY: reads the system tick count.
     let deadline = unsafe { win32::GetTickCount64() } + 5000;
     loop {
@@ -221,6 +221,9 @@ fn wait_for_empty_job(job: Handle, port: Handle) -> bool {
                 win32::STD_ERROR_HANDLE,
                 &format!("Windows job launcher: {} job processes did not exit\n", accounting.active_processes),
             );
+            if diagnose {
+                report_remaining_images(job);
+            }
             return false;
         }
         let mut message = 0u32;
@@ -267,12 +270,12 @@ fn empty_job(job: Handle, require_clean_exit: bool) -> JobCleanup {
     } == 0
     {
         fail("job completion port");
-    } else if require_clean_exit && wait_for_empty_job(queried, port) {
+    } else if require_clean_exit && wait_for_empty_job(queried, port, true) {
         cleanup = JobCleanup::AlreadyEmpty;
     // SAFETY: terminates the job this launcher owns.
     } else if unsafe { win32::TerminateJobObject(job, 1) } == 0 {
         fail("TerminateJobObject");
-    } else if wait_for_empty_job(queried, port) {
+    } else if wait_for_empty_job(queried, port, false) {
         cleanup = JobCleanup::Terminated;
     }
     win32::close(port);
@@ -389,8 +392,9 @@ fn start_deadline(milliseconds: u32, record: &'static [u8]) -> Option<&'static D
     if thread.is_null() { None } else { Some(deadline) }
 }
 
-// Members still running when the root exits, other than console hosts the system attaches.
-fn job_has_live_descendants(job: Handle, root: u32) -> bool {
+// Only inspect a still-live member of this exact job, even if a PID was
+// reused after taking the snapshot. Stop when the visitor returns true.
+fn visit_job_images(job: Handle, root: u32, image: &mut [u16], mut visit: impl FnMut(&[u16]) -> bool) -> bool {
     const CAPACITY: usize = 1024 + 1;
     let mut buffer = vec![0usize; win32::PROCESS_ID_LIST_OFFSET / size_of::<usize>() + CAPACITY];
     let bytes = buffer.len() * size_of::<usize>();
@@ -413,10 +417,9 @@ fn job_has_live_descendants(job: Handle, root: u32) -> bool {
         if member.is_null() {
             continue;
         }
-        let mut image = [0u16; 261];
-        let mut size = 260u32;
+        let mut size = (image.len() - 1) as u32;
         let mut belongs = 0i32;
-        // SAFETY: `image` holds MAX_PATH + 1 units and `size` says MAX_PATH.
+        // SAFETY: `size` is the writable UTF-16 capacity, less one spare unit.
         let live = unsafe {
             win32::IsProcessInJob(member, job, &mut belongs) != 0
                 && belongs != 0
@@ -424,15 +427,42 @@ fn job_has_live_descendants(job: Handle, root: u32) -> bool {
                 && win32::WaitForSingleObject(member, 0) == win32::WAIT_TIMEOUT
         };
         win32::close(member);
-        if !live {
-            continue;
-        }
-        let path = &image[..size as usize];
-        if path.len() < 12 || !cmdline::equals_ignore_case(&path[path.len() - 12..], "\\conhost.exe") {
+        if live && visit(&image[..size as usize]) {
             return true;
         }
     }
     false
+}
+
+// Members still running when the root exits, other than console hosts the system attaches.
+fn job_has_live_descendants(job: Handle, root: u32) -> bool {
+    visit_job_images(job, root, &mut [0u16; 261], |path| {
+        path.len() < 12 || !cmdline::equals_ignore_case(&path[path.len() - 12..], "\\conhost.exe")
+    })
+}
+
+// Strict CI only, before termination. Keep diagnostics bounded and omit
+// paths, PIDs and names that could inject terminal or workflow commands.
+fn report_remaining_images(job: Handle) {
+    let mut reported = 0;
+    visit_job_images(job, 0, &mut vec![0u16; 32_768], |path| {
+        let Some(last) = path.iter().rposition(|&c| c == u16::from(b'\\') || c == u16::from(b'/')) else {
+            return false;
+        };
+        let name = &path[last + 1..];
+        if !(5..=128).contains(&name.len()) || !cmdline::equals_ignore_case(&name[name.len() - 4..], ".exe") {
+            return false;
+        }
+        let Ok(name) = String::from_utf16(name) else {
+            return false;
+        };
+        if !name.bytes().all(|c| c.is_ascii_alphanumeric() || b"._-+ ".contains(&c)) {
+            return false;
+        }
+        stderr_line(&format!("Windows job launcher: remaining image {name}\n"));
+        reported += 1;
+        reported == 8
+    });
 }
 
 fn report_extension_job(pipe: Handle, kind: u32, pid: u32, code: u32) -> bool {

@@ -1,7 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { afterEach, expect, it, vi } from "vitest";
 import { CHANNELS } from "../../contract/app-contract.js";
-import type { SessionRepository } from "../../memory/session-repository.js";
 import { registerTranscriptHandlers } from "../domains/transcript.js";
 
 const boundary = vi.hoisted(() => ({
@@ -29,9 +28,8 @@ it("binds transcript transfer to the main frame, tile, document and current live
   const frame = { senderFrame: mainFrame, sender: { mainFrame } };
   let current = true;
   registerTranscriptHandlers((_event, group) => group === "tile" ? {
-    document: document.signal, group, current: () => current, notify: () => {},
-    admit: request => current && request.sessionId === sessionId && request.surface.kind === "live"
-      ? { active: false, repository: {} as SessionRepository } : undefined,
+    document: document.signal,
+    admit: id => current && id === sessionId,
   } : undefined);
   const transfer = boundary.handlers.get(CHANNELS.transcript.transfer);
   if (!transfer) throw new Error("Missing transfer handler");

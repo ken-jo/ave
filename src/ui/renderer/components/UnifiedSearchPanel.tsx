@@ -304,7 +304,7 @@ export function UnifiedSearchPanel({
             placeholder={t("unifiedSearchPanel.searchPlaceholder")}
             aria-label={t("unifiedSearchPanel.searchAriaLabel")}
             data-testid="unified-search-input"
-            className="h-8 min-w-0 flex-1 text-body-sm"
+            className="min-w-0 flex-1"
             autoFocus={open}
           />
           <span className="shrink-0 rounded-md bg-muted px-2 py-1 text-dense text-muted-foreground">
@@ -315,15 +315,13 @@ export function UnifiedSearchPanel({
           <Button
             type="button"
             variant={caseSensitive ? "default" : "ghost"}
-            size="sm"
-            className="h-7 px-2 text-dense"
             onClick={onToggleCase}
             title={t("unifiedSearchPanel.caseSensitiveTitle")}
             aria-label={t("unifiedSearchPanel.caseSensitiveTitle")}
           >
             Aa
           </Button>
-          <Button type="button" variant="ghost" size="sm" className="h-7 w-7 p-0" onClick={onClose} title={t("unifiedSearchPanel.closeTitle")}>
+          <Button type="button" variant="ghost" size="icon" onClick={onClose} title={t("unifiedSearchPanel.closeTitle")}>
             <X className="h-3.5 w-3.5" />
           </Button>
         </div>

@@ -17,6 +17,12 @@ export function resolveConversationTitle(
       || translate("be_memoryManager.sessionTitleShort", { id: session.sessionId.slice(0, 8) }), translate);
 }
 
+/** The stand-in for "no title" spells the conversation's id short. It tells conversations apart in a list, but an id is no
+ * name a person knows a conversation by, so a sentence that names the conversation leaves it out. */
+export function isIdStandInTitle(sessionId: string, title: string): boolean {
+  return sessionId.length >= 8 && title.includes(sessionId.slice(0, 8));
+}
+
 /** The title a transcript gives a conversation: its first user message, else its first content; "" when it has neither. Compaction
  * removes the first request from the transcript, so the repository stores this as the conversation's title before it does. */
 export function transcriptConversationTitle(

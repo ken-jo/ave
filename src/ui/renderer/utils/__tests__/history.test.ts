@@ -681,6 +681,7 @@ describe("host-injected rows after reload", () => {
       expected: { steering: true } },
     { kind: "an agent's turn input", meta: { hostInjectionId: "a", hostInputKind: "agent-message" },
       expected: { origin: "agent-message" } },
+    { kind: "a goal that goes on", meta: { hostInjectionId: "a", continuesGoal: true }, expected: { origin: "agent-message" } },
     { kind: "a sub-agent report",
       meta: { hostInjectionId: "r", withinTurn: true, hostInputKind: "guidance", subAgentReport: { title: "Auditor" } },
       expected: { injectHint: "sub-agent", subAgentTitle: "Auditor" } },

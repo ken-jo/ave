@@ -3,6 +3,7 @@ import { SCHEMES, requireScheme } from "../schemes/index.js";
 import {
   apartFrom, applyAppearance, CHART_MIN_DISTANCE, MARK_MIN_DISTANCE, contrastRatio, cvdDistance, oklabDistance, resolveTheme, resolveAppearanceScheme,
   SIGNAL_MIN_CVD_DISTANCE, SIGNAL_MIN_DISTANCE, SIGNAL_SOURCE,
+  statusDistance,
 } from "../resolve-theme.js";
 import { hexToOklch } from "../oklch.js";
 import { STATIC_DESIGN_TOKENS } from "../design-tokens.js";
@@ -56,6 +57,9 @@ const ROLE_CLASS = {
   "file-reference-bg": "ink", "file-selection-bg": "ink",
   // The command gradient top and the signal badge carry their own ink; the signal pill is a wash like the file badges.
   "primary-top": "ink", "signal-fill": "ink", "signal-foreground": "ink", "signal-wash": "ink",
+  // Meaning marks are graphics on every ground; the tints carry ink and muted text (docs/DESIGN.md, Meaning colours).
+  "destructive-fill": "graphic", "warning-fill": "graphic", "success-fill": "graphic", "info-fill": "graphic",
+  "destructive-wash": "ink", "warning-wash": "ink", "success-wash": "ink", "info-wash": "ink",
   border: "decorative", input: "decorative", "kbd-border": "decorative", "code-border": "decorative", divider: "decorative",
   "border-subtle": "decorative", "border-strong": "decorative",
   overlay: "decorative",
@@ -72,6 +76,8 @@ const INK_PAIRS = [
   ["file-session-fg", "file-session-bg"], ["file-reference-fg", "file-reference-bg"],
   ["primary-foreground", "primary-top"], ["signal-foreground", "signal-fill"], ["foreground", "signal-wash"],
   ["muted-foreground", "sink"],
+  ["foreground", "destructive-wash"], ["muted-foreground", "destructive-wash"], ["foreground", "warning-wash"], ["muted-foreground", "warning-wash"],
+  ["foreground", "success-wash"], ["muted-foreground", "success-wash"], ["foreground", "info-wash"], ["muted-foreground", "info-wash"],
 ] as const satisfies readonly (readonly [RoleName, RoleName])[];
 /** Decorative pairs that must still be told apart from their ground. */
 const DECORATIVE_PAIRS = [
@@ -223,10 +229,11 @@ describe("curated color schemes", () => {
       // The glass tint paints `surface` over the material; opaque selected rows and dot rings sit on the card.
       const tint = rgbHex(theme.surfaces.surface);
       const card = rgbHex(theme.tokens.card);
-      const tones = ["destructive", "warning", "success", "info", "emphasis", "signal", "signal-fill"] as const;
-      // Every text colour, the signal included, stays body-text readable on glass; only the signal's graphic (its dot,
-      // halo, ring and badge fill) is solved to the 3:1 a graphic needs.
-      const floor = (tone: (typeof tones)[number]) => tone === "signal-fill" ? ROLE_FLOOR.graphic : ROLE_FLOOR.text;
+      const tones = ["destructive", "warning", "success", "info", "emphasis", "signal", "signal-fill",
+        "destructive-fill", "warning-fill", "success-fill", "info-fill"] as const;
+      // Every text colour, the signal included, stays body-text readable on glass; the graphics (the signal's dot, halo,
+      // ring and badge fill, and the meaning marks) are solved to the 3:1 a graphic needs.
+      const floor = (tone: (typeof tones)[number]) => tone.endsWith("-fill") ? ROLE_FLOOR.graphic : ROLE_FLOOR.text;
       const [minimumMaterial, maximumMaterial] = scheme.shell === "dark" ? [0, 140] as const : [168, 255] as const;
       for (const tone of tones) {
         expect(rgbHex(theme.glassStatus[tone]), tone).not.toBe(rgbHex(theme.tokens.foreground));
@@ -387,6 +394,29 @@ describe("curated color schemes", () => {
           expect(oklabDistance(colorA, colorB), `${a} vs ${b}`).toBeGreaterThanOrEqual(CHART_MIN_DISTANCE);
         }
       }
+    });
+    it(`${scheme.id} keeps the meaning marks on their tints and apart from each other`, () => {
+      const { tokens } = resolveTheme(scheme);
+      const meanings = ["warning", "destructive", "success", "info"] as const;
+      const marks = meanings.map((name) => [name, rgbHex(tokens[`${name}-fill`])] as const);
+      for (const [name, mark] of marks) {
+        // A mark is told by its hue: it is never moved so far that it washes out to a grey or a near white.
+        expect(hexToOklch(mark).c, `${name} mark chroma`).toBeGreaterThanOrEqual(0.05);
+        expect(contrastRatio(mark, rgbHex(tokens[`${name}-wash`])), `${name} mark on its tint`).toBeGreaterThanOrEqual(3);
+        // The Signal rule's own floor: 0.06 from every status, also for a red-green deficient viewer.
+        expect(statusDistance(mark, rgbHex(tokens.signal)), `${name} vs signal`).toBeGreaterThanOrEqual(SIGNAL_MIN_CVD_DISTANCE);
+      }
+      for (const [i, [a, colorA]] of marks.entries()) {
+        for (const [b, colorB] of marks.slice(i + 1)) {
+          // Normal, protanope and deuteranope distance: the words-as-colour statuses they replace came as close as 0.008.
+          expect(statusDistance(colorA, colorB), `${a} vs ${b}`).toBeGreaterThanOrEqual(0.06);
+        }
+      }
+      // Caution reads as amber in every scheme, whatever the palette's yellow leans to.
+      const amber = hexToOklch(rgbHex(tokens["warning-fill"]));
+      expect(amber.h).toBeGreaterThanOrEqual(76);
+      expect(amber.h).toBeLessThanOrEqual(96);
+      expect(amber.c).toBeGreaterThanOrEqual(0.11);
     });
     it(`${scheme.id} keeps button labels at their floor on hover`, () => {
       // Hover fills move toward the foreground (accent) or fade the fill (opacity-90), so hover contrast is lower than

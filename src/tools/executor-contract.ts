@@ -45,6 +45,8 @@ export interface ToolCallMeta {
   cancelled?: boolean;
   hostDenial?: "headless-host-rule-required" | "no-approver";
   hostDenialReason?: "rule-ask-no-approver" | "no-approver";
+  /** Why every such call is refused until the person repairs a hook or a rules file. An unattended run lists it in its record. */
+  refusalNotice?: string;
   /** What the safety filter says about the result. Display only. */
   safetyFilter?: SafetyFilterMark;
   /** Renderer-only page thumbnail from a builtin browser tool. */

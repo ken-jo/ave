@@ -20,7 +20,7 @@ import {
 import { Slider } from "../../../components/ui/slider.js";
 import { Switch } from "../../../components/ui/switch.js";
 import { Tooltip, TooltipContent, TooltipTrigger } from "../../../components/ui/tooltip.js";
-import { ChevronDown, ChevronUp, Plus, RefreshCw, Store } from "lucide-react";
+import { ChevronDown, ChevronUp, CircleAlert, Plus, RefreshCw, Store } from "lucide-react";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -300,7 +300,6 @@ function SectionSaveBar({
     <div className="flex justify-end gap-2 border-t border-border/(--opacity-medium) pt-2">
       {onCancel && (
         <Button
-          size="sm"
           variant="ghost"
           onClick={onCancel}
           disabled={saving}
@@ -310,7 +309,6 @@ function SectionSaveBar({
         </Button>
       )}
       <Button
-        size="sm"
         onClick={onSave}
         disabled={saving || !settingsLoaded || !dirty}
         data-testid={testId}
@@ -1486,9 +1484,7 @@ export const LlmTab = memo(function LlmTab(props: LlmTabProps) {
           {view.descriptor.supportsLogout && logout ? (
             <Button
               type="button"
-              size="sm"
-              variant="ghost"
-              className="h-7 text-micro text-destructive"
+              variant="danger"
               disabled={Boolean(view.busyAction) || view.refreshPending === true}
               data-testid={`llm-tab:other-credential:${row.id}:sign-out`}
               onClick={() => {
@@ -1608,9 +1604,7 @@ export const LlmTab = memo(function LlmTab(props: LlmTabProps) {
               )}
               {rowHasKey && (
                 <Button
-                  size="sm"
-                  variant="ghost"
-                  className="h-7 text-micro text-destructive"
+                  variant="danger"
                   onClick={() => deleteRowKey(row)}
                 >
                   {t("llmTab.delete")}
@@ -1798,11 +1792,12 @@ export const LlmTab = memo(function LlmTab(props: LlmTabProps) {
     const text = parts.join(" · ");
     return (
       <span
-        className={state?.status === "error" ? "text-destructive" : undefined}
         title={text}
         data-provider-sync-status={state?.status ?? "none"}
         data-testid={`llm-tab:connection-subline:${row.id}`}
       >
+        {/* A failed sync is told by the mark before the line; the words stay ink. */}
+        {state?.status === "error" ? <CircleAlert className="mr-1 inline-block size-3 align-[-0.125em] text-destructive-fill" aria-hidden="true" /> : null}
         {text}
       </span>
     );
@@ -1830,9 +1825,9 @@ export const LlmTab = memo(function LlmTab(props: LlmTabProps) {
     return (
       <Button
         type="button"
-        size="sm"
+        size="icon"
         variant="ghost"
-        className="h-7 w-7 shrink-0 p-0"
+        className="shrink-0"
         aria-label={t("llmTab.connectionRefresh", { provider: row.label })}
         title={t("llmTab.connectionRefresh", { provider: row.label })}
         data-testid={`llm-tab:connection-refresh:${row.id}`}
@@ -1874,7 +1869,7 @@ export const LlmTab = memo(function LlmTab(props: LlmTabProps) {
       {subscription.props.apiChatError ? (
         <p
           role="alert"
-          className="rounded-md border border-destructive/(--opacity-medium) bg-destructive/(--opacity-subtle) px-3 py-2 text-micro text-destructive"
+          className="rounded-md border border-destructive-fill bg-destructive-wash px-3 py-2 text-micro text-foreground [&>svg]:text-destructive-fill"
           data-testid="llm-tab:connections-error"
         >
           {t(ERROR_MESSAGE_KEYS[subscription.props.apiChatError])}
@@ -1966,7 +1961,7 @@ export const LlmTab = memo(function LlmTab(props: LlmTabProps) {
                 {saveFailedRowIds.includes(row.id) ? (
                   <p
                     role="alert"
-                    className="rounded-md border border-destructive/(--opacity-medium) bg-destructive/(--opacity-subtle) px-3 py-2 text-micro text-destructive"
+                    className="rounded-md border border-destructive-fill bg-destructive-wash px-3 py-2 text-micro text-foreground [&>svg]:text-destructive-fill"
                     data-testid={`llm-tab:connection-save-failed:${row.id}`}
                   >
                     {t("llmTab.connectionSaveFailed")}
@@ -1981,7 +1976,7 @@ export const LlmTab = memo(function LlmTab(props: LlmTabProps) {
       <div className="flex flex-wrap items-center gap-2">
         <DropdownMenu open={addProviderOpen} onOpenChange={setAddProviderOpen}>
           <DropdownMenuTrigger asChild>
-            <Button type="button" size="sm" variant="outline" className="h-7 gap-1.5 text-micro" data-testid="llm-tab:add-provider">
+            <Button type="button" variant="outline" className="gap-1.5" data-testid="llm-tab:add-provider">
               <Plus className="size-3.5" aria-hidden={true} />
               {t("llmTab.addProvider")}
             </Button>
@@ -2053,7 +2048,7 @@ export const LlmTab = memo(function LlmTab(props: LlmTabProps) {
         title={t("llmTab.pageTitle")}
         description={t("llmTab.pageDescription")}
       />
-      {persistence.error && <p role="alert" data-testid="llm-settings-persist-error" className="text-micro text-destructive">{persistence.error}</p>}
+      {persistence.error && <p role="alert" data-testid="llm-settings-persist-error" className="text-micro ave-mark-destructive">{persistence.error}</p>}
 
       {/* Provider configuration — API keys and endpoint settings are edited
           directly here. */}
@@ -2064,9 +2059,8 @@ export const LlmTab = memo(function LlmTab(props: LlmTabProps) {
         actions={onOpenMarketplace ? (
           <Button
             type="button"
-            size="sm"
             variant="outline"
-            className="h-7 gap-1.5 text-micro"
+            className="gap-1.5"
             data-testid="llm-tab:marketplace-providers"
             onClick={onOpenMarketplace}
           >
@@ -2089,9 +2083,8 @@ export const LlmTab = memo(function LlmTab(props: LlmTabProps) {
                     <TooltipTrigger asChild>
                       <Button
                         type="button"
-                        size="sm"
                         variant="ghost"
-                        className="h-7 gap-1.5 px-2 text-micro"
+                        className="gap-1.5"
                         data-testid="llm-tab:marketplace-models"
                         onClick={onOpenMarketplace}
                       >
@@ -2123,7 +2116,7 @@ export const LlmTab = memo(function LlmTab(props: LlmTabProps) {
             {unlistedModel && subscription.activeRuntime.kind === "api" && (
               <p
                 role="alert"
-                className="text-dense text-destructive"
+                className="text-dense ave-mark-destructive"
                 data-testid="llm-tab:model-unlisted"
               >
                 {t("llmTab.modelUnlistedWarning", { model: unlistedModel })}
@@ -2153,7 +2146,7 @@ export const LlmTab = memo(function LlmTab(props: LlmTabProps) {
               <p id="model-image-input-help" className="break-words text-micro text-muted-foreground">
                 {t("llmTab.imageInputHelp", { model: activeModelValue })}
               </p>
-              {imageInputError === imageInputSelection && <p role="alert" className="text-micro text-destructive">{t("llmTab.imageInputSaveFailed")}</p>}
+              {imageInputError === imageInputSelection && <p role="alert" className="text-micro ave-mark-destructive">{t("llmTab.imageInputSaveFailed")}</p>}
             </div>
           )}
           {connectionsList}
@@ -2237,16 +2230,15 @@ export const LlmTab = memo(function LlmTab(props: LlmTabProps) {
         id="llm-fallback"
         actions={
           <Button
-            type="button"
-            variant="ghost"
-            size="icon"
-            className="size-8"
+ type="button"
+ variant="ghost"
+ size="icon"
             aria-label={t("llmTab.fallbackTitle")}
             aria-controls="fallback-chain-content"
             aria-expanded={fallbackOpen}
-            onClick={() => setFallbackOpen((open) => !open)}
+ onClick={() => setFallbackOpen((open) => !open)}
             data-testid="fallback-chain-toggle"
-          >
+>
             {fallbackOpen ? <ChevronUp className="size-4" aria-hidden="true" /> : <ChevronDown className="size-4" aria-hidden="true" />}
           </Button>
         }
@@ -2314,9 +2306,8 @@ export const LlmTab = memo(function LlmTab(props: LlmTabProps) {
                       </Label>
                     </div>
                     <Button
-                      size="sm"
-                      variant="ghost"
-                      className="h-8 self-end text-micro text-destructive sm:self-auto"
+                      variant="danger"
+                      className="self-end sm:self-auto"
                       onClick={() => setFallbackChain((c) => c.filter((_, i) => i !== idx))}
                     >
                       {t("llmTab.delete")}
@@ -2325,14 +2316,12 @@ export const LlmTab = memo(function LlmTab(props: LlmTabProps) {
                 );
               })}
               <Button
-                size="sm"
-                variant="outline"
-                className="h-8 text-micro"
-                onClick={() => setFallbackChain((c) => [
+ variant="outline"
+ onClick={() => setFallbackChain((c) => [
                   ...c,
                   { provider: "openai", model: "" },
                 ])}
-              >
+>
                 {t("llmTab.addEntry")}
               </Button>
               {hasOnSave && (

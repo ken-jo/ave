@@ -60,7 +60,7 @@ export function WorkBoardApprovalSettingsContent({
       description={t("workBoard.approvalSurfaceDescription")}
     >
       {loadNotice ?? (stored === "invalid" ? (
-        <p role="alert" data-testid="work-board-approval-surface-invalid" className="text-body-sm text-destructive">
+        <p role="alert" data-testid="work-board-approval-surface-invalid" className="text-body-sm ave-mark-destructive">
           {t("workBoard.approvalSurfaceReadInvalid")}
         </p>
       ) : (
@@ -84,7 +84,7 @@ export function WorkBoardApprovalSettingsContent({
           ))}
         </RadioGroup>
       ))}
-      {failed && <p role="alert" className="mt-2 text-body-sm text-destructive">{t("workBoard.approvalSurfaceSaveFailed")}</p>}
+      {failed && <p role="alert" className="mt-2 text-body-sm ave-mark-destructive">{t("workBoard.approvalSurfaceSaveFailed")}</p>}
     </SettingsSection>
   );
 }

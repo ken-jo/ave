@@ -612,8 +612,9 @@ async function runTurnInSpan(
           return parsed && parsed.kind === stagedKind ? parsed : null;
         })()
       : null;
-    if (inputOrigin === "agent-message") {
-      agentMessageInputId = options?.hostInjectionId ?? randomUUID();
+    if (inputOrigin === "agent-message" || options.continuesGoal) {
+      // The id handed in belongs to the report that comes with a goal's turn, not to the goal's own row.
+      agentMessageInputId = (options.continuesGoal ? undefined : options.hostInjectionId) ?? randomUUID();
     }
     // Show typed resource markers rather than server attachment bodies in the user transcript bubble.
     const carriesResourceAttachment = countResourceAttachmentFences(attachmentParts) > 0;
@@ -630,7 +631,7 @@ async function runTurnInSpan(
     const userMeta: MessageMeta = {
       // Preserve a caller-announced row ID; append mints one only if absent.
       messageId: userMessageId,
-      ...(agentMessageInputId ? { hostInjectionId: agentMessageInputId, hostInputKind: "agent-message" as const } : {}),
+      ...(agentMessageInputId ? { hostInjectionId: agentMessageInputId, ...(options.continuesGoal ? { continuesGoal: true as const } : { hostInputKind: "agent-message" as const }) } : {}),
       ...(personaPromptMeta ? { activePersonaPrompt: personaPromptMeta } : {}),
       ...(options.resumesInterruptedTurn ? { resumesInterruptedTurn: true as const } : {}),
       ...(typedByUser ? { typedByUser: true as const } : typedText.length ? { typedText } : {}),

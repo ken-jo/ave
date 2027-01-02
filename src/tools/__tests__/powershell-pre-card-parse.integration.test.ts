@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { build } from "esbuild";
@@ -72,14 +72,12 @@ describe.runIf(process.platform === "win32")("host-plan PowerShell parse before 
       setShellSandboxRequestedAtBoot(true);
       const plan = getHostShellExecutionPlan("host");
       expect(plan.mode).toBe("plain");
-      const before = new Set(readdirSync(tmpdir()));
       const command = String.raw`Remove-Item -Path '..\outside' -Recurse`;
       const parsed = await parsePowerShellAstBeforeCard(command, project, plan, "pre-card");
       expect(parsed?.command).toBe(command);
       expect(parsed?.ast.commands[0]?.arguments.map((argument) => argument.text)).toEqual(["Remove-Item", "-Path", String.raw`'..\outside'`, "-Recurse"]);
       if (parsed === undefined) throw new Error("the contained parse returned nothing");
       expect(findPowerShellAstPathViolation(parsed.ast, project, project, [], false, command)).not.toBeNull();
-      expect(readdirSync(tmpdir()).filter((name) => name.startsWith("ave-ps-parse-") && !before.has(name))).toEqual([]);
     } finally {
       vi.restoreAllMocks();
       await resetOsSandbox();

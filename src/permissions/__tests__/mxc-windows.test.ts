@@ -19,6 +19,7 @@ import {
   parseMxcProbeOutput,
   pinnedWxcExecSha256,
   probeMxcPowerShellStart,
+  probeMxcStartWithoutProxy,
   powerShellMxcCommandLine,
   rankMxcFilesystem,
   wxcExecPathFor,
@@ -542,6 +543,22 @@ describe("rankMxcFilesystem", () => {
   });
 });
 
+describe("probeMxcStartWithoutProxy", () => {
+  it("starts PowerShell once, in a container that asks for no network", async () => {
+    const d = deps();
+    await expect(probeMxcStartWithoutProxy(d)).resolves.toEqual({ state: "available", windowsBuild: "10.0.26300" });
+    expect(d.calls.map(args => args[0])).toEqual(["--config-base64"]);
+    const request = JSON.parse(Buffer.from(d.calls[0]?.[1] ?? "", "base64").toString("utf8"));
+    expect(request.network).toEqual({ egress: { default: "deny" }, ingress: { default: "deny", hostLoopback: "deny" } });
+    expect(Object.keys(request)).not.toContain("runtimeConfig");
+  });
+
+  it("reports the launcher's refusal as the shell's own start check does", async () => {
+    const d = deps({ runs: { "--config-base64": { code: 0xc0000142, stdout: "", stderr: START_DLL_INIT_FAILED } } });
+    await expect(probeMxcStartWithoutProxy(d)).resolves.toMatchObject({ state: "unavailable", reason: "unverified-session" });
+  });
+});
+
 describe("buildMxcShellRequest", () => {
   const base = {
     commandLine: "cmd.exe /d /c echo hi",
@@ -570,6 +587,14 @@ describe("buildMxcShellRequest", () => {
       network: { egress: { default: "deny" }, ingress: { default: "allow", hostLoopback: "allow" } },
       runtimeConfig: { networkProxy: "http://127.0.0.1:5882" },
       ui: { disable: false, clipboard: "none", injection: false },
+    });
+  });
+
+  it("asks for no network at all without a proxy and changes nothing else", () => {
+    const { runtimeConfig, network, ...rest } = buildMxcShellRequest(base);
+    expect({ runtimeConfig, network }).toMatchObject({ runtimeConfig: { networkProxy: base.proxyUrl } });
+    expect(buildMxcShellRequest({ ...base, proxyUrl: undefined })).toEqual({
+      ...rest, network: { egress: { default: "deny" }, ingress: { default: "deny", hostLoopback: "deny" } },
     });
   });
 

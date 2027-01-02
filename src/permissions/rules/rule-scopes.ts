@@ -35,8 +35,8 @@ async function fileStamp(filePath: string): Promise<FileStamp> {
     const info = await stat(filePath);
     return `${info.mtimeMs}:${info.size}`;
   } catch (error) {
-    if (isMissingPathError(error)) return null;
-    throw error;
+    // A file that cannot be looked at is read, and refused there by name.
+    return isMissingPathError(error) ? null : "unreadable";
   }
 }
 

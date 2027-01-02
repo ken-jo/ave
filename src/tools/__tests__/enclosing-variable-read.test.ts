@@ -1,8 +1,8 @@
 import { execFileSync } from "node:child_process";
 import { EventEmitter } from "node:events";
-import { linkSync, mkdirSync, mkdtempSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, linkSync, mkdirSync, mkdtempSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { PassThrough } from "node:stream";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { cardGate } from "../../__tests__/support/forced-shell-card.js";
@@ -244,6 +244,23 @@ describe.runIf(process.platform === "win32")("variable reads in the enclosing re
         }
       } finally { release(); }
     });
+  });
+
+  it("reads a variable path in the folder of a job, with a parser that opens only its own HOME", async () => {
+    const release = holdJobShellToFolder(SESSION, project);
+    try {
+      const own = await run("$p='notes.txt'; Get-Content $p");
+      expect(own).toMatchObject({ isError: false, launches: 1, content: expect.stringContaining("payload output") });
+      expect(granted(own)).toEqual([project]);
+      expect(own.parsers).toHaveLength(1);
+      const [parser] = own.parsers;
+      const issued = parser?.process.cwd ?? "";
+      expect(basename(issued)).toMatch(/^ave-sandbox-home-/u);
+      const opened = [...parser?.filesystem?.readwritePaths ?? [], ...parser?.filesystem?.readonlyPaths ?? []];
+      expect(opened).toContain(issued);
+      expect(opened.filter(path => mxc.isWindowsPathAtOrUnder(path, base) && !mxc.isWindowsPathAtOrUnder(path, issued))).toEqual([]);
+      expect(existsSync(issued)).toBe(false);
+    } finally { release(); }
   });
 
   it.each([

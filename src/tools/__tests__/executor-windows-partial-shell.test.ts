@@ -95,6 +95,7 @@ import {
   __resetActiveSandboxCapabilityForTest,
   __resetSandboxRequestedAtBootForTest,
   __resetWindowsSandboxSubstrateForTest,
+  detectMxcShellCapability,
   setActiveSandboxCapability,
   setContainerShellSubstrate,
   setShellSandboxRequestedAtBoot,
@@ -1018,7 +1019,8 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
           const card = defined(cards[1], "one-time approval card");
           expect(card.allowedChoices).toEqual(["allow-once", "deny-once"]);
           expect(card.shellRule).toMatchObject({ persistentAllowed: false });
-          expect(commandRouteLabel(defined(card.commandRoute, "host route"), t, { approvalDetail: true })).toContain("NTFS");
+          // The card says why no rule can be saved, in the catalogue's sentence; the host-execution card test holds that sentence to the disk kind.
+          expect(commandRouteLabel(defined(card.commandRoute, "host route"), t, { approvalDetail: true })).toContain(t("commandRoute.approvalReason.git-bash-host"));
         } finally {
           lookup.mockRestore();
         }

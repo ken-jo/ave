@@ -450,6 +450,9 @@ export async function initSandboxGate(
         if (!windowsInputs.isLauncherCurrent()) windowsExtensionMxc = { state: "unavailable", reason: "request-rejected" };
         else if (mxc.state === "unavailable" && sharedLoss && windowsExtensionMxc?.state === "available") {
           windowsExtensionMxc = { state: "unavailable", reason: mxc.reason };
+        } else if (mxc.state === "available" && windowsExtensionMxc?.state === "unavailable" && windowsExtensionMxc.reason === "readiness-deadline") {
+          // The check passed after its deadline: starts from here on take the container, running ones keep their start.
+          windowsExtensionMxc = { state: "available" };
         }
         const { started, failed } = windowsRoute;
         if (failed || started === "none") return;
@@ -472,6 +475,14 @@ export async function initSandboxGate(
             windowsShellEgress = shellEgress(result);
             publishWindows({ ...settled, shellEgressProtocolCoverage: windowsShellEgress.coverage });
           }).catch(() => log.warn("boot: Windows shell egress measurement unavailable"));
+        }
+        // One container at a time, and after the route is out: the parser's own form delays neither boot nor a command.
+        if (settled.shells === "mxc" && measurement && windowsInputs.launcherIdentity !== undefined) {
+          const { launcherIdentity } = windowsInputs;
+          void measurement.then(async () => {
+            const { checkParserStart } = await import("../../permissions/windows-confinement-evidence.js");
+            if (startupSignal?.aborted !== true && getWindowsSandboxSubstrate()?.shells === "mxc") await checkParserStart(launcherIdentity);
+          }).catch(() => log.warn("boot: parser start check unavailable"));
         }
         log.info(
           "boot: Windows sandbox settled — MXC %s, shells: %s, extensions: %s, shell egress identity: %s",
