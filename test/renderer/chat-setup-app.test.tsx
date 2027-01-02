@@ -24,7 +24,7 @@ async function openWindow(reason: Missing, hasApiKey = false) {
   return { ...app, find, field, box, enter };
 }
 
-const UNREAD = "/home/.ave/config/ave-settings.json";
+const UNREAD = "/home/example/.ave/config/ave-settings.json";
 
 describe("what the composer says is missing", () => {
   it("says the provider is withheld and why, and opens the installed providers", async () => {

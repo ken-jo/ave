@@ -166,10 +166,10 @@ describe("main's active chat model", () => {
   });
 
   it("names the settings file while it cannot be read, whatever the defaults would say", async () => {
-    holdUntilSettingsRead("/home/ave-settings.json");
+    holdUntilSettingsRead("/home/example/.ave/config/ave-settings.json");
     try {
       expect(await resolveMainActiveChatModel(fakeSettings({ secrets: { "llm.apiKey.openai": "fixture-key" } })))
-        .toEqual({ kind: "none", reason: "settings-not-read", path: "/home/ave-settings.json" });
+        .toEqual({ kind: "none", reason: "settings-not-read", path: "/home/example/.ave/config/ave-settings.json" });
     } finally { settingsWereRead(); }
   });
 

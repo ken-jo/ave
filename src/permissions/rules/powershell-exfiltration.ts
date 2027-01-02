@@ -38,7 +38,7 @@ import {
   type PowerShellTraversalValue,
 } from "../../shared/powershell-recursive-traversal.js";
 
-import { createPermissionPathEvidence, keepProjectEscapes, keepSecretNames, PROTECTED_ROOT_ENTRIES, resolvePathForPolicy, SENSITIVE_PATH_ENTRIES, SENSITIVE_PATH_PATTERNS, type PermissionPathEvidence } from "../sensitive-paths.js";
+import { createPermissionPathEvidence, enterSettingsFolder, keepProjectEscapes, keepSecretNames, PROTECTED_ROOT_ENTRIES, resolvePathForPolicy, SENSITIVE_PATH_ENTRIES, SENSITIVE_PATH_PATTERNS, type PermissionPathEvidence } from "../sensitive-paths.js";
 import { aveHome } from "../../shared/ave-home.js";
 import { isPowerShellFilesystemSyntax, localDriveAlias, modelShellPath, powerShellProviderPathReadings } from "../../shared/shell-native-path.js";
 import { resolveShellFilesystemPath } from "../../shared/shell-filesystem-path.js";
@@ -2340,6 +2340,8 @@ function inspectPowerShellPermissionPathsInDecision(input: PowerShellCommandInpu
   let gitWorkOnly = fallback === undefined && readable && stages.length > 0 && assigned.length === 0 && (redirectFacts ?? []).length === 0;
   let currentDirectory: string | null = initialDirectory;
   const listings: FolderListings = new Map();
+  /** The stage being read changes into a folder. */
+  let entersFolder = false;
   const add = (binding: FilesystemArgumentBinding, effect: "read" | "write", deleting = false, literalPath = false, directory = currentDirectory) => {
     // The FileSystem provider qualifier names the same file, so the remainder gets the ordinary floor checks.
     let value = binding.value.replace(/^(?:(?:Microsoft\.PowerShell\.Core\\)?FileSystem::)+/i, "");
@@ -2434,8 +2436,9 @@ function inspectPowerShellPermissionPathsInDecision(input: PowerShellCommandInpu
         unproven = true; if (effect === "write") noteUnknownWrite("The shell write target cannot be resolved away from protected paths.");
       }
     } else { unproven = true; if (effect === "write") noteUnknownWrite("The shell write target cannot be resolved away from protected paths."); }
+    const found = evidenceForPath({ lexical, canonical, effect });
     paths.push({
-      ...evidenceForPath({ lexical, canonical, effect }),
+      ...(entersFolder ? enterSettingsFolder(found) : found),
       ...(runtimePath === undefined ? {} : { runtimePath }),
       ...(deleting ? { deleteIntent: true as const } : {}),
     });
@@ -2486,6 +2489,7 @@ function inspectPowerShellPermissionPathsInDecision(input: PowerShellCommandInpu
     // direct invocation. Keep the original program and rule proof untouched.
     const shorthand = isolated ? shorthandFolder(parsedStage.command.tokens[0]) : undefined;
     const stage = shorthand === undefined ? permissionEffectStage(parsedStage) : { ...parsedStage, name: "set-location" };
+    entersFolder = stage.name === "set-location";
     const nativeRoles = native !== undefined && stages.length === 1 && native.argv.length === stage.raw.length
       && native.argv.every((word, index) => word === stage.raw[index] && word === stage.argv[index]) ? native : undefined;
     const literalBodies = nativeRoles === undefined ? literalStageBodies(parsedStage) : [];

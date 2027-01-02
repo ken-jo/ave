@@ -1,5 +1,6 @@
 /** The installed-content IPC (blueprint P3): the `ave-content:` handler is registered with the IPC handlers, before any window loads (a frame binds its scheme loaders when it
  * commits); nothing is loaded until the renderer or an asset request first asks, the load runs once, and a failed load answers "unavailable" (IPC) or 404 (assets) instead of throwing. */
+import { holdUntilSettingsRead, settingsWereRead } from "../../data/settings-read-state.js";
 import { wirePackageGenerations } from "../../__tests__/support/package-generations.js";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
@@ -137,6 +138,18 @@ describe("registerMarketplaceContentHandlers", () => {
         ...(canRepair ? { marketplaceRepairPackages: [key] } : {}),
       },
     });
+  });
+
+  it("puts no package in doubt and asks for no restart while the settings cannot be read", async () => {
+    registerMarketplaceContentHandlers(installedDeps(), TOKEN, async () => ({
+      ...runtime(port), store: {
+        lifecycle: () => [{ state: "withheld-ambiguous", target: { kind: "provider", name: "fixture-router", canRepair: true } }],
+        hasRecoveryHold: () => true, restartEndsPause: () => false,
+      } as unknown as ContentStore,
+    }));
+    holdUntilSettingsRead("/home/example/.ave/config/ave-settings.json");
+    try { await expect(buildInstalledContentApiSurface().installed()).resolves.toEqual({ ok: true, content }); }
+    finally { settingsWereRead(); }
   });
 
   it.each([false, true])("projects a namespace hold (beside a named package: %s)", async (named) => {

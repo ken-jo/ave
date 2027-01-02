@@ -18,7 +18,7 @@ import { pinSandboxLookups, validateSandboxPath, validateSandboxPaths } from "..
 import type { VerifiedReadPath } from "../permissions/rules/verified-read-inputs.js";
 import { observeWindowsShellDirectories } from "../permissions/admitted-obligation.js";
 import { admitLocalRoute, type LocalEntry, localFs, withLocalityDecision } from "../shared/local-path-io.js";
-import { canonicalizePathForMatch, caseFoldForMatch, foldCanonicalPathSeparators, isConfiguredSessionReadPath, isAdmissionDeniedPath, isDriveRoot, keepProjectEscapes, keepSecretNames, namesSecret, renamedByBackup, createProtectedNameTest, createPermissionPathEvidence, criticalDeleteTargetFor, GIT_CONTROL_ENTRIES, PROTECTED_ROOT_ENTRIES, SANDBOX_BARE_REPOSITORY_ENTRIES, type PermissionPathEvidence } from "../permissions/sensitive-paths.js";
+import { canonicalizePathForMatch, caseFoldForMatch, foldCanonicalPathSeparators, isConfiguredSessionReadPath, isAdmissionDeniedPath, isDriveRoot, keepProjectEscapes, keepSecretNames, namesSecret, renamedByBackup, createProtectedNameTest, createPermissionPathEvidence, enterSettingsFolder, criticalDeleteTargetFor, GIT_CONTROL_ENTRIES, PROTECTED_ROOT_ENTRIES, SANDBOX_BARE_REPOSITORY_ENTRIES, type PermissionPathEvidence } from "../permissions/sensitive-paths.js";
 import { readFindReach, type FindReach } from "./find-reach.js";
 import { fileCompilesMagic, isReadOnlyShellLeaf, longOptionAbbreviates, shortClusterHas } from "../permissions/reviewer/host-risk-inspector.js";
 import { localFilesystemRootKey, pathEffectIsConfined, type PathEffect } from "../permissions/allowed-directories.js";
@@ -3002,6 +3002,8 @@ function findShellPathPolicyViolationInDecision(
     }
     for (const [command, files] of handedOn) judgeHandedOn(command, files, shown, folder);
   };
+  /** The command being read is a `cd`. */
+  let entersFolder = false;
   const checkPath = (path: string, label: string, cwd: string | null, effect: PathEffect, deleting = false, role?: "directory" | "git-revision"): void => {
     if (commandWritesOnly && (effect !== "write" || role === "directory")) return;
     if (evidence && role === "directory") effect = "read";
@@ -3091,8 +3093,9 @@ function findShellPathPolicyViolationInDecision(
     }
     if (evidence) {
       const lexical = isAbsolute(path) ? path : `${cwd ?? sandboxRoot}/${path}`;
+      const found = evidenceForPath!({ lexical, canonical: absolute, runtimePath: absolute, effect });
       evidence.push({
-        ...evidenceForPath!({ lexical, canonical: absolute, runtimePath: absolute, effect }),
+        ...(entersFolder ? enterSettingsFolder(found) : found),
         runtimePath: absolute,
         ...(deleting ? { deleteIntent: true as const } : {}),
       });
@@ -3324,6 +3327,7 @@ function findShellPathPolicyViolationInDecision(
         }
       }
       const leaf = commandLeaf(node, effective);
+      entersFolder = verb === "cd";
       const effect: PathEffect = slots.operandEffect ?? (verb === "cd" ? evidence ? "read" : "write" : isReadOnlyShellLeaf(leaf, {ignoreRedirects:true}) ? "read" : "write");
       if (!evidence && pathEffectIsConfined(effect, blockReadsOutsideWorkingDirectories)) {
         if (RECURSIVE_TRAVERSAL_COMMANDS.has(verb) && !(verb === "tar" && parseTarListing(knownArgv) && !projectedEnvironment.TAR_OPTIONS)) {

@@ -517,11 +517,11 @@ describe("SideChatView — New button gating during streaming", () => {
 
   it("names the settings file that cannot be read instead of asking for a provider or a key", () => {
     const { api } = makeApi();
-    renderView(api, { hasApiKey: false, activeChatModel: { kind: "none", reason: "settings-not-read", path: "/home/ave-settings.json" } });
+    renderView(api, { hasApiKey: false, activeChatModel: { kind: "none", reason: "settings-not-read", path: "/home/example/.ave/config/ave-settings.json" } });
 
     const { textarea, view } = sideComposer();
     expect(textarea.placeholder).toBe(t("homePrivacy.settingsNotReadTitle"));
-    expect(view.getByTestId("settings-not-read").textContent).toBe(t("be_conversationLoop.settingsNotRead", { path: "/home/ave-settings.json" }));
+    expect(view.getByTestId("settings-not-read").textContent).toBe(t("be_conversationLoop.settingsNotRead", { path: "/home/example/.ave/config/ave-settings.json" }));
     expect(view.queryByTestId("composer-api-key-chip")).toBeNull();
   });
 

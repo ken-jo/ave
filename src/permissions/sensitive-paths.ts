@@ -273,7 +273,8 @@ export const SENSITIVE_PATH_ENTRIES: readonly SensitiveEntry[] = Object.freeze([
   { anchor: "ave-home", segments: ["subscription-runtimes"], kind: "dir", why: "subscription credentials, executable grants, and host-owned runtime state" },
   { anchor: "ave-home", segments: ["keys"], kind: "dir", why: "signing / encryption keys" },
   { anchor: "ave-home", segments: ["config"], kind: "dir", why: "permission settings, user policy, and legacy secrets" },
-  { anchor: "ave-home", segments: ["config", "ave-settings.json"], kind: "file", rotations: true, closedByFolder: true, why: "app settings: closed to every tool in every mode, as they were in the app data folder" },
+  { anchor: "ave-home", segments: ["config", "ave-settings.json"], kind: "file", rotations: true, closedByFolder: true, why: "app settings: closed to every tool in every mode" },
+  { anchor: "ave-home", segments: ["config", ".ave-settings.json"], kind: "file", rotations: true, closedByFolder: true, why: "app settings: what an interrupted save leaves" },
   { anchor: "ave-home", segments: ["ave-secrets.json"], kind: "file", rotations: true, why: "legacy consolidated secrets file, and fresh copies preserved by configuration cleanup" },
   { anchor: "ave-home", segments: ["settings.json"], kind: "file", rotations: true, why: "app settings + permission configuration, and fresh copies preserved by configuration cleanup" },
   { anchor: "ave-home", segments: ["permissions.json"], kind: "file", rotations: true, why: "permission settings and protected backup names; staged replacement deletes the previous file" },
@@ -449,7 +450,7 @@ function isAdmissionEntry(entry: SensitiveEntry): boolean {
   const [first, second, third] = entry.segments;
   // `terminal-state` is the user's own terminal screen kept for restoring a tab: no rule, remembered grant, reviewer or mode opens it to a tool.
   if (entry.anchor === "ave-home") return ["secrets", "keys", "subscription-runtimes", "ave-secrets.json", "auth-partitions.json", "host-runtime", "terminal-state", "diff-cache", "browser-downloads", "hooks"].includes(first!)
-    || (first === "plugins" && second === "auth-partitions.json") || (first === "config" && second === "ave-settings.json");
+    || (first === "plugins" && second === "auth-partitions.json") || (first === "config" && /^\.?ave-settings\.json$/u.test(second ?? ""));
   if (entry.anchor === "root") return second === "shadow";
   if (["Library", "AppData", ".mozilla", ".thunderbird", "snap", ".var", ".password-store"].includes(first!)) return true;
   if (first === ".local" && second === "share") return third === "keyrings" || third === "kwalletd";
@@ -872,15 +873,26 @@ export function keepProjectEscapes(paths: readonly PermissionPathEvidence[], pro
 
 /** What the matchers report for the folder of the person's own hooks. */
 const HOOK_FOLDER_ROW = "ave-home:hooks";
+/** What they report for the folder that holds the app settings. A file in it keeps its own row. */
+const SETTINGS_FOLDER_ROW = "ave-home:config";
 
 /**
- * The folder of the person's hooks by its own name, also where that name is a link, and for a write the Ave home that holds it:
- * to move, delete or replace the home does the same to the hooks. The matchers know the folder by what it resolves to.
+ * The row of a folder of the Ave home that is closed as a whole. The folder of the person's hooks is closed with everything in it. The
+ * settings folder is closed itself: to read, move, delete, link or change it does the same to the settings file. Both go by their own
+ * name, also where that name is a link, and for a write the home that holds them counts too. The matchers know a folder by what it
+ * resolves to.
  */
-function touchesHookFolder(spellings: readonly string[], effect: PathEffect, canonicalize: (path: string) => string): boolean {
+function closedHomeFolder(spellings: readonly string[], effect: PathEffect, canonicalize: (path: string) => string): string | null {
   const folded = (path: string) => caseFoldForMatch(normalizePath(path).normalize("NFC")).replace(/\/+$/u, "");
-  return [pathResolve(aveHome()), canonicalize(aveHome())].map(folded).some((home) => spellings.map(folded)
-    .some((path) => path === home ? effect === "write" : `${path}/`.startsWith(`${home}/hooks/`)));
+  const homes = [pathResolve(aveHome()), canonicalize(aveHome())].map(folded);
+  const paths = spellings.map(folded);
+  if (homes.some((home) => paths.some((path) => path === home ? effect === "write" : `${path}/`.startsWith(`${home}/hooks/`)))) return HOOK_FOLDER_ROW;
+  return homes.some((home) => paths.includes(`${home}/config`)) ? SETTINGS_FOLDER_ROW : null;
+}
+
+/** To change into the settings folder touches nothing in it; what the command does there is judged by its own paths. */
+export function enterSettingsFolder(path: PermissionPathEvidence): PermissionPathEvidence {
+  return path.effect === "read" && path.admissionDenial === SETTINGS_FOLDER_ROW ? { ...path, admissionDenial: null } : path;
 }
 
 /** What a reviewed hook's own start reads in the folder of the person's hooks. Everything else, and every write, keeps its answer. */
@@ -954,7 +966,7 @@ export function createPermissionPathEvidence(
     const observation = {
       secret: secretMatcher(secretLexical) ?? (secretCanonical === secretLexical ? null : secretMatcher(secretCanonical)) ?? opaque ?? null,
       admissionDenial: matcher.admission(lexical) ?? (canonical === lexical ? null : matcher.admission(canonical))
-        ?? (inspectHostFiles && touchesHookFolder([lexical, canonical], path.effect, matchingCanonicalize) ? HOOK_FOLDER_ROW : null),
+        ?? (inspectHostFiles ? closedHomeFolder([lexical, canonical], path.effect, matchingCanonicalize) : null),
       protectedControl: path.effect === "write" ? protectedControlEntryFor(lexical, matchingCanonicalize, { inspectHostFiles }) ?? protectedControlEntryFor(canonical, matchingCanonicalize, { inspectHostFiles }) ?? opaque : undefined,
       projectEscape,
       ...(projectEscape && !unmapped && !within(posix.normalize(named)) ? { parentPathOnly: true as const } : {}),

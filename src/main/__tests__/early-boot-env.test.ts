@@ -151,6 +151,8 @@ describe("runEarlyBootEnv", () => {
     marker.state = installed ? "present" : "absent";
     setProcessPlatform("win32");
     vi.stubEnv("AVE_HOME", home);
+    // The normal profile reads the settings below the home of the account: a made-up one here.
+    for (const name of ["HOME", "USERPROFILE"]) vi.stubEnv(name, userDataPath);
     mockedElectron.app.commandLine.hasSwitch.mockImplementation((name) => name === "user-data-dir" && userDataDir);
     mockedElectron.app.isPackaged = true;
     try {
