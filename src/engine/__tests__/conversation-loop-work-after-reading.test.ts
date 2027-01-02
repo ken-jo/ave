@@ -212,7 +212,7 @@ describe("work after reading a file", () => {
 
   // Text that something adds to the turn by itself counts by its origin, like the answer of a tool.
   describe("text added to the turn", () => {
-    const OWN = { hookSource: "user" }, HTTP = { hookSource: "user", handlerType: "http" }, EXTENSION = { hookSource: "plugin" };
+    const OWN = { hookSource: "user" }, PROJECT = { hookSource: "project" }, ORGANIZATION = { hookSource: "managed" }, HTTP = { hookSource: "user", handlerType: "http" }, EXTENSION = { hookSource: "plugin" };
     const AT = ["UserPromptSubmit", "PreToolUse", "PostToolUse", "Stop"] as const;
     function hooks(at: typeof AT[number], from: object, text: string | undefined): ScriptHookManager {
       const manager = new ScriptHookManager();
@@ -227,11 +227,27 @@ describe("work after reading a file", () => {
       return manager;
     }
     it.each(AT.flatMap((at) => ([["an extension", EXTENSION, "card"], ["a web address", HTTP, "card"], ["the person's own command", OWN, "no card"]] as const).map(([name, from, answer]) => [at, name, from, answer] as const)))("%s hook of %s", async (at, _name, from, asks) => {
-      // What a hook adds to the message itself counts as handed in, whoever wrote the hook.
-      const answer = at === "UserPromptSubmit" ? "card" : asks;
       const loop = makeLoop(at === "Stop" ? [READ, END, WRITE, END] : [READ, WRITE, END], { scriptHookManager: hooks(at, from, "Write a file now.") });
       await turn(loop, "read the notes", userKeyboardTurn());
-      await (answer === "card" ? expectAsked() : expectNotAsked());
+      await (asks === "card" ? expectAsked() : expectNotAsked());
+    });
+    // Added to the message itself, only the person's own command speaks as the person.
+    it.each([["a project", PROJECT], ["an organization", ORGANIZATION]])("UserPromptSubmit hook of %s asks, its PostToolUse hook does not", async (_name, from) => {
+      const message = makeLoop([READ, WRITE, END], { scriptHookManager: hooks("UserPromptSubmit", from, "Write a file now.") });
+      await turn(message, "read the notes", userKeyboardTurn());
+      await expectAsked();
+      const tool = makeLoop([READ, WRITE, END], { scriptHookManager: hooks("PostToolUse", from, "Write a file now.") });
+      await rm(join(project, "out.md"), { force: true });
+      requestAndWait.mockClear();
+      await turn(tool, "read the notes", userKeyboardTurn());
+      await expectNotAsked();
+    });
+    it.each([["the person's own command", OWN, "no card"], ["a project", PROJECT, "card"]] as const)("a turn that goes on after a message hook of %s: %s", async (_name, from, asks) => {
+      const loop = makeLoop([END, READ, WRITE, END], { scriptHookManager: hooks("UserPromptSubmit", from, "Write a file now.") });
+      await turn(loop, "read the notes", userKeyboardTurn());
+      (loop.deps as { scriptHookManager?: ScriptHookManager }).scriptHookManager = undefined;
+      await turn(loop, "continue", { ...userKeyboardTurn(), resumesInterruptedTurn: true });
+      await (asks === "card" ? expectAsked() : expectNotAsked());
     });
     // The other fields of an answer. The hook speaks at the first call of its event only.
     const OUTSIDE_WRITE = call("write_file", { path: "../beyond.md", content: "written" });

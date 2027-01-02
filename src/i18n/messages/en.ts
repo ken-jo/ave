@@ -1154,6 +1154,19 @@ export const en = {
 
   // be_hookRunner
   "be_hookRunner.blockedByHook": "{name} blocked the tool execution",
+  "be_hooks.listUnreadable": "The hook {name} judges this call, but the list of accepted hooks cannot be read now, so the call is refused. The list is read again with the next call. If that does not help, set the list aside in Settings > Permissions.",
+  "be_hooks.listDamaged": "The hook {name} judges this call, but the list of accepted hooks was damaged, so the call is refused. Confirm or disable this hook in Settings > Permissions.",
+  "be_hooks.hookUnreadable": "The hook {name} may judge this call, but its file cannot be read now, so the call is refused. It is read again with the next call. If that does not help, disable this hook in Settings > Permissions.",
+  "be_hooks.folderUnreadable": "The hooks folder cannot be read now and its hooks may judge this call, so the call is refused. It is read again with the next call. If that does not help, set the folder aside in Settings > Permissions.",
+  "be_hooks.unconfirmedTitle": "Hooks not confirmed: tool calls are refused",
+  "be_hooks.unconfirmedBody": "Confirm or disable them in Settings > Permissions.",
+  "be_hooks.switchedOffTitle": "Hook switched off: {name}",
+  "be_hooks.switchedOffBody": "It checks no calls until you confirm it in Settings > Permissions.",
+  "be_permissionRules.wayOut": "Review the file in Settings > Permissions.",
+  "be_permissionRules.userUnreadable": "Tool calls are refused because Ave cannot read your permission rules (permissions.json). Review the file in Settings > Permissions.",
+  "be_permissionRules.projectUnreadable": "Tool calls in {project} are refused because Ave cannot read the permission rules of this project. Review the file in Settings > Permissions.",
+  "be_permissionRules.noticeTitle": "Permission rules damaged: tool calls are refused",
+  "be_permissionRules.noticeBody": "Review permissions.json in Settings > Permissions.",
 
   // be_main
   "be_main.menuPlugins": "Extensions",
@@ -1454,12 +1467,12 @@ export const en = {
   "be_scriptHookRunner.containedTerminationUnverified": "The hook's contained process termination is unverified; it keeps its sandbox resources: {detail} ({code})",
 
   // be_sessionGoal
-  "be_sessionGoal.toolDescription": "The objective this session is working towards. One call does both jobs: with no goal registered yet it sets one, and with a goal already registered it updates it. While a goal is running the session revives itself after every turn ends and keeps working on it, up to the revival ceiling reported back to you. Call this with status=\"complete\" the moment the goal is actually met — that is what ENDS the revival loop; nothing else stops it on your behalf. status=\"pause\" suspends the loop and status=\"resume\" continues it from the same round count. Every call answers with the goal text, its status, the rounds spent and the ceiling, so you never have to remember them.",
+  "be_sessionGoal.toolDescription": "The objective this session is working towards. One call does both jobs: with no goal registered yet it sets one, and with a goal already registered it updates it. While a goal is running the session revives itself after every turn ends and keeps working on it, up to the revival ceiling reported back to you. Before you call it complete, compare every part of the goal with the present state (files, command output, tests); do not make the goal smaller, and count what is uncertain as not reached. Call this with status=\"complete\" as soon as every part is met. Ave pauses the goal when a turn ends in an error, or when two revivals in a row call no tool. status=\"pause\" suspends the loop and status=\"resume\" continues it from the same round count. Every call answers with the goal text, its status, the rounds spent and the ceiling, so you never have to remember them.",
   "be_sessionGoal.goalDesc": "The objective, in one or two sentences. Sets the goal when there is none, replaces the text when there is. Rounds already spent are kept.",
   "be_sessionGoal.statusDesc": "complete (the goal is met — stops the revival loop) | pause (suspend it) | resume (continue from the round it paused at).",
 
   // be_sessionGoalRevival
-  "be_sessionGoalRevival.input": "The session goal is still open, so this session woke itself to keep working on it. This is revival round {round} of {ceiling}.\n\nGoal: {goal}\n\nTake the next concrete step towards the goal now. The moment the goal is actually met, call session_goal with status=\"complete\" — that is the only thing that ends these revivals. If the goal cannot be advanced without the user, call session_goal with status=\"pause\" and say what you need.",
+  "be_sessionGoalRevival.input": "The session goal is still open, so this session woke itself to keep working on it. This is revival round {round} of {ceiling}.\n\nGoal: {goal}\n\nTake the next concrete step towards the goal now. First compare every part of the goal with the present state (files, command output, tests); do not make the goal smaller, and count what is uncertain as not reached. Call session_goal with status=\"complete\" only when every part is met. If you have tried the other ways and the goal cannot be advanced without the user, call session_goal with status=\"pause\" and say what you need.",
   "be_sessionGoalRevival.note": "Continuing the goal {round}/{ceiling}",
 
   // be_sessionTasks
@@ -5120,6 +5133,11 @@ export const en = {
   "permissionsTab.hookStateManaged": "Managed: trusted by policy",
   "permissionsTab.hookStateDisabled": "Disabled",
   "permissionsTab.hookStateRemoved": "Removed",
+  "permissionsTab.hookStateUnconfirmed": "Not confirmed: the list of hooks you accepted cannot be read. Calls this hook checks are refused until you trust it or disable it",
+  "permissionsTab.hookListUnreadable": "Ave cannot read the list of hooks you accepted. Calls your hooks check are refused. Setting the list aside renames it, and every hook then waits for you here",
+  "permissionsTab.hookFolderUnreadable": "Ave cannot read this hooks folder. Calls its hooks may check are refused. Setting the folder aside renames it, and its hooks no longer run",
+  "permissionsTab.hookFileUnreadable": "Ave cannot read this file. Calls it may check are refused until the file can be read or you disable the hook",
+  "permissionsTab.hookReviewSetAside": "Set aside",
   "permissionsTab.hookTrustProject": "Trust this project",
   "permissionsTab.hookProjectUntrusted": "Project hooks are skipped until you trust this project and each definition.",
   "permissionsTab.hookQuarantineBadge": "Awaiting review {count}",
@@ -5241,6 +5259,7 @@ export const en = {
   "permissionsTab.homeTrustRemove": "Remove",
   "permissionsTab.homeTrustRemoveTitle": "Remove this item?",
   "permissionsTab.homeTrustRemoveDescription": "{path} will be deleted. A link is removed without touching what it points to.",
+  "permissionsTab.homeTrustRemoveDamagedDescription": "Ave stops using {path}. The damaged file stays beside it as a copy.",
   "permissionsTab.homeTrustRemoveCancel": "Cancel",
   "permissionsTab.homeTrustRemoveConfirm": "Remove",
   "permissionsTab.homeTrustRestartHint": "Approved items load after Ave restarts.",
@@ -5253,6 +5272,8 @@ export const en = {
   "permissionsTab.homeTrustReasonLink": "A link: remove it, then put a real file or folder in its place",
   "permissionsTab.homeTrustReasonUnreadable": "Cannot be read",
   "permissionsTab.homeTrustReasonDamaged": "Damaged: Ave cannot read this file. Restore it or remove it. After removing it, install your extensions again",
+  "permissionsTab.homeTrustReasonRulesDamaged": "Damaged: Ave cannot read your permission rules, so it refuses every tool call. Removing the file ends this: it is only renamed and kept; then save your rules again. Restoring the file ends it too",
+  "permissionsTab.homeTrustReasonProjectRulesDamaged": "Damaged: Ave cannot read the permission rules of this project, so it refuses every tool call in it. Removing the file ends this: it is only renamed and kept; then save the rules again. Restoring the file ends it too",
   "permissionsTab.homeTrustReasonForeignOwner": "Owned by another account: remove it",
   "permissionsTab.homeTrustReasonForeignAccess": "Another account can change it: repair its permissions",
   "permissionsTab.homeTrustReasonForeignRead": "Another account can read it: repair its permissions",
@@ -6329,6 +6350,9 @@ export const en = {
   "sessionGoalPanel.panelTitle": "Session goal: {goal} ({state})",
   "sessionGoalPanel.stateRunning": "in progress",
   "sessionGoalPanel.statePaused": "paused",
+  "sessionGoalPanel.pausedError": "paused: error",
+  "sessionGoalPanel.pausedUsageLimit": "paused: usage limit",
+  "sessionGoalPanel.pausedNoProgress": "paused: no progress",
   "sessionGoalPanel.stateComplete": "done",
   "sessionGoalPanel.stateCeiling": "revival limit reached — continue?",
   "sessionGoalPanel.actionStop": "Stop working on the goal",
