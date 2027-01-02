@@ -6,6 +6,7 @@ import { prepareMarkedToolResultsForWire } from "../wire-serialize.js";
 import { classifyProviderError, type ClassifiedError } from "../llm/error-classifier.js";
 import {
   extractProviderErrorDiagnostics,
+  RetryableStreamEventError,
   withProviderErrorClassification,
   type ProviderErrorDiagnostics,
   type ProviderErrorReason,
@@ -94,9 +95,19 @@ export type StreamCollectResult =
       userMessage: string;
       classification: string;
       providerError: ProviderErrorDiagnostics;
+      unavailableBeforeOutput?: true;
       /** Billed usage the provider reported for a failed round (a decline). */
       usage?: TokenUsage;
     };
+
+/** Only a structured first-event refusal can leave a suspended child eligible for an explicit retry. */
+function initialUnavailable(event: Extract<StreamEvent, { type: "error" }>, classification: string) {
+  const info = event.providerError;
+  return info?.origin === "provider" && info.statusCode === 503 && info.isRetryable === true
+    && !event.usage && [classification, event.classification, info.classification].every(
+      value => value === undefined || value === "network" || value === "unknown",
+    );
+}
 
 /** Name the provider's own reason when the classified text would hide it (a retry wrapper reads "Provider returned error").
  * Display only: the classification that drives recovery is unchanged. */
@@ -318,6 +329,7 @@ export async function collectRoundStream(
             userMessage,
             classification,
             providerError,
+            ...(!began && !sawMessageComplete && initialUnavailable(event, classification) ? { unavailableBeforeOutput: true } : {}),
             ...(event.usage ? { usage: event.usage } : {}),
           };
         }
@@ -351,6 +363,8 @@ export async function collectRoundStream(
       userMessage: provider.subscriptionRuntime ? classified.userMessage : withProviderReason(classified, diagnostics.providerReason),
       classification: classified.category,
       providerError: withProviderErrorClassification(diagnostics, classified.category),
+      ...(!began && !sawMessageComplete && err instanceof RetryableStreamEventError
+        && initialUnavailable(err.event, classified.category) ? { unavailableBeforeOutput: true } : {}),
     };
   }
 

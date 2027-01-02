@@ -141,6 +141,22 @@ describe("provider failure presentation", () => {
 });
 
 describe("provider reason behind a retry wrapper", () => {
+  it("keeps a verified provider 503 across fallback exhaustion", async () => {
+    const adapter = new ScriptedProvider([{
+      type: "error", error: "overloaded",
+      providerError: { origin: "provider", statusCode: 503, isRetryable: true, messagePreview: "overloaded" },
+    }]);
+    const provider = new FallbackProvider(adapter, [], () => "fixture-key");
+    vi.useFakeTimers();
+    try {
+      const pending = collectRoundStream({ provider, model: "test-model", systemPrompt: "", messages: [], toolSchemas: [], llmSettings: LLM_SETTINGS });
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(await pending).toMatchObject({ kind: "stream_error", unavailableBeforeOutput: true });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   /** The shape OpenRouter returned on 429: a generic top-level message, the upstream reason in `metadata.raw`. */
   function rateLimitedAfterRetries(): RetryError {
     const lastError = new APICallError({

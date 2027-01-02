@@ -197,6 +197,7 @@ export async function queryLoop(
     text: string;
     toolCalls: TurnToolCall[];
     allToolCallsRefused?: true;
+    initialProviderUnavailable?: true;
     guidanceStepLimitReached?: true;
     usage?: TokenUsage;
     stopReason?: TurnStopReason;
@@ -346,6 +347,7 @@ export async function queryLoop(
         text: string;
         toolCalls: TurnToolCall[];
         allToolCallsRefused?: true;
+        initialProviderUnavailable?: true;
         guidanceStepLimitReached?: true;
         usage?: TokenUsage;
         stopReason?: TurnStopReason;
@@ -1509,7 +1511,11 @@ export async function queryLoop(
           ...(stream.classification ? { reason: stream.classification } : {}),
           data: { round: roundIndex },
         });
-        return withServingIdentity({ text: stream.userMessage, toolCalls: allToolCalls, usage: turnUsage, stopReason: "stream-error" });
+        return withServingIdentity({
+          text: stream.userMessage, toolCalls: allToolCalls, usage: turnUsage, stopReason: "stream-error",
+          ...(self.sessionKind === "subagent" && round === 0 && !answered && attemptedToolCalls === 0 && allToolCalls.length === 0
+            && stream.unavailableBeforeOutput ? { initialProviderUnavailable: true } : {}),
+        });
       }
 
       if (stream.kind === "interrupted") {

@@ -276,6 +276,8 @@ export interface TurnToolCall {
 }
 
 export interface TurnResult {
+  /** The child received a retryable 503 before any answer or tool work. */
+  initialProviderUnavailable?: true;
   text: string;
   toolCalls: TurnToolCall[];
   allToolCallsRefused?: true;

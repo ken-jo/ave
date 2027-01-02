@@ -1,7 +1,16 @@
+import type { StreamEvent } from "./types.js";
 import type { ErrorCategory } from "./error-classifier.js";
 import { isRecord } from "../../shared/is-record.js";
 import { errorMessageOrSerialized } from "../../shared/error-message.js";
 import { scrubDiagnosticSecrets } from "../../shared/dlp.js";
+
+// Keep the structured event when the fallback chain exhausts its attempts.
+export class RetryableStreamEventError extends Error {
+  constructor(readonly event: Extract<StreamEvent, { type: "error" }>) {
+    super(event.error);
+    this.name = "RetryableStreamEventError";
+  }
+}
 
 export interface ProviderRateLimitDiagnostics {
   kind: "tokens-per-minute" | "requests-per-minute" | "unknown";

@@ -3132,7 +3132,7 @@ export class SubAgentRunner {
       stageScope?: StageSubAgentScope;
       stageChild: boolean;
     };
-  }): Promise<SubAgentSpawnResult> {
+  }): Promise<SubAgentSpawnResult & { initialProviderUnavailable?: true }> {
     const { child, trackedRun, instructions, signal, callbacks, spawn } = args;
     const { childSessionId } = trackedRun;
     const stageScope = spawn?.stageScope;
@@ -3234,6 +3234,8 @@ export class SubAgentRunner {
       ok,
       ...(ok ? {} : { error: failureReason ?? summary }),
       ...(stopReason ? { stopReason } : {}),
+      ...(!spawn && stopReason === "stream-error" && output?.initialProviderUnavailable && !output.projectWorkRevoked
+        && toolCallCount === 0 && turnCount === 0 ? { initialProviderUnavailable: true } : {}),
       ...(spawn && output?.endTrustOrigin ? { endTrustOrigin: output.endTrustOrigin } : {}),
       ...(spawn && output?.onlyFileReads ? { onlyFileReads: true as const } : {}),
       ...(spawn && output?.allToolCallsRefused ? { allToolCallsRefused: true as const } : {}),
@@ -4238,6 +4240,12 @@ export class SubAgentRunner {
       return result;
     };
 
+    const restoreWaitingAlias = () => {
+      if (this.trackedRuns.get(resumeId) !== trackedRun) return;
+      if (priorTrackedRun) this.attachTrackedRunChildAlias(priorTrackedRun);
+      else this.trackedRuns.delete(resumeId);
+    };
+
     // A failed read before a local turn consumes neither the suspension nor its
     // pending guidance. Only the attempt ends. Cancellation and a committed
     // wire task still go through their existing terminal transition.
@@ -4246,10 +4254,7 @@ export class SubAgentRunner {
       const extra = resumeRefusal ? { resumeRefusal } : undefined;
       if (executionPolicy) return finishAuthorizedFailure(message, { ...extra, continuationNotStarted: true });
       unregisterResumeChild();
-      if (this.trackedRuns.get(resumeId) === trackedRun) {
-        if (priorTrackedRun) this.attachTrackedRunChildAlias(priorTrackedRun);
-        else this.trackedRuns.delete(resumeId);
-      }
+      restoreWaitingAlias();
       return finishAttemptFailure(message, extra);
     };
 
@@ -4497,7 +4502,7 @@ export class SubAgentRunner {
     }
     callbacks?.onReady?.({ childSessionId: resumeId });
 
-    let result = await this.runChildTurn({
+    const { initialProviderUnavailable, ...attemptResult } = await this.runChildTurn({
       child,
       trackedRun,
       instructions: canonicalContinuationInstructions,
@@ -4522,6 +4527,27 @@ export class SubAgentRunner {
             : "llm-tool-arg"),
       },
     });
+    // The attempt failed; the waiting child did not run. Reopen only after the same
+    // binding is still authoritative under the metadata lock. Never replay a request.
+    if (initialProviderUnavailable && !executionPolicy && !cancellation.signal.aborted) {
+      try {
+        await persistChildTransition(this.deps.subAgentMemoryManager.sessions, resumeId, expected, {
+          subAgentTaskState: A2ATaskState.INPUT_REQUIRED,
+          subAgentSuspensionReason: meta.subAgentSuspensionReason,
+          subAgentSuspensionPrompt: meta.subAgentSuspensionPrompt,
+        });
+      } catch (err) {
+        if (err instanceof ChildAlreadyCanceled) cancellation.abort();
+        const failed = await finishAuthorizedFailure(childMetadataFailure(err, "sub-agent resume metadata update failed"));
+        // Even if the terminal write failed, WORKING is not a resumable state.
+        terminalResumeFailures.add(failed);
+        return failed;
+      }
+      restoreWaitingAlias();
+      this.finalizeRun(trackedRun, attemptResult);
+      return attemptResult;
+    }
+    let result: SubAgentSpawnResult = attemptResult;
     const segmentRounds = result.turnCount;
     result = await this.prepareQuestionStageForPersistence(
       completedQuestionWait,

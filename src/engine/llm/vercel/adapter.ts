@@ -22,6 +22,7 @@ import {
   tool,
   AISDKError,
   APICallError,
+  RetryError,
   type Experimental_DecisionModel,
   type LanguageModel,
   wrapLanguageModel,
@@ -1702,7 +1703,7 @@ export async function* fullStreamToStreamEvent(
       case "error": {
         const err = (part as { error?: unknown }).error;
         throwRetiredModelRefusal(err);
-        const providerError = extractProviderErrorDiagnostics(err);
+        const providerError = streamErrorDiagnostics(err);
         yield {
           type: "error",
           error: providerErrorMessage(err),
@@ -1752,8 +1753,19 @@ export interface MappedError {
   providerError: ProviderErrorDiagnostics;
 }
 
-export function mapAiSdkErrorToAve(err: unknown): MappedError {
+function streamErrorDiagnostics(err: unknown): ProviderErrorDiagnostics {
   const diagnostics = extractProviderErrorDiagnostics(err);
+  // The SDK wraps pre-stream HTTP failures. A mixed set of attempts cannot
+  // establish unavailability. Keep the wrapper's scrubbed text in either case.
+  if (RetryError.isInstance(err) && err.reason === "maxRetriesExceeded" && err.errors.length > 0
+    && err.errors.every(error => APICallError.isInstance(error) && error.statusCode === 503 && error.isRetryable)) {
+    return { ...diagnostics, origin: "provider", statusCode: 503, isRetryable: true };
+  }
+  return diagnostics;
+}
+
+export function mapAiSdkErrorToAve(err: unknown): MappedError {
+  const diagnostics = streamErrorDiagnostics(err);
   let raw: string;
 
   if (APICallError.isInstance(err)) {

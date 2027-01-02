@@ -17,6 +17,7 @@ import { createLogger } from "../../../lib/logger.js";
 import { sleep } from "../../../shared/abortable-deadline.js";
 import { errorMessage } from "../../../shared/error-message.js";
 import { createRequestInputProjector } from "../../request-input-projection.js";
+import { RetryableStreamEventError } from "../provider-error-diagnostics.js";
 import { isPermanentProxyFailure } from "../error-classifier.js";
 import { noRetirementEvidence } from "../model-wire-gate.js";
 import { RetiredModelError } from "../retired-model-error.js";
@@ -92,14 +93,6 @@ const MAX_ATTEMPTS_PER_PROVIDER = 5;
 const MAX_NAMED_WAIT_MS = 60_000;
 
 type ErrorStreamEvent = Extract<StreamEvent, { type: "error" }>;
-
-// Preserve structured subscription error events for bounded engine recovery after transient retries.
-class RetryableStreamEventError extends Error {
-  constructor(readonly event: ErrorStreamEvent) {
-    super(event.error);
-    this.name = "RetryableStreamEventError";
-  }
-}
 
 function isNonRetryable(err: unknown): boolean {
   // User cancellation must propagate without retries or fallback.

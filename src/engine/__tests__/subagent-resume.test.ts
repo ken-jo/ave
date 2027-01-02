@@ -24,6 +24,8 @@ import {
 import { ParentDirectiveMailbox } from "../parent-directive-mailbox.js";
 import type { LLMProvider, StreamEvent, StreamTurnParams,
 } from "../llm/types.js";
+import { VercelUnifiedProvider } from "../llm/vercel/adapter.js";
+import { noRetirementEvidence } from "../llm/model-wire-gate.js";
 import { SystemPromptBuilder } from "../../prompts/system-prompt-builder.js";
 import { makePromptMemorySource } from "../../prompts/__tests__/test-helpers.js";
 import { createAgentSpawnTool } from "../../tools/agent-spawn.js";
@@ -3378,12 +3380,107 @@ describe("SubAgentRunner.resume — re-hydration (PR-C)", () => {
     }
   });
 
-  it.each(["missing", "scope", "503", "correctable answer", "background missing"])(
+  const unavailable = {
+    type: "error", error: "HTTP 503 Service Unavailable",
+    providerError: { origin: "provider", statusCode: 503, isRetryable: true, messagePreview: "Service Unavailable" },
+  } as const;
+
+  it.each(["live", "restart"])("preserves a waiting helper on an initial provider 503 until explicit retry (%s)", async mode => {
+    const { subStore, runner, toolRegistry } = makeNoopRunner();
+    const origin = "5ac841fb-8d77-4d14-8003-94d151fa5346";
+    const spawn = patchProvider(waitingSpawnProvider());
+    const { childSessionId: id } = await runner.spawn({
+      title: "waiting", instructions: "original work", toolScope: exactToolScope(["noop"]),
+      maxRounds: 1, originSessionId: origin, spawnId: "original",
+    }).finally(spawn);
+    const before = subStore.sessions.loadSessionMetadata(id);
+    if (!before) throw new Error("Missing waiting child metadata");
+    const waiting = runner.getRunStatus(id, origin);
+    expect(waiting?.taskState).toBe("TASK_STATE_INPUT_REQUIRED");
+    const failed = new ScriptedProvider([[unavailable]]);
+    const transport = vi.fn<typeof fetch>(async () => Response.json(
+      { error: { message: "Overloaded", type: "server_error" } }, { status: 503, headers: { "retry-after-ms": "1" } },
+    ));
+    const restore = patchProvider(mode === "live" ? failed : new VercelUnifiedProvider(
+      "groq", "fixture-key", "https://gateway.invalid/v1", transport, { getRetiredModelId: noRetirementEvidence },
+    ));
+    const tool = createAgentSpawnTool({ getRunner: () => runner, emit: () => {} });
+    const result = await tool.execute(
+      { resumeId: id, instructions: "continue" },
+      { cwd: process.cwd(), extraAllowedDirectories: [], metadata: { sessionId: origin, spawnDepth: 0 } },
+    ).finally(restore);
+    expect(result.isError).toBe(true);
+    expect(JSON.parse(result.output)).toMatchObject({
+      resumeId: id, resumeGuidance: t("be_agentSpawn.resumeRetryGuidance"), error: expect.any(String),
+    });
+    if (mode === "live") expect(failed.turnsServed).toBe(1);
+    else expect(transport).toHaveBeenCalledTimes(3);
+    expect(runner.getRunStatus(id, origin)).toEqual(waiting);
+    const store = mode === "restart" ? makeSubStore() : subStore;
+    const next = mode === "restart" ? makeRunner(toolRegistry, store) : runner;
+    expect(store.sessions.loadSessionMetadata(id)).toMatchObject({
+      subAgentTaskState: "TASK_STATE_INPUT_REQUIRED", subAgentSuspensionReason: "budget",
+      budgetResumeCount: before.budgetResumeCount, cumulativeRounds: before.cumulativeRounds,
+    });
+    const provider = cleanSpawnProvider();
+    const reset = patchProvider(provider);
+    const resumed = await next.resume(id, "finish it", "waiting", undefined, origin).finally(reset);
+    expect(resumed).toMatchObject({ ok: true, childSessionId: id, stopReason: "end_turn", toolCallCount: 0 });
+    expect(provider.turnsServed).toBe(1);
+    expect(JSON.stringify(provider.observedMessages)).toContain("original work");
+    if (mode === "live") {
+      const sent = failed.observedMessages[0] as unknown[];
+      expect((provider.observedMessages[0] as unknown[]).slice(0, sent.length)).toEqual(sent);
+    }
+    expect(store.sessions.loadSessionMetadata(id)).toMatchObject({
+      subAgentTaskState: "TASK_STATE_COMPLETED", budgetResumeCount: 1,
+    });
+  });
+
+  it.each(["unverified", "non-retryable", "partial", "reasoning", "tool", "completed", "after execution", "storage failure"])(
+    "does not reopen a helper on an unsafe provider 503 (%s)", async mode => {
+      const { subStore, runner } = makeNoopRunner();
+      const origin = "5ac841fb-8d77-4d14-8003-94d151fa5346";
+      const spawn = patchProvider(waitingSpawnProvider());
+      const { childSessionId: id } = await runner.spawn({
+        title: "waiting", instructions: "original work", toolScope: exactToolScope(["noop"]),
+        maxRounds: 1, originSessionId: origin,
+      }).finally(spawn);
+      if (mode === "storage failure") {
+        const update = subStore.sessions.updateSessionMetadata.bind(subStore.sessions);
+        vi.spyOn(subStore.sessions, "updateSessionMetadata").mockImplementation((session, edit, options) =>
+          update(session, current => {
+            const next = edit(current);
+            if (next?.subAgentTaskState === "TASK_STATE_INPUT_REQUIRED") throw new Error("cannot restore suspension");
+            return next;
+          }, options));
+      }
+      const call = { type: "tool_call", id: "one", name: "noop", input: {} } as const;
+      const first: StreamEvent[] = [];
+      if (mode === "partial") first.push({ type: "text_delta", text: "partial" }, { type: "text_replaced", text: "" });
+      if (mode === "reasoning") first.push({ type: "reasoning_delta", text: "thought" });
+      if (mode === "tool") first.push(call);
+      if (mode === "completed") first.push({ type: "message_complete", stopReason: "end_turn" });
+      first.push(mode === "unverified" ? { type: "error", error: unavailable.error }
+        : mode === "non-retryable" ? { ...unavailable, providerError: { ...unavailable.providerError, isRetryable: false } }
+          : unavailable);
+      const provider = new ScriptedProvider(mode === "after execution"
+        ? [[call, { type: "message_complete", stopReason: "tool_use" }], first] : [first]);
+      const reset = patchProvider(provider);
+      const result = await runner.resume(id, "continue", "waiting", undefined, origin).finally(reset);
+      expect(result).toMatchObject(mode === "storage failure"
+        ? { ok: false, error: "cannot restore suspension" } : { ok: false, stopReason: "stream-error" });
+      if (mode === "after execution") expect(result.toolCallCount).toBe(1);
+      expect(subStore.sessions.loadSessionMetadata(id)?.subAgentTaskState).toBe("TASK_STATE_FAILED");
+    },
+  );
+
+  it.each(["missing", "scope", "correctable answer", "question 503", "background missing"])(
     "bases agent_spawn retry guidance on the saved child state (%s)", async mode => {
       const { subStore, runner } = makeNoopRunner();
       const originSessionId = "5ac841fb-8d77-4d14-8003-94d151fa5346";
       const id = `sub-${sha256Hex(originSessionId).slice(0, 8)}-76b2a5c4-b846-48a7-9db0-889f91ab7f21`;
-      const retry = mode === "correctable answer";
+      const retry = mode === "correctable answer" || mode === "question 503";
       const background = mode === "background missing";
       await subStore.sessions.saveSessionMetadata(id, {
         sessionKind: "subagent", originSessionId, subAgentTitle: "waiting", sourceTools: mode === "scope" ? [] : ["noop"],
@@ -3391,14 +3488,11 @@ describe("SubAgentRunner.resume — re-hydration (PR-C)", () => {
         ...(retry ? { subAgentSuspensionPrompt: "Which option?" } : {}),
       });
       if (!mode.endsWith("missing")) await subStore.sessions.saveSession(id, [{ role: "user", content: "original request" }]);
-      const provider = new ScriptedProvider([[{
-        type: "error", error: "HTTP 503 Service Unavailable",
-        providerError: { origin: "provider", statusCode: 503, isRetryable: true, messagePreview: "Service Unavailable" },
-      }]]);
+      const provider = new ScriptedProvider([[unavailable]]);
       const restore = patchProvider(provider);
       const tool = createAgentSpawnTool({ getRunner: () => runner, emit: () => {} });
       const result = await tool.execute(
-        { resumeId: id, instructions: retry ? "x".repeat(9_000) : "continue" },
+        { resumeId: id, instructions: mode === "correctable answer" ? "x".repeat(9_000) : "continue" },
         { cwd: process.cwd(), extraAllowedDirectories: [], metadata: { sessionId: originSessionId, spawnDepth: 0, supportsA2AParentDelivery: background } },
       ).finally(restore);
       expect(result.isError).toBe(!background);
@@ -3408,8 +3502,9 @@ describe("SubAgentRunner.resume — re-hydration (PR-C)", () => {
       expect(saved).not.toHaveProperty("resumeTerminal");
       expect(payload).not.toHaveProperty("resumeTerminal");
       expect(payload.resumeRefusal).toBeUndefined();
-      expect(provider.turnsServed).toBe(mode === "503" ? 1 : 0);
+      expect(provider.turnsServed).toBe(mode === "question 503" ? 1 : 0);
       if (retry) {
+        expect(saved?.subAgentSuspensionPrompt).toBe("Which option?");
         expect(payload.resumeId).toBe(id);
         expect(payload.resumeGuidance).toBe(t("be_agentSpawn.resumeRetryGuidance"));
         const finish = patchProvider(cleanSpawnProvider());
