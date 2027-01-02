@@ -347,10 +347,11 @@ function handedOnCommands(program: ShellStatement): readonly ShellRuleCommand[] 
 }
 
 /** The commands with the values that the line itself gives its variables: `X=rm; $X a`. A value from elsewhere stays unknown. For deny rules only. */
-function withLineValues({ command, facts }: ParsedShellCommand): readonly ShellRuleCommand[] {
+function withLineValues({ command, analysis, facts }: ParsedShellCommand): readonly ShellRuleCommand[] {
   const known = facts.get("line-values") as readonly ShellRuleCommand[] | undefined;
   if (known) return known;
-  if (!/\$/u.test(command) || !/\w\+?=|\bfor\b|\bprintf\b/u.test(command)) return [];
+  // A line over the analysis limit counts as unread here too.
+  if (!analysis.ok || !/\$/u.test(command) || !/\w\+?=|\bfor\b|\bprintf\b/u.test(command)) return [];
   const found: ShellRuleCommand[] = [];
   const goOn = () => true;
   try {

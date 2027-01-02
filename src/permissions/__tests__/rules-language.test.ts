@@ -616,7 +616,7 @@ describe("the fixed text given to a nested shell (owner decision 2026-12-25)", (
 
   it("meets a deny rule with the values that the line gives its variables", () => {
     const answer = (command: string, pattern = "Bash(rm *)") => evaluateShellRules(command, rules({ deny: [pattern] })).decision;
-    for (const command of ["X=rm; $X a", "X=rm && \"$X\" a", "export X=rm; $X a", "X=r; ${X}m a", "X=rm; Y=$X; $Y a", "X=rm; for i in 1 2; do $X a; done", "for c in ls rm; do $c a; done", "X=rm; timeout 5 $X a", "X=rm; flock f $X a", "X=rm; bash -c \"$X a\"", "X=rm; if true; then $X a; fi", "X=rm; ( $X a )", "X=rm; echo a | $X a", "X=/bin/rm; $X a", "X=ls; X=rm; $X a", "if true; then X=rm; fi; $X a", "f() { $1 a; }; f rm", "A=(rm a); ${A[@]}", "X=rm; unset Y; $X a"]) expect(answer(command), command).toBe("deny");
+    for (const command of ["X=rm; $X a", "X=rm && \"$X\" a", "export X=rm; $X a", "X=r; \x24{X}m a", "X=rm; Y=$X; $Y a", "X=rm; for i in 1 2; do $X a; done", "for c in ls rm; do $c a; done", "X=rm; timeout 5 $X a", "X=rm; flock f $X a", "X=rm; bash -c \"$X a\"", "X=rm; if true; then $X a; fi", "X=rm; ( $X a )", "X=rm; echo a | $X a", "X=/bin/rm; $X a", "X=ls; X=rm; $X a", "if true; then X=rm; fi; $X a", "f() { $1 a; }; f rm", "A=(rm a); \x24{A[@]}", "X=rm; unset Y; $X a"]) expect(answer(command), command).toBe("deny");
     for (const command of ["X=rm; echo $X", "X=rm; echo \"$X a\"", "X=ls; $X a", "X=rm; X=ls; $X a", "X='rm a'; git commit -m \"$X\"", "$HOME/bin/x a", "X=a; cat $X", "for f in rm ls; do echo $f; done"]) expect(answer(command), command).toBeNull();
     expect(answer("X=git; $X push origin", "Bash(git push *)")).toBe("deny");
     expect(answer("V=push; git $V origin", "Bash(git push *)")).toBe("deny");
