@@ -15,6 +15,7 @@ import type { TurnDecisionEvent } from "../turn/types.js";
 import { makeTurnJournalStore, ENOUGH_TO_HOLD_BACK } from "./support/conversation-loop-fixtures.js";
 import { endTurnScript } from "./conversation-loop-test-helpers.js";
 import { userKeyboardTurn } from "../../__tests__/support/user-keyboard-turn.js";
+import { storedMetadata } from "../../__tests__/support/stored-metadata.js";
 
 class RecordingProvider implements LLMProvider {
   readonly vendor = "openai" as const;
@@ -179,7 +180,7 @@ describe("ConversationLoop — eager active-plugin tool exposure (#1176)", () =>
     const { memoryManager } = first.deps;
     let saved: SessionMetadata = { title: "Notes" };
     Object.assign(memoryManager.sessions, {
-      loadSessionMetadata: () => saved,
+      readSessionMetadataStrict: () => storedMetadata(saved),
       updateSessionMetadata: async (_id: string, edit: (current: SessionMetadata | null) => SessionMetadata | undefined) => {
         saved = edit(saved) ?? saved;
       },
@@ -192,7 +193,7 @@ describe("ConversationLoop — eager active-plugin tool exposure (#1176)", () =>
 
     const resumed = makeLoop({ provider: new RecordingProvider(endTurnScript("ok")) });
     Object.assign(resumed.deps.memoryManager.sessions, {
-      loadSessionMetadata: () => saved,
+      readSessionMetadataStrict: () => storedMetadata(saved),
       loadSession: () => first.getHistory().getMessages(),
       saveSession: async () => {},
     });

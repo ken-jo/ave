@@ -172,7 +172,7 @@ describe("Tailnet observer lifecycle", () => {
       expect(f.startServer).not.toHaveBeenCalled();
 
       const service = createTailnetObserverConfigService({
-        pairedSharingBootstrapFailed: () => false,
+        sharing: { start: async () => false, end: async () => undefined, failed: () => false },
         env, readConfigFile: read,
         writeConfigFile: file => writeTailnetObserverConfigFile(file, namespace),
         readOwnDeviceAdmission: async () => false,
@@ -764,7 +764,7 @@ function settingsForPortTest(
     return { ok: true as const };
   });
   const settings = createTailnetObserverConfigService({
-    pairedSharingBootstrapFailed: () => false,
+    sharing: { start: async () => false, end: async () => undefined, failed: () => false },
     env: bootEnv,
     readConfigFile,
     writeConfigFile,
@@ -964,7 +964,7 @@ describe.each(["win32", "darwin", "linux"] as const)("Tailnet observer port stat
     const hint = vi.spyOn(portHints, "getWindowsTailnetPortHint").mockResolvedValue(null);
     const settings = createTailnetObserverConfigService({
       env, readConfigFile, writeConfigFile,
-      pairedSharingBootstrapFailed: () => false,
+      sharing: { start: async () => false, end: async () => undefined, failed: () => false },
       readOwnDeviceAdmission: async () => false,
       probeEnvironment: async () => tailscaleEnvironment(null),
     });
@@ -1010,7 +1010,7 @@ describe.each(["win32", "darwin", "linux"] as const)("Tailnet observer port stat
       const { readConfigFile, writeConfigFile } = settingsForPortTest({ authorization: APP_CAPABILITY }, {}, null, steps);
       await maybeStartTailnetObserverServer({ ...input, dependencies: { ...input.dependencies, readConfigFile } });
       const settings = createTailnetObserverConfigService({
-        pairedSharingBootstrapFailed: () => false,
+        sharing: { start: async () => false, end: async () => undefined, failed: () => false },
         env: {},
         readConfigFile,
         writeConfigFile,
@@ -1259,7 +1259,7 @@ describe.each(["win32", "darwin", "linux"] as const)("Tailnet observer Apply on 
       const writeConfigFile = vi.fn(async (_file: TailnetObserverConfigFile) => undefined);
       const settings = createTailnetObserverConfigService({
         env,
-        pairedSharingBootstrapFailed: () => false,
+        sharing: { start: async () => false, end: async () => undefined, failed: () => false },
         writeConfigFile,
         readOwnDeviceAdmission: async () => false,
         probeEnvironment: async () => tailscaleEnvironment(null),
@@ -1310,7 +1310,7 @@ describe.each(["win32", "darwin", "linux"] as const)("Tailnet observer Apply on 
         file = next;
         readConfigFile.mockRejectedValueOnce(new Error(error));
       },
-      pairedSharingBootstrapFailed: () => false,
+      sharing: { start: async () => false, end: async () => undefined, failed: () => false },
       readOwnDeviceAdmission: async () => false,
       probeEnvironment: async () => tailscaleEnvironment(null),
     });
@@ -1350,7 +1350,7 @@ describe.each(["win32", "darwin", "linux"] as const)("Tailnet observer Apply on 
     const settings = createTailnetObserverConfigService({
       env, readConfigFile,
       writeConfigFile: async next => { file = next; },
-      pairedSharingBootstrapFailed: () => true,
+      sharing: { start: async () => false, end: async () => undefined, failed: () => true },
       readOwnDeviceAdmission: async () => false,
       probeEnvironment: async () => tailscaleEnvironment(null),
     });
@@ -1384,7 +1384,7 @@ describe.each(["win32", "darwin", "linux"] as const)("Tailnet observer Apply on 
     const hint = vi.spyOn(portHints, "getWindowsTailnetPortHint").mockResolvedValue(null);
     const settings = createTailnetObserverConfigService({
       env,
-      pairedSharingBootstrapFailed: () => false,
+      sharing: { start: async () => false, end: async () => undefined, failed: () => false },
       readConfigFile,
       writeConfigFile: async next => { file = next; },
       readOwnDeviceAdmission: async () => false,
@@ -1419,6 +1419,8 @@ describe.each(["win32", "darwin", "linux"] as const)("Tailnet observer Apply on 
       await expect(settings.snapshot()).resolves.toMatchObject({
         listeningPort: null, portBlock: blocked.portBlock, lastStartError: "tailnet-observer-start-failed",
       });
+      startServer.mockRejectedValueOnce(Object.assign(new Error("Listen failed"), { syscall: "listen" }));
+      await expect(restartTailnetObserverServer()).rejects.toThrow("tailnet-observer-start-failed");
 
       await expect.soft(settings.apply({ ...enabled, enabled: false })).resolves.toEqual({
         outcome: "observer-off", restartNeeded: false,
@@ -1475,6 +1477,27 @@ describe("Tailnet observer restart", () => {
     expect(getTailnetObserverRuntimeState().listeningPort).toBeNull();
   });
 
+  it("closes the running listener when switching it off cannot be saved, and starts it again from the saved file", async () => {
+    const f = options({});
+    const readConfigFile = async () => ({
+      enabled: true, authorization: APP_CAPABILITY, port: DEFAULT_TAILNET_OBSERVER_PORT,
+    });
+    await maybeStartTailnetObserverServer({
+      ...f.input, dependencies: { startServer: f.startServer as never, readConfigFile },
+    });
+    const settings = createTailnetObserverConfigService({
+      env: {}, readConfigFile,
+      writeConfigFile: async () => { throw new Error("locked"); },
+      sharing: { start: async () => false, end: async () => undefined, failed: () => false },
+      readOwnDeviceAdmission: async () => false,
+      probeEnvironment: async () => tailscaleEnvironment(null),
+    });
+    const { saved } = await settings.snapshot();
+    await expect(settings.apply({ ...saved, enabled: false })).rejects.toThrow("ended-not-saved");
+    expect(getTailnetObserverRuntimeState()).toMatchObject({ listeningPort: null, activeConfig: null });
+    await expect(restartTailnetObserverServer()).resolves.toMatchObject({ port: DEFAULT_TAILNET_OBSERVER_PORT });
+  });
+
   it("records why a restart failed instead of leaving a half-applied listener", async () => {
     const f = options({});
     let saved: TailnetObserverConfigFile | null = null;
@@ -1503,7 +1526,7 @@ describe("blocked Tailnet listener ports", () => {
     const hint = code === "EACCES" ? "excluded-range" : null;
     const getHint = vi.spyOn(portHints, "getWindowsTailnetPortHint").mockResolvedValue(hint);
     const settings = createTailnetObserverConfigService({
-      pairedSharingBootstrapFailed: () => false,
+      sharing: { start: async () => false, end: async () => undefined, failed: () => false },
       env: {},
       readConfigFile: async () => file,
       writeConfigFile: async next => { file = next; },
@@ -1586,6 +1609,7 @@ function fakeStore(initial: readonly FakePairing[] = []) {
     }),
     ownerSnapshot: () => ({ pairings: pairings.filter(entry => entry.state !== "revoked") }),
     subscribe: () => () => {},
+    saveEndings: vi.fn(async () => {}),
     currentPairing: vi.fn((actorId: TailnetShareActorId) => {
       const found = pairings.find((entry) => (
         entry.actorId === actorId && entry.state !== "revoked"
@@ -1881,6 +1905,27 @@ describe("own-device admission", () => {
       namespace,
     })).rejects.toThrow("tailnet-owner-identity-unavailable");
     expect(await namespace.readJson(ADMISSION_FILE, null)).toBeNull();
+  });
+
+  it.each(["the record", "the revocation"])("admits nobody after it was turned off, also when %s cannot be saved, until it is turned on", async (what) => {
+    const namespace = memoryNamespace({ [ADMISSION_FILE]: { version: 1, admittedActorId: OWN_ACTOR } });
+    const store = fakeStore([{ id: PENDING_ID, actorId: OWN_ACTOR, state: "active" }]);
+    const runtime = fakeRuntime(store);
+    const deviceStatus = await deviceStatusFor({ namespace, runtime, probeLogin: OWNER_LOGIN });
+    const fail = async () => { throw new Error("locked"); };
+    const failing = { ...namespace, ...(what === "the record" ? { writeJson: fail } : {}) };
+    // The store ends the pairing in this run before it reports that the save failed.
+    if (what === "the revocation") store.revokePairing.mockImplementationOnce(async () => { store.pairings[0].state = "revoked"; return await fail(); });
+
+    await expect(setTailnetOwnDeviceAdmission(false, { runtime, namespace: failing })).rejects.toThrow("ended-not-saved");
+    expect(store.pairings[0]).toMatchObject({ state: "revoked" });
+    await expect(deviceStatus(OWNER_LOGIN, OWN_ACTOR)).resolves.toEqual({ pairing: "pending", ownDevice: true });
+
+    // Trying again still has the record to change.
+    await setTailnetOwnDeviceAdmission(false, { runtime, namespace });
+    expect(await namespace.readJson(ADMISSION_FILE, null)).toEqual({ version: 1, admittedActorId: null });
+    await setTailnetOwnDeviceAdmission(true, { runtime, namespace });
+    await expect(deviceStatus(OWNER_LOGIN, OWN_ACTOR)).resolves.toEqual({ pairing: "active", ownDevice: true });
   });
 
   it("takes the granted access back when the owner turns it off", async () => {

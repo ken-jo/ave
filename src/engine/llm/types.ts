@@ -51,13 +51,8 @@ export interface MessageMeta {
    * the marker never contaminates the text that is replayed to the model.
    */
   interrupted?: boolean;
-  /**
-   * Why an interrupted row stopped, when it was not the user's Stop: the app
-   * quit, crashed, or was killed mid-turn (`host-exit`). Rows recovered from a
-   * crashed turn and rows of a turn aborted by a graceful quit carry it; the
-   * renderer offers Continue for a session whose last turn ended this way.
-   */
-  interruptedBy?: "host-exit";
+  /** Display-only reason. Only a host exit enables the existing resume flow. */
+  interruptedBy?: import("../../shared/host-exit-abort.js").InterruptionSource;
   /**
    * User row written by Continue after a host-exit interruption. Its content is
    * the host's resume instruction, so it never becomes the session's title.
@@ -72,12 +67,16 @@ export interface MessageMeta {
    * so it stays in history (the next request repeats the last one); a row that was never sent is removed instead.
    */
   failedTurn?: true;
+  /** Local mailbox entries already carried by this retained, failed sub-agent guidance row. */
+  resumeGuidanceReceipts?: readonly string[];
   /**
    * What a host-injected user row is, stamped where it is written, so a reload renders it as the live view did:
    * `guidance` (queued or initial guidance, hook context), `agent-message` (the input of a turn an agent started), or
    * `stop-hook-feedback` (a stop hook's reason the turn continues with; never shown in the transcript).
    */
   hostInputKind?: "guidance" | "agent-message" | "stop-hook-feedback";
+  /** The guidance came from a hook of the person's own settings. */
+  ownHook?: true;
   /** The host goes on with the goal of the chat. Shown like an agent's message, and not summarized as typed; nothing else reads it. */
   continuesGoal?: true;
   /**
@@ -595,6 +594,8 @@ export type StreamEvent =
       classification?: string;
       /** Billed usage of a response that completed but is not an answer (a provider decline). */
       usage?: TokenUsage;
+      /** A previous attempt in this call was not a verified, unbilled 503. Never sent to the provider. */
+      uncertainPriorAttempt?: true;
       providerError?: ProviderErrorDiagnostics;
     };
 

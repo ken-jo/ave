@@ -7,7 +7,6 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { createRoutineConversationLoop, type RoutineConversationLoopDeps } from "../../boot/conversation.js";
 import { RoutineEngine } from "../../routines/routine-engine.js";
-import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { ConversationLoop } from "../conversation-loop.js";
 import { SubAgentRunner, exactToolScope } from "../subagent-runner.js";
 import { MemoryManager } from "../../memory/memory-manager.js";
@@ -20,8 +19,6 @@ import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { inScheduledWake } from "../../__tests__/support/scheduled-wake.js";
 import { makeSubagentLoopDeps, patchLoopProvider } from "./support/subagent-loop-fixtures.js";
 import { sessionAuthorityWithheld, turnExtensionPolicyContext, withholdSessionAuthorityFor } from "../../shared/turn-extension-policy.js";
-
-withSourceHostResources();
 
 class ScriptedProvider implements LLMProvider {
   readonly vendor = "openai" as const;

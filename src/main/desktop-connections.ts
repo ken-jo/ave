@@ -11,6 +11,7 @@ export { createTailnetObserverConfigService } from "./tailnet-observer-config-se
 export { ngrokComputerHost } from "./own-computer-ngrok.js";
 export { createOwnComputers } from "./own-computers.js";
 export { createTailnetPairedSharingRuntime } from "./tailnet-paired-sharing-runtime.js";
+export { createTailnetSharing } from "./tailnet-sharing-host.js";
 export { nudgeTelegramBridgeServer, stopTelegramBridgeServer } from "./telegram-bridge-server.js";
 export { createTelegramConnectionStore } from "./telegram-connection-store.js";
 export { createNetworkOnlineSource, createTelegramConnectionService } from "./telegram-connection-service.js";
@@ -22,4 +23,3 @@ export {
 } from "./telegram-connection-activation.js";
 export { createRemoteEnvironments } from "./remote-environments.js";
 export { createRemoteEnvironmentViews } from "./remote-environment-view.js";
-export { createTailnetSharingOwnerService } from "./tailnet-sharing-owner-service.js";

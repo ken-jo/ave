@@ -131,8 +131,10 @@ control rather than widening the P1 controller into a general remote API.
 
 When `AVE_TAILNET_PAIRED_SHARING=1`, the Desktop Settings **Open this computer on a phone**
 page is the local-owner control plane. The owner can issue a one-time invitation,
-activate a claimed pairing, create an observe/control share for only the current
-main conversation, and revoke either share or pairing. The owner chooses how long
+activate a claimed pairing, share only the current main conversation with control,
+and revoke either share or pairing. The guide offers no watch-only share; one saved earlier keeps
+watching until the owner shares the conversation again. The owner's press starts and ends pairing
+in the running app, without a restart. The owner chooses how long
 a share lasts, also until they turn it off; nothing ends it after a fixed time. A claimed invitation is
 pending only: it grants no observer or controller access until the owner
 activates it and creates a scoped share. Claiming, activation and share creation require the peer actor to match the current locally verified owner; identity lookup failure refuses the operation.
@@ -175,8 +177,10 @@ POST /tailnet/v3/web/attachments
 The tailnet root is the same document: the `*.ts.net` name is the whole address
 a person is handed, so it must not answer with a 404 they cannot interpret.
 
-Work reviews appear in `snapshot.workReviews` for a current paired controller
-with the work-decision capability. The review carries the desktop projection
+Work reviews and approval cards appear in the snapshot for a current paired
+share with control while this computer accepts remote commands. With `tailnet-identity`, which the guided setup writes, that
+share is enough; with `app-capability` the grant must also carry the
+`work-decision` role. The review carries the desktop projection
 and the binding for the decision POST. The client sends the snapshot scope and
 a submission UUID with that binding. The host rechecks the binding and the
 controller's authority before committing. Template confirmation, Create and run,
@@ -201,6 +205,26 @@ owner controller page whatever its conversation scope (owner decision
 2026-12-10 (app-control remote scope)). It is offered only while the desktop
 card is shown, with Allow once and Deny only, and the host re-checks the target
 before the change.
+The approval cards of the conversation a page shows, its helpers' included,
+are listed there too and answered as in the window (owner decision 2027-01-02).
+There is one gate and one pending card: the page gets a second drawing of it,
+and its answer passes the same saving and the same checks. The choices reach at
+most to the end of the conversation. A start or a command without isolation is
+answered there as in the window and says so; trust in a Windows program's
+definition is offered where the window offers it. What changes the mode or the rules, installs an
+extension or pairs a device is allowed at the computer only, also when a file
+tool, or a command that Ave can read, would do it by writing Ave's own folder,
+`.mcp.json` or `.agents`. So is a write whose target the command leaves open (a
+variable, the home sign, a brace, a substitution), except a plain file pattern in
+a folder written out. Every word of a git command counts as such a target,
+except in everyday work (add, commit, push, fetch) and in reads, which name no
+file that git writes.
+The page can refuse it, so that the agent goes on another way. The same holds for what an MCP server asks for during a turn. A page that may only
+send messages is given no cards. On a host without a window the person who sent
+the turn is there while their page may answer: the turn asks at each call, and
+an open card closes as refused when that authority ends.
+The assistant's questions follow the same rule: one pending question, drawn in
+the window and on the page, and passed over once neither could answer it.
 The phone listing needs a readable work board: when the board cannot be read,
 the snapshot fails as before and the desktop card is the required answer place.
 
@@ -307,9 +331,13 @@ mechanism.
 The P2 store can retain more than one durable pairing/share grant, but the host
 still owns one `ConversationLoop` and one global active-turn lease. Multiple
 grants therefore do **not** create parallel remote sessions, independent model
-loops, or a remote session-selection API. A competing accepted command receives
-the established `streaming-active` result. This is an explicit current-runtime
-limit rather than a claim that durable shares are independent actors.
+loops, or a remote session-selection API. A message from a paired page that
+arrives while a turn runs waits in the conversation's list with the messages
+typed at the computer. It starts a turn of its own, with the authority of the
+share that sent it, and is refused if that share has ended by then. Where no
+window holds such a list, and for a message with an image, the command is
+refused. This is an explicit current-runtime limit rather than a claim that
+durable shares are independent actors.
 
 Native observer/controller/pairing, Web document loads, and Web commands share
 a bounded in-memory mutation budget (120 requests per 60 seconds by default),
@@ -423,17 +451,16 @@ come down one stream. Both pass a hidden window of the opened computer
 - **Cards and questions.** The window owns those of its conversations, so they show
   on the opening computer only, and an answer is recorded as `paired-computer`. A
   person there gets the same cards, the same choices and the same silence as at the
-  desk (owner decision 2026-12-24). Only what changes rules or isolation stays at the
+  desk (owner decision 2026-12-24). Only what changes rules stays at the
   opened computer (`cardFor` in the gate): a card saves only the rule it offers, and
   none that lets a command run without isolation. What is allowed for the
   conversation without isolation, and for all of the person's own tabs and terminal,
   is held by the connection (`holdersFor` in the permission manager). It serves turns
   sent over it, and turns started at the desk while it lasts, and ends with it. What an
   MCP server asks for during a turn shows there too. A request that belongs to no
-  conversation, such as a change of the permission mode, asks at the opened computer,
-  and so does the start of an extension without isolation. The tile that waits for
-  such a card says so (`waitsAtThisComputer` in `src/permissions/approval-gate.ts`);
-  changes of rules, extensions, pairing and isolation are not among the calls.
+  conversation, such as a change of the permission mode, asks at the opened computer.
+  The tile that waits for such a card says so (`waitsAtThisComputer` in `src/permissions/approval-gate.ts`);
+  changes of rules, extensions and pairing are not among the calls.
 - **Terminals.** The window owns the shells opened in it: the opened computer's own
   windows neither show nor reach them, and its own are not shown there. What the person
   types goes over the numbered calls, so it arrives in order and once; while the line is
@@ -1065,7 +1092,7 @@ These paragraphs came from the [permission decision tree](permission-decision-tr
 
 **Remote intake and paste parity (owner decision 2026-11-02):** remote input cannot turn a staged, app-message or plugin envelope into raw user intent. The same origin/envelope mismatch is rejected before a turn, request anchor, native quote or terminal eligibility is created. Explicit attachments and recognized pasted-text wrappers retain file-content taint. The paired browser transport supplies image attachments; the provider bridge accepts text only. Neither carries a distinct pasted-text flag, so unmarked remote text is treated like typed text, without a size-based paste heuristic.
 
-**Remote work approvals (owner decision 2026-11-16):** every work approval can be decided remotely: plan approvals, stage gates, join-conflict gates, template confirmation, `Create and run`, schedule attachment and requested-output approval. Remote decisions are accepted only through the existing [Tailnet surface](#tailnet-only-remote-sharing-model-and-controller-follow-up). That means Tailscale Serve ingress to the loopback-only `TailnetSurfaceServer`, a current owner-identity match from the Serve identity headers, a paired, bound session, and the controller role. LAN, Funnel, public links and any other ingress are refused, fail-closed. A remote decision binds to exactly the same object hash as a local one and is audited with origin `tailnet-surface`. The identity shown is the Serve login; Serve supplies no device name. Without the Tailnet configured, work approvals stay local-desktop only. The controller needs the work-decision capability of the Tailnet contract.
+**Remote work approvals (owner decision 2026-11-16):** every work approval can be decided remotely: plan approvals, stage gates, join-conflict gates, template confirmation, `Create and run`, schedule attachment and requested-output approval. Remote decisions are accepted only through the existing [Tailnet surface](#tailnet-only-remote-sharing-model-and-controller-follow-up). That means Tailscale Serve ingress to the loopback-only `TailnetSurfaceServer`, a current owner-identity match from the Serve identity headers, a paired, bound session, and the controller role. LAN, Funnel, public links and any other ingress are refused, fail-closed. A remote decision binds to exactly the same object hash as a local one and is audited with origin `tailnet-surface`. The identity shown is the Serve login; Serve supplies no device name. Without the Tailnet configured, work approvals stay local-desktop only. With `tailnet-identity` the control share of the owner's own account is enough to see and answer the cards, allow and refuse (owner decision 2027-01-02, asked whether a phone paired by the setup guide may answer approval cards without a separate permission: “ㅇㅇ설정안내대로구현해”). A person who chose `app-capability` keeps its requirement: the grant must carry `controller` and `work-decision`.
 
 ## Verification
 

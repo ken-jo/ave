@@ -1,5 +1,6 @@
 /** Timeouts are milliseconds internally; convert only model-facing shell and terminal waits to whole seconds. Local shell budgets may grow on retry, broker budgets remain capability-bounded, and executor cancellation must stop underlying work. */
 import { SUBAGENT_MAX_ROUNDS_DEFAULT } from "./subagent-policy.js";
+import { unansweredCardCloseMs } from "./unanswered-card-close.js";
 
 /** Clamp timer delays to signed 32-bit range; larger setTimeout delays overflow to approximately immediate expiry instead of a longer deadline. */
 export const MAX_TIMER_DELAY_MS = 2_147_483_647;
@@ -14,7 +15,16 @@ export function resolveShellTimeoutMs(timeoutSeconds: number): number {
 /** The limit a container is started with. It cannot wait for a person, so it stays behind the host's clock by what questions may add. */
 export function containerLimitBehindQuestions(limitMs: number, mayAsk: boolean): number {
   if (limitMs === 0 || !mayAsk) return limitMs;
-  return Math.min(MAX_TIMER_DELAY_MS - TOOL_TIMEOUT_POLICY.shellCeilingGraceMs, limitMs + TOOL_TIMEOUT_POLICY.commandQuestionWaitMs);
+  return Math.min(MAX_TIMER_DELAY_MS - TOOL_TIMEOUT_POLICY.shellCeilingGraceMs, limitMs + commandQuestionWaitMs());
+}
+
+/**
+ * How long the connection questions of one command may stay open, added up. Where the person's setting closes an unanswered
+ * card after some minutes, a command asks for at most 15 minutes in all and then works on. Where cards never close, neither
+ * does a command's question: it waits until the person answers or stops the command. Read when the command starts.
+ */
+export function commandQuestionWaitMs(): number {
+  return unansweredCardCloseMs() === 0 ? Infinity : TOOL_TIMEOUT_POLICY.commandQuestionWaitMs;
 }
 
 export const TOOL_TIMEOUT_POLICY = {
@@ -114,10 +124,6 @@ export const TOOL_TIMEOUT_POLICY = {
   windowsHostCheckForegroundMs: 600,
   // How long a shell, hook or terminal command waits for the Windows container start check (about 8 s measured) before a retry refusal.
   windowsShellRouteSettleWaitMs: 15_000,
-  // Includes native directory admission, container startup, and parser completion before an approval decision.
-  windowsPowerShellPreCardParseMs: 3_000,
-  // Cold container startup can outlast the default budget for a candidate literal variable read.
-  windowsPowerShellVariableReadPreCardParseMs: 15_000,
   // Share the exact workload-identity handshake budget with the protocol.
   workloadBrokerPreEffectHandshakeMs: 15_000,
   // Receipt transport grace does not extend the operation deadline.

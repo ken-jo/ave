@@ -9,6 +9,7 @@ import { SIDE_PANEL_MIN_WIDTH } from "../../../src/shared/side-panel.js";
 import { TEST_IDS, chatSidePanelLauncherTestId } from "../../../src/shared/test-ids.js";
 import { withPageWindow } from "./renderer-events.js";
 import { liveByTestId } from "./live-locator.js";
+import { e2eSettingsFile } from "./settings-file.js";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(HERE, "../../..");
@@ -26,7 +27,7 @@ test.describe("workspace rail redesign", () => {
     userDataDir = mkdtempSync(resolve(tmpdir(), "ave-workspace-rail-user-data-"));
     tempHome = mkdtempSync(resolve(tmpdir(), "ave-workspace-rail-home-"));
     writeFileSync(
-      resolve(userDataDir, "ave-settings.json"),
+      e2eSettingsFile(resolve(tempHome, ".ave")),
       JSON.stringify(buildE2eBaseSettings(true), null, 2) + "\n",
       "utf-8",
     );

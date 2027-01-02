@@ -1,8 +1,13 @@
+import { deferred } from "../../__tests__/support/deferred.js";
 import { receivedKeyboardIntent } from "../../__tests__/support/user-keyboard-turn.js";
 import { isRemoteConnection, isRemoteControllerBoundToSession, type RemoteControllerAuthority } from "../../shared/chat-origin.js";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
+import * as owners from "../../shared/ave-home-configuration-access.js";
+import type { TurnCallbacks } from "../../engine/turn/types.js";
+import * as windows from "../windows-paths/query-core.js";
+import { setAveHomeConfigurationOwner } from "../../shared/ave-home-configuration-access.js";
 import { SessionGoalStore } from "../session-goal-store.js";
-import { createConversationSurfaceRuntime } from "../../engine/conversation-surface-runtime.js";
+import { createConversationSurfaceRuntime, type SendFromPage } from "../../engine/conversation-surface-runtime.js";
 import type { IpcDeps } from "../../ipc/types.js";
 import { formatStagedEnvelope, STAGED_ORIGIN_KINDS } from "../../shared/staged-origins.js";
 import { turnOptions } from "../../ipc/handlers/__tests__/chat-test-helpers.js";
@@ -26,12 +31,16 @@ function makeFixture(
   runTurnOverride?: (...args: unknown[]) => Promise<typeof completedTurn>,
   sessionGoalStore?: SessionGoalStore,
 ) {
-  const runTurn = vi.fn(runTurnOverride ?? (async () => completedTurn));
+  const runTurn = vi.fn(async (...args: unknown[]) => {
+    (args[1] as TurnCallbacks | undefined)?.onInputAdmitted?.();
+    return runTurnOverride ? runTurnOverride(...args) : completedTurn;
+  });
   const markMainActiveFresh = vi.fn(async () => {});
   const deps = {
     sessionGoalStore,
     conversationLoop: {
       getSessionId: () => "surface-command-session",
+      getSessionEpoch: () => 1,
       getSessionKind: () => "main",
       getHistory: () => [],
       runTurn,
@@ -45,7 +54,7 @@ function makeFixture(
     },
   } as unknown as IpcDeps;
   const runtime = createConversationSurfaceRuntime();
-  return { port: createConversationCommandPort(deps, runtime), runtime, runTurn, markMainActiveFresh };
+  return { port: createConversationCommandPort(deps, runtime), runtime, runTurn, markMainActiveFresh, loop: deps.conversationLoop };
 }
 
 function bridgeBindingFixture() {
@@ -170,6 +179,32 @@ describe("ConversationCommandPort", () => {
     expect(turnOptions(runTurn)).not.toHaveProperty("rolePrompt");
   });
 
+  it("issues a host request ID and waits for explicit bridge admission", async () => {
+    const { port, runTurn } = makeFixture();
+    const actor = createPlatformBridgeActor("b".repeat(64), {
+      bridgeBinding: bridgeBindingFixture(), bridgeGuard: { isCurrent: () => true },
+    });
+    const answer = deferred<typeof completedTurn>();
+    const ready = deferred<() => void>();
+    runTurn.mockImplementationOnce(async (_input, callbacks) => {
+      const accept = (callbacks as TurnCallbacks).onInputAdmitted;
+      if (!accept) throw new Error("expected a bridge admission callback");
+      ready.resolve(accept);
+      return answer.promise;
+    });
+    const submitted = port.submit?.(actor, { kind: "message.send", payload: { input: "test", requestId: "forged" } });
+    expect(submitted?.requestId).toMatch(/^[a-f0-9-]{36}$/);
+    const settled = vi.fn();
+    void submitted?.admission?.then(settled);
+    const accept = await ready.promise;
+    await Promise.resolve();
+    expect(settled).not.toHaveBeenCalled();
+    accept();
+    await expect(submitted?.admission).resolves.toEqual({ requestId: submitted?.requestId, status: "accepted" });
+    answer.resolve(completedTurn);
+    await submitted?.completion;
+  });
+
   it("fences a revoked platform bridge before its deferred turn can reach the model", async () => {
     const { port, runTurn } = makeFixture();
     const bridgeBinding = bridgeBindingFixture();
@@ -237,8 +272,13 @@ describe("ConversationCommandPort", () => {
     let observedSignal: AbortSignal | undefined;
     let signalStarted!: () => void;
     const turnStarted = new Promise<void>((resolve) => { signalStarted = resolve; });
-    const { port, runTurn } = makeFixture((...args) => new Promise<typeof completedTurn>((_resolve, reject) => {
-      observedSignal = args[2] as AbortSignal;
+    const { port, runTurn } = makeFixture();
+    let admit!: () => void;
+    runTurn.mockImplementationOnce((_input, callbacks, signal) => new Promise<typeof completedTurn>((_resolve, reject) => {
+      observedSignal = signal as AbortSignal;
+      const receipt = (callbacks as TurnCallbacks).onInputAdmitted;
+      if (!receipt) throw new Error("Expected an admission callback");
+      admit = receipt;
       rejectTurn = reject;
       signalStarted();
     }));
@@ -252,10 +292,15 @@ describe("ConversationCommandPort", () => {
       payload: { input: "cancellable remote request" },
       publicTurn: { turnId, abortController: new AbortController() },
     });
-    // Admission reserves the public turn synchronously; wait for asynchronous preparation before cancelling an active turn.
+    // Reservation and runTurn entry alone must not acknowledge the input.
+    const decision = vi.fn();
+    void submission?.admission?.then(decision, decision);
     await turnStarted;
-
+    await Promise.resolve();
+    expect(decision).not.toHaveBeenCalled();
     expect(submission?.publicTurnId).toBe(turnId);
+    admit();
+    await expect(submission?.admission).resolves.toEqual({ requestId: turnId, status: "accepted" });
     expect(runTurn).toHaveBeenCalledOnce();
     expect(observedSignal).toBeInstanceOf(AbortSignal);
     await expect(port.execute(otherActor, { kind: "turn.cancel-own", turnId }))
@@ -269,6 +314,29 @@ describe("ConversationCommandPort", () => {
     rejectTurn(new Error("aborted-by-owner"));
     await expect(submission!.completion).rejects.toThrow("aborted-by-owner");
   });
+  it.each([["the phone page", {}, 1], ["another computer's window", { remoteConnection: true as const }, 0]] as const)(
+    "holds what waits when the turn sent from %s is stopped there, and lets the page's next message release it", async (_name, mark, released) => {
+      let started = () => {};
+      const turnStarted = new Promise<void>((resolve) => { started = resolve; });
+      const { port, runtime } = makeFixture((...args) => new Promise<typeof completedTurn>((resolve) => {
+        (args[2] as AbortSignal).addEventListener("abort", () => { resolve(completedTurn); }, { once: true });
+        started();
+      }));
+      const waiting = { waiting: () => ({ count: 1, held: false }), pauseForStop: vi.fn(() => { expect(runtime.activity.activeTurn()).not.toBeNull(); }), releaseAfterAnswer: vi.fn(), holdFromPage: () => undefined };
+      runtime.waitingMessages = (sessionId) => sessionId === "surface-command-session" ? waiting : undefined;
+      const authority = { pairedShare: pairedShareFixture(), pairedShareGuard: { isCurrent: () => true, refreshCurrent: async () => true }, ...mark };
+      const actor = createTailnetControllerActor("e".repeat(64), authority);
+      const turnId = `tailnet-turn_${"C".repeat(43)}`;
+      const submission = port.submit?.(actor, { kind: "message.send", payload: { input: "look at this first" }, publicTurn: { turnId, abortController: new AbortController() } });
+      await turnStarted;
+      expect(waiting.releaseAfterAnswer).toHaveBeenCalledTimes(released);
+      await port.execute(createTailnetControllerActor("f".repeat(64), authority), { kind: "turn.cancel-own", turnId });
+      expect(waiting.pauseForStop).not.toHaveBeenCalled();
+      await port.execute(actor, { kind: "turn.cancel-own", turnId });
+      expect(waiting.pauseForStop).toHaveBeenCalledOnce();
+      await submission?.completion;
+    });
+
   it("pauses the goal of the chat when the remote user stops their turn, before the chat is idle", async () => {
     const goals = new SessionGoalStore({ load: () => null, save: async () => {} });
     await goals.set("surface-command-session", "finish the goal");
@@ -370,6 +438,239 @@ describe("desktop admission cancellation", () => {
   });
 });
 
+
+describe("profile-bound public turns", () => {
+  function setup() {
+    const profile = new AbortController();
+    const core = new windows.WindowsQueryCore("unused", "", process.cwd());
+    setAveHomeConfigurationOwner({ hasSingleInstanceLock: () => true, hasProfileReader: () => true });
+    onTestFinished(() => {
+      vi.restoreAllMocks();
+      setAveHomeConfigurationOwner(undefined);
+    });
+    vi.spyOn(windows, "windowsQueryCore").mockReturnValue(core);
+    vi.spyOn(core, "profileSignal", "get").mockReturnValue(profile.signal);
+    vi.spyOn(owners, "sessionTurnOwnerSignal").mockReturnValue(profile.signal);
+    const calls = vi.spyOn(core, "remoteTurn").mockResolvedValue(81);
+    const pairedShareGuard = { isCurrent: vi.fn(() => true), refreshCurrent: vi.fn(async () => true) };
+    const share = { pairedShare: pairedShareFixture(), pairedShareGuard };
+    const actor = createTailnetControllerActor("e".repeat(64), share);
+    const other = createTailnetControllerActor("f".repeat(64), share);
+    const turnId = `tailnet-turn_${"D".repeat(43)}`;
+    const abortController = new AbortController();
+    const message = { kind: "message.send", payload: { input: "private input" }, publicTurn: { turnId, abortController } } as const;
+    const cancel = { kind: "turn.cancel-own", turnId } as const;
+    return { profile, actor, other, message, cancel, calls, abortController, pairedShareGuard };
+  }
+
+  it("requires a ticket before execution and never bypasses reservation or falls back on loss", async () => {
+    const { actor, message, calls } = setup();
+    const { port, runTurn } = makeFixture();
+    await expect(port.execute(actor, message)).resolves.toMatchObject({ ok: false });
+    expect(calls).not.toHaveBeenCalled();
+    calls.mockResolvedValueOnce(null).mockRejectedValueOnce(new Error("peer lost"));
+    for (let i = 0; i < 2; i++) {
+      const submission = port.submit?.(actor, message);
+      await expect(submission?.admission).resolves.toEqual({ requestId: message.publicTurn.turnId, status: "refused", reason: "remote-controller-revoked" });
+      await expect(submission?.completion).resolves.toEqual({ ok: false, error: "remote-controller-revoked" });
+      expect(port.ownTurn?.(actor)).toBeUndefined();
+    }
+    expect(calls.mock.calls.map(([op]) => op)).toEqual(["register", "register"]);
+    expect(runTurn).not.toHaveBeenCalled();
+  });
+
+  it("joins concurrent stop requests while registration is pending and never enters the model", async () => {
+    const { actor, other, message, cancel, calls, profile } = setup();
+    const { port, runTurn } = makeFixture();
+    let accept!: (id: number) => void;
+    calls.mockImplementationOnce(() => new Promise(resolve => { accept = resolve; }));
+    const turn = port.submit?.(actor, message);
+    await vi.waitFor(() => expect(calls).toHaveBeenCalledOnce());
+    await expect(port.execute(other, cancel)).resolves.toMatchObject({ ok: false });
+    const stops = [port.execute(actor, cancel), port.execute(actor, cancel)];
+    accept(81);
+    expect(await Promise.all(stops)).toEqual(Array(2).fill({ ok: true, cancelled: true }));
+    await expect(turn?.admission).resolves.toEqual({ requestId: message.publicTurn.turnId, status: "refused", reason: "remote-controller-revoked" });
+    await turn?.completion;
+    const digest = calls.mock.calls[0]?.[1];
+    expect(digest).toMatch(/^[0-9a-f]{64}$/);
+    expect(calls.mock.calls).toEqual([
+      ["register", digest, 0, profile.signal],
+      ["cancel", digest, 81, profile.signal],
+      ["finish", digest, 81, profile.signal],
+    ]);
+    expect(runTurn).not.toHaveBeenCalled();
+  });
+
+  it("does not acknowledge an input when the profile dies between registration and admission", async () => {
+    const { actor, message, profile, calls } = setup();
+    const { port, runTurn } = makeFixture();
+    const recover = vi.spyOn(owners, "restoreSessionInputOwner");
+    runTurn.mockImplementationOnce(async (_input, callbacks) => {
+      const stream = callbacks as TurnCallbacks;
+      stream.onResumeProgress?.({ stage: "reading" });
+      profile.abort();
+      stream.onError?.("unavailable");
+      return completedTurn;
+    });
+    const submission = port.submit?.(actor, message);
+    const result = submission?.completion.catch(() => null);
+    await expect(submission?.admission).resolves.toEqual({ requestId: message.publicTurn.turnId, status: "refused", reason: "send-failed" });
+    expect(await result).not.toEqual(completedTurn);
+    expect(runTurn).toHaveBeenCalledOnce();
+    expect(calls.mock.calls.map(([op]) => op)).toEqual(["register"]);
+    expect(recover).not.toHaveBeenCalled();
+    expect(port.ownTurn?.(actor)).toBeUndefined();
+  });
+
+  it("reports admission before an immediate turn finishes", async () => {
+    const { actor, message, calls } = setup();
+    const answer = deferred<typeof completedTurn>();
+    const { port, runtime, runTurn } = makeFixture(() => answer.promise);
+    const ticket = deferred<number>();
+    calls.mockReturnValueOnce(ticket.promise);
+    const submission = port.submit?.(actor, message);
+    await vi.waitFor(() => expect(calls).toHaveBeenCalledOnce());
+    expect(runTurn).not.toHaveBeenCalled();
+    ticket.resolve(81);
+    await expect(submission?.admission).resolves.toEqual({ requestId: message.publicTurn.turnId, status: "accepted" });
+    await vi.waitFor(() => expect(runTurn).toHaveBeenCalledOnce());
+    expect(runtime.activity.activeTurn()).not.toBeNull();
+    answer.resolve(completedTurn);
+    await expect(submission?.completion).resolves.toEqual(completedTurn);
+  });
+
+  async function waitingFixture() {
+    const { actor, message, cancel, calls, abortController } = setup();
+    const goals = new SessionGoalStore({ load: () => null, save: async () => {} });
+    await goals.set("surface-command-session", "keep going");
+    await goals.set("other", "also keep going");
+    const { port, runtime, runTurn, loop } = makeFixture(undefined, goals);
+    const held = deferred<SendFromPage>();
+    const pauseForStop = vi.fn();
+    runtime.waitingMessages = () => ({
+      waiting: () => ({ count: 1, held: false }),
+      pauseForStop,
+      releaseAfterAnswer: vi.fn(),
+      holdFromPage: (_text, send) => { held.resolve(send); return "held"; },
+    });
+    const busy = runtime.activity.tryTrackTurn(async () => {});
+    const queued = port.submit?.(actor, message);
+    expect(queued?.waiting).toBe(true);
+    expect(queued).not.toHaveProperty("admission");
+    await busy;
+    expect(calls).not.toHaveBeenCalled();
+    const send = await held.promise;
+    const dispatch = () => send("queued", {
+      queueAdmission: { delivery: "queue", typedAddresses: [], typedText: [], canEnter: () => true, enter: vi.fn() },
+      trackStreamTurn: factory => runtime.activity.trackTurn(signal => factory(signal)),
+    });
+    return { dispatch, loop, goals, pauseForStop, calls, runtime, runTurn, abortController, stop: () => port.execute(actor, cancel) };
+  }
+
+  it("keeps the queue reserved until registration and releases the ticket after a held message runs", async () => {
+    const { dispatch, calls, runTurn, runtime } = await waitingFixture();
+    const ticket = deferred<number>();
+    calls.mockReturnValueOnce(ticket.promise);
+    const result = dispatch();
+    await vi.waitFor(() => expect(calls).toHaveBeenCalledOnce());
+    expect(runTurn).not.toHaveBeenCalled();
+    expect(runtime.activity.isBusy()).toBe(true);
+    ticket.resolve(81);
+    await expect(result).resolves.toEqual(completedTurn);
+    expect(runTurn).toHaveBeenCalledOnce();
+    expect(calls.mock.calls.map(([op]) => op)).toEqual(["register", "finish"]);
+    expect(runtime.activity.isBusy()).toBe(false);
+  });
+
+  it.each(["changed", "reopened"] as const)("pins a waiting turn to its original session while registering (%s)", async mode => {
+    const { dispatch, loop, calls, runtime, stop, goals, runTurn, pauseForStop, abortController } = await waitingFixture();
+    const ticket = deferred<number>();
+    calls.mockReturnValueOnce(ticket.promise);
+    const result = dispatch();
+    expect(runtime.activity.activeTurn()).not.toBeNull();
+    expect(runtime.activity.trackMutation(async () => {})).toBeNull();
+    await vi.waitFor(() => expect(calls).toHaveBeenCalledOnce());
+    if (mode === "changed") vi.spyOn(loop, "getSessionId").mockReturnValue("other");
+    else vi.spyOn(loop, "getSessionEpoch").mockReturnValue(2);
+    await expect(stop()).resolves.toEqual({ ok: false, error: "turn-not-found" });
+    ticket.resolve(81);
+    await expect(result).resolves.toMatchObject({ ok: false });
+    expect(runTurn).not.toHaveBeenCalled();
+    expect(pauseForStop).not.toHaveBeenCalled();
+    expect(abortController.signal.aborted).toBe(false);
+    expect(goals.get("surface-command-session")?.status).toBe("running");
+    expect(goals.get("other")?.status).toBe("running");
+    expect(calls.mock.calls.map(([op]) => op)).toEqual(["register", "finish"]);
+    expect(runtime.activity.isBusy()).toBe(false);
+  });
+
+  it("cancels a held public turn once during registration without running the model", async () => {
+    const { dispatch, calls, stop, runTurn, runtime } = await waitingFixture();
+    const ticket = deferred<number>();
+    calls.mockReturnValueOnce(ticket.promise);
+    const result = dispatch();
+    await vi.waitFor(() => expect(calls).toHaveBeenCalledOnce());
+    const stops = [stop(), stop()];
+    ticket.resolve(81);
+    await expect(Promise.all(stops)).resolves.toEqual(Array(2).fill({ ok: true, cancelled: true }));
+    await expect(result).resolves.toMatchObject({ ok: false });
+    expect(calls.mock.calls.map(([op]) => op)).toEqual(["register", "cancel", "finish"]);
+    expect(runTurn).not.toHaveBeenCalled();
+    expect(runtime.activity.isBusy()).toBe(false);
+  });
+
+  it("does not reserve a service slot when the activity lease is busy", async () => {
+    const { actor, message, calls } = setup();
+    const { port, runtime } = makeFixture();
+    const busy = runtime.activity.tryTrackTurn(async () => {});
+    expect(port.submit?.(actor, message)).toBeNull();
+    await busy;
+    expect(calls).not.toHaveBeenCalled();
+    expect(port.ownTurn?.(actor)).toBeUndefined();
+  });
+
+  it("does not interrupt an active turn on a rejected receipt and permits a fresh stop", async () => {
+    const { actor, message, cancel, calls, abortController } = setup();
+    const { port, runTurn } = makeFixture((...args) => new Promise(resolve => {
+      (args[2] as AbortSignal).addEventListener("abort", () => resolve(completedTurn), { once: true });
+    }));
+    const turn = port.submit?.(actor, message);
+    await vi.waitFor(() => expect(runTurn).toHaveBeenCalledOnce());
+    calls.mockResolvedValueOnce(null);
+    await expect(port.execute(actor, cancel)).resolves.toEqual({ ok: false, error: "turn-not-found" });
+    expect(abortController.signal.aborted).toBe(false);
+    await expect(port.execute(actor, cancel)).resolves.toEqual({ ok: true, cancelled: true });
+    expect(abortController.signal.aborted).toBe(true);
+    await turn?.completion;
+    expect(calls.mock.calls.map(([op]) => op)).toEqual(["register", "cancel", "cancel", "finish"]);
+  });
+
+  it.each(["reader", "profile", "share"] as const)("discards a late cancellation after %s loss", async loss => {
+    const { profile, actor, message, cancel, calls, abortController, pairedShareGuard } = setup();
+    const goals = new SessionGoalStore({ load: () => null, save: async () => {} });
+    await goals.set("surface-command-session", "keep going");
+    const { port, runTurn } = makeFixture((...args) => new Promise(resolve => {
+      (args[2] as AbortSignal).addEventListener("abort", () => resolve(completedTurn), { once: true });
+    }), goals);
+    const turn = port.submit?.(actor, message);
+    await vi.waitFor(() => expect(runTurn).toHaveBeenCalledOnce());
+    let reply!: (id: number) => void;
+    calls.mockImplementationOnce(() => new Promise(resolve => { reply = resolve; }));
+    const stop = port.execute(actor, cancel);
+    await vi.waitFor(() => expect(calls).toHaveBeenCalledTimes(2));
+    if (loss === "profile") profile.abort();
+    if (loss === "reader") setAveHomeConfigurationOwner(undefined);
+    if (loss === "share") pairedShareGuard.isCurrent.mockReturnValue(false);
+    reply(81);
+    await expect(stop).resolves.toEqual({ ok: false, error: "turn-not-found" });
+    if (loss === "share") port.revalidatePublicTurns?.();
+    expect(abortController.signal.aborted).toBe(true);
+    await turn?.completion;
+    expect(goals.get("surface-command-session")?.status).toBe("running");
+    expect(calls.mock.calls.map(([op]) => op)).toEqual(loss === "profile" ? ["register", "cancel"] : ["register", "cancel", "finish"]);
+  });
+});
 
 describe("desktop active turn cancellation", () => {
   it("propagates the admission signal into an active model turn", async () => {

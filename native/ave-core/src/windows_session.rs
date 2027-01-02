@@ -96,7 +96,13 @@ fn join() -> io::Result<Connection> {
 }
 
 pub(crate) fn relay(mut key: [u8; 32]) -> io::Result<()> {
-    let mut channel = join()?;
+    // A supervisor may offer a new input after a failed automatic replacement.
+    // Only a timeout before sending the key is eligible. Never classify a
+    // rejected handshake or an uncertain write by its eventual exit status.
+    let mut channel = match join() {
+        Err(error) if error.kind() == ErrorKind::TimedOut => std::process::exit(75),
+        result => result?,
+    };
     channel.write_all(&key)?;
     key.fill(0);
     let mut writer = channel.try_clone()?;

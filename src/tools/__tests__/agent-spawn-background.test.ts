@@ -1,3 +1,4 @@
+import { t } from "../../i18n/index.js";
 import { trackPermissionEvents } from "../../__tests__/support/permission-events.js";
 import { describe, expect, it, vi } from "vitest";
 import {
@@ -416,5 +417,24 @@ describe("agent_spawn background routing", () => {
     const deliveredEdges = permissionEvents().filter((entry) => entry.event === "agent_message_delivery"
       && entry.sessionId === "parent-session" && entry.outcome === "delivered" && entry.reasonCode === "parent");
     expect(deliveredEdges).toHaveLength(1);
+  });
+
+  it("tells the conversation how a background helper goes on after a passing provider failure", async () => {
+    const emit = vi.fn();
+    const deliverToParent = vi.fn(async () => undefined);
+    const spawn = vi.fn(async (_input: unknown, callbacks?: { onLinked?: (link: { childSessionId: string }) => void }) => {
+      callbacks?.onLinked?.({ childSessionId: "sub-paused" });
+      return {
+        summary: "Service Unavailable", error: "Service Unavailable", toolCallCount: 1, turnCount: 1, childSessionId: "sub-paused", entries: [],
+        ok: false, stopReason: "stream-error" as const, suspension: { reason: "provider" as const, resumeId: "sub-paused" },
+      };
+    });
+    const tool = createAgentSpawnTool({ getRunner: () => ({ spawn, deliverToParent }) as never, emit });
+    await tool.execute({ title: "helper", instructions: "work", background: true }, parentContext());
+    await vi.waitFor(() => expect(deliverToParent).toHaveBeenCalledOnce());
+    const [{ message }] = deliverToParent.mock.calls[0] as unknown as [{ message: { parts: Array<{ text: string }>; metadata: unknown } }];
+    expect(message.metadata).toMatchObject({ taskState: "TASK_STATE_INPUT_REQUIRED" });
+    expect(message.parts[0]?.text).toContain(t("be_agentSpawn.providerPausedGuidance"));
+    expect(message.parts[0]?.text).toContain("resumeId: sub-paused");
   });
 });

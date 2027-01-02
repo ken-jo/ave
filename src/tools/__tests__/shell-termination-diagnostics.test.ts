@@ -6,9 +6,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { onTestFinished, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { applyUnansweredCardCloseMinutes, DEFAULT_UNANSWERED_CARD_CLOSE_MINUTES } from "../../shared/unanswered-card-close.js";
 import { t } from "../../i18n/index.js";
 import { setProcessPlatform } from "../../__tests__/support/process-platform.js";
-import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { captureTerminalCommands } from "../../__tests__/support/terminal-observation.js";
 import { runAdmittedAgentWork } from "../../__tests__/support/agent-observation-admission.js";
 import { ConversationShellRouteStore } from "../../permissions/conversation-shell-route-store.js";
@@ -64,7 +64,7 @@ vi.mock("../mxc-posix-shell-launch.js", async () => {
       containerLaunch.input = input;
       containerLaunch.prepared?.();
       return {
-        carvedReadLimitedAt: undefined, proxyPort: 1, narrowedWriteRoots: containerLaunch.narrowedWriteRoots,
+        carvedReadLimitedAt: undefined, proxyPort: 1, unheldRules: [], heldFolders: [], narrowedWriteRoots: containerLaunch.narrowedWriteRoots,
         // As the real route: macOS spends a permit at the workload's grant, Linux before start.
         spendsPermitAtGrant: process.platform !== "linux",
         start(_label: string, authorize: (grant: () => boolean) => Promise<boolean>, release: () => boolean) {
@@ -78,8 +78,9 @@ vi.mock("../mxc-posix-shell-launch.js", async () => {
           lifecycle.jobStarted(completion);
           return { child, completion, readiness: Promise.resolve(true) };
         },
+        fromWaiting: false, waits: undefined, holdsHostGit: false,
         checkBackend() {}, retryStop: () => Promise.resolve(true),
-      };
+      } satisfies import("../../__tests__/support/posix-container-launch-bridge.js").MadeUpPosixLaunch;
     }),
   };
 });
@@ -105,9 +106,6 @@ import { en } from "../../i18n/messages/en.js";
 import { ko } from "../../i18n/messages/ko.js";
 import { POWER_SHELL_AST_PARSER } from "../powershell-ast.js";
 import { BashTool, PowerShellTool, backgroundShellManager as manager, createBashOutputTool, controlShellTask, createBashKillTool, endShellSession } from "../shell-tools.js";
-
-// The Windows Ave home read boundary pins its entries through the native helper.
-withSourceHostResources();
 
 function childProcess() {
   return Object.assign(new ChildProcess(), {
@@ -397,6 +395,10 @@ describe.each(["darwin", "linux"] as const)("%s container shell completion", (pl
     const surface = makeMockWebContents();
     let gate: ApprovalGate;
     beforeEach(() => {
+      // These rows are about cards that close and the 15 minutes one command may wait for answers in all: the person's
+      // setting that closes a card. Under "never" neither applies.
+      applyUnansweredCardCloseMinutes(5);
+      onTestFinished(() => applyUnansweredCardCloseMinutes(DEFAULT_UNANSWERED_CARD_CLOSE_MINUTES));
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date", "performance"] });
       gate = new ApprovalGate(testSurface(surface));
       containerLaunch.pid = MADE_UP_PID;

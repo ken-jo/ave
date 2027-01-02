@@ -151,4 +151,24 @@ describe("provider factory request ownership", () => {
     expect(provider.constructor.name).toBe("SubscriptionLlmProvider");
     expect(provider.subscriptionRuntime).toEqual({ kind: "subscription", provider: "kimi-code", model: "native-selected" });
   });
+
+  it.each(["claude-code", "codex", "chatgpt-plan"] as const)("opens no %s subscription while the settings cannot be read", async (provider) => {
+    const { createSubscriptionLlmProvider } = await import("../../../../main/subscription-llm-provider.js");
+    const { holdUntilSettingsRead, settingsWereRead } = await import("../../../../data/settings-read-state.js");
+    const openTextSession = vi.fn();
+    const requireChatGptPlan = vi.fn();
+    const llm = createSubscriptionLlmProvider({
+      selection: { kind: "subscription", provider, model: "native-selected" },
+      service: { openTextSession, requireChatGptPlan },
+    });
+    holdUntilSettingsRead("/ave/config/settings.json");
+    try {
+      // The plan's transport reports the refusal as an event, the others throw it.
+      const events: unknown[] = [];
+      try { for await (const event of llm.streamTurn(request())) events.push(event); } catch (error) { events.push(error); }
+      expect(events).toHaveLength(1);
+    } finally { settingsWereRead(); }
+    expect(openTextSession).not.toHaveBeenCalled();
+    expect(requireChatGptPlan).not.toHaveBeenCalled();
+  });
 });

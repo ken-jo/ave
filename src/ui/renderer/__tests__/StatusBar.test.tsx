@@ -166,6 +166,15 @@ describe("StatusBar", () => {
     expect(badge.className).not.toContain("px-2.5");
   });
 
+  it("offers the notice's own action, and no link, for a notice without a place of its own", () => {
+    const run = vi.fn();
+    const notice: ToastItem = toast({ id: "toast:file", message: "A copy was kept", severity: "info", notification: { kind: "system" }, action: { label: "Show in Finder", run } });
+    render(<StatusBar onToastDismiss={() => {}} persistent={[]} visibleToast={notice} onToastClick={vi.fn()} />);
+    expect(screen.queryByRole("button", { name: /자세히 알아보기|Learn more/ })).toBeNull();
+    fireEvent.click(screen.getByTestId("status-toast-action"));
+    expect(run).toHaveBeenCalledOnce();
+  });
+
   it("invokes onToastClick when a notification toast is clicked (#260 M2)", () => {
     const onToastClick = vi.fn();
     const notif: ToastItem = toast({

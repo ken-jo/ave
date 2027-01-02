@@ -12,6 +12,7 @@ import {
 } from "./seeded-electron.js";
 import { TEST_IDS } from "../../../src/shared/test-ids.js";
 import { writePermissionSettingsFixture } from "../../../src/__tests__/support/permission-settings-fixture.js";
+import { e2eSettingsFile } from "./settings-file.js";
 
 // A workspace terminal's own pane chat asks to run one command in that host shell. A person approves it on the card, the agent types it,
 // the user takes over mid-command, and only output from the agent's period returns to the model. The loopback endpoint only supplies
@@ -83,7 +84,7 @@ if (process.platform !== "win32") test("the user takes over an approved host com
       `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`;
     // The project the terminal belongs to: the registered folder, as the running app resolves it.
     const terminal = { kind: "terminal", tabId, ordinal: 1, cwd: workspace, url: null, projectRoot: realpathSync(workspace) };
-    writeFileSync(join(userData, "ave-settings.json"), JSON.stringify({
+    writeFileSync(e2eSettingsFile(featureHome), JSON.stringify({
       ...settings,
       appearance: buildE2eBaseSettings(true, "en").appearance,
       system: { mainLayout: {
@@ -127,8 +128,8 @@ if (process.platform !== "win32") test("the user takes over an approved host com
       window.aveApi.terminal!.onData((event) => { if (event.tabId === id && event.lane === "manual") state.hostOutput += event.chunk; });
     }, tabId);
     const hostOutput = () => page!.evaluate(() => (window as unknown as { hostOutput: string }).hostOutput);
-    // The restored pane chat observes its own agent terminal activity: its live strip never shows a subscription error.
-    const observationFailed = page.getByTestId("terminal-observation-live-strip").filter({ hasText: "Agent terminal activity could not be displayed" });
+    // The restored pane chat observes its own agent terminal activity: its command box never shows a subscription error.
+    const observationFailed = page.getByTestId("terminal-observation-error").filter({ hasText: "Agent terminal activity could not be displayed" });
     await page.getByTestId(`sidebar-surface-${tabId}`).click();
     await page.getByTestId(`sidebar-session-${sideId}`).click();
     const pane = page.locator(`[data-testid="surface-pane"][data-tab-id="${tabId}"]`);

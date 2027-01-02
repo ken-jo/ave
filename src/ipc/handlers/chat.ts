@@ -6,7 +6,7 @@ import { logPermissionEvent, permissionLogId } from "../../lib/permission-log.js
 import { withLocalityDecision } from "../../shared/local-path-io.js";
 import { MAIN_CHAT_GROUP_ID } from "../../contract/app-contract.js";
 import type { VerifiedUserKeyboardIntent } from "../../shared/keyboard-intent.js";
-import type { ChatInputOrigin, ChatSendPayload, RemoteControllerAuthority } from "../../shared/chat-origin.js";
+import type { ChatInputOrigin, ChatSendPayload, InputAdmission, RemoteControllerAuthority } from "../../shared/chat-origin.js";
 import {
   INPUT_ATTESTATION_REFUSED,
   InputAttestationError,
@@ -53,6 +53,7 @@ import {
   runStreamedTurn,
   type ConversationStreamEventSink,
 } from "./chat-stream.js";
+import { metadataIfReadable } from "../../memory/session-metadata-read.js";
 
 const log = createLogger("chat");
 
@@ -420,6 +421,7 @@ export interface ChatSendContext {
   onTurnSettled: (listener: () => void) => () => void;
   /** Host-owned remote-controller authority; external payloads cannot supply it. */
   remoteControllerAuthority?: RemoteControllerAuthority;
+  inputAdmission?: InputAdmission;
   queueAdmission?: ConversationInputAdmission;
   /** The host goes on with the goal of the chat; the transcript shows this text. */
   continuesGoal?: { displayText: string };
@@ -435,6 +437,34 @@ export async function handleChatSend(
   deps: IpcDeps,
   payload: unknown,
   ctx: ChatSendContext,
+): Promise<ChatSendResult> {
+  const admission = ctx.inputAdmission;
+  let accepted = false;
+  const accept = () => {
+    if (accepted) return;
+    accepted = true;
+    ctx.queueAdmission?.enter();
+    admission?.settle({ requestId: admission.requestId, status: "accepted" });
+  };
+  let reason = "send-failed";
+  try {
+    const result = await dispatchChatSend(deps, payload, ctx, accept);
+    if (!accepted) {
+      if ("error" in result) reason = result.error;
+      else if (result.projectWorkRevoked) reason = "project-scope-changed";
+      else if (result.stopReason === "interrupted") reason = "turn-cancelled-before-start";
+      if (typeof payload === "object" && payload && "sendRequestId" in payload && typeof payload.sendRequestId === "string" && !("error" in result)) {
+        return { ok: false, error: reason };
+      }
+    }
+    return result;
+  } finally {
+    if (admission && !accepted) admission.settle({ requestId: admission.requestId, status: "refused", reason });
+  }
+}
+
+async function dispatchChatSend(
+  deps: IpcDeps, payload: unknown, ctx: ChatSendContext, accept: () => void,
 ): Promise<ChatSendResult> {
   const { conversationLoop, personaPromptStore } = deps;
   if (deps.remoteUser !== undefined && ctx.remoteControllerAuthority?.actorId !== deps.remoteUser.actorId) {
@@ -513,12 +543,10 @@ export async function handleChatSend(
       const result = await runStreamedTurn(
         conversationLoop,
         expanded.input,
-        ctx.queueAdmission ? event => {
-          if (event.kind === "turn.started") ctx.queueAdmission?.enter();
-          completion.sink(event);
-        } : completion.sink,
+        completion.sink,
         {
           settingsService: deps.settingsService,
+          ...((ctx.inputAdmission || ctx.queueAdmission || sendRequestId) && { onInputAccepted: accept }),
           ...(ctx.queueAdmission ? { hostSubmitted: true as const, queueDelivery: ctx.queueAdmission.delivery } : {}),
           ...(ctx.continuesGoal ? { hostSubmitted: true as const, continuesGoal: true as const } : {}),
           typedAddresses: ctx.queueAdmission?.typedAddresses ?? parsed.payload.typedAddresses ?? [],
@@ -604,6 +632,9 @@ export async function handleChatSessions(
   const kind = isSessionListKindFilter(opts?.kind) ? opts.kind : "main";
   const families = requestedSessionFamilies(opts?.families);
   const routineId = typeof opts?.routineId === "string" ? opts.routineId : undefined;
+  const store = memoryManager.sessions;
+  const list = await store.prepareSessionListPage?.(limit) ?? store.listSessionsPage.bind(store);
+  if (memoryManager.sessions !== store) throw new Error("Session store changed while listing");
   const requestedProjectRoot = normalizeProjectString(opts?.projectRoot, MAX_PROJECT_ROOT_CHARS);
   const resolvedProject = requestedProjectRoot ? resolveAuthorizedWorkspaceProject(requestedProjectRoot) : undefined;
   const projectRoot = resolvedProject
@@ -612,8 +643,7 @@ export async function handleChatSessions(
       : "__ave_unauthorized_project_root__"
     : undefined;
   const includeUnscoped = resolvedProject?.authorized === true && resolvedProject.project?.isDefault === true;
-  const sessions = withLocalityDecision(() => memoryManager.sessions
-    .listSessionsPage({ kind: families ? "all" : kind, ...(routineId ? { routineId } : {}), ...(projectRoot ? { projectRoot } : {}), ...(includeUnscoped ? { includeUnscoped: true } : {}), limit, ...(before ? { before } : {}), ...(beforeId ? { beforeId } : {}), ...(after ? { after } : {}) })
+  const sessions = withLocalityDecision(() => list({ kind: families ? "all" : kind, ...(routineId ? { routineId } : {}), ...(projectRoot ? { projectRoot } : {}), ...(includeUnscoped ? { includeUnscoped: true } : {}), limit, ...(before ? { before } : {}), ...(beforeId ? { beforeId } : {}), ...(after ? { after } : {}) })
     .flatMap((s): SessionListRow[] => {
       // Strip legacy default-project tags at the read boundary so they cannot become named sidebar projects.
       const isLegacyDefaultTagged = Boolean(s.projectRoot) && isDefaultWorkspaceRoot(s.projectRoot!);
@@ -1153,7 +1183,7 @@ export function handleChatSessionHistory(deps: IpcDeps, sessionId: string, befor
   let projectRoot: string | undefined;
   let projectName: string | undefined;
   try {
-    const meta = memoryManager.sessions.loadSessionMetadata(sessionId);
+    const meta = metadataIfReadable(memoryManager.sessions.readSessionMetadataStrict(sessionId));
     if (meta) {
       sessionKind = meta.sessionKind ?? "main";
       sessionTitle = meta.title;

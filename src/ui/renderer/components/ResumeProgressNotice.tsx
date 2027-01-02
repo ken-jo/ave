@@ -8,6 +8,8 @@ export function ResumeProgressNotice({ opening, progress }: {
 }) {
   const { t } = useTranslation();
   const reveal = useLoadingReveal(Boolean(opening));
+  // Connection progress occupies the existing active work header.
+  if (progress?.stage === "reconnecting" || progress?.stage === "reconnected") return null;
   if (!progress && (!opening || reveal !== "shown")) return null;
 
   function label() {

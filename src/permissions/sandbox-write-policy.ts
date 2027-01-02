@@ -1,7 +1,7 @@
 import { type BigIntStats, type Stats, closeSync, constants, fstatSync, lstatSync, openSync, readdirSync, readSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { FilesystemPathEntry } from "./sandbox-config-types.js";
-import { settingsFilePath } from "../data/settings-store.js";
+import { secretsFilePath } from "../data/settings-file-path.js";
 import { AVE_HOME_CONFIGURATION_DIRECTORY, aveHome, aveHomeConfigurationDirectory } from "../shared/ave-home.js";
 import { inspectPhysicalFilesystemPath, resolvePhysicalFilesystemPath } from "../shared/shell-filesystem-path.js";
 import { routeLocality, withLocalityDecision } from "../shared/local-path-io.js";
@@ -12,7 +12,7 @@ import { userApprovalFilePath } from "./user-approval-store.js";
 import { getAdminPolicyPath, USER_POLICY_FILENAME, userPolicyPath } from "./policy-store.js";
 import { permissionsFilePath } from "./permissions-store.js";
 import { projectRulesDirectory } from "./rules/project-rule-files.js";
-import { PROTECTED_ROOT_ENTRIES, canonicalizePathForMatch, caseFoldForMatch } from "./sensitive-paths.js";
+import { GIT_CONTROL_ENTRIES, PROTECTED_ROOT_ENTRIES, SANDBOX_BARE_REPOSITORY_ENTRIES, canonicalizePathForMatch, caseFoldForMatch } from "./sensitive-paths.js";
 import { sandboxQuarantineRoot } from "./sandbox-quarantine.js";
 import { t } from "../i18n/index.js";
 import { globToRegex } from "./linux-read-deny-glob-pattern.js";
@@ -22,7 +22,7 @@ import { policyFloorRow, policyGrantRow, type PolicyGrantRow } from "./policy-mo
 export function isSandboxGitMetadataEntry(entry: string): boolean {
   return entry === ".git" || entry.startsWith(".git/");
 }
-export const SANDBOX_LOADER_ENTRIES = [
+const SANDBOX_LOADER_ENTRIES = [
   ".bash_profile", ".githooks", ".pre-commit-config.yaml", "lefthook.yml",
   ".idea/workspace.xml",
   ".envrc", ".mise.toml", "mise.toml", ".tool-versions", ".npmrc", ".yarnrc.yml", "bunfig.toml", ".husky",
@@ -78,12 +78,7 @@ export function assertSandboxWritePolicySize(entries: readonly FilesystemPathEnt
 }
 const MAX_MISSING_PATH_ANCESTORS = 64;
 const MAX_REPOSITORY_ANCESTORS = 256;
-export const GIT_CONTROL_ENTRIES = [
-  "hooks", "config", "config.worktree", "commondir", "gitdir",
-  "objects/info/alternates", "objects/info/http-alternates", "remotes", "branches",
-] as const;
 const LINUX_GIT_CONTROL_ENTRIES = [...GIT_CONTROL_ENTRIES, "info/attributes"] as const;
-export const SANDBOX_BARE_REPOSITORY_ENTRIES = ["HEAD", "objects", "refs", "config"] as const;
 const MAC_GIT_CONTROL_GLOBS = GIT_CONTROL_ENTRIES.flatMap(entry => [
   `/**/${caseInsensitivePattern(`.git/${entry}`)}`,
   `/**/${caseInsensitivePattern(".git/modules")}/**/${caseInsensitivePattern(entry)}`,
@@ -919,7 +914,7 @@ export function buildMandatorySandboxWritePolicy(
     permissionsFilePath(),
     sandboxQuarantineRoot(),
     dirname(projectRulesDirectory(aveHome())),
-    ...(userDataDir === undefined ? [] : [settingsFilePath(userDataDir)]),
+    ...(userDataDir === undefined ? [] : [secretsFilePath(userDataDir)]),
   ]);
   const budget = gitMetadataBudget();
   const mandatoryPaths = new Set(paths);

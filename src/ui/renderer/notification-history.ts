@@ -12,6 +12,9 @@ export interface NoticeInput {
   createdAt?: number;
   severity: ToastItem["severity"];
   message: string;
+  /** The row's heading and its text, where the one-line `message` holds both and may be cut. */
+  title?: string;
+  detail?: string;
   notification?: ToastItem["notification"];
   action?: NoticeAction;
   actions?: NoticeAction[];
@@ -21,6 +24,8 @@ export interface NoticeInput {
 }
 export interface NoticeRecord extends ToastItem {
   action?: NoticeAction;
+  title?: string;
+  detail?: string;
   createdAt: number;
   read: boolean;
   source: NoticeSource;

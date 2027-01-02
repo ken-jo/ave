@@ -1,7 +1,14 @@
-import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, renameSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { beforeAll, describe, expect, it, vi } from "vitest";
+import { t } from "../../i18n/index.js";
+
+const warn = vi.hoisted(() => vi.fn());
+vi.mock("../../lib/logger.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../lib/logger.js")>();
+  return { ...actual, createLogger: (name: string) => ({ ...actual.createLogger(name), warn }) };
+});
 import { compileHookMatcher, hookMatcherError } from "../hook-discovery.js";
 import * as hookDiscovery from "../hook-discovery.js";
 import { parseHookConfig } from "../hook-config.js";
@@ -143,11 +150,35 @@ describe("hook matcher safety", () => {
 
   it.each(["pre", "perm"] as const)("invalid legacy %s matcher retains a denial guard", async (event) => {
     const manager = new ScriptHookManager();
-    manager.setTrustedHooks([{ path: `/home/alice/.config/ave/hooks/${event}-guard.sh`, fileName: `${event}-guard.sh`, hookType: event, matcher: "*danger*", sha256: "hash", size: 1 }]);
+    manager.setTrustedHooks([{ path: `/home/alice/.ave/hooks/${event}-guard.sh`, fileName: `${event}-guard.sh`, hookType: event, matcher: "*danger*", sha256: "hash", size: 1 }]);
     const result = await (event === "pre" ? manager.runPreToolUse(PAYLOAD) : manager.runPermissionRequest(PAYLOAD));
     expect(result.decision).toBe("deny");
     expect(result.reason).toContain(`${event}-guard.sh`);
     expect(result.reason).toContain("*danger*");
+  });
+
+  it.each([
+    ["a file that is no JSON", "{", "off"],
+    ["a wrong matcher of a tool event", { PreToolUse: [{ matcher: "[", hooks: [{ type: "command", command: "node x" }] }] }, "refuses"],
+    ["a wrong matcher of another event", { SessionStart: [{ matcher: "[", hooks: [{ type: "command", command: "node x" }] }] }, "off"],
+    ["a wrong handler", { PreToolUse: [{ hooks: [{ type: "shell" }] }] }, "off"],
+    ["an unknown event", { Unknown: [] }, "part"],
+  ] as const)("says what %s means for the person", async (_name, hooks, effect) => {
+    const dir = mkdtempSync(join(tmpdir(), "hook-fault-"));
+    try {
+      const text = typeof hooks === "string" ? hooks : JSON.stringify({ hooks });
+      const disabledDir = join(dir, ".disabled");
+      mkdirSync(disabledDir);
+      writeFileSync(join(dir, "hooks.json"), text);
+      expect(collectHookMatcherDiagnostics(dir, disabledDir).faults).toEqual([{ fileName: "hooks.json", effect }]);
+      // A copy that is switched off does not run in part, and beside a good hook of its name it matters only while it refuses calls.
+      renameSync(join(dir, "hooks.json"), join(disabledDir, "hooks.json"));
+      expect(collectHookMatcherDiagnostics(dir, disabledDir).faults).toEqual([{ fileName: "hooks.json", effect: effect === "part" ? "off" : effect }]);
+      writeFileSync(join(dir, "hooks.json"), "{}");
+      expect(collectHookMatcherDiagnostics(dir, disabledDir).faults).toEqual(effect === "refuses" ? [{ fileName: "hooks.json", effect }] : []);
+    } finally {
+      await cleanupTmpDir(dir);
+    }
   });
 
   it("boot emits existing notifications for refused and ignored matchers, including quarantined guards on restart", async () => {
@@ -165,15 +196,19 @@ describe("hook matcher safety", () => {
       const options = { hooksDir, disabledDir: join(hooksDir, ".disabled"), lockfilePath: join(hooksDir, ".lockfile.json"), notificationService };
       for (let boot = 0; boot < 2; boot += 1) {
         notificationService.deliver.mockClear();
+        warn.mockClear();
         const result = await wireHookSystem(options);
-        const notices = notificationService.deliver.mock.calls.map(([notice]) => notice.body).join("");
-        expect(notices).toContain("pre-guard.sh");
-        expect(notices).toContain("perm-guard.sh");
-        expect(notices).toContain("post-guard.sh");
-        expect(notices).toContain('matcher "*danger*"');
-        expect(notices).toContain("SessionStart[0]");
-        expect(notices).toContain("UserPromptSubmit[0]");
-        expect(notices).toContain("ignored");
+        // One notice for each hook, with its name and what it does now, also at the start that switches it off. The exact fault is for the log.
+        const notices = notificationService.deliver.mock.calls.map(([notice]) => notice);
+        const refuses = t("be_hooks.faultyRefusesBody");
+        expect(notices.map(({ title, body }) => [title, body]).sort()).toEqual([
+          [t("be_hooks.faultyRefusesTitle", { name: "hooks.json" }), refuses],
+          [t("be_hooks.faultyRefusesTitle", { name: "perm-guard.sh" }), refuses],
+          [t("be_hooks.faultyRefusesTitle", { name: "pre-guard.sh" }), refuses],
+          [t("be_hooks.faultyOffTitle", { name: "post-guard.sh" }), t("be_hooks.faultyBody")],
+        ].sort());
+        const logged = warn.mock.calls.flat().join("\n");
+        for (const exact of ['matcher "*danger*"', "SessionStart[0]", "UserPromptSubmit[0]", "ignored"]) expect(logged).toContain(exact);
         expect(await result.manager.runPreToolUse(PAYLOAD)).toMatchObject({ decision: "deny" });
         expect(await result.manager.runPermissionRequest(PAYLOAD)).toMatchObject({ decision: "deny" });
         expect(await result.manager.runPostToolUse(PAYLOAD)).toMatchObject({ decision: "allow", results: [] });

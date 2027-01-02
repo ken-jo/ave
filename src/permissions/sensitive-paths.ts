@@ -26,7 +26,7 @@
  *   - OS sensitive paths: shell histories, browser cookies, generic
  *     id_{rsa,ed25519,ecdsa} (not just under .ssh/), .env / .env.*
  *   - Ave-internal sensitive paths: secrets/, audit*, recently-denied,
- *     hooks/ (relocated to ~/.config/ave/hooks). Saved sessions allow reads only.
+ *     hooks/. Saved sessions allow reads only.
  */
 import { closeSync, constants, fstatSync, readSync, type BigIntStats } from "node:fs";
 import { homedir } from "node:os";
@@ -131,6 +131,10 @@ export interface SensitiveEntry {
   readonly access?: "read-only";
   // The one OS whose software keeps this store at this path; absent when a store can sit here on any OS (the macOS-named rows stay untagged too: they cost nothing to keep and ported tools may reuse them). `win32` marks a Windows location (`%APPDATA%`, `%LOCALAPPDATA%`): Windows paths are case-insensitive, so its glob matches case-insensitively on EVERY platform — a command scanned on a POSIX host (a PowerShell script, a staged copy) must not slip past by spelling `appdata\roaming` in lower case. Stores that sit at the same place under the profile on every OS (`.ssh`, `.aws`, `.kube/config`, …) are untagged rows, which the anchor-free host guard already matches under `C:/Users/<name>/`. `linux` marks a snap or Flatpak home, packaging that exists only on Linux. The host guard keeps every row on every OS (it catches staged copies); only the macOS Seatbelt floor drops a row tagged for another OS — see sensitiveEntryOnSandboxFloor.
   readonly platform?: "win32" | "linux";
+  // A row of its own folder closes this file in the OS sandboxes, so it is not named there again: an absent file would get a placeholder.
+  readonly closedByFolder?: true;
+  // The row means the folder of the Ave home itself and has no host glob: `<project>/.ave/<name>` is a folder of the project, with its own answers.
+  readonly homeOnly?: true;
   // Why this is secret. Kept next to the row so neither side drifts alone.
   readonly why: string;
 }
@@ -260,13 +264,6 @@ export const SENSITIVE_PATH_ENTRIES: readonly SensitiveEntry[] = Object.freeze([
   { anchor: "home", segments: ["AppData", "Local", "Microsoft", "Edge SxS", "User Data"], kind: "dir", platform: "win32", why: "Edge Canary profiles (Windows)" },
   { anchor: "home", segments: ["AppData", "Roaming", "Thunderbird"], kind: "dir", platform: "win32", why: "Thunderbird profiles (Windows)" },
   { anchor: "home", segments: ["AppData", "Roaming", "Mozilla", "Firefox", "Profiles"], kind: "dir", platform: "win32", why: "Firefox profiles (Windows)" },
-  // Ave hook scripts — supply-chain / re-exec protection
-  {
-    anchor: "home",
-    segments: [".config", "ave", "hooks"],
-    kind: "dir",
-    why: "hook supply-chain protection (host-executed scripts)",
-  },
   // System account databases
   { anchor: "root", segments: ["etc", "shadow"], kind: "file", why: "system password hashes" },
   { anchor: "root", segments: ["etc", "sudoers"], kind: "file", why: "sudo policy" },
@@ -277,6 +274,8 @@ export const SENSITIVE_PATH_ENTRIES: readonly SensitiveEntry[] = Object.freeze([
   { anchor: "ave-home", segments: ["subscription-runtimes"], kind: "dir", why: "subscription credentials, executable grants, and host-owned runtime state" },
   { anchor: "ave-home", segments: ["keys"], kind: "dir", why: "signing / encryption keys" },
   { anchor: "ave-home", segments: ["config"], kind: "dir", why: "permission settings, user policy, and legacy secrets" },
+  { anchor: "ave-home", segments: ["config", "ave-settings.json"], kind: "file", rotations: true, closedByFolder: true, why: "app settings: closed to every tool in every mode" },
+  { anchor: "ave-home", segments: ["config", ".ave-settings.json"], kind: "file", rotations: true, closedByFolder: true, why: "app settings: what an interrupted save leaves" },
   { anchor: "ave-home", segments: ["ave-secrets.json"], kind: "file", rotations: true, why: "legacy consolidated secrets file, and fresh copies preserved by configuration cleanup" },
   { anchor: "ave-home", segments: ["settings.json"], kind: "file", rotations: true, why: "app settings + permission configuration, and fresh copies preserved by configuration cleanup" },
   { anchor: "ave-home", segments: ["permissions.json"], kind: "file", rotations: true, why: "permission settings and protected backup names; staged replacement deletes the previous file" },
@@ -331,6 +330,7 @@ export const SENSITIVE_PATH_ENTRIES: readonly SensitiveEntry[] = Object.freeze([
   { anchor: "ave-home", segments: ["packages", "ledger.json"], kind: "file", why: "installed marketplace content records (home content trust input)" },
   { anchor: "ave-home", segments: ["packages", "mcp-installs.json"], kind: "file", why: "installed marketplace MCP server records (home content trust input)" },
   { anchor: "ave-home", segments: ["safety-filter"], kind: "dir", why: "tool results the safety filter held back from the model" },
+  { anchor: "ave-home", segments: ["hooks"], kind: "dir", homeOnly: true, why: "the person's hooks and the list of reviewed ones: code that Ave runs" },
   { anchor: "ave-home", segments: ["skill-memory"], kind: "dir", why: "managed skill lessons and change ledger" },
   { anchor: "ave-home", segments: ["skill-approvals.json"], kind: "file", why: "legacy skill approvals (home content trust input)" },
 ]);
@@ -350,6 +350,7 @@ const WINDOWS_UNANCHORED_PATTERNS: readonly string[] = [
 function sensitiveEntryGlobs(entries: readonly SensitiveEntry[] = SENSITIVE_PATH_ENTRIES): readonly string[] {
   const globs: string[] = [];
   for (const entry of entries) {
+    if (entry.homeOnly) continue;
     const prefix = entry.anchor === "ave-home" ? "**/.ave/" : "**/";
     const base = prefix + entry.segments.join("/");
     globs.push(entry.kind === "dir" ? base + "/**" : base);
@@ -387,6 +388,10 @@ const USER_SECRET_FILE_PATTERNS: readonly string[] = Object.freeze([
   "**/*.pem",
   "**/*.key",
 ]);
+
+// The Linux default data folder. Its name differs from ~/.config/ave only in case, so it counts on Linux alone.
+// The macOS and Windows folders stay closed on every platform: Ave under WSL also reaches the Windows profile.
+const LINUX_USER_DATA_PATTERN = "**/.config/Ave/**";
 
 // Patterns use minimatch-compatible glob syntax: double-star — matches any path (including path separators) single-star — matches any single path segment Ordering: credential store patterns first, then OS expansion, then Ave-specific.
 export const SENSITIVE_PATH_PATTERNS: readonly string[] = Object.freeze([
@@ -435,7 +440,7 @@ export const SENSITIVE_PATH_PATTERNS: readonly string[] = Object.freeze([
   // Electron userData dir — per-platform DEFAULT locations Holds plugin OAuth session cookies/tokens (Partitions/), Cookies (SQLite), and the safeStorage-encrypted ave-secrets.json. The sandbox floor denies the EXACT dir (it receives `app.getPath("userData")`, so it also covers `--user-data-dir` / XDG_CONFIG_HOME / a productName rename); the host guard can only pin the per-platform defaults as static globs.
   "**/Library/Application Support/Ave/**",
   "**/AppData/Roaming/Ave/**",
-  "**/.config/Ave/**",
+  LINUX_USER_DATA_PATTERN,
 ]);
 
 // Credential stores, the process ownership lock, kept host terminal output and the stored write diffs retain an
@@ -445,12 +450,12 @@ export const SENSITIVE_PATH_PATTERNS: readonly string[] = Object.freeze([
 function isAdmissionEntry(entry: SensitiveEntry): boolean {
   const [first, second, third] = entry.segments;
   // `terminal-state` is the user's own terminal screen kept for restoring a tab: no rule, remembered grant, reviewer or mode opens it to a tool.
-  if (entry.anchor === "ave-home") return ["secrets", "keys", "subscription-runtimes", "ave-secrets.json", "auth-partitions.json", "host-runtime", "terminal-state", "diff-cache", "browser-downloads"].includes(first!)
-    || (first === "plugins" && second === "auth-partitions.json");
+  if (entry.anchor === "ave-home") return ["secrets", "keys", "subscription-runtimes", "ave-secrets.json", "auth-partitions.json", "host-runtime", "terminal-state", "diff-cache", "browser-downloads", "hooks"].includes(first!)
+    || (first === "plugins" && second === "auth-partitions.json") || (first === "config" && /^\.?ave-settings\.json$/u.test(second ?? ""));
   if (entry.anchor === "root") return second === "shadow";
   if (["Library", "AppData", ".mozilla", ".thunderbird", "snap", ".var", ".password-store"].includes(first!)) return true;
   if (first === ".local" && second === "share") return third === "keyrings" || third === "kwalletd";
-  return first === ".config" && !["git", "ave", "curlrc"].includes(second!)
+  return first === ".config" && !["git", "curlrc"].includes(second!)
     && !["gh", "gcloud"].includes(second!);
 }
 
@@ -693,9 +698,16 @@ export const PROTECTED_ROOT_ENTRIES = [
   ".agents",
 ] as const;
 
+/** What decides in a Git folder which programs and settings Git uses, and what makes a folder a repository. */
+export const GIT_CONTROL_ENTRIES = [
+  "hooks", "config", "config.worktree", "commondir", "gitdir",
+  "objects/info/alternates", "objects/info/http-alternates", "remotes", "branches",
+] as const;
+export const SANDBOX_BARE_REPOSITORY_ENTRIES = ["HEAD", "objects", "refs", "config"] as const;
+
 /** The names in the rows of the protected, blocked and secret tables: written ones, and those with a star. */
 const protectedRowNames = (() => {
-  const names = [...new Set([...PROTECTED_ROOT_ENTRIES, ...SENSITIVE_PATH_PATTERNS, ".ave"].flatMap((row) => row.toLowerCase().split("/")))].filter((name) => /[^*]/u.test(name));
+  const names = [...new Set([...PROTECTED_ROOT_ENTRIES, ...SENSITIVE_PATH_PATTERNS, ".ave", ...SENSITIVE_PATH_ENTRIES.flatMap((entry) => entry.homeOnly ? entry.segments : [])].flatMap((row) => row.toLowerCase().split("/")))].filter((name) => /[^*]/u.test(name));
   const starred = names.filter((name) => name.includes("*")).map((name) => name.split("*").map((text) => text.replace(/[\\^$.+?()[\]{}|]/gu, "\\$&")).join(".*"));
   return { written: new Set(names.filter((name) => !name.includes("*"))), starred: new RegExp(`^(?:${starred.join("|")})$`, "su") };
 })();
@@ -732,7 +744,7 @@ function protectedEntryAsNamed(local: string, canonicalize: (path: string) => st
       return undefined;
     }
     if ([...runtimeSettingsScopes.values()].some(({ canonicalKnown }) => !canonicalKnown)) return "runtime-settings-file";
-    const homes = [pathResolve(aveHome()), canonicalize(aveHome()), pathResolve(homedir(), ".config", "ave")]
+    const homes = [pathResolve(aveHome()), canonicalize(aveHome())]
       .map((home) => normalizePath(home).normalize("NFC").toLowerCase().replace(/\/+$/u, ""));
     // The exception keys on the platform's case rule and never applies to an uncollapsed `..` spelling.
     const folded = caseFoldForMatch(normalizePath(local).normalize("NFC")).replace(/\/+$/u, "");
@@ -756,6 +768,8 @@ export interface PermissionPathEvidence {
   canonical: string;
   runtimePath?: string;
   effect: PathEffect;
+  /** The program file that the line starts; its content is not read. */
+  startsProgram?: true;
   // Matching secret pattern or host namespace identifier, rather than a permission outcome.
   secret: string | null;
   admissionDenial: string | null;
@@ -773,7 +787,7 @@ export interface PermissionPathEvidence {
 }
 
 /** The path itself names a secret, so every read of it asks. A spelling that cannot be resolved names nothing. */
-function namesSecret(path: Pick<PermissionPathEvidence, "secret">): boolean {
+export function namesSecret(path: Pick<PermissionPathEvidence, "secret">): boolean {
   return path.secret !== null && path.secret !== OPAQUE_NATIVE_PATH;
 }
 
@@ -858,6 +872,36 @@ export function keepProjectEscapes(paths: readonly PermissionPathEvidence[], pro
   return paths.map((path) => path.projectEscape && inProject(path.canonical) ? { ...path, projectEscape: false } : path);
 }
 
+/** What the matchers report for the folder of the person's own hooks. */
+const HOOK_FOLDER_ROW = "ave-home:hooks";
+/** What they report for the folder that holds the app settings. A file in it keeps its own row. */
+const SETTINGS_FOLDER_ROW = "ave-home:config";
+
+/**
+ * The row of a folder of the Ave home that is closed as a whole. The folder of the person's hooks is closed with everything in it. The
+ * settings folder is closed itself: to read, move, delete, link or change it does the same to the settings file. Both go by their own
+ * name, also where that name is a link, and for a write the home that holds them counts too. The matchers know a folder by what it
+ * resolves to.
+ */
+function closedHomeFolder(spellings: readonly string[], effect: PathEffect, canonicalize: (path: string) => string): string | null {
+  const folded = (path: string) => caseFoldForMatch(normalizePath(path).normalize("NFC")).replace(/\/+$/u, "");
+  const homes = [pathResolve(aveHome()), canonicalize(aveHome())].map(folded);
+  const paths = spellings.map(folded);
+  if (homes.some((home) => paths.some((path) => path === home ? effect === "write" : `${path}/`.startsWith(`${home}/hooks/`)))) return HOOK_FOLDER_ROW;
+  return homes.some((home) => paths.includes(`${home}/config`)) ? SETTINGS_FOLDER_ROW : null;
+}
+
+/** To change into the settings folder touches nothing in it; what the command does there is judged by its own paths. */
+export function enterSettingsFolder(path: PermissionPathEvidence): PermissionPathEvidence {
+  return path.effect === "read" && path.admissionDenial === SETTINGS_FOLDER_ROW ? { ...path, admissionDenial: null } : path;
+}
+
+/** What a reviewed hook's own start reads in the folder of the person's hooks. Everything else, and every write, keeps its answer. */
+export function openHookFolderRead(path: PermissionPathEvidence, contains: (path: string) => boolean): PermissionPathEvidence {
+  return path.effect === "read" && path.admissionDenial === HOOK_FOLDER_ROW && contains(path.lexical) && contains(path.canonical)
+    ? { ...path, admissionDenial: null, secret: path.secret === HOOK_FOLDER_ROW ? null : path.secret } : path;
+}
+
 /** Reuse matcher roots according to the platform's memo lifetime while retaining every lexical and canonical target. */
 export function createPermissionPathEvidence(
   projectRoot: string,
@@ -922,7 +966,8 @@ export function createPermissionPathEvidence(
     const projectEscape = unmapped || (within(named) || named.split("/").includes("..")) && (!inProject(canonical) || opened !== path.canonical && inspectHostFiles && !inProject(matchingCanonicalize(opened)));
     const observation = {
       secret: secretMatcher(secretLexical) ?? (secretCanonical === secretLexical ? null : secretMatcher(secretCanonical)) ?? opaque ?? null,
-      admissionDenial: matcher.admission(lexical) ?? (canonical === lexical ? null : matcher.admission(canonical)),
+      admissionDenial: matcher.admission(lexical) ?? (canonical === lexical ? null : matcher.admission(canonical))
+        ?? (inspectHostFiles ? closedHomeFolder([lexical, canonical], path.effect, matchingCanonicalize) : null),
       protectedControl: path.effect === "write" ? protectedControlEntryFor(lexical, matchingCanonicalize, { inspectHostFiles }) ?? protectedControlEntryFor(canonical, matchingCanonicalize, { inspectHostFiles }) ?? opaque : undefined,
       projectEscape,
       ...(projectEscape && !unmapped && !within(posix.normalize(named)) ? { parentPathOnly: true as const } : {}),
@@ -933,11 +978,11 @@ export function createPermissionPathEvidence(
   });
 }
 
-/** The root of the file system, of any drive or of a share, and the folders that hold mounted drives. A folder below one is ordinary. */
-export function isDriveRoot(path: string): boolean {
+/** The root of the file system, of any drive or of a share, and the folders that hold mounted drives. A folder below one is ordinary. `windows`: whether a drive letter names a drive there. */
+export function isDriveRoot(path: string, windows = process.platform === "win32"): boolean {
   const slashed = path.replaceAll("\\", "/");
   if (/^\/*(?:(?:volumes|mnt)(?:\/[^/]+)?|(?:run\/)?media(?:\/[^/]+){0,2})?\/*$/iu.test(slashed)) return slashed.startsWith("/");
-  return process.platform === "win32" && /^(?:\/\/[?.]\/)?(?:[a-z]:|(?:unc\/|\/\/)[^/?.][^/]*\/[^/]+)\/*$/iu.test(slashed);
+  return windows && /^(?:\/\/[?.]\/)?(?:[a-z]:|(?:unc\/|\/\/)[^/?.][^/]*\/[^/]+)\/*$/iu.test(slashed);
 }
 
 /** Match filesystem roots, the OS home and project roots or their ancestors in either spelling.
@@ -1281,7 +1326,7 @@ interface SensitivePatternIndex {
 }
 const sensitivePatternIndexes = new Map<string, SensitivePatternIndex>();
 // `.env.*` names that hold no secrets by convention: templates, and `.env.test`, which is committed test defaults (its secret-bearing sibling `.env.test.local` still asks).
-const ENV_TEMPLATE_NAMES: ReadonlySet<string> = new Set([".env.example", ".env.sample", ".env.template", ".env.dist", ".env.test"]);
+export const ENV_TEMPLATE_NAMES: ReadonlySet<string> = new Set([".env.example", ".env.sample", ".env.template", ".env.dist", ".env.test"]);
 
 function isEnvironmentTemplatePath(path: string, insensitive: boolean): boolean {
   const name = basename(normalizePath(path).replace(/\/+$/u, ""));
@@ -1428,13 +1473,15 @@ function onLocalFilesystem(path: string): boolean {
   }
 }
 
-function sensitivePatternIndex(insensitivePlatform: boolean, admissionOnly: boolean): SensitivePatternIndex {
-  const key = `${insensitivePlatform}:${admissionOnly}`;
+function sensitivePatternIndex(platform: NodeJS.Platform, admissionOnly: boolean): SensitivePatternIndex {
+  const insensitivePlatform = platform === "darwin" || platform === "win32";
+  const key = `${platform}:${admissionOnly}`;
   const cached = sensitivePatternIndexes.get(key);
   if (cached !== undefined) return cached;
   const index: SensitivePatternIndex = { patterns: [], fallback: [], exact: new Map(), folded: new Map() };
   for (const pattern of SENSITIVE_PATH_PATTERNS) {
     if (admissionOnly && !ADMISSION_PATH_PATTERNS.has(pattern)) continue;
+    if (pattern === LINUX_USER_DATA_PATTERN && platform !== "linux") continue;
     const insensitive = CASE_INSENSITIVE_PATTERNS.has(pattern) || insensitivePlatform;
     const literal = pattern.replace(/\*\*\//g, "*").split(/[*?]/).sort((left, right) => right.length - left.length)[0]!;
     const ordinal = index.patterns.length;
@@ -1679,6 +1726,25 @@ export function filterSensitiveReadPaths(root: string, paths: readonly string[],
 /** The bytes read from the start of the file being judged, and its full size. */
 interface JudgedContent { bytes: Buffer; size: number }
 
+const hostScriptDenies = {};
+
+/**
+ * The names of the app's own script runtime, resolved once per decision for all matchers that canonicalize alike. Not in a
+ * matcher's own memo: off Windows that one outlives the decision, and a link changed since would go unseen.
+ */
+function hostScriptDenyBases(canonicalize: (path: string) => string): readonly (readonly string[])[] {
+  const resolved = decisionMemo<readonly (readonly string[])[]>(canonicalize);
+  let bases = resolved.get("host-script-bases");
+  if (bases === undefined) {
+    const shared = decisionMemo<readonly string[]>(hostScriptDenies);
+    const paths = shared.get("paths") ?? hostScriptWriteDenyPaths();
+    shared.set("paths", paths);
+    bases = paths.map((path) => [canonicalize(path), pathResolve(path)].map((value) => caseFoldForMatch(value).replace(/\/+$/u, "")));
+    resolved.set("host-script-bases", bases);
+  }
+  return bases;
+}
+
 function createPathSensitivityMatcher(
   effect: PathEffect,
   spend: (() => void) | undefined,
@@ -1694,8 +1760,7 @@ function createPathSensitivityMatcher(
 ): (absPath: string) => string | null {
   const nameOnly = options.inspectKeyMaterial === false || options.includeKeyMaterial === false;
   const matchingCanonicalize = nameOnly ? foldCanonicalPathSeparators : canonicalize;
-  const platformCaseInsensitive = process.platform === "darwin" || process.platform === "win32";
-  const index = sensitivePatternIndex(platformCaseInsensitive, admissionOnly);
+  const index = sensitivePatternIndex(process.platform, admissionOnly);
   const { patterns } = index;
   interface CandidateNode { children: Map<string, CandidateNode>; eligible: number[] }
   const candidateRoot: CandidateNode = { children: new Map(), eligible: index.fallback };
@@ -1785,8 +1850,7 @@ function createPathSensitivityMatcher(
     const normalizedPath = candidates[0]!;
     const eligible = candidatesFor(normalizedPath);
     if (!nameOnly && effect === "write") {
-      for (const path of hostScriptWriteDenyPaths()) {
-        const bases = [canonicalize(path), pathResolve(path)].map((value) => caseFoldForMatch(value).replace(/\/+$/u, ""));
+      for (const bases of hostScriptDenyBases(canonicalize)) {
         if (candidates.some((candidate) => bases.some((base) => {
           const folded = caseFoldForMatch(candidate);
           return folded === base || folded.startsWith(`${base}/`);

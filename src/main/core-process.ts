@@ -5,19 +5,24 @@ import { Duplex } from "node:stream";
 import type { EpochEvent } from "../lib/core-lifecycle.js";
 import { CoreSession } from "../core-protocol/core-session.js";
 import { CoreProtocolError } from "../core-protocol/errors.js";
-import type { CoreWindowsConfigurationParams, CoreWindowsConfigurationResult, CoreWindowsQueryParams } from "../core-protocol/messages.js";
+import type { CoreWindowsConfigurationParams, CoreWindowsConfigurationResult, CoreWindowsLocalApiOperation, CoreWindowsRemoteTurnOperation, CoreWindowsQueryParams } from "../core-protocol/messages.js";
 import type { CoreCloseReason } from "../core-protocol/transport.js";
 import { StdioTransport } from "./core-stdio-transport.js";
 import { killChild } from "../shared/process-signal.js";
 
 type Launch = (file: string, args: string[], options: SpawnOptions) => ChildProcess;
-type State = "new" | "starting" | "ready" | "lost" | "failed" | "stopping" | "stopped";
+const CONTROL_ONLY_SHUTDOWN_MS = 1_000;
+// windows_session::relay exits before forwarding credentials or accepting work.
+const RELAY_JOIN_TIMEOUT = 75;
+type State = "new" | "starting" | "ready" | "lost" | "paused" | "failed" | "stopping" | "stopped";
 
 interface Instance {
   transport: StdioTransport;
   session: CoreSession;
+  profile: "unbound" | "pending" | "reserved" | "held";
   closed: Promise<number | null>;
-  armDeadline: () => void;
+  armDeadline: (deadlineMs: number) => void;
+  shutdownRemaining?: () => number;
 }
 
 /** One private core. The host chooses its executable and owns its lifetime.
@@ -28,8 +33,8 @@ export class CoreProcess {
   #epoch = 0;
   #active?: Instance;
   #shutdown?: Promise<void>;
-  #profileBound = false;
-  #profileReserved = false;
+  // Only a host that confirmed its reader can skip the exclusive probe on reconnect.
+  #canResumeProfile = false;
 
   constructor(
     private readonly executable: string,
@@ -39,6 +44,7 @@ export class CoreProcess {
     private readonly shared = false,
     private readonly onReplaced?: () => void,
     private readonly observe?: (event: EpochEvent, epoch: number) => void,
+    private readonly sessionControl = false,
   ) {
     if (!isAbsolute(executable) || !Number.isSafeInteger(deadlineMs) || deadlineMs < 1 || deadlineMs > 0x7fff_ffff) {
       throw new Error("Invalid core launch parameters");
@@ -55,10 +61,17 @@ export class CoreProcess {
 
   async start(): Promise<void> {
     if (this.#state !== "new") throw new Error("Core process already started");
-    await this.#startEpoch();
+    await this.#startEpoch("initial");
   }
 
-  async #startEpoch(): Promise<void> {
+  // A fresh input may fund one replacement, never another automatic retry budget.
+  async restartForInput(): Promise<void> {
+    if (this.#state !== "paused" || this.#active || this.#shutdown) throw new Error("Core is not paused");
+    await this.#startEpoch("input");
+    this.onReplaced?.();
+  }
+
+  async #startEpoch(trigger: "initial" | "replacement" | "input"): Promise<void> {
     this.#state = "starting";
     const epoch = ++this.#epoch;
     try {
@@ -78,8 +91,8 @@ export class CoreProcess {
 
       let forceTimer: NodeJS.Timeout | undefined;
       let reason: CoreCloseReason | undefined;
-      const armDeadline = () => {
-        forceTimer ??= setTimeout(() => killChild(child, "SIGKILL"), this.deadlineMs);
+      const armDeadline = (deadlineMs: number) => {
+        forceTimer ??= setTimeout(() => killChild(child, "SIGKILL"), deadlineMs);
       };
       const transport = new StdioTransport(child.stdout, child.stdin);
       const session = new CoreSession(transport, closed => {
@@ -93,7 +106,7 @@ export class CoreProcess {
             return;
           }
         }
-        armDeadline();
+        armDeadline(this.#active?.shutdownRemaining?.() ?? this.deadlineMs);
       });
       const closed = new Promise<number | null>(resolve => {
         child.on("error", () => session.close(lost));
@@ -106,11 +119,13 @@ export class CoreProcess {
           resolve(code);
         });
       });
-      this.#active = { session, transport, closed, armDeadline };
+      const active: Instance = { session, transport, closed, armDeadline, profile: "unbound" };
+      this.#active = active;
       owner.write(key);
       await session.start({
         deadlineMs: this.deadlineMs, epoch, nonce: key.toString("hex"),
         ...(this.windowsConfigurationRoot !== undefined ? { windowsConfigurationRoot: this.windowsConfigurationRoot } : {}),
+        ...(this.sessionControl === true ? { sessionControl: true } : {}),
         latchedBootVerdict: null,
         capabilities: { browser: false, dialogs: false, terminal: "main" },
         host: {
@@ -124,25 +139,37 @@ export class CoreProcess {
       this.#record(epoch === 1 ? "ready" : "reconnected");
       void closed.then(code => {
         if (this.#shutdown) return;
+        // Keep the failed peer for shutdown to report. Never reconnect mid-quit.
+        if (active.shutdownRemaining) {
+          this.#state = "failed";
+          return;
+        }
         this.#active = undefined;
         const now = performance.now();
         while (this.#restarts.length && now - this.#restarts[0] >= 300_000) this.#restarts.shift();
         const recoverable = reason?.code === "timeout" || (code !== 0 && reason?.code === "peer-lost");
         // A profile lost halfway through boot has no reader that keeps others out.
-        if (this.#profileReserved || !recoverable || this.#restarts.length >= 3) {
+        if ((!this.#canResumeProfile && active.profile !== "unbound") || !recoverable) {
           this.#state = "failed";
           return;
         }
+        if (this.#restarts.length >= 3) {
+          this.#state = this.sessionControl && (this.windowsConfigurationRoot === undefined || this.#canResumeProfile)
+            ? "paused" : "failed";
+          return;
+        }
         this.#restarts.push(now);
-        this.#profileBound = false;
         // Failure to authenticate a replacement is terminal. Never retry the failed request.
-        void this.#startEpoch().then(this.onReplaced).catch(() => { /* #startEpoch records the terminal state. */ });
+        void this.#startEpoch("replacement").then(this.onReplaced).catch(() => { /* #startEpoch records the failure. */ });
       });
     } catch (error) {
       this.#active?.session.close();
-      await this.#active?.closed;
+      const code = await this.#active?.closed;
       this.#active = undefined;
-      if (!this.#shutdown) this.#state = "failed";
+      // Only the next local input can retry. A second failed join is terminal.
+      const mayResume = trigger === "replacement" && this.shared && this.sessionControl && this.#canResumeProfile
+        && code === RELAY_JOIN_TIMEOUT && error instanceof CoreProtocolError && error.code === "peer-lost";
+      if (!this.#shutdown) this.#state = mayResume ? "paused" : "failed";
       this.#record(this.#shutdown ? "start-cancelled" : epoch === 1 ? "start-failed" : "restart-failed");
       throw error;
     }
@@ -166,18 +193,85 @@ export class CoreProcess {
     if (!this.windowsConfigurationRoot || this.#state !== "ready" || epoch !== this.#epoch || !this.#active) {
       throw new CoreProtocolError("channel-closed", "Profile owner changed");
     }
-    // A replacement holds nothing until the same host resumes its profile.
-    this.#profileBound = true;
-    if (operation === "reserve") this.#profileReserved = true;
-    await this.#active.session.windowsProfile(operation, this.deadlineMs);
-    if (operation === "confirm") this.#profileReserved = false;
+    const active = this.#active;
+    const next = active.profile === "reserved" ? "confirm" : this.#canResumeProfile ? "resume" : "reserve";
+    if (active.profile === "pending" || active.profile === "held" || operation !== next) {
+      throw new CoreProtocolError("channel-closed", "Invalid profile transition");
+    }
+    active.profile = "pending";
+    try {
+      await active.session.windowsProfile(operation, this.deadlineMs);
+    } catch (error) {
+      // A replacement can encounter the previous writer while its connection drains.
+      if (operation === "resume") active.profile = "unbound";
+      throw error;
+    }
+    if (this.#state !== "ready" || this.#active !== active) {
+      throw new CoreProtocolError("channel-closed", "Profile owner changed");
+    }
+    active.profile = operation === "confirm" ? "held" : "reserved";
+    if (operation === "confirm") this.#canResumeProfile = true;
   }
 
   async sendUploadPart(epoch: number, transaction: string, index: number, part: string, signal: AbortSignal, scratch?: Buffer): Promise<Buffer> {
-    if (!this.#profileBound || !this.windowsConfigurationRoot || this.#state !== "ready" || !this.#active || epoch !== this.#epoch) {
+    if (this.#state !== "ready" || epoch !== this.#epoch || this.#active?.profile !== "held") {
       throw new CoreProtocolError("channel-closed", "Upload owner changed");
     }
     return this.#active.transport.sendUploadPart(transaction, index, part, signal, scratch);
+  }
+
+  sessionTurn(epoch: number, sessionId: string, ticket: number): Promise<number> {
+    return this.#control(epoch, session => session.sessionTurn(sessionId, ticket, this.deadlineMs));
+  }
+
+  sessionLocalApi(epoch: number, operation: CoreWindowsLocalApiOperation, digest: string): Promise<boolean> {
+    return this.#control(epoch, session => session.sessionLocalApi(operation, digest, this.deadlineMs));
+  }
+
+  sessionRemoteTurn(epoch: number, operation: CoreWindowsRemoteTurnOperation, binding: string, ticket: number): Promise<number | null> {
+    return this.#control(epoch, session => session.sessionRemoteTurn(operation, binding, ticket, this.deadlineMs));
+  }
+
+  sessionPolicy(epoch: number, evidence: string): Promise<string> {
+    return this.#control(epoch, session => session.sessionPolicy(evidence, this.deadlineMs));
+  }
+
+  async #control<T>(epoch: number, call: (session: CoreSession) => Promise<T>): Promise<T> {
+    const active = this.#active;
+    if (!this.sessionControl || this.#state !== "ready" || epoch !== this.#epoch || !active ||
+        (this.windowsConfigurationRoot !== undefined && active.profile !== "held")) {
+      throw new CoreProtocolError("channel-closed", "Session control unavailable");
+    }
+    const result = await call(active.session);
+    if (this.#state !== "ready" || this.#active !== active) throw new CoreProtocolError("channel-closed", "Session control changed");
+    return result;
+  }
+
+  async windowsTurn(epoch: number, sessionId: string, ticket: number): Promise<number> {
+    if (this.#state !== "ready" || epoch !== this.#epoch || this.#active?.profile !== "held") {
+      throw new CoreProtocolError("channel-closed", "Turn owner unavailable");
+    }
+    return this.#active.session.windowsTurn(sessionId, ticket, this.deadlineMs);
+  }
+
+  async windowsLocalApi(epoch: number, operation: CoreWindowsLocalApiOperation, digest: string): Promise<boolean> {
+    const active = this.#active;
+    if (this.#state !== "ready" || epoch !== this.#epoch || active?.profile !== "held") {
+      throw new CoreProtocolError("channel-closed", "Local API owner unavailable");
+    }
+    const accepted = await active.session.windowsLocalApi(operation, digest, this.deadlineMs);
+    if (this.#state !== "ready" || this.#active !== active) throw new CoreProtocolError("channel-closed", "Local API owner changed");
+    return accepted;
+  }
+
+  async windowsRemoteTurn(epoch: number, operation: CoreWindowsRemoteTurnOperation, binding: string, ticket: number): Promise<number | null> {
+    const active = this.#active;
+    if (this.#state !== "ready" || epoch !== this.#epoch || active?.profile !== "held") {
+      throw new CoreProtocolError("channel-closed", "Remote turn owner unavailable");
+    }
+    const issued = await active.session.windowsRemoteTurn(operation, binding, ticket, this.deadlineMs);
+    if (this.#state !== "ready" || this.#active !== active) throw new CoreProtocolError("channel-closed", "Remote turn owner changed");
+    return issued;
   }
 
   windowsSessionSearch(epoch: number, request: string): Promise<string> {
@@ -189,14 +283,14 @@ export class CoreProcess {
   }
 
   async #sessionIndex(method: "windowsSessionSearch" | "windowsSessionIndex", epoch: number, request: string): Promise<string> {
-    if (!this.#profileBound || !this.windowsConfigurationRoot || this.#state !== "ready" || epoch !== this.#epoch || !this.#active) {
+    if (this.#state !== "ready" || epoch !== this.#epoch || this.#active?.profile !== "held") {
       throw new CoreProtocolError("channel-closed", "Search owner unavailable");
     }
     return this.#active.session[method](request, this.deadlineMs);
   }
 
   async windowsPolicy(epoch: number, evidence: string): Promise<string> {
-    if (!this.#profileBound || this.#state !== "ready" || epoch !== this.#epoch || !this.#active) {
+    if (this.#state !== "ready" || epoch !== this.#epoch || this.#active?.profile !== "held") {
       throw new CoreProtocolError("channel-closed", "Policy owner changed");
     }
     return this.#active.session.windowsPolicy(evidence, this.deadlineMs);
@@ -206,10 +300,19 @@ export class CoreProcess {
     if (!this.windowsConfigurationRoot || this.#state !== "ready" || this.#epoch !== epoch || !this.#active) {
       return Promise.reject(new CoreProtocolError("channel-closed", "Configuration owner changed"));
     }
+    if (this.#active.profile !== "held") return Promise.resolve({ transaction: params.transaction, status: "refused" });
     return this.#active.session.windowsConfiguration(params);
   }
 
+  beginShutdown(): void {
+    const active = this.#active;
+    if (!this.shared && active?.session.sessionControlOnly) {
+      active.shutdownRemaining ??= active.session.limitControlWait(Math.min(this.deadlineMs, CONTROL_ONLY_SHUTDOWN_MS));
+    }
+  }
+
   shutdown(): Promise<void> {
+    this.beginShutdown();
     this.#shutdown ??= this.#stop();
     return this.#shutdown;
   }
@@ -220,15 +323,17 @@ export class CoreProcess {
     const active = this.#active;
     try {
       if (active) {
-        active.armDeadline();
-        if (ready) await active.session.shutdown(this.deadlineMs);
+        if (!ready && active.shutdownRemaining) throw new CoreProtocolError("peer-lost", "Core lost during shutdown");
+        const deadlineMs = active.shutdownRemaining?.() ?? this.deadlineMs;
+        active.armDeadline(deadlineMs);
+        if (ready) await active.session.shutdown(deadlineMs);
         else active.session.close();
         const code = await active.closed;
         if (ready && code !== 0) throw new CoreProtocolError("peer-lost", "Core shutdown failed");
         if (ready) this.#record("shutdown");
       }
     } catch (error) {
-      if (ready) this.#record("shutdown-failed");
+      if (ready || active?.shutdownRemaining) this.#record("shutdown-failed");
       throw error;
     } finally {
       await active?.closed;

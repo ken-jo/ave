@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { createLogger } from "../lib/logger.js";
-import { writeAuthorityFileAtomicAtPath } from "../main/storage/feature-namespace.js";
+import { prepareJsonWrite, writeAuthorityFileAtomicAtPath } from "../main/storage/feature-namespace.js";
 import { isRecord } from "../shared/is-record.js";
 import type { MemoryIdleWorkItem } from "../shared/memory-detail.js";
 import type { MemoryUndoResult } from "../shared/memory-save-result.js";
@@ -47,6 +47,20 @@ function parseEntry(value: unknown): IdleWorkEntry | null {
     : value.kind === "retired" ? text("memoryId", "retiredFile")
     : value.kind === "expiry" && text("memoryId", "expiresAt");
   return valid ? value as unknown as IdleWorkEntry : null;
+}
+
+/** What a stored record holds, and whether all of it could be read. */
+function parseState(raw: unknown): { state: IdleWorkState; whole: boolean } {
+  if (!isRecord(raw) || raw.v !== 1 || !isRecord(raw.handled) || !Array.isArray(raw.kept) || !Array.isArray(raw.entries)) {
+    return { state: { v: 1, handled: {}, kept: [], entries: [] }, whole: false };
+  }
+  const handled = Object.entries(raw.handled).filter((entry): entry is [string, string] => typeof entry[1] === "string");
+  const kept = raw.kept.filter((id): id is string => typeof id === "string");
+  const entries = raw.entries.flatMap((entry) => parseEntry(entry) ?? []);
+  return {
+    state: { v: 1, handled: Object.fromEntries(handled), kept, entries },
+    whole: handled.length === Object.keys(raw.handled).length && kept.length === raw.kept.length && entries.length === raw.entries.length,
+  };
 }
 
 /** The record of idle maintenance beside the memories: one small file, one writer. */
@@ -101,34 +115,34 @@ export class IdleWorkLog {
 
   private update(change: (state: IdleWorkState) => void): Promise<void> {
     return this.enqueue(async () => {
-      const state = this.read();
+      let state = parseState(undefined).state;
+      // A record that cannot be read now is never written over; a damaged one is copied aside first.
+      const current = await prepareJsonWrite(this.path, { validate: (raw) => {
+        const parsed = parseState(raw);
+        state = parsed.state;
+        return parsed.whole;
+      } });
       change(state);
       const oldest = Date.now() - MAX_ENTRY_AGE_MS;
       state.entries = state.entries.filter((entry) => Date.parse(entry.at) >= oldest).slice(0, MAX_ENTRIES);
-      await writeAuthorityFileAtomicAtPath(this.path, `${JSON.stringify(state)}\n`);
+      await writeAuthorityFileAtomicAtPath(this.path, `${JSON.stringify(state)}\n`, { validate: () => {
+        if (!current()) throw new Error("The idle work record changed before it was written");
+      }, publish: () => {} });
     });
   }
 
   private read(): IdleWorkState {
-    const empty = (): IdleWorkState => ({ v: 1, handled: {}, kept: [], entries: [] });
     let raw: unknown;
     try {
       raw = JSON.parse(readFileSync(this.path, "utf-8"));
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") return empty();
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return parseState(undefined).state;
       if (!(error instanceof SyntaxError)) throw error;
     }
-    if (!isRecord(raw) || raw.v !== 1 || !isRecord(raw.handled) || !Array.isArray(raw.kept) || !Array.isArray(raw.entries)) {
-      // A damaged file costs one repeated pass and the list, never a memory.
-      log.warn("the idle work record is damaged and starts again");
-      return empty();
-    }
-    return {
-      v: 1,
-      handled: Object.fromEntries(Object.entries(raw.handled).filter((entry): entry is [string, string] => typeof entry[1] === "string")),
-      kept: raw.kept.filter((id): id is string => typeof id === "string"),
-      entries: raw.entries.flatMap((entry) => parseEntry(entry) ?? []),
-    };
+    const { state, whole } = parseState(raw);
+    // A damaged file costs one repeated pass and the list, never a memory.
+    if (!whole) log.warn("the idle work record is damaged; only its readable part counts");
+    return state;
   }
 }
 

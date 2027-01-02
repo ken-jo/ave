@@ -259,6 +259,7 @@ fn owner_binding_holds_across_recovery_commit_and_revocation() -> std::io::Resul
         b'X'
     );
     assert!(stages().is_empty());
+    session_catalog_checks(&path)?;
     session_replacement(&path, &home, &sid, &root_id)?;
     crate::faults::remove_fixture_tree(&path)
 }
@@ -294,6 +295,76 @@ fn check_pre_repair_lock(parent: &std::path::Path) -> std::io::Result<()> {
     crate::faults::link_fixture_entry(&mutex, &runtime.join("alias"))?;
     assert!(ProfilePin::acquire(&root, &units).is_none());
     crate::faults::remove_fixture_tree(&path)
+}
+
+fn session_catalog_checks(path: &std::path::Path) -> std::io::Result<()> {
+    use super::session_catalog::session_catalog;
+    use std::{
+        io::Write,
+        time::{Duration, UNIX_EPOCH},
+    };
+
+    let home = path.as_os_str().encode_wide().collect::<Vec<_>>();
+    let dir = path.join("sessions");
+    assert!(session_catalog(&home).is_none());
+    fs::create_dir(&dir)?;
+    fs::write(dir.join("state.json"), b"{}")?;
+    assert_eq!(session_catalog(&home), Some(Vec::new()));
+
+    // Force at least two 64 KiB batches. Compare against individual stats,
+    // including timestamps immediately on either side of Node's rounding tie.
+    let row = |id: &str, meta: fs::Metadata| -> std::io::Result<_> {
+        let age = meta.modified()?.duration_since(UNIX_EPOCH).unwrap();
+        let ms = age.as_secs() as f64 * 1000.0 + age.subsec_nanos() as f64 / 1e6;
+        Ok((id.to_owned(), meta.len(), ms.round() as i64))
+    };
+    let stat = |id: &str| row(id, fs::metadata(dir.join(format!("{id}.jsonl")))?);
+    let mut expected = Vec::new();
+    for i in 0..1050 {
+        let id = format!("12345678-4321-1234-1234-{i:012x}");
+        let file = dir.join(format!("{id}.jsonl"));
+        fs::write(&file, i.to_string())?;
+        if let Some(nanos) = [499800, 499900, 500000, 999900].get(i) {
+            let time = UNIX_EPOCH + Duration::new(1_767_872_078, *nanos);
+            fs::OpenOptions::new()
+                .write(true)
+                .open(&file)?
+                .set_modified(time)?;
+        }
+        expected.push(stat(&id)?);
+    }
+    let mut actual = session_catalog(&home).unwrap();
+    actual.sort_unstable();
+    assert_eq!(actual, expected);
+
+    let id = &expected[0].0;
+    let mut writer = fs::OpenOptions::new()
+        .write(true)
+        .open(dir.join(format!("{id}.jsonl")))?;
+    writer.write_all(b"longer")?;
+    let hint = || {
+        session_catalog(&home)
+            .unwrap()
+            .into_iter()
+            .find(|row| row.0 == *id)
+            .unwrap()
+    };
+    // NTFS can report a stale directory entry before explicit time
+    // changes or close. The catalog must match stat in all three states.
+    for explicit_time in [false, true] {
+        if explicit_time {
+            writer.set_modified(UNIX_EPOCH + Duration::from_secs(1_767_872_100))?;
+        }
+        let open = hint();
+        assert_eq!(open.1, 6);
+        assert_eq!(open, stat(id)?);
+        assert_eq!(open, row(id, writer.metadata()?)?);
+    }
+    drop(writer);
+    assert_eq!(hint(), stat(id)?);
+    fs::write(dir.join("invalid.jsonl"), b"")?;
+    assert!(session_catalog(&home).is_none());
+    crate::faults::remove_fixture_tree(&dir)
 }
 
 fn session_replacement(
@@ -348,6 +419,9 @@ fn session_replacement(
             .filter(|path| path.extension().is_some_and(|ext| ext == "tmp"))
             .collect()
     };
+    active_recovery(&directory, home, sid, root_id, &directory_id)?;
+    record_recovery(&directory, home, sid, root_id, &directory_id)?;
+    assert!(stages().is_empty());
     let marker = directory.join(".search-repair.json");
     let request = |prior: &str, digest: &str, body: &str| {
         format!("search-repair-v1\n{sid}\n{root_id}\n{directory_id}\n{prior}\n5\n{digest}\n{body}")
@@ -658,6 +732,11 @@ fn session_replacement(
         b'X'
     );
     assert!(stages().is_empty());
+    snapshot_transaction(
+        home,
+        &checkpoints,
+        &format!("{sid}\n{root_id}\n{directory_id}"),
+    )?;
     super::archive_publish::exercise(
         home,
         &directory,
@@ -698,6 +777,310 @@ fn session_replacement(
         &format!("{sid}\n{root_id}\n{directory_id}"),
     )?;
     assert!(stages().is_empty());
+    Ok(())
+}
+
+fn snapshot_transaction(
+    home: &str,
+    checkpoints: &std::path::Path,
+    proof: &str,
+) -> std::io::Result<()> {
+    use super::{configuration::digest_base64, replace::stamp};
+    let digest =
+        |mut bytes: &[u8]| digest_base64(crate::directory::hash_config_source(&mut bytes).unwrap());
+    let id = "12345678-1234-1111-2222-333333333333";
+    let folder = checkpoints.join(id);
+    fs::create_dir(&folder)?;
+    let target = folder.join("4.jsonl");
+    let open = |path: &std::path::Path| {
+        open_absolute(
+            &path.as_os_str().encode_wide().collect::<Vec<_>>(),
+            super::handles::READ_ONLY,
+            SHARE_ALL,
+            0x02000000 | OPEN_REPARSE,
+        )
+        .unwrap()
+    };
+    let key =
+        |path: &std::path::Path| admission::identity_key(admission::identity(&open(path)).unwrap());
+    let prior = || stamp(&open(&target)).unwrap();
+    let bound = format!("{proof}\n{id}\n{}\n{}\n4", key(checkpoints), key(&folder));
+    let body = "{\"text\":\"snapshot\"}\n";
+    let hash = digest(body.as_bytes());
+    let request = |before: &str| {
+        format!(
+            "snapshot-v1\n{bound}\n{before}\n{}\n{hash}\n{body}",
+            body.len()
+        )
+    };
+    let create = request("");
+    let denied = || panic!("unexpected snapshot grant");
+    let unterminated = format!("{} ", body.trim_end());
+    for bad in [
+        create.replace(id, "../untrusted"),
+        create.replace(&key(checkpoints), "stale"),
+        create.replace(&key(&folder), "stale"),
+        create.replace("\n4\n", "\n04\n"),
+        create.replace("\n4\n", "\n0\n"),
+        create.replace("\n4\n", "\n9007199254740992\n"),
+        create.replace("\n4\n", "\n../4\n"),
+        create.replace("snapshot-v1", "session-v1"),
+        create.replace("snapshot-v1", "snapshot-stream-v1"),
+        create
+            .replace(body, &unterminated)
+            .replace(&hash, &digest(unterminated.as_bytes())),
+        create.replace(&hash, &"0".repeat(44)),
+    ] {
+        assert_eq!(replace_configuration(home, &bad, denied), b'X');
+    }
+    assert_eq!(
+        replace_configuration(home, &create, || {
+            assert!(
+                crate::faults::move_fixture_entry(&folder, &checkpoints.join("moved")).is_err()
+            );
+            false
+        }),
+        b'X'
+    );
+    assert!(!target.exists());
+    assert_eq!(
+        replace_configuration(home, &create, || {
+            fs::write(&target, b"foreign").unwrap();
+            true
+        }),
+        b'X'
+    );
+    assert_eq!(fs::read(&target)?, b"foreign");
+    assert_eq!(
+        replace_configuration(home, &request(&prior()), || true),
+        b'C'
+    );
+    assert_eq!(fs::read(&target)?, body.as_bytes());
+    assert_eq!(replace_configuration(home, &create, denied), b'X');
+    assert_eq!(
+        replace_configuration(home, &request(&format!("{}@4", prior())), denied),
+        b'X'
+    );
+    let max = create.replace("\n4\n", "\n9007199254740991\n");
+    assert_eq!(replace_configuration(home, &max, || true), b'C');
+    assert_eq!(
+        fs::read(folder.join("9007199254740991.jsonl"))?,
+        body.as_bytes()
+    );
+    let saved = folder.join("prior");
+    assert_eq!(
+        replace_configuration(home, &request(&prior()), || {
+            crate::faults::move_fixture_entry(&target, &saved).unwrap();
+            fs::write(&target, b"replacement").unwrap();
+            true
+        }),
+        b'X'
+    );
+    assert_eq!(fs::read(&target)?, b"replacement");
+    assert_eq!(fs::read(&saved)?, body.as_bytes());
+
+    let bytes = format!("{}\n", "x".repeat(1 << 20));
+    let hash = digest(bytes.as_bytes());
+    let header = format!(
+        "snapshot-stream-v1\n{bound}\n{}\n{}\n{hash}",
+        prior(),
+        bytes.len()
+    );
+    let chunks = || bytes.as_bytes().chunks(1 << 20).map(<[u8]>::to_vec);
+    assert_eq!(replace_configuration(home, &header, denied), b'X');
+    assert_eq!(
+        replace_session_stream(
+            home,
+            &header.replace(&hash, &"0".repeat(44)),
+            chunks(),
+            denied
+        ),
+        b'X'
+    );
+    for bad in [
+        format!("{header}\n"),
+        header.replace(&key(&folder), "stale"),
+    ] {
+        let unread = std::iter::from_fn(|| panic!("invalid snapshot consumed data"));
+        assert_eq!(replace_session_stream(home, &bad, unread, denied), b'X');
+    }
+    assert_eq!(
+        replace_session_stream(home, &header, chunks().take(1), denied),
+        b'X'
+    );
+    assert_eq!(
+        replace_session_stream(home, &header, chunks(), || false),
+        b'X'
+    );
+    assert_eq!(fs::read(&target)?, b"replacement");
+    assert_eq!(
+        replace_session_stream(home, &header, chunks(), || true),
+        b'C'
+    );
+    assert_eq!(fs::read(&target)?, bytes.as_bytes());
+    assert_eq!(
+        replace_session_stream(home, &header, chunks(), denied),
+        b'X'
+    );
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&target)?
+        .set_len(128 * 1024 * 1024)?;
+    assert_eq!(
+        replace_configuration(home, &request(&prior()), denied),
+        b'X'
+    );
+    fs::write(&target, b"protected")?;
+    crate::faults::link_fixture_entry(&target, &folder.join("alias"))?;
+    assert_eq!(
+        replace_configuration(home, &request(&prior()), denied),
+        b'X'
+    );
+    assert_eq!(fs::read(&target)?, b"protected");
+    assert!(fs::read_dir(&folder)?.all(|file| {
+        file.unwrap()
+            .path()
+            .extension()
+            .is_none_or(|ext| ext != "tmp")
+    }));
+    Ok(())
+}
+
+fn active_recovery(
+    directory: &std::path::Path,
+    home: &str,
+    sid: &str,
+    root: &str,
+    folder: &str,
+) -> std::io::Result<()> {
+    let source = directory.join(".active-session.json");
+    let first = directory.join(".active-session.json.damaged.bak");
+    let third = directory.join(".active-session.json.damaged.bak.3");
+    let damaged = b"\xff\0{cut";
+    fs::write(&source, damaged)?;
+    fs::write(&third, b"keep")?;
+    let stamp = |path: &std::path::Path| {
+        let file = open_absolute(
+            &path.as_os_str().encode_wide().collect::<Vec<_>>(),
+            super::handles::READ_ONLY,
+            SHARE_ALL,
+            OPEN_REPARSE,
+        )
+        .unwrap();
+        super::replace::stamp(&file).unwrap()
+    };
+    let prior = stamp(&source);
+    let digest = super::configuration::digest(&mut fs::File::open(&source)?).unwrap();
+    let request = |slot: &str, target: &str| {
+        format!("active-copy-v1\n{sid}\n{root}\n{folder}\n{slot}\n{prior}\n{target}\n6\n{digest}")
+    };
+    let create = request("1", "");
+    for invalid in [
+        request("4", ""),
+        request("3", ""),
+        request("..", ""),
+        create.replace(&prior, "changed"),
+        create.replace(&digest, &"a".repeat(44)),
+        create.replace("\n6\n", "\n7\n"),
+    ] {
+        assert_eq!(
+            replace_configuration(home, &invalid, || panic!("invalid recovery")),
+            b'X'
+        );
+    }
+    assert_eq!(replace_configuration(home, &create, || false), b'X');
+    assert!(!first.exists());
+    assert_eq!(
+        replace_configuration(home, &create, || {
+            assert!(fs::write(&source, b"changed").is_err());
+            true
+        }),
+        b'C'
+    );
+    assert_eq!(fs::read(&first)?, damaged);
+    assert_eq!(replace_configuration(home, &create, || true), b'X');
+    let rotate = request("3", &stamp(&third));
+    assert_eq!(replace_configuration(home, &rotate, || false), b'X');
+    assert_eq!(fs::read(&third)?, b"keep");
+    assert_eq!(replace_configuration(home, &rotate, || true), b'C');
+    assert_eq!(fs::read(&third)?, damaged);
+    assert_eq!(fs::read(&source)?, damaged);
+    let alias = directory.join("alias");
+    crate::faults::link_fixture_entry(&source, &alias)?;
+    let aliased = request("2", "").replace(&prior, &stamp(&source));
+    assert_eq!(
+        replace_configuration(home, &aliased, || panic!("linked source")),
+        b'X'
+    );
+    crate::faults::unlink_fixture_entry(&alias)?;
+    fs::write(&source, b"second")?;
+    assert_eq!(
+        replace_configuration(home, &request("2", ""), || true),
+        b'X'
+    );
+    assert!(
+        !directory
+            .join(".active-session.json.damaged.bak.2")
+            .exists()
+    );
+    assert_eq!(fs::read(&source)?, b"second");
+    Ok(())
+}
+
+fn record_recovery(
+    sessions: &std::path::Path,
+    home: &str,
+    sid: &str,
+    root: &str,
+    parent: &str,
+) -> std::io::Result<()> {
+    let id = "79982883-f93b-4673-86ab-8058ef36262a";
+    let directory = sessions.join(id);
+    fs::create_dir(&directory)?;
+    let open = |path: &std::path::Path| {
+        open_absolute(
+            &path.as_os_str().encode_wide().collect::<Vec<_>>(),
+            super::handles::READ_ONLY,
+            SHARE_ALL,
+            OPEN_REPARSE | 0x02000000,
+        )
+        .unwrap()
+    };
+    let folder = admission::identity_key(admission::identity(&open(&directory)).unwrap());
+    for (kind, suffix, backup) in [
+        ("session", ".jsonl", "original.damaged-jsonl"),
+        ("metadata", ".meta.json", "record.damaged.bak"),
+    ] {
+        let source = sessions.join(format!("{id}{suffix}"));
+        let damaged = vec![0xff; 128 * 1024 + 1];
+        fs::write(&source, &damaged)?;
+        let stamp = super::replace::stamp(&open(&source)).unwrap();
+        let hash = super::configuration::digest(&mut fs::File::open(&source)?).unwrap();
+        let message = format!(
+            "{kind}-copy-v1\n{sid}\n{root}\n{parent}\n{id}\n{folder}\n2\n{stamp}\n\n{}\n{hash}",
+            damaged.len()
+        );
+        for invalid in [
+            message.replace(id, ".."),
+            message.replace(&folder, parent),
+            message.replace(&folder, ""),
+            message.replace(parent, &folder),
+            message.replace(&stamp, "stale"),
+            message.replace(&hash, &"b".repeat(44)),
+        ] {
+            assert_eq!(
+                replace_configuration(home, &invalid, || panic!("invalid copy")),
+                b'X'
+            );
+        }
+        let target = directory.join(format!("{backup}.2"));
+        assert_eq!(replace_configuration(home, &message, || false), b'X');
+        assert!(!target.exists());
+        assert_eq!(replace_configuration(home, &message, || true), b'C');
+        assert_eq!(fs::read(&target)?, damaged);
+        assert_eq!(fs::read(&source)?, damaged);
+        assert_eq!(replace_configuration(home, &message, || true), b'X');
+    }
     Ok(())
 }
 

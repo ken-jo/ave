@@ -6,7 +6,9 @@ import { closeInlineSettings } from "./inline-settings.js";
 
 import type { Page } from "@playwright/test";
 import type { OnboardingDecision, TourState } from "../../../src/shared/tour-contract.js";
+import { DEFAULT_LLM_VENDOR } from "../../../src/shared/llm-vendor-defaults.js";
 import { FIRST_BOOT_SCENARIO_ID } from "../../../src/shared/first-boot-tour.js";
+import { e2eSettingsFile } from "./settings-file.js";
 
 function getTourStatePath(aveHome: string): string {
   return path.join(aveHome, "onboarding", "tour-state.v2.json");
@@ -141,7 +143,8 @@ test.describe("fresh workspace", () => {
 
 test.describe("configured workspace", () => {
   // A configured provider means the host does not start Welcome by itself; the window asks for it, as Help does.
-  test.use({ onboardingCompleted: false, seedApiKey: true });
+  // Welcome goes on to step 2 once the chat has a model, and a key alone chooses none.
+  test.use({ onboardingCompleted: false, seedApiKey: true, seedLlmVendors: { [DEFAULT_LLM_VENDOR]: { model: "gpt-5.4" } } });
 
   test("finishing Welcome at step 2 is stored as a completion and read back after a reload", async ({ app, mainWindow, aveHome }) => {
     await setWindowSize(app, 1280, 800);
@@ -197,7 +200,7 @@ test.describe("upgraded workspace", () => {
       await expect(win.getByTestId("welcome-dialog")).toHaveCount(0);
       expect(fs.readFileSync(tourStatePath, "utf-8")).toBe(imported);
       expect(fs.statSync(tourStatePath).mtimeMs).toBe(importedAt);
-      const settings = JSON.parse(fs.readFileSync(path.join(userDataDir, "ave-settings.json"), "utf-8")) as {
+      const settings = JSON.parse(fs.readFileSync(e2eSettingsFile(aveHome), "utf-8")) as {
         features?: { onboardingCompleted?: boolean };
       };
       expect(settings.features?.onboardingCompleted).toBe(true);

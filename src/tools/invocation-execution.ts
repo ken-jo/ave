@@ -5,7 +5,7 @@ import type { ApprovalPort } from "../permissions/approval-gate.js";
 import type { CommandRoute } from "../shared/agent-observation.js";
 import { logPermissionEvent, permissionLogId } from "../lib/permission-log.js";
 import { isNativeShellRequest } from "../permissions/headless-decisions.js";
-import { isHostRefusal, markHostRefusal, LOCAL_FETCH_REFUSAL, UNANSWERED_ACTIVATION } from "./host-refusal.js";
+import { isHostRefusal, markHostRefusal, LOCAL_FETCH_REFUSAL, LOCAL_FETCH_REFUSAL_IN_SCHEDULE, UNANSWERED_ACTIVATION } from "./host-refusal.js";
 import { isShellExecutableRefusal, markShellExecutableRefusal } from "./shell-executable-guard.js";
 import { sessionAuthorityWithheld, unattendedApprovalDenial } from "../shared/turn-extension-policy.js";
 import { appendToolInvocationAudit, trackDetachedToolInvocation } from "./invocation-ledger.js";
@@ -1525,8 +1525,12 @@ export async function executeAuthorizedToolInvocation(
     const finalExecutionRouteGrant = finalizeExecutionRouteGrant === undefined
       ? executionRouteGrant
       : await finalizeExecutionRouteGrant();
-    const ctx: ToolExecutionContext = {
+    // Named in the type, so that a tool never starts without an answer to what the person closed.
+    const ctx: ToolExecutionContext & { savedFileDenies: ToolExecutionContext["savedFileDenies"]; secretsClosedIn: string | undefined } = {
       ...executionContext,
+      savedFileDenies: await services.permissionManager?.savedFileDenies(executionCwd),
+      // Decided as with nobody there: also in the run of a schedule whose chat a window shows only by now.
+      secretsClosedIn: nobodyToAsk(invocationPermissionContext) || permissionResult.pipelineRequest?.headless === true ? executionCwd : undefined,
       ...(context.fileTargetSeal === undefined ? {} : { fileTargetSeal: context.fileTargetSeal }),
       ...(context.authorizeGrepCandidate === undefined ? {} : { authorizeGrepCandidate: context.authorizeGrepCandidate }),
       ...(context.imageTargetPath === undefined ? {} : { imageTargetPath: context.imageTargetPath }),
@@ -1766,7 +1770,7 @@ export async function executeAuthorizedToolInvocation(
     if (result.image) {
       image = result.image;
     }
-    if (source === "builtin" && (result === UNANSWERED_ACTIVATION || result === LOCAL_FETCH_REFUSAL)) {
+    if (source === "builtin" && (result === UNANSWERED_ACTIVATION || result === LOCAL_FETCH_REFUSAL || result === LOCAL_FETCH_REFUSAL_IN_SCHEDULE)) {
       preflightRefusal = result.output;
     }
     onlyFileReads = source === "builtin" && result.onlyFileReads === true;

@@ -722,9 +722,14 @@ Foreground shell execution shares the output collector, timeout input schema,
 and deadline/cancellation owner in `src/tools/shell-tools.ts`. Timer conversion
 is owned by `resolveShellTimeoutMs` in `src/shared/tool-timeout-policy.ts`, which
 the executor ceiling also references. Time under a card never counts as
-working time. A command waits for answers at most 15 minutes in all; after that
-it asks nothing more and works on to its own limit. Where a person can be asked,
-the container's own limit stands those 15 minutes behind it. Cancellation
+working time. Where the person's setting closes an unanswered card after some
+minutes (`permissions.unansweredCardCloseMinutes`), a command waits for answers
+at most 15 minutes in all; after that it asks nothing more and works on to its
+own limit, and where a person can be asked the container's own limit stands
+those 15 minutes behind it. Where cards never close, which is the default, a
+command's question has no end of its own either, and the container is started
+with the longest limit a timer can hold. The command's clock takes the setting
+when the command starts. Cancellation
 terminates the managed child tree. An interrupted foreground call settles after
 requesting that termination
 and releasing its output pipe ends, even if a descendant keeps an inherited
@@ -3794,7 +3799,7 @@ approval choices, rules and requirements remain unchanged.
 
 New installs use Default (`strict`). The modes are Default, auto and Allow: Allow writes merged into Default (owner decision 2026-12-11, "3개로 합치기"), and a stored legacy `default` is read and written back as `strict`; an unknown stored mode is refused. Eligible checkpoint-backed project writes pass in every mode; Default runs them only in chat turns the user sent (owner decisions 2026-12-11, see the [permission decision tree](permission-decision-tree.md)). Ordinary reads remain allowed. Secret reads use mode/rules; secret writes follow file rules. Host credential stores and the process ownership lock remain admission-denied. Exact lexical/canonical identity, all-target checks and checkpoint recovery remain required. Ordinary outside writes use one folder/invocation card. See [Project file writes](permission-policy-design.md#project-file-writes) for eligibility and recovery.
 
-Owner-away cards wait without a timeout by default; optional `permissions.ownerAwayAutoSkipMinutes` denies after N minutes (0 means unlimited). Explicit ask rules need a live human before mode or review. An eligible ask-rule card allows the exact invocation once or for the acting conversation. A headless ordinary host command requires a current saved rule and its live launch binding, except everyday Git work, Git reads and a new repository in Allow mode with isolation off. Other ordinary Auto requests can reach review, and a required human fallback denies with “Nobody can approve this request; do not retry.” Recently denied replaces deferred approvals with redacted summaries and fresh manually approved reruns. Reruns retain the original session and turn-origin restrictions; the user click supplies only one-time consent. Stored history grants nothing.
+A card with a person there closes unanswered after `permissions.unansweredCardCloseMinutes` (1, 5 or 10; 0, the default, never closes it); approval cards and question cards read the one value when they open. A command-line run's card follows the same value and, when it closes unanswered, tells the model that nobody can approve the request; a number saved under the former owner-away setting is carried over once to the nearest choice (0 and more than 10 minutes to never). Explicit ask rules need a live human before mode or review. An eligible ask-rule card allows the exact invocation once or for the acting conversation. A headless ordinary host command requires a current saved rule and its live launch binding, except everyday Git work, Git reads and a new repository in Allow mode with isolation off. Other ordinary Auto requests can reach review, and a required human fallback denies with “Nobody can approve this request; do not retry.” Recently denied replaces deferred approvals with redacted summaries and fresh manually approved reruns. Reruns retain the original session and turn-origin restrictions; the user click supplies only one-time consent. Stored history grants nothing.
 
 Permission-policy file precedence, conservative handling of administrative read
 failures, and edit locking follow [Policy Files](permission-policy-design.md#policy-files).
@@ -4583,7 +4588,9 @@ Until then the route is unproven and an extension start is the tree's
 질문† ask. Each holder reads `/` minus the read floor and writes only its
 own roots and private temp. A Settings-approved MCP holder can add its reviewed write folders and its own persistent HOME to those roots. Other holders use a staging HOME. A root of another live
 holder and an executable inside any writable root or authorized workspace
-are refused before anything starts. Offline holders get no network. A
+are refused before anything starts. Programs of one package share its data
+folder: an equal writable root is admitted, and so are the protected names
+inside it that every one of the holders keeps in place itself. Offline holders get no network. A
 networked holder reaches the network only through its own relay lease: a
 direct connect, another holder's proxy port and a reserved Tailnet port are
 refused. Holders cannot start programs through launchd or Launch Services,
@@ -5193,7 +5200,11 @@ in its directory.
   `egressGrantScopesFor` applies `maxEgressGrantScope` (`kernel-channel` →
   `always`, `shared` → `conversation`) to both approval choices and grant
   reuse. Origin and destination class further limit the scopes; terminal
-  tabs and extensions keep their own policy.
+  tabs and extensions keep their own policy. The PowerShell parser connects to
+  nothing: once a fixed start after boot has proven that form on this host, its
+  request names no proxy and denies egress, ingress and host loopback. Until
+  then, and after the launcher refused a fixed start of that form, it keeps the
+  form of a command. How a parsed text ends never selects the form.
 - **DNS is not confined.** Name resolution goes through the host's DNS client
   service, outside the container's WFP filter. Inside a container, `example.com`
   resolved and an unknown name returned NXDOMAIN. The host DNS client cache can
@@ -5301,7 +5312,9 @@ in its directory.
   loopback, LAN, overlay-network and remote peers, while host-listener controls
   succeeded. Firewall and audit policies were unchanged, so attribution to
   a particular filter or firewall rule is an unknown implementation detail.
-  These bounded refusals do not establish an inbound boundary. The
+  These bounded refusals do not establish an inbound boundary. A parser request
+  without a proxy entry denies ingress, and its container holds none of the
+  three network capabilities. The
   separate account's connect-only WFP filters do not protect MXC-shell inbound.
 - **UI.** Containers run with `ui.disable: false` (PowerShell 5.1 does not
   start without Win32k), clipboard `none` and input injection off. A contained

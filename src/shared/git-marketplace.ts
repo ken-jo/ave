@@ -364,13 +364,60 @@ export type ComponentStartConfinement = "off" | "contained" | "contained-or-ask"
 
 export type ConsentJson = null | boolean | number | string | ConsentJson[] | { [key: string]: ConsentJson };
 
-/** Checkpoint distinguishes catalog and staged-byte evidence; null after means removal, added means a new component. Changed paths are display-only. */
+/** Checkpoint distinguishes catalog and staged-byte evidence; null after means removal, added means a new component. Changed paths are display-only.
+ * `runs` and `event` are display-only too: what a server or hook ran in the installed version and runs in this one, one
+ * command line or address to an item, read from the two versions' own declarations, and the event a hook runs at. The
+ * approval binds the digest alone. `whole` on the formatters below gives an address uncut, for a comparison only: it is
+ * never put on a row. */
 export interface ConsentDeltaEntry {
   field: string;
   checkpoint: "catalog" | "staged";
   before: ConsentJson | "unknown";
   after: ConsentJson;
   changedFiles?: { code: string[]; nonCode: string[] };
+  runs?: { before?: string[]; after?: string[];
+    /** The lines read the same, but a hidden part of an address in them is not the same. */
+    hiddenChanged?: true };
+  event?: string;
+}
+
+/** A path inside the package as a person reads it: `server/index.mjs`, not `${PLUGIN_ROOT}/server/index.mjs`; the folder itself is `.`. */
+export function packagePathForDisplay(text: string): string {
+  return text.replaceAll(PACKAGE_ROOT_PREFIX, "").replaceAll(PACKAGE_ROOT, ".");
+}
+const PACKAGE_ROOT = ["$", "{PLUGIN_ROOT}"].join("");
+const PACKAGE_ROOT_PREFIX = `${PACKAGE_ROOT}/`;
+
+/** The values a declaration sets for the program stand before the command, as a shell writes them. */
+function withEnv(env: Readonly<Record<string, string>> | undefined, command: string): string {
+  const set = Object.entries(env ?? {}).map(([name, value]) => `${name}=${value}`);
+  return packagePathForDisplay([...set, command].join(" "));
+}
+
+/**
+ * The address a server or hook calls, as a review shows it: where it goes. The rest of the address can hold a secret
+ * (a webhook's path or query), so no screen shows it.
+ */
+export function addressForDisplay(url: string): string {
+  try {
+    const { origin } = new URL(url);
+    // Only an address that is nothing but its origin hides nothing: a name and password before the host, a path, a
+    // query or a fragment behind it are all cut.
+    return url === origin || url === `${origin}/` ? origin : `${origin}/…`;
+  } catch {
+    return "…";
+  }
+}
+
+/** What a bundled server runs, as the review shows it: its command line with the values it sets, or where it calls. */
+export function serverRunLine(server: { transport: "stdio"; command: string; args?: readonly string[]; env?: Readonly<Record<string, string>> } | { transport: "http"; url: string },
+  whole = false): string {
+  return server.transport === "stdio" ? withEnv(server.env, [server.command, ...(server.args ?? [])].join(" ")) : whole ? server.url : addressForDisplay(server.url);
+}
+
+/** What a bundled hook runs, as the review shows it: its command line with the values it sets, or where it calls. */
+export function hookRunLine(hook: { command: readonly string[]; env?: Readonly<Record<string, string>>; handlerType?: "http"; http?: { url: string } }, whole = false): string {
+  return hook.handlerType === "http" && hook.http ? whole ? hook.http.url : addressForDisplay(hook.http.url) : withEnv(hook.env, hook.command.join(" "));
 }
 
 export type ConsentDelta = ConsentDeltaEntry[];
@@ -545,6 +592,8 @@ export interface UpdateStatusView {
   applyCheckAt: string | null;
   running: boolean;
   historyReset: boolean;
+  /** The stored history cannot be read now: no automatic update runs until it can. */
+  historyUnreadable: boolean;
   /** Null when the apply queue is not waiting for an idle conversation. */
   waitingSince: string | null;
   escalated: boolean;
@@ -810,7 +859,8 @@ export function parseUpdateStatus(value: unknown): UpdateStatusView | null {
   const timeOrNull = (item: unknown) => item === null || isTime(item);
   if (!timeOrNull(discovery.lastAttemptAt) || !timeOrNull(discovery.lastSuccessAt) || !isTime(discovery.nextAt)) return null;
   if (discovery.result !== null && !DISCOVERY_RESULTS.has(discovery.result as string)) return null;
-  if (!timeOrNull(value.applyCheckAt) || typeof value.running !== "boolean" || typeof value.historyReset !== "boolean") return null;
+  if (!timeOrNull(value.applyCheckAt) || typeof value.running !== "boolean" || typeof value.historyReset !== "boolean"
+    || typeof value.historyUnreadable !== "boolean") return null;
   if (!timeOrNull(value.waitingSince) || typeof value.escalated !== "boolean" || !isAutoUpdateStatus(value.autoUpdate)) return null;
   if (!value.packages.every(isUpdatePackage)) return null;
   if (!Array.isArray(value.unmetRequired) || !value.unmetRequired.every(isUnmetRequirement)) return null;

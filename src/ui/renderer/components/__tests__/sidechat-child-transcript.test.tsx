@@ -91,7 +91,10 @@ function parentLoop(initialSessionId: string) {
     isSessionTransitioning: () => transitioning,
     hasProvider: () => true,
     hasActiveTurn: () => false,
-    runTurn: vi.fn(async () => ({ route: "chat" })),
+    runTurn: vi.fn(async (_input: string, callbacks: import("../../../../engine/turn/types.js").TurnCallbacks) => {
+      callbacks.onInputAdmitted?.();
+      return { route: "chat" };
+    }),
     abortCurrentTurn: vi.fn(),
     loadSession: vi.fn(async (nextSessionId: string) => {
       sessionId = nextSessionId;
@@ -327,7 +330,8 @@ describe("side-chat child transcript across host and renderer", () => {
       const surface = approvalSurfaceStub();
       const live: { surface: ApprovalSurfaceContextValue | null } = { surface: null };
       let ownerAtTurnStart: string | null = null;
-      sideLoop.runTurn.mockImplementation(async () => {
+      sideLoop.runTurn.mockImplementation(async (_input, callbacks) => {
+        callbacks.onInputAdmitted?.();
         // A turn's first card or child follows a model round trip, so its start has reached the window.
         await act(async () => { await Promise.resolve(); });
         ownerAtTurnStart = (live.surface ?? surface).claims.ownerOf(sideSessionId);

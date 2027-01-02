@@ -16,10 +16,11 @@ import { bindPendingAnswerRequest, openPendingAnswerCard, personAnswerStands, sa
 import { t } from "../i18n/index.js";
 import { shellQuote } from "../lib/shell-resolver.js";
 import { expandLeadingTilde } from "../shared/home-tilde.js";
+import { isSameHooksDir } from "./hook-discovery.js";
 import type { RunnableHook } from "./script-hook-runner.js";
 import type { ScriptHookInvocationResult, ScriptHookStdin } from "./script-hook-types.js";
 import { DEFAULT_HOOK_TIMEOUT_MS } from "./script-hook-types.js";
-import { turnExtensionPolicyContext } from "../shared/turn-extension-policy.js";
+import { ownerAway, turnExtensionPolicyContext } from "../shared/turn-extension-policy.js";
 import { platformHost } from "../main/platform-host.js";
 
 export type HookCommandAuthorizer = (
@@ -35,7 +36,7 @@ export type HookCommandAuthorizer = (
 // Enrollment supplies executable identity; the shared pipeline supplies authority.
 export function createHookCommandAuthorizer(deps: {
   permissionManager: Pick<PermissionManager, "ensurePermissionRulesLoaded" | "ensureProjectRulesLoaded" | "checkDetailed" | "dispatchReviewer" | "resolveReviewedPermission" | "getPolicyEpoch" | "getPolicyContextEpoch" | "getMode">;
-  approvalGate: Pick<ApprovalPort, "requestAndWait"> & Partial<Pick<ApprovalGate, "allowsPolicyTransition" | "recordStaleAnswer" | "commitStagedAllowSaves" | "hasToolApprovalRecipient">>;
+  approvalGate: Pick<ApprovalPort, "requestAndWait"> & Partial<Pick<ApprovalGate, "allowsPolicyTransition" | "recordStaleAnswer" | "commitStagedAllowSaves" | "hasToolApprovalRecipient" | "hasPageRecipient">>;
 }): HookCommandAuthorizer {
   return async (hook, payload, cwd, projectDir = cwd, attachWorkingDirectory) => {
     const command = hook.command.map(expandLeadingTilde).map(shellQuote).join(" ");
@@ -56,10 +57,13 @@ export function createHookCommandAuthorizer(deps: {
     else await deps.permissionManager.ensureProjectRulesLoaded(projectRulesCwd);
     const noApprover = () => nobodyToAsk(turnPolicy) ||
       (isOrdinaryHostShellPlan(plan) && turnPolicy?.autonomousHostCommands === true) ||
-      deps.approvalGate.hasToolApprovalRecipient?.(payload.sessionId) === false;
+      (deps.approvalGate.hasToolApprovalRecipient?.(payload.sessionId) === false
+        && (ownerAway(turnPolicy?.start) || deps.approvalGate.hasPageRecipient?.(payload.sessionId) !== true));
     if (plan.mode === "plain" && projectRulesCwd !== cwdIdentity.realpath && noApprover()) {
       await deps.permissionManager.ensureProjectRulesLoaded(cwdIdentity.realpath);
     }
+    // No tool reads the folder of the person's hooks; the start of a reviewed hook from there does. A plugin's hook has a folder of its own.
+    const inHookFolder = !hook.pluginOwner && !hook.confinement && isSameHooksDir(cwd);
     const args = { command, cwd, timeoutSeconds: Math.ceil((hook.timeoutMs ?? DEFAULT_HOOK_TIMEOUT_MS) / 1000),
       ...(hook.env ? { env: { ...hook.env } } : {}) };
     const context = {
@@ -67,10 +71,11 @@ export function createHookCommandAuthorizer(deps: {
       ruleSubject: { kind: "shell", dialect: "bash", command, cwd },
       get projectRulesCwd() { return plan.mode === "plain" && noApprover() ? cwdIdentity.realpath : projectRulesCwd; },
       hostShellCwdIdentity: cwdIdentity,
+      ...(inHookFolder ? { hookStartFolder: cwd } : {}),
       sessionId: payload.sessionId,
       get headless() { return plan.mode === "plain" ? noApprover() : turnPolicy?.headless; },
       start: turnPolicy?.start,
-      approvalSurface: turnPolicy?.approvalSurface,
+      get approvalSurface() { return turnPolicy?.approvalSurface; },
       remoteControllerAuthority: turnPolicy?.remoteControllerAuthority,
       floor: turnPolicy?.floor,
       // The manager replaces this with the restart notice for a helper-unavailable plan.

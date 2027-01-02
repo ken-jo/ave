@@ -1,5 +1,5 @@
 import { existsSync, promises as fs, readFileSync } from "node:fs";
-import { basename, join } from "node:path";
+import { dirname, basename, join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { ENCRYPTION, OAUTH_KEY, observeOAuth, stageAgent } from "../../../__tests__/support/content-evidence-fixture.js";
 import { PROVIDER_PRESET, recoveryRuntime, registerSupplementalMutationAdmissionFixture, reopenRecovery, retainProvider, stagedMessaging, stagedProvider } from "../../../__tests__/support/mutation-admission-fixture.js";
@@ -8,9 +8,8 @@ import { hasInstalledStateMutationInFlight } from "../../../main/installed-state
 import { parseContent } from "../kinds.js";
 import { treeDigest } from "../../resolve/plugin-ladder.js";
 import { EMPTY_MARKETPLACE_POLICY } from "../../sources/policy.js";
-import { withSourceHostResources } from "../../../__tests__/support/source-host-resources.js";
 import { unavailableSecretEncryption } from "../../../__tests__/support/host-runtime.js";
-import { SettingsService, settingsFilePath } from "../../../data/settings-store.js";
+import { SettingsService } from "../../../data/settings-store.js";
 import { marketplaceProviderPresetSecretKey } from "../../../shared/marketplace-package-assets.js";
 import { AppliedDefaults } from "../../boot-installs/applied.js";
 import { DEFAULT_INSTALLS } from "../../boot-installs/default-installs.js";
@@ -25,6 +24,7 @@ import { SERVICE_MOVE_RECORD_FILES } from "../../service/client.js";
 import { MarketplaceError } from "../../errors.js";
 import { AveHomeConfigurationRefusedWriteError } from "../../../shared/ave-home.js";
 import { resolveConfigurationFile } from "../../../shared/ave-home-configuration-access.js";
+import { seedableSettingsFile } from "../../../__tests__/support/settings-file.js";
 
 // A path listed here reads as pending review, as the home content trust manifest reports a changed file.
 const pendingReview = vi.hoisted(() => new Set<string>());
@@ -38,7 +38,6 @@ vi.mock("../../../shared/ave-home-trust.js", async (original) => {
 });
 
 describe("content inventory loss", () => {
-  withSourceHostResources();
   const fixture = registerSupplementalMutationAdmissionFixture();
 
   it.skipIf(process.platform === "win32")("retains a retiring generation if the ledger disappears before cleanup", async () => {
@@ -203,12 +202,12 @@ describe("content inventory loss", () => {
   describe("settings startup without a ledger", () => {
     const options = () => ({ userDataPath: fixture.root, encryption: unavailableSecretEncryption, sealLegacyMarketplace: true });
     const packages = () => join(fixture.root, "packages");
-    const backups = async () => (await fs.readdir(fixture.root)).filter((name) => name.startsWith("ave-settings.json.") && name.endsWith(".bak"));
-    const persistedMarker = () => JSON.parse(readFileSync(settingsFilePath(fixture.root), "utf8")).marketplaceContentRecoveryRequired;
+    const backups = async () => (await fs.readdir(dirname(seedableSettingsFile()))).filter((name) => name.startsWith("ave-settings.json.") && name.endsWith(".bak"));
+    const persistedMarker = () => JSON.parse(readFileSync(seedableSettingsFile(), "utf8")).marketplaceContentRecoveryRequired;
     const skippedDefault = async () => (await AppliedDefaults.open(join(packages(), HOST_PACKAGE_RECORDS.defaultInstalls)))
       .record(DEFAULT_INSTALLS[0], "skipped", new Date(), "source ave is neither official nor managed");
     const writeSettings = async (document: Record<string, unknown>) => {
-      await writeAuthorityFileAtomicAtPath(settingsFilePath(fixture.root), JSON.stringify({
+      await writeAuthorityFileAtomicAtPath(seedableSettingsFile(), JSON.stringify({
         appliedMigrations: ["system-app-mode-removed", "built-in-default-models-cleared", "fallback-chain-mid-conversation-marked"],
         features: { onboardingCompleted: true, pluginWorkerConfinement: false }, ...document,
       }));
@@ -328,7 +327,7 @@ describe("content inventory loss", () => {
           expect(next.view.marketplaceRecoveryPackages, step).toBeUndefined();
           expect(next.content.list().map((entry) => `${entry.kind}:${entry.name}@${entry.version}`).sort(), step).toEqual([...expected].sort());
           expect(next.settings.getSavedMarketplaceContentSelection().status, step).toBe("verified");
-          const saved = JSON.parse(readFileSync(settingsFilePath(fixture.root), "utf8"));
+          const saved = JSON.parse(readFileSync(seedableSettingsFile(), "utf8"));
           expect(saved.marketplaceContentRecoveryRequired, step).toBeUndefined();
           const presets = (saved.marketplace?.installedProviderPresets ?? []).map((preset: { providerId: string }) => preset.providerId);
           expect(presets.includes("kept-router"), step).toBe(legacy);
@@ -405,10 +404,10 @@ describe("content inventory loss", () => {
 
       it("names a provider after an older settings file was put back, and installs it again", () => withHome(async () => {
         await writeSettings({});
-        const older = readFileSync(settingsFilePath(fixture.root), "utf8");
+        const older = readFileSync(seedableSettingsFile(), "utf8");
         await (await reopenRecovery(options(), packages())).content.install(other(), {});
         await oldSnapshot();
-        await writeAuthorityFileAtomicAtPath(settingsFilePath(fixture.root), older);
+        await writeAuthorityFileAtomicAtPath(seedableSettingsFile(), older);
         const next = await reopenRecovery(options(), packages());
         expect(next.view.marketplaceRecoveryPackages).toEqual(["provider:other-router"]);
         expect(next.view.marketplaceRepairPackages).toEqual(["provider:other-router"]);
@@ -664,11 +663,11 @@ describe("content inventory loss", () => {
 
         it("removes the files but leaves damaged settings and their pause alone", () => withHome(async () => {
           await installThenLoseLedger(["provider"]);
-          await writeAuthorityFileAtomicAtPath(settingsFilePath(fixture.root), "{");
+          await writeAuthorityFileAtomicAtPath(seedableSettingsFile(), "{");
           const { content } = await reopenRecovery(options(), packages());
           await removeByName(content, "provider:fixture-router");
           expect(existsSync(join(packages(), "provider", "fixture-router"))).toBe(false);
-          expect(readFileSync(settingsFilePath(fixture.root), "utf8")).toBe("{");
+          expect(readFileSync(seedableSettingsFile(), "utf8")).toBe("{");
           await expect(content.install(other(), {})).rejects.toThrow("recovery");
         }));
 
@@ -720,15 +719,15 @@ describe("content inventory loss", () => {
         await writeSettings({});
         await (await reopenRecovery(options(), packages())).content.install(other(), {});
         await oldSnapshot();
-        if (state === "gone") await fs.rm(settingsFilePath(fixture.root));
-        else await writeAuthorityFileAtomicAtPath(settingsFilePath(fixture.root), "{");
+        if (state === "gone") await fs.rm(seedableSettingsFile());
+        else await writeAuthorityFileAtomicAtPath(seedableSettingsFile(), "{");
         for (let count = 0; count < 2; count++) {
           expect((await reopenRecovery(options(), packages())).view.marketplaceRecoveryPackages).toEqual(["provider:other-router"]);
         }
       }));
 
       const refuse = { validateCandidate: async () => { throw new Error("refused"); } };
-      const damageSettings = () => writeAuthorityFileAtomicAtPath(settingsFilePath(fixture.root), "{");
+      const damageSettings = () => writeAuthorityFileAtomicAtPath(seedableSettingsFile(), "{");
       const recordPublication = async (selectionPublication: string | undefined) => {
         const path = join(packages(), "ledger.json");
         const { selectionPublication: _written, ...ledger } = JSON.parse(readFileSync(path, "utf8"));
@@ -745,7 +744,7 @@ describe("content inventory loss", () => {
         const installed = await reopenRecovery(secured, packages());
         const { entry } = await installed.content.install(other(), {});
         await installed.settings.setSecret(credential, "fixture-selected-key");
-        const original = readFileSync(settingsFilePath(fixture.root));
+        const original = readFileSync(seedableSettingsFile());
         const ledger = readFileSync(join(packages(), "ledger.json"));
         await damageSettings();
         await saveTimes((await reopenRecovery(secured, packages())).settings, saves);
@@ -765,7 +764,7 @@ describe("content inventory loss", () => {
           expect(readFileSync(join(packages(), "ledger.json"))).toEqual(ledger);
           await saveTimes(settings, 1);
         }
-        await writeAuthorityFileAtomicAtPath(settingsFilePath(fixture.root), original);
+        await writeAuthorityFileAtomicAtPath(seedableSettingsFile(), original);
         const restored = await reopenRecovery(secured, packages());
         expect(restored.content.list()).toEqual([entry]);
         expect(await restored.settings.getSecret(credential)).toBe("fixture-selected-key");
@@ -807,7 +806,7 @@ describe("content inventory loss", () => {
             expect(view.marketplaceRecoveryPackages).toEqual(["provider:other-router"]);
             // Ave itself saves several times within seconds of a start.
             await Promise.all(Array.from({ length: count }, (_, index) => settings.patch({ chat: { autoCompact: index % 2 === 0 } })));
-            expect(JSON.parse(readFileSync(settingsFilePath(fixture.root), "utf8")).marketplaceContentRecoveryRequired).toEqual({ "provider:other-router": null });
+            expect(JSON.parse(readFileSync(seedableSettingsFile(), "utf8")).marketplaceContentRecoveryRequired).toEqual({ "provider:other-router": null });
           }
           const { content, view } = await reopenRecovery(options(), packages());
           expect(view.marketplaceRecoveryPackages).toEqual(["provider:other-router"]);
@@ -826,7 +825,7 @@ describe("content inventory loss", () => {
         await writeSettings({});
         await (await reopenRecovery(options(), packages())).content.install(other(), {});
         await recordPublication("rename");
-        await writeAuthorityFileAtomicAtPath(`${settingsFilePath(fixture.root)}.corrupt-8a1f0c1e-5b1c-4a0e-9d55-3b1f7f0b7a11.bak`, "{");
+        await writeAuthorityFileAtomicAtPath(`${seedableSettingsFile()}.corrupt-8a1f0c1e-5b1c-4a0e-9d55-3b1f7f0b7a11.bak`, "{");
         await writeSettings({ marketplaceContentRecoveryRequired: true });
         const { settings } = await reopenRecovery(options(), packages());
         await saveTimes(settings, 3);
@@ -839,7 +838,7 @@ describe("content inventory loss", () => {
         await writeSettings({});
         await (await reopenRecovery(options(), packages())).content.install(other(), {});
         await (await reopenRecovery(options(), packages())).content.uninstall("provider", "other-router", EMPTY_MARKETPLACE_POLICY);
-        if (state === "gone") await fs.rm(settingsFilePath(fixture.root));
+        if (state === "gone") await fs.rm(seedableSettingsFile());
         else await damageSettings();
         for (let count = 0; count < 3; count++) {
           const { settings, view } = await reopenRecovery(options(), packages());
@@ -877,7 +876,7 @@ describe("content inventory loss", () => {
         })).rejects.toThrow("refused");
         expect(rows()).toEqual(before);
         expect((await reopenRecovery(options(), packages())).content.list().map((entry) => entry.name)).toEqual(["other-router"]);
-        if (state === "gone") await fs.rm(settingsFilePath(fixture.root));
+        if (state === "gone") await fs.rm(seedableSettingsFile());
         else await damageSettings();
         await saveTimes((await reopenRecovery(options(), packages())).settings, 3);
         expect((await reopenRecovery(options(), packages())).view.marketplaceRecoveryPackages).toEqual(["provider:other-router"]);
@@ -886,7 +885,7 @@ describe("content inventory loss", () => {
       it.each(["readable", "gone"])("leaves nothing behind when a first install is refused beside %s settings", (state) => withHome(async () => {
         await writeSettings({});
         await reopenRecovery(options(), packages());
-        if (state === "gone") await fs.rm(settingsFilePath(fixture.root));
+        if (state === "gone") await fs.rm(seedableSettingsFile());
         const { settings, content } = await reopenRecovery(options(), packages());
         await expect(content.install(other(), refuse)).rejects.toThrow("refused");
         await saveTimes(settings, 2);
@@ -901,7 +900,7 @@ describe("content inventory loss", () => {
         "can still %s a provider whose reinstall was refused %s before a save", (way, by) => withHome(async () => {
           await writeSettings({});
           await (await reopenRecovery(options(), packages())).content.install(other(), {});
-          await fs.rm(settingsFilePath(fixture.root));
+          await fs.rm(seedableSettingsFile());
           const { settings, content, view } = await reopenRecovery(options(), packages());
           expect(view.marketplaceRepairPackages).toEqual(["provider:other-router"]);
           const path = join(packages(), "ledger.json");
@@ -926,7 +925,7 @@ describe("content inventory loss", () => {
       const refuseWithoutSettings = async () => {
         await writeSettings({});
         await (await reopenRecovery(options(), packages())).content.install(other(), {});
-        await fs.rm(settingsFilePath(fixture.root));
+        await fs.rm(seedableSettingsFile());
         const held = await reopenRecovery(options(), packages());
         await expect(held.content.install(other(), { repair: true, ...refuse })).rejects.toThrow("refused");
         return held;
@@ -957,7 +956,7 @@ describe("content inventory loss", () => {
         ["holds its key", JSON.stringify({ marketplace: { contentProviderKeyRevisions: { "other-router": "x" } } }), false],
       ])("after a refused reinstall without a settings file, one that %s", (_what, text, stands) => withHome(async () => {
         await refuseWithoutSettings();
-        const settingsPath = settingsFilePath(fixture.root);
+        const settingsPath = seedableSettingsFile();
         if (text !== undefined) await writeAuthorityFileAtomicAtPath(settingsPath, text);
         const ledger = await ContentLedger.open(join(packages(), "ledger.json"));
         const state = ledger.lifecycle("provider", "other-router", {
@@ -969,7 +968,7 @@ describe("content inventory loss", () => {
       it("cannot name a provider that only the damaged settings knew", () => withHome(async () => {
         await writeSettings({});
         await reopenRecovery(options(), packages());
-        await writeAuthorityFileAtomicAtPath(settingsFilePath(fixture.root),
+        await writeAuthorityFileAtomicAtPath(seedableSettingsFile(),
           JSON.stringify({ marketplace: { installedProviderPresets: [PROVIDER_PRESET] } }).slice(0, -1));
         for (let count = 0; count < 2; count++) {
           const { settings, view } = await reopenRecovery(options(), packages());
@@ -989,21 +988,21 @@ describe("content inventory loss", () => {
       await held.patch({ chat: { autoCompact: false } });
       expect(persistedMarker()).toBeUndefined();
       expect(new SettingsService(options()).getSavedMarketplaceContentSelection().status).toBe("unavailable");
-      const saved = JSON.parse(readFileSync(settingsFilePath(fixture.root), "utf8"));
-      await writeAuthorityFileAtomicAtPath(settingsFilePath(fixture.root), JSON.stringify({ ...saved, marketplaceContentRecoveryRequired: true }));
+      const saved = JSON.parse(readFileSync(seedableSettingsFile(), "utf8"));
+      await writeAuthorityFileAtomicAtPath(seedableSettingsFile(), JSON.stringify({ ...saved, marketplaceContentRecoveryRequired: true }));
       await fs.rm(join(packages(), "provider"), { recursive: true });
       const before = await backups();
       const first = new SettingsService(options());
       await expect.poll(persistedMarker).toBeUndefined();
       if (next === "a settings save and an install") await first.patch({ features: { onboardingCompleted: false } });
       if (next !== "a quit") await fixture.store.install(fixture.staged());
-      const settled = readFileSync(settingsFilePath(fixture.root));
+      const settled = readFileSync(seedableSettingsFile());
       const second = new SettingsService(options());
       expect(second.getSavedMarketplaceContentSelection().status).toBe("verified");
       expect(second.getSaved("chat")?.autoCompact).toBe(false);
       expect(second.getSaved("features")?.onboardingCompleted).toBe(next !== "a settings save and an install");
       await new Promise((resolve) => setTimeout(resolve, 200));
-      expect(readFileSync(settingsFilePath(fixture.root))).toEqual(settled);
+      expect(readFileSync(seedableSettingsFile())).toEqual(settled);
       expect(await backups()).toEqual(before);
     }));
 
@@ -1058,14 +1057,14 @@ describe("content inventory loss", () => {
       ["whole settings under the old name", "corrupt", "{}", "verified"],
       ["whole settings", "recovery", "{}", "verified"],
     ])("reads a stored marker beside a backup of %s", (_backup, kind, bytes, status) => withHome(async () => {
-      await writeAuthorityFileAtomicAtPath(`${settingsFilePath(fixture.root)}.${kind}-fixture.bak`, bytes);
+      await writeAuthorityFileAtomicAtPath(`${seedableSettingsFile()}.${kind}-fixture.bak`, bytes);
       await writeSettings({ marketplaceContentRecoveryRequired: true });
       const first = new SettingsService(options());
       expect(first.getSavedMarketplaceContentSelection().status).toBe(status);
       await first.patch({ chat: { autoCompact: false } });
       expect(persistedMarker()).toBe(status === "verified" ? undefined : true);
       expect(new SettingsService(options()).getSavedMarketplaceContentSelection().status).toBe(status);
-      expect(await backups()).toContain(`${basename(settingsFilePath(fixture.root))}.${kind}-fixture.bak`);
+      expect(await backups()).toContain(`${basename(seedableSettingsFile())}.${kind}-fixture.bak`);
     }));
 
     // Ave 0.10 and older kept these selections in the settings only. No package stands behind them, so a hold that hid them would let the
@@ -1096,7 +1095,7 @@ describe("content inventory loss", () => {
         expect(Object.keys(JSON.parse(readFileSync(ledger, "utf8")).legacySettings).sort()).toEqual(keys);
         await settings.patch({ chat: { autoCompact } });
         const visible = settings.getSaved("marketplace");
-        const saved = JSON.parse(readFileSync(settingsFilePath(fixture.root), "utf8"));
+        const saved = JSON.parse(readFileSync(seedableSettingsFile(), "utf8"));
         for (const marketplace of [visible, saved.marketplace]) {
           expect(marketplace?.installedProviderPresets).toMatchObject([PROVIDER_PRESET]);
           expect(marketplace?.installedMessagingConnections).toEqual([connection.connection]);
@@ -1165,8 +1164,8 @@ describe("content inventory loss", () => {
         await skippedDefault();
         const stray = join(packages(), "notes.json");
         await writeAuthorityFileAtomicAtPath(stray, "{}");
-        const original = readFileSync(settingsFilePath(fixture.root));
-        const stored = () => JSON.parse(readFileSync(settingsFilePath(fixture.root), "utf8"));
+        const original = readFileSync(seedableSettingsFile());
+        const stored = () => JSON.parse(readFileSync(seedableSettingsFile(), "utf8"));
         const switches = (settings: SettingsService) => ({
           refresh: settings.get("features")?.idlePreferenceRefresh, tidy: settings.get("features")?.idleMemoryConsolidation,
           reminder: settings.get("alerts").kinds[reminder]?.enabled,
@@ -1178,7 +1177,7 @@ describe("content inventory loss", () => {
           expect(held.getSavedMarketplaceContentSelection()).toMatchObject({ status: "unavailable", retainedPayload: true });
           expect(switches(held)).toEqual(on);
           expect(commit).not.toHaveBeenCalled();
-          expect(readFileSync(settingsFilePath(fixture.root))).toEqual(original);
+          expect(readFileSync(seedableSettingsFile())).toEqual(original);
 
           await fs.rm(stray);
           const verified = new SettingsService(options());
@@ -1192,7 +1191,7 @@ describe("content inventory loss", () => {
 
           const off = stored();
           off.features.idlePreferenceRefresh = off.features.idleMemoryConsolidation = off.alerts.kinds[reminder].enabled = false;
-          await writeAuthorityFileAtomicAtPath(settingsFilePath(fixture.root), JSON.stringify(off));
+          await writeAuthorityFileAtomicAtPath(seedableSettingsFile(), JSON.stringify(off));
           expect(switches(new SettingsService(options()))).toEqual({ refresh: false, tidy: false, reminder: false });
           expect(commit).toHaveBeenCalledTimes(1);
         } finally {
@@ -1204,14 +1203,14 @@ describe("content inventory loss", () => {
     it("names the backup of a readable settings file for recovery, not corruption", () => withHome(async () => {
       await writeSettings({});
       await skippedDefault();
-      const original = readFileSync(settingsFilePath(fixture.root));
+      const original = readFileSync(seedableSettingsFile());
       // An unknown file is retained evidence, so this readable file is held and backed up before the save.
       await writeAuthorityFileAtomicAtPath(join(packages(), "notes.json"), "{}");
       const settings = new SettingsService(options());
       await settings.patch({ features: { onboardingCompleted: false } });
       const names = await backups();
       expect(names).toEqual([expect.stringMatching(/^ave-settings\.json\.recovery-[0-9a-f-]{36}\.bak$/)]);
-      expect(readFileSync(join(fixture.root, String(names[0])))).toEqual(original);
+      expect(readFileSync(join(dirname(seedableSettingsFile()), String(names[0])))).toEqual(original);
     }));
 
     it.each(["payload", "unnamed payload", "unknown file", "identity", "selection"] as const)("keeps a recovery marker beside a retained %s", (evidence) => withHome(async () => {
@@ -1241,7 +1240,7 @@ describe("content inventory loss", () => {
   describe("a name recorded beside an old snapshot", () => {
     const packages = () => join(fixture.root, "packages");
     const ledger = () => join(packages(), "ledger.json");
-    const settingsPath = () => settingsFilePath(fixture.root);
+    const settingsPath = () => seedableSettingsFile();
     const options = () => ({ userDataPath: fixture.root, encryption: ENCRYPTION, secretPolicy: "development" as const });
     const stored = () => JSON.parse(readFileSync(settingsPath(), "utf8"));
     const start = () => reopenRecovery(options(), packages());

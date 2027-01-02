@@ -77,7 +77,7 @@ describe("ReasoningCard duration", () => {
     const { getByRole } = render(
       <ReasoningCard entry={{ kind: "reasoning", text: "t", streaming: false, durationMs: 12_500 }} />,
     );
-    expect(getByRole("button").textContent).toContain("12.5초 동안 생각함");
+    expect(getByRole("button").textContent).toContain("12초 동안 생각함");
   });
 
   it("keeps the plain completed title when no duration is known (loaded history) or it was sub-second", () => {

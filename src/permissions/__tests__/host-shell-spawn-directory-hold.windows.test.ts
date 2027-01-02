@@ -4,7 +4,6 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import type { Duplex } from "node:stream";
 import { afterEach, beforeEach, describe, expect, inject, it, vi } from "vitest";
-import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { holdHostShellSpawnDirectory, HostShellDirectoryHoldError, type HostShellSpawnDirectoryHold } from "../host-shell-execution-permit.js";
 import { captureShellWorkingDirectoryIdentity, matchesShellWorkingDirectoryIdentity } from "../shell-working-directory-identity.js";
@@ -36,8 +35,6 @@ vi.mock("node:child_process", async (importOriginal) => {
     },
   };
 });
-
-withSourceHostResources();
 
 const refused = (action: () => void): string | undefined => {
   try {

@@ -3,6 +3,7 @@ import { useConfigurationOwner } from "../../__tests__/support/configuration-own
 useConfigurationOwner();
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { seedableSettingsFile } from "../../__tests__/support/settings-file.js";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -35,7 +36,6 @@ import {
 } from "../../shared/alerts-types.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 
-const SETTINGS_FILE = "ave-settings.json";
 const HOST_DUE_SOON = `${ALERT_HOST_PLUGIN_ID}:due-soon`;
 
 const FAIL_CLOSED: AlertKindChoice = {
@@ -387,7 +387,7 @@ describe("normalizeRetiredPluginConfigs", () => {
 describe("SettingsService alerts and retired plugin configs", () => {
   let userDataPath: string;
   const writeStored = (stored: Record<string, unknown>): void => {
-    writeFileSync(join(userDataPath, SETTINGS_FILE), JSON.stringify(stored), "utf-8");
+    writeFileSync(seedableSettingsFile(), JSON.stringify(stored), "utf-8");
   };
   const load = (): SettingsService =>
     new SettingsService({ encryption: mockedElectron.safeStorage, userDataPath });
@@ -481,7 +481,7 @@ describe("SettingsService alerts and retired plugin configs", () => {
       retiredPluginConfigs: { waitingfixture: waiting, spentfixture: spent },
     });
 
-    const originalStored = readFileSync(join(userDataPath, SETTINGS_FILE), "utf-8");
+    const originalStored = readFileSync(seedableSettingsFile(), "utf-8");
     const current = new SettingsService({ encryption: mockedElectron.safeStorage, userDataPath, appVersion: "0.14.0" });
     expect(current.get("alerts").kinds).toEqual({ "fixturemail:present": present });
     expect(current.get("retiredPluginConfigs")).toEqual({ waitingfixture: waiting, spentfixture: spent });
@@ -489,7 +489,7 @@ describe("SettingsService alerts and retired plugin configs", () => {
     // Each version reads the original stored input; a migration write-back from
     // the versioned instance must not turn this into a second read of its result.
     const unversionedPath = mkdtempSync(join(userDataPath, "unversioned-"));
-    writeFileSync(join(unversionedPath, SETTINGS_FILE), originalStored, "utf-8");
+    writeFileSync(seedableSettingsFile(), originalStored, "utf-8");
     const unversioned = new SettingsService({ encryption: mockedElectron.safeStorage, userDataPath: unversionedPath });
     expect(Object.keys(unversioned.get("alerts").kinds)).toEqual(["fixturemail:absent", "fixturemail:present"]);
     expect(Object.keys(unversioned.get("retiredPluginConfigs"))).toEqual(["waitingfixture", "spentfixture"]);
@@ -505,7 +505,7 @@ describe("SettingsService alerts and retired plugin configs", () => {
       });
       const service = new SettingsService({ encryption: mockedElectron.safeStorage, userDataPath, appVersion: running });
       await service.patch({ chat: { autoCompact: false } });
-      const onDisk = JSON.parse(readFileSync(join(userDataPath, SETTINGS_FILE), "utf-8")) as Record<string, unknown>;
+      const onDisk = JSON.parse(readFileSync(seedableSettingsFile(), "utf-8")) as Record<string, unknown>;
       expect(onDisk.alerts, running).toEqual({ osNotificationsEnabled: true, kinds: { "fixturemail:absent": absentChoice } });
       expect(onDisk.retiredPluginConfigs, running).toEqual({ spentfixture: spent });
     }
@@ -518,14 +518,14 @@ describe("SettingsService alerts and retired plugin configs", () => {
       const service = new SettingsService({ encryption: mockedElectron.safeStorage, userDataPath, appVersion: running });
       expect(service.get("retiredPluginConfigs"), String(running)).toEqual({ spentfixture: spent });
       await service.patch({ chat: { autoCompact: false } });
-      const onDisk = JSON.parse(readFileSync(join(userDataPath, SETTINGS_FILE), "utf-8")) as Record<string, unknown>;
+      const onDisk = JSON.parse(readFileSync(seedableSettingsFile(), "utf-8")) as Record<string, unknown>;
       expect(onDisk.retiredPluginConfigs, String(running)).toEqual({ spentfixture: spent });
     }
   });
 
   it("is given the running version by the boot step that creates it", () => {
     const bootSource = readFileSync(new URL("../../boot/services.ts", import.meta.url), "utf8");
-    const construction = /new SettingsService\(\{[^}]*\}\)/.exec(bootSource)?.[0] ?? "";
+    const construction = /openSettings\(\{[^}]*\}\)/.exec(bootSource)?.[0] ?? "";
     expect(construction).toContain("appVersion: getAveAppVersion()");
   });
 
@@ -540,7 +540,7 @@ describe("SettingsService alerts and retired plugin configs", () => {
     await service.set("alerts", { osNotificationsEnabled: false, kinds });
     await service.set("retiredPluginConfigs", { retiredfixture: retiredRecord() });
 
-    const onDisk = JSON.parse(readFileSync(join(userDataPath, SETTINGS_FILE), "utf-8")) as Record<string, unknown>;
+    const onDisk = JSON.parse(readFileSync(seedableSettingsFile(), "utf-8")) as Record<string, unknown>;
     expect(onDisk.alerts).toEqual({ osNotificationsEnabled: false, kinds });
     expect(onDisk.retiredPluginConfigs).toEqual({ retiredfixture: retiredRecord() });
 

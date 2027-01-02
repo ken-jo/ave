@@ -2,7 +2,7 @@ import { EventEmitter } from "node:events";
 import { spendUserKeyboardIntent } from "../../../shared/keyboard-intent.js";
 import { installNativeChatWindow, invokeNativeChatHandler as invokeRegisteredHandler } from "../../../__tests__/support/native-chat-window.js";
 import { afterAll, afterEach, beforeAll, onTestFinished, describe, it, expect, vi, beforeEach } from "vitest";
-import { withSourceHostResources } from "../../../__tests__/support/source-host-resources.js";
+import { withInProcessFileQueue } from "../../../lib/with-file-lock.js";
 import { SessionRepository } from "../../../memory/session-repository.js";
 import { ConversationLoop } from "../../../engine/conversation-loop.js";
 import { makeBasicConversationLoopDeps, ScriptedTurnProvider } from "../../../engine/__tests__/support/conversation-loop-fixtures.js";
@@ -28,6 +28,8 @@ import {
   MCP_RESOURCE_ATTACHMENTS_PER_TURN,
   MCP_RESOURCE_FENCE_OPEN,
 } from "../../../shared/mcp-resource-bounds.js";
+import { metadataIfReadable } from "../../../memory/session-metadata-read.js";
+import { storedMetadata } from "../../../__tests__/support/stored-metadata.js";
 
 // What preload sends once it consumed the click's gesture token: main runs a replay as the user's turn only with it.
 const KEYBOARD_GESTURE = { inputOrigin: "user-keyboard", userActivation: true } as const;
@@ -64,7 +66,6 @@ vi.mock("../../../shared/chat-history.js", () => ({
 }));
 // Authorize an explicit project so metadata tests exercise the real workspace authority.
 let explicitTestProjectRoot: string | undefined;
-withSourceHostResources();
 afterAll(() => {
   if (explicitTestProjectRoot !== undefined) {
     expect(existsSync(explicitTestProjectRoot), "Explicit project fixture must be removed").toBe(false);
@@ -159,6 +160,14 @@ function makeConversationLoop(
   };
 }
 
+// Successful sends admit the input before the model replies. Startup failures and replay use their own paths.
+function admittedTurn<T>(result: T) {
+  return async (_input: string, callbacks: Parameters<ConversationLoop["runTurn"]>[1]) => {
+    callbacks?.onInputAdmitted?.();
+    return result;
+  };
+}
+
 async function acceptReplay(...args: Parameters<ConversationLoop["runTurn"]>) {
   args[3]?.replay?.accept();
   return { text: "ok", toolCalls: [], stopReason: "end_turn" };
@@ -184,7 +193,7 @@ function makeMinimalDeps(
         listSessions: vi.fn(() => []),
         loadSession: vi.fn(),
         loadToolResultArtifact: vi.fn(() => null),
-        loadSessionMetadata: vi.fn(() => null),
+        readSessionMetadataStrict: vi.fn(() => storedMetadata(null)),
         listSubAgentSessionsForOrigin: vi.fn(() => []),
         saveSessionMetadata: vi.fn(),
         rehydrateToolResultArtifacts: vi.fn((_sessionId: string, messages: unknown[]) => messages),
@@ -769,7 +778,7 @@ describe("ave:chat active main state", () => {
 
   it("marks explicit main session resume but ignores routine session resume", async () => {
     const mainLoop = makeConversationLoop("8ce2040c-ee54-4799-8044-8683bfd037ae", []);
-    mainLoop.resetAndResume.mockReturnValue({ ok: true });
+    mainLoop.resetAndResume.mockResolvedValue({ ok: true });
     const mainDeps = await setupHandlers(mainLoop);
 
     await invokeRegisteredHandler(handlers, "ave:chat:session-resume", "8ce2040c-ee54-4799-8044-8683bfd037ae", "main");
@@ -778,7 +787,7 @@ describe("ave:chat active main state", () => {
 
     const routineLoop = makeConversationLoop("5b31b09a-de06-4171-8492-94fbff746a81", []);
     routineLoop.getSessionKind.mockReturnValue("routine");
-    routineLoop.resetAndResume.mockReturnValue({ ok: true });
+    routineLoop.resetAndResume.mockResolvedValue({ ok: true });
     const routineDeps = await setupHandlers(routineLoop);
 
     await invokeRegisteredHandler(handlers, "ave:chat:session-resume", "5b31b09a-de06-4171-8492-94fbff746a81", "main");
@@ -799,7 +808,7 @@ describe("ave:chat active main state", () => {
 
   it("marks main active after main turns but not after routine turns", async () => {
     const mainLoop = makeConversationLoop("8ce2040c-ee54-4799-8044-8683bfd037ae", [{ role: "user", content: "existing" }]);
-    mainLoop.runTurn.mockResolvedValue({ text: "ok", toolCalls: [], stopReason: "end_turn" });
+    mainLoop.runTurn.mockImplementation(admittedTurn({ text: "ok", toolCalls: [], stopReason: "end_turn" }));
     const mainDeps = await setupHandlers(mainLoop);
 
     await invokeRegisteredHandler(handlers, "ave:chat:send", {
@@ -812,7 +821,7 @@ describe("ave:chat active main state", () => {
 
     const routineLoop = makeConversationLoop("5b31b09a-de06-4171-8492-94fbff746a81", [{ role: "user", content: "existing" }]);
     routineLoop.getSessionKind.mockReturnValue("routine");
-    routineLoop.runTurn.mockResolvedValue({ text: "ok", toolCalls: [], stopReason: "end_turn" });
+    routineLoop.runTurn.mockImplementation(admittedTurn({ text: "ok", toolCalls: [], stopReason: "end_turn" }));
     const routineDeps = await setupHandlers(routineLoop);
 
     await invokeRegisteredHandler(handlers, "ave:chat:send", {
@@ -839,11 +848,11 @@ describe("ave:chat:session-history parent provenance", () => {
       }
       return [];
     });
-    deps.memoryManager.sessions.loadSessionMetadata.mockReturnValue({
+    deps.memoryManager.sessions.readSessionMetadataStrict.mockReturnValue(storedMetadata({
       parentSessionId: "a1bdc27a-c758-4a74-8955-5e9188412366",
       summaryPreamble: "요약된 부모 맥락",
       title: "Child",
-    });
+    }));
 
     const result = await invokeRegisteredHandler(handlers, "ave:chat:session-history", "sub-8410443e-3e323a73-28d0-4dce-8229-3b0eca68d32a") as {
       ok: boolean;
@@ -861,6 +870,15 @@ describe("ave:chat:session-history parent provenance", () => {
 });
 
 describe("ave:chat:fork", () => {
+  it("leaves no branch behind while the source's record cannot be read", async () => {
+    const saveSession = vi.fn(async () => {});
+    const source = "02bde5ab-2204-4072-8851-84a51c4ff368";
+    const loop = makeConversationLoop(source, [{ role: "user", content: "q" }]);
+    await setupHandlers(loop, {}, { memoryManager: { sessions: { saveSession, readSessionMetadataStrict: () => ({ failure: "locked" }) } } } as never);
+    expect(await invokeRegisteredHandler(handlers, CHANNELS.chat.fork, undefined, "main")).toMatchObject({ ok: false, error: "session-unreadable" });
+    expect(saveSession).not.toHaveBeenCalled();
+  });
+
   it.each(["compact-file-batches", "compact-reference-catalog", "compact-result-read", "compact", "standard", undefined, "fresh"] as const)("keeps the source tool help (%s) when forking", async (sourceMode) => {
     const toolHelp = sourceMode === "fresh" ? "compact-file-batches" : sourceMode;
     const aveDir = mkdtempSync(path.join(os.tmpdir(), "chat-fork-help-"));
@@ -891,7 +909,7 @@ describe("ave:chat:fork", () => {
     expect(result.ok).toBe(true);
     expect(result.sessionId).not.toBe(source);
     expect(loop.getSessionId()).toBe(result.sessionId);
-    const saved = sessions.loadSessionMetadata(result.sessionId);
+    const saved = metadataIfReadable(sessions.readSessionMetadataStrict(result.sessionId));
     expect(saved?.sessionKind).toBe("main");
     expect(saved?.toolHelp).toBe(toolHelp);
     const scope = loop.resolveToolScope("");
@@ -910,10 +928,10 @@ describe("ave:chat:fork", () => {
     ]);
     loop.loadSession.mockReturnValue(true);
     const deps = await setupHandlers(loop);
-    deps.memoryManager.sessions.loadSessionMetadata.mockReturnValue({
+    deps.memoryManager.sessions.readSessionMetadataStrict.mockReturnValue(storedMetadata({
       sessionKind: "main",
       summaryPreamble: "요약된 이전 맥락",
-    });
+    }));
 
     const result = await invokeRegisteredHandler(handlers, "ave:chat:fork", undefined, "main") as { ok: boolean; sessionId: string | null };
 
@@ -1055,7 +1073,7 @@ describe("branch auto-continue grant", () => {
       }),
     });
     const deps = await setupHandlers(loop, options.contents && { getMainWindow: () => ({ webContents: options.contents }) });
-    deps.memoryManager.sessions.loadSessionMetadata.mockImplementation((id: string) => (id === TARGET ? { parentSessionId: SOURCE } : null));
+    deps.memoryManager.sessions.readSessionMetadataStrict.mockImplementation((id: string) => storedMetadata((id === TARGET ? { parentSessionId: SOURCE } : null)));
     const branched = await invokeRegisteredHandler(handlers, BRANCH, {
       sessionId: SOURCE, compactNum: 1, intent: options.gesture === false ? { inputOrigin: "user-keyboard", userActivation: false } : KEYBOARD_GESTURE,
     }, "main") as { branchContinuation?: string; newSessionId?: string };
@@ -1375,7 +1393,7 @@ B${i}
 
   it("allows a turn at the resource-attachment bound", async () => {
     const loop = makeConversationLoop("f54c7bda-1854-4991-8708-8d60d079368a", []);
-    loop.runTurn.mockResolvedValue({ text: "ok", toolCalls: [], stopReason: "end_turn" });
+    loop.runTurn.mockImplementation(admittedTurn({ text: "ok", toolCalls: [], stopReason: "end_turn" }));
     await setupHandlers(loop);
 
     await invokeRegisteredHandler(handlers, "ave:chat:send", {
@@ -1434,7 +1452,7 @@ B${i}
   // Attachment limits apply to host-attached resources; user-pasted fences remain ordinary text.
   it("never refuses a turn for fences the user typed themselves", async () => {
     const loop = makeConversationLoop("f54c7bda-1854-4991-8708-8d60d079368a", []);
-    loop.runTurn.mockResolvedValue({ text: "ok", toolCalls: [], stopReason: "end_turn" });
+    loop.runTurn.mockImplementation(admittedTurn({ text: "ok", toolCalls: [], stopReason: "end_turn" }));
     await setupHandlers(loop);
 
     const pasted = Array.from({ length: 12 }, (_, i) => resourceFence(i)).join("\n\n");
@@ -1474,7 +1492,7 @@ B${i}
 
   it("accepts user-keyboard chat sends only with an active user gesture", async () => {
     const loop = makeConversationLoop("f54c7bda-1854-4991-8708-8d60d079368a", []);
-    loop.runTurn.mockResolvedValue({ text: "ok", toolCalls: [], stopReason: "end_turn" });
+    loop.runTurn.mockImplementation(admittedTurn({ text: "ok", toolCalls: [], stopReason: "end_turn" }));
     await setupHandlers(loop);
 
     await invokeRegisteredHandler(handlers, "ave:chat:send", {
@@ -1497,7 +1515,7 @@ B${i}
       ...makeConversationLoop("f54c7bda-1854-4991-8708-8d60d079368a", []),
       getSessionProjectRoot: () => workspace,
     };
-    loop.runTurn.mockResolvedValue({ text: "ok", toolCalls: [], stopReason: "end_turn" });
+    loop.runTurn.mockImplementation(admittedTurn({ text: "ok", toolCalls: [], stopReason: "end_turn" }));
     const personaPromptStore = {
       get: vi.fn(async () => ({
         id: "reviewer",
@@ -1532,7 +1550,7 @@ B${i}
 
   it("preserves package persona provenance only for keyboard sends", async () => {
     const loop = makeConversationLoop("f54c7bda-1854-4991-8708-8d60d079368a", []);
-    loop.runTurn.mockResolvedValue({ text: "ok", toolCalls: [], stopReason: "end_turn" });
+    loop.runTurn.mockImplementation(admittedTurn({ text: "ok", toolCalls: [], stopReason: "end_turn" }));
     const origin = { kind: "agent-plugin" as const, package: "writer-plugin", version: "1.0.0" };
     const personaPromptStore = { get: vi.fn(async () => ({
       id: "agent-plugin:writer-plugin:reviewer",
@@ -1634,6 +1652,7 @@ B${i}
     const sent: Array<{ channel: string; payload: unknown }> = [];
     const loop = makeConversationLoop("f54c7bda-1854-4991-8708-8d60d079368a", []);
     loop.runTurn.mockImplementation(async (_input, callbacks) => {
+      callbacks.onInputAdmitted?.();
       callbacks.onPermissionModeChanged("allow");
       return { text: "ok", toolCalls: [], stopReason: "end_turn" };
     });
@@ -1665,6 +1684,7 @@ B${i}
     const sent: Array<{ channel: string; payload: unknown }> = [];
     const loop = makeConversationLoop("f54c7bda-1854-4991-8708-8d60d079368a", []);
     loop.runTurn.mockImplementation(async (_input, callbacks) => {
+      callbacks.onInputAdmitted?.();
       callbacks.onTextDelta("before");
       callbacks.onError("permission deferred");
       return { text: "ok", toolCalls: [], stopReason: "end_turn" };
@@ -2076,12 +2096,12 @@ B${i}
 describe("sub-agent parent mailbox on manual turns", () => {
   it("joins durable child messages into the user's next parent turn and acknowledges them", async () => {
     const loop = makeConversationLoop("a1bdc27a-c758-4a74-8955-5e9188412366", []);
-    loop.runTurn.mockResolvedValue({
+    loop.runTurn.mockImplementation(admittedTurn({
       text: "parent response",
       toolCalls: [],
       route: "default",
       stopReason: "end_turn",
-    });
+    }));
     const acknowledgeParentMailbox = vi.fn(async () => 1);
     const runner = {
       peekParentMailbox: vi.fn(async () => [{
@@ -2118,12 +2138,12 @@ describe("sub-agent parent mailbox on manual turns", () => {
       { role: "user", content: "existing parent input" },
     ]);
     loop.getSessionProjectIsDefault.mockReturnValue(true);
-    loop.runTurn.mockResolvedValue({
+    loop.runTurn.mockImplementation(admittedTurn({
       text: "parent response",
       toolCalls: [],
       route: "default",
       stopReason: "end_turn",
-    });
+    }));
     const acknowledgeParentMailbox = vi.fn(async () => 1);
     const runner = {
       peekParentMailbox: vi.fn(async () => [{
@@ -2156,12 +2176,12 @@ describe("sub-agent parent mailbox on manual turns", () => {
   });
   it("holds the turn lease from mailbox peek through ACK and blocks session mutation", async () => {
     const loop = makeConversationLoop("a1bdc27a-c758-4a74-8955-5e9188412366", []);
-    loop.runTurn.mockResolvedValue({
+    loop.runTurn.mockImplementation(admittedTurn({
       text: "parent response",
       toolCalls: [],
       route: "default",
       stopReason: "end_turn",
-    });
+    }));
     const peekGate = new SessionMutationGate<Array<{ id: string; formattedText: string; approvalLabel: string }>>();
     const peekEntered = new SessionMutationGate<void>();
     const ackGate = new SessionMutationGate<number>();
@@ -2432,7 +2452,8 @@ describe("sub-agent autonomous parent wake", () => {
     const manualTurn = new SessionMutationGate<any>();
     const manualEntered = new SessionMutationGate<void>();
     loop.runTurn
-      .mockImplementationOnce(() => {
+      .mockImplementationOnce((_input, callbacks) => {
+        callbacks.onInputAdmitted?.();
         manualEntered.resolve(undefined);
         return manualTurn.promise;
       })
@@ -2668,7 +2689,7 @@ describe("keyboard attestation at chat IPC", () => {
       const sessions = {
         listSessions: () => [{ id: target, modifiedAt: new Date() }],
         loadSession: () => [{ role: "user", content: "incoming" }],
-        loadSessionMetadata: () => null,
+        readSessionMetadataStrict: () => storedMetadata(null),
         saveSession: vi.fn(async () => {}),
       };
       const real = new ConversationLoop(makeBasicConversationLoopDeps({
@@ -2695,6 +2716,45 @@ describe("keyboard attestation at chat IPC", () => {
       expect(events).toEqual(["turn.started/pending", "turn.completed/accepted"]);
     },
   );
+
+  it.each(["publication", "retired owner"])("orders a live history read behind its own %s", async phase => {
+    const aveDir = mkdtempSync(path.join(os.tmpdir(), "chat-publication-"));
+    const sessions = new SessionRepository({ aveDir });
+    const lifetime = new AbortController();
+    const release = deferred<void>();
+    onTestFinished(async () => {
+      release.resolve();
+      sessions.closeSearchIndex();
+      await cleanupTmpDir(aveDir);
+    });
+    const loop = makeConversationLoop(SESSION, [{ role: "user", content: "question", meta: { messageId: "question" } }]);
+    Object.assign(loop, { getSessionProjectRoot: () => null, getSessionProjectName: () => null });
+    const deps = await setupHandlers(loop);
+    const barrier = vi.spyOn(sessions, "readAfterPublication");
+    const title = vi.fn(() => null);
+    Object.assign(deps.memoryManager.sessions, {
+      turnOwnerSignal: lifetime.signal, getSessionListEntry: title,
+      readAfterPublication: sessions.readAfterPublication.bind(sessions),
+    });
+    const write = withInProcessFileQueue(path.join(aveDir, "sessions", `${SESSION}.jsonl`), () => release.promise);
+    const response = invokeRegisteredHandler(handlers, CHANNELS.chat.getHistory, "main");
+    try {
+      await vi.waitFor(() => expect(barrier).toHaveBeenCalledOnce());
+      expect(title).not.toHaveBeenCalled();
+      await expect(sessions.readAfterPublication("f2700582-e04f-4d0c-bd97-8ff3e5c13f19", () => true)).resolves.toBe(true);
+      if (phase === "retired owner") lifetime.abort(new Error("writer retired"));
+    } finally {
+      release.resolve();
+      await write;
+    }
+    if (phase === "retired owner") {
+      await expect(response).rejects.toThrow("writer retired");
+      expect(title).not.toHaveBeenCalled();
+    } else {
+      await expect(response).resolves.toMatchObject({ sessionId: SESSION });
+      expect(title).toHaveBeenCalledOnce();
+    }
+  });
 
   it("includes the live replay in history for a window or local stream joining mid-turn", async () => {
     const runtime = createConversationSurfaceRuntime();
@@ -2914,6 +2974,10 @@ describe("keyboard attestation at chat IPC", () => {
           const result = action === "send" ? reply : (reply as { result: unknown }).result;
           expect(result).toMatchObject({ stopReason: "interrupted", ...(exit === "project revocation" ? { projectWorkRevoked: true } : {}) });
           expect(events.at(-1)).toBe("turn.completed");
+          if (exit === "project revocation" && action === "send") {
+            expect(events).not.toContain("turn.started");
+            expect(events).not.toContain("user.message");
+          }
           if (exit === "Stop") expect(events).toEqual(["turn.completed"]);
           if (exit === "Stop" && action === "edit") expect(decisions).toEqual(["refused"]);
         }
@@ -2973,7 +3037,7 @@ describe("keyboard attestation at chat IPC", () => {
       getMainWindow: () => ({ webContents: contents }),
       personaPromptStore: { get: async () => { contents.emit("destroyed"); return prompt; } },
     });
-    loop.runTurn.mockResolvedValue({ text: "ok", toolCalls: [], stopReason: "end_turn" });
+    loop.runTurn.mockImplementation(admittedTurn({ text: "ok", toolCalls: [], stopReason: "end_turn" }));
     await expect(invokeRegisteredHandler(handlers, CHANNELS.chat.send, {
       ...KEYBOARD_GESTURE, input: "hello", personaPromptId: prompt.id,
     }, "main")).resolves.toMatchObject({ text: "ok" });
@@ -2996,7 +3060,7 @@ describe("keyboard attestation at chat IPC", () => {
   it.each(["edit", "retry", "routine"])("forwards one spendable proof for %s only with activation", async action => {
     const loop = makeConversationLoop(SESSION, [...history]);
     await setupHandlers(loop, { personaPromptStore: { get: async () => prompt } });
-    loop.runTurn.mockResolvedValue({ text: "ok", toolCalls: [], stopReason: "end_turn" });
+    loop.runTurn.mockImplementation(admittedTurn({ text: "ok", toolCalls: [], stopReason: "end_turn" }));
     const send = (active: boolean) => {
       const gesture = { ...KEYBOARD_GESTURE, userActivation: active };
       if (action === "edit") return invokeRegisteredHandler(handlers, CHANNELS.chat.editResend, "question", "replacement", "main", gesture);
@@ -3174,7 +3238,8 @@ describe("shared main-conversation lease on replay commands", () => {
     const loop = makeConversationLoop("7b9c0647-fc72-47d5-8330-c8ea0a2f8274", messages);
     const turnEntered = new SessionMutationGate<void>();
     let finishTurn!: (result: { text: string; toolCalls: unknown[]; stopReason: string }) => void;
-    loop.runTurn.mockImplementation(() => {
+    loop.runTurn.mockImplementation((_input, callbacks) => {
+      callbacks.onInputAdmitted?.();
       turnEntered.resolve(undefined);
       return new Promise((resolve) => {
         finishTurn = resolve;
@@ -3212,8 +3277,9 @@ describe("an interrupt send while a turn is running", () => {
     const loop = makeConversationLoop("ad6a7bdb-a5ef-4f37-84d6-a0388b18191c", []);
     const turnEntered = new SessionMutationGate<void>();
     let finishTurn!: (result: { text: string; toolCalls: unknown[]; route: string; stopReason: string }) => void;
-    loop.runTurn.mockImplementation(async () => ({ text: "second answer", toolCalls: [], route: "llm", stopReason: "end_turn" }));
-    loop.runTurn.mockImplementationOnce(() => {
+    loop.runTurn.mockImplementation(admittedTurn({ text: "second answer", toolCalls: [], route: "llm", stopReason: "end_turn" }));
+    loop.runTurn.mockImplementationOnce((_input, callbacks) => {
+      callbacks.onInputAdmitted?.();
       turnEntered.resolve(undefined);
       return new Promise((resolve) => {
         finishTurn = resolve;
@@ -3406,7 +3472,7 @@ describe("host input queue through the main chat adapter", () => {
     const guide = vi.fn((_text: string, _disposition: { onInjected(): void; onDropped(): void }) => "queued");
     const original = makeConversationLoop("fcb144f2-f6a1-4485-acdf-c8c6c18be477", []);
     const loop = Object.assign(original, {
-      getSessionEpoch: () => 1,
+      getSessionEpoch: (): number => 1,
       onProviderReadinessChanged: (listener: () => void) => {
         readinessListeners.add(listener);
         return () => { readinessListeners.delete(listener); };
@@ -3418,7 +3484,7 @@ describe("host input queue through the main chat adapter", () => {
       hasActiveTurn: () => active && activityRuntime.activity.activeTurn() !== null,
       queueGuidanceWithDisposition: guide,
     });
-    loop.runTurn.mockResolvedValue(clean);
+    loop.runTurn.mockImplementation(admittedTurn(clean));
     const gate = {
       hasConversationInputHold: () => held,
       onConversationInputHoldChanged: (listener: () => void) => {
@@ -3608,7 +3674,11 @@ describe("host input queue through the main chat adapter", () => {
     const release = deferred<void>();
     const mutation = f.activity.trackMutation(() => release.promise);
     const order: string[] = [];
-    f.loop.runTurn.mockImplementation(async (input: string) => { order.push(input); return clean; });
+    f.loop.runTurn.mockImplementation(async (input: string, callbacks) => {
+      callbacks.onInputAdmitted?.();
+      order.push(input);
+      return clean;
+    });
     const off = f.activity.onIdle(() => order.push("background"));
     await f.add("B");
     expect((await f.readQueue()).snapshot.rows).toMatchObject([{ text: "B", delivery: { state: "pending" } }]);
@@ -3631,8 +3701,10 @@ describe("host input queue through the main chat adapter", () => {
       acknowledgeParentMailbox,
     };
     const f = await fixture({ getSubAgentRunner: () => runner });
-    f.loop.runTurn.mockImplementation(async (input: string) =>
-      input === "urgent image" ? interrupt.promise : clean);
+    f.loop.runTurn.mockImplementation(async (input: string, callbacks) => {
+      callbacks.onInputAdmitted?.();
+      return input === "urgent image" ? interrupt.promise : clean;
+    });
     const first = f.send("first");
     try {
       await vi.waitFor(() => expect(acknowledgeParentMailbox).toHaveBeenCalledOnce());
@@ -3888,6 +3960,126 @@ describe("host input queue through the main chat adapter", () => {
       release.resolve();
       expansion.mockRestore();
     }
+  });
+
+  async function pendingStop() {
+    const f = await fixture();
+    const finalSave = deferred<typeof clean>();
+    f.loop.runTurn.mockImplementationOnce(admittedTurn(finalSave.promise));
+    const original = f.send("original");
+    await vi.waitFor(() => expect(f.loop.runTurn).toHaveBeenCalledOnce());
+    await f.add("older");
+    await f.add("old steer", "steer");
+    const stop = () => invokeRegisteredHandler<Promise<unknown>>(handlers, CHANNELS.chat.abort, "main");
+    const stopping = stop();
+    await vi.waitFor(() => expect(f.loop.abortCurrentTurn).toHaveBeenCalledOnce());
+    const command = { kind: "interrupt" as const, afterStop: true as const, ids: [], generation: f.generation, draft: { text: "next" } };
+    const settle = async (reason = "interrupted") => {
+      finalSave.resolve({ ...clean, stopReason: reason });
+      await Promise.all([original, stopping]);
+    };
+    return { ...f, stop, command, settle };
+  }
+
+  it.each(["interrupted", "end_turn"])("waits for the final save and goal and approval holds after Stop (%s)", async reason => {
+    const f = await pendingStop();
+    const { command } = f;
+    const initial = await f.readQueue();
+    expect(initial).toMatchObject({ running: true, stopping: true, snapshot: { paused: true } });
+    expect(await f.invoke(command)).toEqual({ ok: false, error: "user-keyboard-required" });
+    const blocked = { ok: false, error: "queue-blocked" };
+    expect(await f.invoke({ ...command, afterStop: undefined }, true)).toEqual(blocked);
+    expect(await f.invoke({ ...command, ids: [initial.snapshot.rows[0].id] }, true)).toEqual(blocked);
+    expect(await f.invoke({ ...command, draft: { text: "next", appSource: "app:red" } }, true)).toEqual(blocked);
+    expect(await f.invoke({ ...command, draft: { text: "/clear" } }, true)).toEqual(blocked);
+    const attachments = { ...command, draft: { text: "next", attachments: ["file"] } };
+    expect(await f.invoke(attachments, true)).toEqual({ ok: false, error: "invalid-input" });
+    f.hold(true);
+    expect(await f.invoke(command, true)).toEqual(blocked);
+    f.hold(false);
+    expect(await f.invoke(command, true)).toMatchObject({ ok: true, stopping: true });
+    const reserved = await f.readQueue();
+    const nextId = reserved.snapshot.rows.find(row => row.text === "next")?.id;
+    expect(nextId).toBeDefined();
+    expect(reserved.afterStopId).toBe(nextId);
+    expect(await f.invoke(command, true)).toEqual(blocked);
+    expect(f.loop.abortCurrentTurn).toHaveBeenCalledOnce();
+    expect(f.loop.runTurn).toHaveBeenCalledOnce();
+
+    const goal = f.activity.beginSessionTransitionAdmission();
+    expect(goal).not.toBeNull();
+    await f.settle(reason);
+    expect(f.loop.runTurn).toHaveBeenCalledOnce();
+    f.hold(true);
+    goal?.release();
+    expect((await f.readQueue()).afterStopId).toBe(nextId);
+    expect(f.loop.runTurn).toHaveBeenCalledOnce();
+    f.hold(false);
+    await vi.waitFor(() => expect(f.loop.runTurn.mock.calls.map(([text]) => text)).toEqual(["original", "next"]));
+    await f.activity.activeTurn();
+    const options = f.loop.runTurn.mock.calls[1]?.at(-1);
+    expect(options).toMatchObject({ inputOrigin: "user-keyboard" });
+    expect(spendUserKeyboardIntent(options.userKeyboardIntent)).toBe(true);
+    expect(spendUserKeyboardIntent(options.userKeyboardIntent)).toBe(false);
+    const state = await f.readQueue();
+    expect(state.stopping).toBeUndefined();
+    expect(state.afterStopId).toBeUndefined();
+    expect(state.snapshot).toMatchObject({ paused: true, rows: [{ text: "older" }, { text: "old steer" }] });
+    expect(f.guide).toHaveBeenCalledOnce();
+  });
+
+  it.each(["during save", "under approval hold"])("keeps the draft paused after Stop is repeated %s", async when => {
+    const f = await pendingStop();
+    expect(await f.invoke(f.command, true)).toMatchObject({ ok: true });
+    if (when === "under approval hold") {
+      f.hold(true);
+      await f.settle();
+      await f.stop();
+      f.hold(false);
+    } else {
+      const again = f.stop();
+      await vi.waitFor(() => expect(f.loop.abortCurrentTurn).toHaveBeenCalledTimes(2));
+      await f.settle();
+      await again;
+    }
+    const state = await f.readQueue();
+    expect(state.afterStopId).toBeUndefined();
+    expect(state.snapshot).toMatchObject({ paused: true, rows: [{ text: "older" }, { text: "old steer" }, { text: "next" }] });
+    expect(f.loop.runTurn).toHaveBeenCalledOnce();
+  });
+
+  it("discards the reservation after Stop if the session changes during the final save", async () => {
+    const f = await pendingStop();
+    expect(await f.invoke(f.command, true)).toMatchObject({ ok: true });
+    vi.spyOn(f.loop, "getSessionEpoch").mockReturnValue(2);
+    await f.settle();
+    expect(await f.invoke(f.command, true)).toEqual({ ok: false, error: "session-changed" });
+    expect((await f.readQueue()).snapshot.rows).toEqual([]);
+    expect(f.loop.runTurn).toHaveBeenCalledOnce();
+  });
+
+  it("sends only the new draft when settlement wins the race after Stop", async () => {
+    const f = await pendingStop();
+    await f.settle();
+    expect(await f.invoke(f.command, true)).toMatchObject({ ok: true });
+    await f.activity.activeTurn();
+    expect(f.loop.runTurn.mock.calls.map(([text]) => text)).toEqual(["original", "next"]);
+    expect(f.loop.abortCurrentTurn).toHaveBeenCalledOnce();
+    expect((await f.readQueue()).snapshot).toMatchObject({ paused: true, rows: [{ text: "older" }, { text: "old steer" }] });
+  });
+
+  it("rejects a late draft after Stop without interrupting a replacement turn", async () => {
+    const f = await pendingStop();
+    await f.settle();
+    const running = deferred<typeof clean>();
+    f.loop.runTurn.mockReturnValueOnce(running.promise);
+    const replacement = f.send("replacement");
+    await vi.waitFor(() => expect(f.loop.runTurn).toHaveBeenCalledTimes(2));
+    expect(await f.invoke(f.command, true)).toEqual({ ok: false, error: "queue-blocked" });
+    expect(f.loop.abortCurrentTurn).toHaveBeenCalledOnce();
+    running.resolve(clean);
+    await replacement;
+    expect(f.loop.runTurn).toHaveBeenCalledTimes(2);
   });
 
   it("sends only the requested row from a paused queue until Resume", async () => {

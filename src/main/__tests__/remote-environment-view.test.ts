@@ -62,6 +62,17 @@ beforeEach(() => {
 describe("the window that shows an opened computer", () => {
   const views = () => createRemoteEnvironmentViews({ open: async () => ({ ok: true, name: "office", url: URL_THERE }) });
 
+  it("shows no window when the connection ended while the computer was still answering", async () => {
+    const answers: Array<() => void> = [];
+    const opened = createRemoteEnvironmentViews({ open: () => new Promise((resolve) => { answers.push(() => resolve({ ok: true, name: "office", url: URL_THERE })); }) });
+    const [first, second] = [opened.open("p1"), opened.open("p2")];
+    opened.keep(["p2"]);
+    for (const answer of answers) answer();
+    await expect(first).resolves.toEqual({ ok: false, error: "not-paired" });
+    await expect(second).resolves.toEqual({ ok: true });
+    expect(shown()).toHaveLength(1);
+  });
+
   it("stays on that computer's screen", async () => {
     await expect(views().open("p1")).resolves.toEqual({ ok: true });
     const kept = (url: string) => {

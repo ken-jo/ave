@@ -97,6 +97,8 @@ export interface TurnDecisionEvent {
 }
 
 export interface TurnCallbacks {
+  /** The initial save has settled, or a command or prompt refusal will answer directly. */
+  onInputAdmitted?: () => void;
   onResumeProgress?: (progress: import("../../shared/compact-status.js").ResumeProgress) => void;
   onReasoningDelta?: (text: string) => void;
   onTextDelta?: (text: string) => void;
@@ -216,6 +218,8 @@ export interface RunTurnOptions {
   // Join DLP-masked child messages only after the prompt gate.
   initialGuidance?: string;
   initialGuidanceDisplayText?: string;
+  /** Bound to entries from the two host mailboxes, never supplied by the model. */
+  resumeGuidanceReceipts?: readonly string[];
   // Stamp the row actually holding child reports so reload cannot misattribute them to the user.
   subAgentReport?: { title?: string };
   /** The host knows that every child report in this turn's input comes from helpers of this conversation that took in nothing but files. */
@@ -278,6 +282,10 @@ export interface TurnToolCall {
 }
 
 export interface TurnResult {
+  /** The child received a retryable 503 before any answer or tool work. */
+  initialProviderUnavailable?: true;
+  /** The child's model service failed in passing. What it did so far is in its history. */
+  providerFailurePasses?: true;
   text: string;
   toolCalls: TurnToolCall[];
   allToolCallsRefused?: true;
@@ -286,6 +294,7 @@ export interface TurnResult {
   usageByModel?: TokenUsageByModel[];
   subscriptionUsage?: SubscriptionUsageTelemetry[];
   stopReason?: TurnStopReason;
+  interruptedBy?: import("../../shared/host-exit-abort.js").InterruptionSource;
   /** The session's project work was revoked; queued input must be discarded. */
   projectWorkRevoked?: true;
   inputRequired?: TurnInputRequired;
@@ -429,6 +438,8 @@ export interface TurnContextRequest {
   scope: ToolScope;
   rolePrompt: ActiveRolePrompt | undefined;
   sessionId: string;
+  /** Who sent the turn from afar: what it is told of its isolation is what its commands get. */
+  remoteControllerAuthority?: import("../../shared/chat-origin.js").RemoteControllerAuthority;
 }
 
 export interface ToolScope {

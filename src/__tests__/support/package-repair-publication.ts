@@ -5,9 +5,8 @@ import { afterEach, expect, it, vi } from "vitest";
 import { deferred } from "./deferred.js";
 import { PROVIDER_PRESET, registerSupplementalMutationAdmissionFixture, stagedMessaging, stagedProvider } from "./mutation-admission-fixture.js";
 import { ipc, rendererEvents } from "./mutation-admission-mocks.js";
-import { withSourceHostResources } from "./source-host-resources.js";
 import { CHANNELS } from "../../contract/app-contract.js";
-import { SettingsService, settingsFilePath } from "../../data/settings-store.js";
+import { SettingsService } from "../../data/settings-store.js";
 import { createContentActivation, registerMarketplaceContentHandlers } from "../../ipc/domains/marketplace-content.js";
 import type { IpcDeps } from "../../ipc/types.js";
 import { committedDirectorySyncError } from "../../lib/atomic-file.js";
@@ -28,6 +27,7 @@ import { InstalledContentService } from "../../marketplace/content/service.js";
 import { ContentStore, type StagedContent } from "../../marketplace/content/store.js";
 import { hasPublishedRepair, REPAIR_CASE_NAME, type RepairCase } from "./package-repair-cases.js";
 import { repairTestEncryption } from "./package-repair-encryption.js";
+import { seedableSettingsFile } from "./settings-file.js";
 
 const STAGE_FAILURE = "Injected package authority refusal";
 const REPAIR_CASE_TIMEOUT_MS = process.platform === "win32" ? 90_000 : 15_000;
@@ -49,7 +49,6 @@ vi.mock("react", async (original) => ({
 }));
 
 export function registerPackageRepairPublication(cases: readonly RepairCase[]): void {
-  withSourceHostResources();
   const fixture = registerSupplementalMutationAdmissionFixture();
 
   afterEach(() => {
@@ -75,7 +74,7 @@ export function registerPackageRepairPublication(cases: readonly RepairCase[]): 
     const packages = join(fixture.root, "packages");
     const ledgerPath = join(packages, "ledger.json");
     const recordPath = join(packages, "recovery-identities.json");
-    const settingsPath = settingsFilePath(fixture.root);
+    const settingsPath = seedableSettingsFile();
     const key = `${prior.kind}:${prior.name}`;
     const journal = { installId: candidate.origin.installId, previous: prior };
     const staged = stagePackage(kind, "1.2.0", "c");

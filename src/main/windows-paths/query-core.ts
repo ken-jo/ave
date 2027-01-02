@@ -4,10 +4,10 @@ import { dirname, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { withVerifiedWindowsExecutable } from "../../../scripts/lib/windows-locked-executable.mjs";
 import type { CoreWindowsQueryParams } from "../../core-protocol/messages.js";
-import { recordCoreTransport } from "../../lib/core-lifecycle.js";
+import type { CoreProcess } from "../core-process.js";
+import { SessionCore } from "../session-core.js";
 import { readDevelopmentOnlyEnvVar } from "../../shared/development-env-policy.js";
 import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
-import type { CoreProcess } from "../core-process.js";
 import { getHostResources } from "../host-resources.js";
 
 declare const __AVE_WINDOWS_QUERY_CORE__: { relativePath: string; sha256: string } | null;
@@ -35,74 +35,13 @@ function* transcriptParts(text: string): Generator<string> {
 /** Selected by the composition root, never by a worker or an IPC caller. A failed
  * owner remains selected so no query is replayed through a different process.
  * A lost core is replaced, and only this host can take its profile up again. */
-export class WindowsQueryCore {
-  #core?: CoreProcess;
-  #ready?: Promise<CoreProcess>;
-  #closed = false;
-
+export class WindowsQueryCore extends SessionCore {
   #writes: Promise<void> = Promise.resolve();
 
-  constructor(private readonly binary: string, private readonly digest: string, private readonly home?: string, private readonly shared = false) {}
-
-  #profileEpoch?: number;
-  #resumeFailed = false;
-  #restoring?: Promise<boolean>;
-  get profileEpoch(): number | undefined { return this.#profileEpoch; }
-  get ownsProfile(): boolean {
-    return !this.#closed && this.#profileEpoch !== undefined && this.#core?.state === "ready" && this.#core.epoch === this.#profileEpoch;
-  }
-
-  async acquireProfile(attachReader: () => void): Promise<void> {
-    if (this.#closed || !this.home || this.#profileEpoch !== undefined) throw new Error("Profile owner unavailable");
-    this.#ready ??= this.#start();
-    const core = await this.#ready;
-    const epoch = core.epoch;
-    await core.windowsProfile(epoch, "reserve");
-    attachReader();
-    await core.windowsProfile(epoch, "confirm");
-    this.#profileEpoch = epoch;
-    if (!this.ownsProfile) throw new Error("Profile owner lost");
-  }
-
-  // The host's read guard outlives the core, so no other client can have written
-  // in between. In shared mode the lost core may still be releasing its lock.
-  async #resume(core: CoreProcess): Promise<void> {
-    if (this.#profileEpoch === undefined) return;
-    const epoch = core.epoch;
-    const end = performance.now() + TOOL_TIMEOUT_POLICY.windowsPathKindQueryMs;
-    try {
-      for (;;) {
-        try {
-          await core.windowsProfile(epoch, "resume");
-          break;
-        } catch (error) {
-          if (this.#closed || core.state !== "ready" || core.epoch !== epoch || performance.now() >= end) throw error;
-          await delay(100);
-        }
-      }
-      await core.windowsProfile(epoch, "confirm");
-      this.#profileEpoch = epoch;
-    } catch {
-      // Another loss brings another replacement, which tries again.
-      this.#resumeFailed = core.state === "ready" && core.epoch === epoch;
-    }
-  }
-
-  /** Waits until the replacement of a lost core holds the profile. False if none will. */
-  profileRestored(): Promise<boolean> {
-    this.#restoring ??= this.#waitForProfile().finally(() => { this.#restoring = undefined; });
-    return this.#restoring;
-  }
-
-  async #waitForProfile(): Promise<boolean> {
-    const end = performance.now() + 2 * TOOL_TIMEOUT_POLICY.windowsPathKindQueryMs;
-    while (!this.ownsProfile) {
-      const state = this.#core?.state;
-      if (this.#closed || this.#profileEpoch === undefined || this.#resumeFailed || performance.now() >= end
-        || !(state === "ready" || state === "lost" || state === "starting")) return false;
-      await delay(50);
-    }
-    return true;
+  constructor(private readonly binary: string, private readonly digest: string, private readonly home?: string, shared = false) {
+    super(binary, (file, args, options) => withVerifiedWindowsExecutable(file, digest, path =>
+      spawn(path, args, { ...options, cwd: dirname(path), shell: false })),
+      TOOL_TIMEOUT_POLICY.windowsPathKindQueryMs, home && Buffer.from(home, "utf16le").toString("hex"), shared);
   }
 
   searchSessions(request: string): Promise<string> {
@@ -125,51 +64,28 @@ export class WindowsQueryCore {
   }
 
   async #indexRequest(method: "windowsSessionSearch" | "windowsSessionIndex", request: string): Promise<string> {
-    const core = this.#core;
-    const epoch = this.#profileEpoch;
+    const core = this.core;
+    const epoch = this.profileEpoch;
     if (!core || epoch === undefined || !this.ownsProfile) throw new Error("Search owner unavailable");
     const result = await core[method](epoch, request);
-    if (!this.ownsProfile || this.#core !== core || this.#profileEpoch !== epoch) throw new Error("Search owner changed");
+    if (!this.ownsProfile || this.core !== core || this.profileEpoch !== epoch) throw new Error("Search owner changed");
     return result;
   }
 
-  async decidePolicy(evidence: string): Promise<string> {
-    const core = this.#core;
-    const epoch = this.#profileEpoch;
-    if (!core || epoch === undefined || !this.ownsProfile) throw new Error("Policy owner unavailable");
-    const decision = await core.windowsPolicy(epoch, evidence);
-    if (!this.ownsProfile || this.#profileEpoch !== epoch) throw new Error("Policy owner changed");
-    return decision;
-  }
-
   jobImage(): { binary: string; digest: string } {
-    if (this.#closed || (this.#profileEpoch !== undefined && !this.ownsProfile)) throw new Error("Windows execution owner stopped");
+    if (this.closed || (this.profileEpoch !== undefined && !this.ownsProfile)) throw new Error("Windows execution owner stopped");
     return { binary: this.binary, digest: this.digest };
   }
 
-  async #start(): Promise<CoreProcess> {
-    const { CoreProcess } = await import("../core-process.js");
-    if (this.#closed) throw new Error("Windows query service stopped");
-    const core = new CoreProcess(this.binary, TOOL_TIMEOUT_POLICY.windowsPathKindQueryMs,
-      (file, args, options) => withVerifiedWindowsExecutable(file, this.digest, path =>
-        spawn(path, args, { ...options, cwd: dirname(path), shell: false })),
-      this.home && Buffer.from(this.home, "utf16le").toString("hex"), this.shared, () => { void this.#resume(core); },
-      (event, epoch) => recordCoreTransport(event, epoch, this.shared));
-    this.#core = core;
-    await core.start();
-    return core;
-  }
-
   async query(operation: Query, drive: string | undefined, timeout: number, expired: () => Error): Promise<string | null> {
-    if (this.#closed) throw new Error("Windows query service stopped");
+    if (this.closed) throw new Error("Windows query service stopped");
     const end = performance.now() + timeout;
     // The caller may have only a few milliseconds left. Its timer must not
     // retire the shared session. Drain a late read under the OS watchdog.
     let done = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
-      this.#ready ??= this.#start();
-      const observation = this.#ready.then(core => {
+      const observation = this.connect().then(core => {
         if (done || performance.now() >= end) throw expired();
         return core.windowsQuery(operation, drive, TOOL_TIMEOUT_POLICY.windowsPathKindQueryMs);
       });
@@ -191,14 +107,13 @@ export class WindowsQueryCore {
   // observed epoch. A restart never inherits it. A save's deadline starts when
   // it gets the slot: time spent behind other work is not its own.
   async #write<T>(run: (core: CoreProcess, epoch: number, transaction: string) => Promise<T>): Promise<T> {
-    if (this.#closed || !this.home) throw new Error("No Windows configuration owner");
-    const epoch = this.#core?.epoch ?? 1;
-    this.#ready ??= this.#start();
-    const ready = this.#ready;
+    if (this.closed || !this.home) throw new Error("No Windows configuration owner");
+    const epoch = this.core?.epoch ?? 1;
+    const ready = this.connect();
     const next = this.#writes.then(async () => {
       const core = await ready;
-      if (this.#closed || core.state !== "ready" || core.epoch !== epoch
-        || (this.#profileEpoch !== undefined && !this.ownsProfile)) throw new Error("Windows configuration owner changed");
+      if (this.closed || core.state !== "ready" || core.epoch !== epoch
+        || (this.profileEpoch !== undefined && !this.ownsProfile)) throw new Error("Windows configuration owner changed");
       return run(core, epoch, randomBytes(16).toString("hex"));
     });
     this.#writes = next.then(() => {}, () => {});
@@ -230,7 +145,7 @@ export class WindowsQueryCore {
           prepared = await core.windowsConfiguration(epoch, { operation: "sealTranscript", transaction, deadlineMs: remaining(deadline) });
         }
         if (prepared.status !== "ready") throw new Error("Windows configuration was not prepared");
-        if (this.#closed || core.state !== "ready" || core.epoch !== epoch) throw new Error("Windows configuration owner changed");
+        if (this.closed || core.state !== "ready" || core.epoch !== epoch) throw new Error("Windows configuration owner changed");
         signal.throwIfAborted();
         deadlineMs = remaining(deadline);
         // Recheck the owner and claim this change exactly once. Do not yield between claim and dispatch.
@@ -288,10 +203,6 @@ export class WindowsQueryCore {
     });
   }
 
-  shutdown(): Promise<void> | undefined {
-    this.#closed = true;
-    return this.#core?.shutdown();
-  }
 }
 
 let owner: WindowsQueryCore | undefined;
@@ -299,7 +210,8 @@ let owner: WindowsQueryCore | undefined;
 export function configureWindowsQueryCore(home: () => string): void {
   if (process.platform !== "win32" || typeof __AVE_WINDOWS_QUERY_CORE__ === "undefined" || !__AVE_WINDOWS_QUERY_CORE__) return;
   const { resourcePath, isPackaged } = getHostResources();
-  const mode = readDevelopmentOnlyEnvVar("AVE_NATIVE_WINDOWS_QUERIES", process.env, isPackaged);
+  const mode = readDevelopmentOnlyEnvVar("AVE_NATIVE_SESSION_CORE", process.env, isPackaged) === "1"
+    ? "shared" : readDevelopmentOnlyEnvVar("AVE_NATIVE_WINDOWS_QUERIES", process.env, isPackaged);
   if (mode !== "1" && mode !== "shared") return;
   const { relativePath, sha256 } = __AVE_WINDOWS_QUERY_CORE__;
   owner ??= new WindowsQueryCore(resolve(resourcePath, "..", relativePath), sha256, home(), mode === "shared");

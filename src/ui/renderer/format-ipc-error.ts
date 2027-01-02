@@ -1,5 +1,6 @@
 
 
+import { ENDED_NOT_SAVED } from "../../shared/ended-not-saved.js";
 import { t } from "../../i18n/runtime.js";
 import { MCP_GOVERNANCE_UNAPPROVED_SERVER, stripMcpErrorCode } from "../../shared/mcp-error-code.js";
 import type { AttachmentRejection, AttachmentRejectReason } from "../../shared/attachment-rejection.js";
@@ -104,6 +105,7 @@ export const COMMON_IPC_ERROR_MESSAGES: Readonly<Record<string, string>> = {
 
   // ── Permission manager / audit state ──
   "approval-already-resolved": "reasonCodes.approval-already-resolved",
+  "remote-controller-revoked": "reasonCodes.remote-controller-revoked",
   "no-permission-manager": "formatIpcError.noPermissionManager",
   "rerun-unavailable": "recentlyDenied.unavailable",
   "rerun-failed": "recentlyDenied.error",
@@ -142,6 +144,7 @@ export const COMMON_IPC_ERROR_MESSAGES: Readonly<Record<string, string>> = {
   "no-answer": "formatIpcError.ownComputerNoAnswer",
   "not-available": "formatIpcError.ownComputerNotAvailable",
   refused: "formatIpcError.ownComputerRefused",
+  [ENDED_NOT_SAVED]: "formatIpcError.endedNotSaved",
   "telegram-connection-disabled": "formatIpcError.telegramConnectionDisabled",
   "telegram-connection-unavailable": "formatIpcError.telegramConnectionUnavailable",
   "telegram-connection-input-invalid": "formatIpcError.invalidInput",
@@ -195,7 +198,7 @@ export const COMMON_IPC_ERROR_MESSAGES: Readonly<Record<string, string>> = {
   "decision-model-consent-required": "formatIpcError.decisionModelConsentRequired",
   "decision-model-limit": "formatIpcError.decisionModelLimit",
   "invalid-id": "formatIpcError.invalidRequestId",
-  "invalid-owner-away-auto-skip": "formatIpcError.invalidInput",
+  "invalid-unanswered-card-close": "formatIpcError.invalidInput",
   "invalid-shortcut-binding": "formatIpcError.invalidInput",
   "invalid-send-request-id": "formatIpcError.invalidInput",
   "invalid-surface": "formatIpcError.invalidInput",
@@ -337,6 +340,7 @@ export const COMMON_IPC_ERROR_MESSAGES: Readonly<Record<string, string>> = {
   // `persist-failed` because neither is about the folder the user picked and
   // neither clears by retrying the pick.
   "settings-unreadable": "formatIpcError.settingsUnreadable",
+  "settings-not-read": "formatIpcError.settingsNotRead",
   "ave-home-permissions-unverified": "formatIpcError.aveHomePermissionsUnverified",
   "pending-removals-malformed": "formatIpcError.settingsPendingRemovalsMalformed",
   "lifecycle-failed": "formatIpcError.writeFailed",
@@ -570,12 +574,18 @@ export const COMMON_IPC_ERROR_MESSAGES: Readonly<Record<string, string>> = {
   "open-failed": "formatIpcError.openFailed",
   "checkpoint-not-found": "formatIpcError.checkpointNotFound",
   "session-mismatch": "formatIpcError.sessionMismatch",
+  "session-owner-retry": "formatIpcError.sessionOwnerRetry",
+  "session-owner-unavailable": "formatIpcError.sessionOwnerUnavailable",
+  "session-owner-paused": "reasonCodes.session-owner-paused",
+  "turn-cancelled-before-start": "formatIpcError.turnStoppedBeforeStart",
   "session-delete-failed": "sidebar.deleteConversationFailed",
   "queue-not-empty": "formatIpcError.queueNotEmpty",
   "streaming-active": "formatIpcError.streamingActive",
   "queue-blocked": "formatIpcError.queueBlocked",
   "stale-row": "messageQueuePanel.staleRow",
   "session-open-in-pane": "formatIpcError.sessionOpenInPane",
+  "session-unreadable": "formatIpcError.sessionUnreadable",
+  "session-damaged": "formatIpcError.sessionDamaged",
   "pane-chat-ended": "formatIpcError.paneChatEnded",
   // ── Tiled chat groups ──
   "chat-group-limit-reached": "formatIpcError.chatGroupLimitReached",

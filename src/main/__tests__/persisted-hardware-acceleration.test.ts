@@ -2,10 +2,10 @@ import { useConfigurationOwner } from "../../__tests__/support/configuration-own
 
 useConfigurationOwner();
 
-import { writeSettingsFile } from "./support/settings-file.js";
 import { unavailableSecretEncryption } from "../../__tests__/support/host-runtime.js";
 // An unset toggle must remain distinct from explicit false to preserve the first-run Windows GPU default.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { seedableSettingsFile, writeSettingsFile } from "../../__tests__/support/settings-file.js";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -46,34 +46,34 @@ describe("readPersistedHardwareAccelerationSync", () => {
     // what SettingsService itself persists.
     await service.patch({ system: { ...service.get("system"), hardwareAcceleration: false } });
 
-    expect(readPersistedHardwareAccelerationSync(userDataPath)).toBe(false);
+    expect(readPersistedHardwareAccelerationSync()).toBe(false);
 
     await service.patch({ system: { ...service.get("system"), hardwareAcceleration: true } });
 
-    expect(readPersistedHardwareAccelerationSync(userDataPath)).toBe(true);
+    expect(readPersistedHardwareAccelerationSync()).toBe(true);
   });
 
   it("reports absence — not off — when there is no settings file", () => {
-    expect(readPersistedHardwareAccelerationSync(userDataPath)).toBeUndefined();
+    expect(readPersistedHardwareAccelerationSync()).toBeUndefined();
   });
 
   it("reports absence when the field is missing from an existing file", () => {
-    writeSettingsFile(userDataPath, { system: { closeBehavior: "hide-to-tray" } });
+    writeSettingsFile({ system: { closeBehavior: "hide-to-tray" } });
 
-    expect(readPersistedHardwareAccelerationSync(userDataPath)).toBeUndefined();
+    expect(readPersistedHardwareAccelerationSync()).toBeUndefined();
   });
 
   it("reports absence for a non-boolean value rather than coercing it", () => {
-    writeSettingsFile(userDataPath, { system: { hardwareAcceleration: "false" } });
+    writeSettingsFile({ system: { hardwareAcceleration: "false" } });
 
     // The string "false" is truthy — a coercing reader would turn the GPU ON for a profile that says the opposite.
-    expect(readPersistedHardwareAccelerationSync(userDataPath)).toBeUndefined();
+    expect(readPersistedHardwareAccelerationSync()).toBeUndefined();
   });
 
   it("reports absence for a corrupt settings file instead of throwing", () => {
-    writeFileSync(join(userDataPath, "ave-settings.json"), "{ not json", "utf-8");
+    writeFileSync(seedableSettingsFile(), "{ not json", "utf-8");
 
-    expect(readPersistedHardwareAccelerationSync(userDataPath)).toBeUndefined();
+    expect(readPersistedHardwareAccelerationSync()).toBeUndefined();
   });
 });
 

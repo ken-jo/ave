@@ -6,6 +6,7 @@ import { setProcessPlatform } from "../../../__tests__/support/process-platform.
 import { AgentPluginMcpRuntime } from "../agent-plugin-mcp-runtime.js";
 import { ScriptHookManager } from "../../../hooks/script-hook-manager.js";
 import { boundBundledCredential, bundledCredentialDeclaration, bundledCredentialKey } from "../../../mcp/bundled-credential.js";
+import * as startRefusal from "../../../mcp/isolation-start-refusal.js";
 import type { McpServerConfig } from "../../../mcp/types.js";
 import { type PendingExtensionStart, ExtensionStartConsentRequiredError, listPendingExtensionStarts, mcpStdioStartIdentity, mcpStdioStartKey, presentExtensionStartConsent,
   getTrustedWindowsRetry, setExtensionStartAsker, settlePendingExtensionStarts, takeExtensionStartGrant,
@@ -18,6 +19,8 @@ import { LocalContent } from "../local-content.js";
 import { AgentProfileStore } from "../../../main/agent-profile-store.js";
 import { PersonaPromptStore } from "../../../main/persona-prompt-store.js";
 import { SkillStore } from "../../../main/skill-store.js";
+import { PermissionManager } from "../../../permissions/permission-manager.js";
+import { ToolExecutor } from "../../../tools/executor.js";
 import { AGENT_PLUGINS_SCHEMA_URL } from "../../../plugins/public-contract.js";
 import { agentPluginComponentDigests } from "../../../plugins/contribution-approval-digest.js";
 import { parseSourcePattern } from "../../net/source-url.js";
@@ -129,7 +132,7 @@ it("drains old MCP calls and rejects stale calls and revoked workspace dispatch"
   await entered.promise;
   await env.runtime.replace(candidate("changed hook definition"), reloadSignal);
   expect(await readdir(generationRoot())).toHaveLength(2);
-  await expect(tool.execute({}, context)).rejects.toThrow(/retired/u);
+  await expect(tool.execute({}, context)).rejects.toThrow(/retired|is not active/u);
   finish.resolve({ output: "previous", isError: false });
   await expect(call).resolves.toMatchObject({ output: "previous" });
   await vi.waitFor(async () => expect(await readdir(generationRoot())).toHaveLength(1));
@@ -238,6 +241,20 @@ it("restages verified source bytes when the retained generation is invalid", asy
   recovered?.localExecution?.assertStart();
 });
 
+it("names what is in the way of a package server on its settings row", async () => {
+  const item = candidate("");
+  // Only a program has a data folder; this stands for its refused start.
+  const blocked = { name: ".vscode", folder: "D:\\data" };
+  const named = vi.spyOn(startRefusal, "findNameInTheWay").mockReturnValue(blocked);
+  calls.connect.mockRejectedValueOnce(new Error("Container path lies inside another live holder's writable root"));
+  await env.runtime.replace(item, reloadSignal);
+  await env.runtime.approve(currentReview().previewId, [
+    { kind: "hook", index: 0, digest: HOOK_DIGEST }, { name: "review", digest: MCP_DIGEST },
+  ], env.workspace, reloadSignal);
+  named.mockRestore();
+  expect(env.manager.listServers()).toEqual([expect.objectContaining({ status: "error", lastError: `mcp-name-in-the-way:${JSON.stringify(blocked)}` })]);
+});
+
 it("retains hook admission while retrying eligible disconnected MCP servers", async () => {
   const script = 'process.stdout.write(JSON.stringify({action:"allow", reason:"fixture"}));';
   const item = candidate(script);
@@ -250,7 +267,7 @@ it("retains hook admission while retrying eligible disconnected MCP servers", as
   ], env.workspace, reloadSignal);
   const owner = env.hooks.hooksOfType("pre")[0]?.owner;
   expect(owner).toBeDefined();
-  expect(env.manager.listServers()).toEqual([]);
+  expect(env.manager.listServers()).toEqual([expect.objectContaining({ status: "error", lastError: "mcp-package-start-failed:connection_failed" })]);
 
   const edited = candidate(script);
   edited.content.components.mcpServers.other = item.content.components.mcpServers.other;
@@ -286,7 +303,10 @@ it("keeps the Windows launch gate separate from local MCP component consent", as
   await env.runtime.replace(item, reloadSignal);
   await env.runtime.approve(currentReview().previewId, [{ name: "review", digest: MCP_DIGEST }], env.workspace, reloadSignal);
   expect(calls.connect).toHaveBeenCalledOnce();
-  expect(env.manager.listServers()).toEqual([]);
+  // On Windows the start waits for the person, which is no failure.
+  expect(env.manager.listServers()).toEqual(process.platform === "win32" ? [] : [
+    expect.objectContaining({ status: "error", lastError: "mcp-package-start-failed:connection_failed" }),
+  ]);
   expect(calls.audit).not.toHaveBeenCalledWith("local_component_started", expect.objectContaining({ component: "mcp" }));
 });
 
@@ -763,4 +783,25 @@ it("cancels the attended one-start retry during handshake", async () => {
   expect(calls.disconnect).toHaveBeenCalledOnce();
   expect(env.manager.listServers()).toEqual([]);
   expect(env.tools.getModelVisibleTools(env.workspace)).toEqual([]);
+});
+
+it("runs a linked package's MCP tool through the runner, and refuses it once its definition is replaced", async () => {
+  const item = candidate("fixture");
+  await env.runtime.replace(item, reloadSignal);
+  await env.runtime.approve(currentReview().previewId, [{ name: "review", digest: MCP_DIGEST }], env.workspace, reloadSignal);
+  const [tool] = env.tools.getModelVisibleTools(env.workspace);
+  if (!tool) throw new Error("Expected project MCP tool");
+  calls.call.mockResolvedValue({ output: "answered", isError: false });
+  const permissions = new PermissionManager(join(env.root, "permissions.json"));
+  permissions.setMode("allow");
+  // The runner asks the extension lifecycle for a marked generation; a linked package is bound to its workspace instead.
+  const executor = new ToolExecutor(env.tools, undefined, permissions);
+  const call = async () => (await executor.executeAll([{ id: "call-1", name: tool.name, input: {} }],
+    { sessionId: "session-1", permissionContext: { trustOrigin: "user-keyboard" }, executionCwd: env.workspace }))[0];
+  expect(await call()).toMatchObject({ content: expect.stringContaining("answered") });
+  await env.runtime.replace(candidate("changed hook definition"), reloadSignal);
+  const find = vi.spyOn(env.tools, "findByName").mockReturnValue(tool);
+  expect(await call()).toMatchObject({ is_error: true });
+  expect(calls.call).toHaveBeenCalledOnce();
+  find.mockRestore();
 });

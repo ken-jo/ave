@@ -1,4 +1,5 @@
 // Trusted transports supply actor identity and allowed input provenance; request bodies cannot claim either or elevate to user-keyboard.
+import { randomUUID } from "node:crypto";
 import type { TurnResult } from "../engine/conversation-loop.js";
 import {
   createPlatformTurnId,
@@ -6,6 +7,7 @@ import {
   type PlatformConversationEventSink,
 } from "../engine/conversation-platform-protocol.js";
 import type { ConversationSurfaceRuntime } from "../engine/conversation-surface-runtime.js";
+import { bindRemoteTurn } from "./remote-turn.js";
 import type { ConversationPublicTurnControl } from "../engine/conversation-turn-registry.js";
 import {
   handleChatSend,
@@ -14,6 +16,8 @@ import {
 import type { IpcDeps } from "../ipc/types.js";
 import { bindRemoteControllerToSession, isRemoteConnection, isRemoteControllerAuthorityCurrent } from "../shared/chat-origin.js";
 import type {
+  InputAdmission,
+  InputAdmissionDecision,
   PlatformBridgeBinding,
   PlatformBridgeGuard,
   TailnetPairedShareGuard,
@@ -167,13 +171,21 @@ type ConversationCommand =
 type ConversationCommandResult =
   | TurnResult
   | { readonly ok: true; readonly cancelled: true }
+  | { readonly ok: true; readonly waiting: true }
   | { readonly ok: false; readonly error: string };
 
 // A turn lease already acquired by the command port, with async completion.
 interface ConversationCommandSubmission {
+  /** Host-assigned identity for an immediate paired or bridge send. Independent of the model response. */
+  readonly requestId?: string;
+  readonly admission?: Promise<InputAdmissionDecision>;
   readonly completion: Promise<ConversationCommandResult>;
   // Returned only for a host-minted remote public turn.
   readonly publicTurnId?: string;
+  /** An answer runs: the message waits with the others of its conversation and starts its own turn later. */
+  readonly waiting?: true;
+  /** An answer runs, and this message cannot wait for its end. */
+  readonly refused?: "attachment-while-running" | "queue-full";
 }
 
 export interface ConversationCommandPort {
@@ -187,6 +199,8 @@ export interface ConversationCommandPort {
     actor: ConversationCommandActor,
     command: ConversationCommand,
   ): ConversationCommandSubmission | null;
+  /** The running turn that exactly this remote actor started. */
+  ownTurn?(actor: ConversationCommandActor): string | undefined;
   // Recheck active paired-share guards after durable pairing/share changes.
   revalidatePublicTurns?(): void;
 
@@ -210,10 +224,22 @@ export function createConversationCommandPort(
     onTurnSettled: (listener) => runtime.activity.onTurnSettled(listener),
   };
   // `submit` already owns the activity lease. Re-entering `trackStreamTurn` from handleChatSend would reject its own reservation as streaming-active.
-  const reservedContext = (signal: AbortSignal): ChatSendContext => ({
+  const reservedContext = (signal: AbortSignal, inputAdmission?: InputAdmission): ChatSendContext => ({
     ...context,
+    inputAdmission,
     trackStreamTurn: (factory) => factory(signal),
   });
+
+  // A page may still be paired after the desktop switches chats, even if it
+  // switches back to the same id. Neither its queued turn nor a pending Stop
+  // may attach to that replacement.
+  const captureSession = (id = deps.conversationLoop.getSessionId()) => {
+    const loop = deps.conversationLoop;
+    const epoch = loop.getSessionEpoch?.();
+    return () => loop.getSessionId() === id && loop.getSessionEpoch?.() === epoch;
+  };
+  const registerTurn = (turn: ConversationPublicTurnControl, sameSession = captureSession()) =>
+    runtime.turns.register({ ...turn, isCurrent: () => sameSession() && turn.isCurrent() }, () => bindRemoteTurn(turn));
 
   const executeCommand = (
     actor: ConversationCommandActor,
@@ -249,45 +275,132 @@ export function createConversationCommandPort(
         if (ownerKey === undefined || !isPublicTurnId(command.turnId)) {
           return Promise.resolve({ ok: false, error: "turn-not-found" });
         }
+        const sessionId = deps.conversationLoop.getSessionId();
+        const sameSession = captureSession(sessionId);
+        const pause = (result: string) => {
+          if (result !== "cancel-requested" || !sameSession()) return false;
+          runtime.waitingMessages?.(sessionId)?.pauseForStop();
+          return true;
+        };
         return stopTurnAndGoal(
           deps.sessionGoalStore,
-          deps.conversationLoop.getSessionId(),
+          sessionId,
           runtime.activity,
-          () => runtime.turns.cancelOwned(ownerKey, command.turnId) === "cancel-requested",
+          () => {
+            const result = runtime.turns.cancelOwned(ownerKey, command.turnId);
+            return typeof result === "string" ? pause(result) : result.then(pause);
+          },
         ).then((stopped) => stopped ? { ok: true, cancelled: true } : { ok: false, error: "turn-not-found" });
       }
     }
   };
 
+  /** The phone behaves like the desk: a message sent while an answer runs waits in the same list, and runs later with the authority it came with. */
+  const wait = (
+    actor: ConversationCommandActor,
+    command: Extract<ConversationCommand, { readonly kind: "message.send" }>,
+  ): ConversationCommandSubmission | null => {
+    const refuse = (refused: "attachment-while-running" | "queue-full") => ({ completion: Promise.resolve({ ok: false as const, error: refused }), refused });
+    if (actor.kind !== "tailnet-controller" || isRemoteConnection(remoteControllerAuthorityFor(actor))) return null;
+    const { input, attachments } = command.payload as { input?: unknown; attachments?: readonly unknown[] };
+    if (typeof input !== "string") return null;
+    const waiting = runtime.waitingMessages?.(deps.conversationLoop.getSessionId());
+    if (!waiting) return null;
+    if (attachments?.length) return refuse("attachment-while-running");
+    const sameSession = captureSession();
+    const held = waiting.holdFromPage(input, async (text, queued) => {
+      if (!sameSession()) return { ok: false, error: "session-mismatch" };
+      // A page whose access has ended has no turn to register; the send itself refuses it.
+      const publicTurn = tailnetPublicTurnOwnerKey(actor) === undefined ? undefined : publicTurnControlFor(actor, command);
+      const registration = publicTurn && registerTurn(publicTurn, sameSession);
+      try {
+        if (registration === null) {
+          return { ok: false, error: "remote-controller-revoked" };
+        }
+        return await executeCommand(actor, { ...command, payload: { input: text } }, {
+          ...context,
+          ...queued,
+          // Reserve this conversation synchronously, before waiting for the
+          // profile, and release its ticket before the queue starts another turn.
+          trackStreamTurn: (factory) => queued.trackStreamTurn(async (signal) => {
+            try {
+              if (registration?.admitted && (!await registration.admitted || !sameSession())) {
+                return { ok: false, error: "remote-controller-revoked" };
+              }
+              return await factory(signal);
+            } finally {
+              await registration?.complete();
+            }
+          }),
+        });
+      } finally {
+        await registration?.complete();
+      }
+    });
+    if (held === "queue-full") return refuse(held);
+    return held ? { completion: Promise.resolve({ ok: true, waiting: true }), waiting: true } : null;
+  };
+
   return {
     execute: (actor, command): Promise<ConversationCommandResult> =>
-      executeCommand(actor, command, context),
+      command.kind === "message.send" && command.publicTurn
+        ? Promise.resolve({ ok: false, error: "tailnet-public-turn-invalid" })
+        : executeCommand(actor, command, context),
     submit: (actor, command): ConversationCommandSubmission | null => {
       assertKnownActor(actor);
       if (command.kind !== "message.send") return null;
       const publicTurn = publicTurnControlFor(actor, command);
-      const registration = publicTurn === undefined
-        ? undefined
-        : runtime.turns.register(publicTurn);
-      if (publicTurn !== undefined && registration === null) return null;
+      const registration = publicTurn && registerTurn(publicTurn);
+      if (publicTurn !== undefined && registration === null) return wait(actor, command);
 
+      const requestId = publicTurn?.turnId ?? (actor.kind === "platform-bridge" ? randomUUID() : undefined);
+      const releaseWaiting = () => {
+        if (actor.kind === "tailnet-controller" && !isRemoteConnection(remoteControllerAuthorityFor(actor))) {
+          runtime.waitingMessages?.(deps.conversationLoop.getSessionId())?.releaseAfterAnswer();
+        }
+      };
+      let inputAdmission: InputAdmission | undefined;
+      const admission = requestId === undefined ? undefined : new Promise<InputAdmissionDecision>(resolve => {
+        inputAdmission = { requestId, settle(decision) {
+          if (!inputAdmission || decision.requestId !== requestId) return;
+          inputAdmission = undefined;
+          resolve(decision);
+          if (decision.status === "accepted") releaseWaiting();
+        } };
+      });
       const completion = runtime.activity.tryTrackTurn(
-        (signal) => executeCommand(actor, command, reservedContext(signal)),
+        async (signal) => {
+          let reason = "send-failed";
+          try {
+            if (registration?.admitted && !await registration.admitted) {
+              reason = "remote-controller-revoked";
+              return { ok: false as const, error: reason };
+            }
+            const result = await executeCommand(actor, command, reservedContext(signal, inputAdmission));
+            if ("error" in result) reason = result.error;
+            return result;
+          } finally {
+            // Registration and the authority fence can refuse before handleChatSend runs.
+            inputAdmission?.settle({ requestId: inputAdmission.requestId, status: "refused", reason });
+            await registration?.complete();
+          }
+        },
       );
       if (completion === null) {
-        registration?.complete();
-        return null;
+        void registration?.complete();
+        return wait(actor, command);
       }
-      if (registration !== null && registration !== undefined) {
-        void completion.then(
-          () => registration.complete(),
-          () => registration.complete(),
-        );
-      }
+      // Another computer's window has its own button for the messages that wait; the phone page has only the next message.
+      if (!admission) releaseWaiting();
       return Object.freeze({
         completion,
+        ...(admission && { requestId, admission }),
         ...(publicTurn === undefined ? {} : { publicTurnId: publicTurn.turnId }),
       });
+    },
+    ownTurn: (actor) => {
+      const ownerKey = tailnetPublicTurnOwnerKey(actor);
+      return ownerKey === undefined ? undefined : runtime.turns.ownedTurn(ownerKey);
     },
     revalidatePublicTurns: () => runtime.turns.invalidateStale(),
   };

@@ -99,8 +99,8 @@ vi.mock("../../boot/desktop-relaunch.js", () => ({ relaunchDesktopHost: vi.fn() 
 vi.mock("../../data/node-secret-encryption.js", () => ({ createNodeSecretEncryption: () => ({}) }));
 vi.mock("../corp-ca-runtime.js", () => ({ ensureCorporateCaInjected: vi.fn(async () => {}) }));
 vi.mock("../persisted-corp-ca.js", () => ({ readPersistedCorpCaConfigSync: () => undefined }));
-vi.mock("../../data/settings-store.js", () => ({
-  settingsFilePath: (userDataPath: string) => win32.join(userDataPath, "settings.json"),
+vi.mock("../../data/settings-file-path.js", () => ({
+  secretsFilePath: (userDataPath: string) => win32.join(userDataPath, "host-owned.json"),
 }));
 
 const PROJECT_ROOT = "C:\\project";
@@ -331,8 +331,8 @@ describe("desktop host resource startup", () => {
     const { protectedControlEntryFor } = await import("../../permissions/sensitive-paths.js");
     const { getConfiguredHostResources } = await import("../host-resources.js");
     Object.defineProperty(app, "isPackaged", { value: isPackaged });
-    const lexical = "C:\\profile\\settings.json";
-    const canonical = "C:\\physical\\settings.json";
+    const lexical = "C:\\profile\\host-owned.json";
+    const canonical = "C:\\physical\\host-owned.json";
     io.realpath.mockImplementation((path: string) => path === lexical ? canonical : path);
 
     io.lstat.mockClear();
@@ -368,7 +368,7 @@ describe("desktop host resource startup", () => {
       expect(io.realpath).not.toHaveBeenCalled();
       expect(io.lstat).not.toHaveBeenCalled();
 
-      expect(protectedControlEntryFor("C:\\physical\\settings.json")).toBe("runtime-settings-file");
+      expect(protectedControlEntryFor("C:\\physical\\host-owned.json")).toBe("runtime-settings-file");
       expect(io.lstat).not.toHaveBeenCalled();
     } finally {
       await host.close();
@@ -382,8 +382,8 @@ describe("desktop host resource startup", () => {
     const { configureHostResources } = await import("../host-resources.js");
     Object.defineProperty(app, "isPackaged", { value: true });
     const junction = "C:\\profile";
-    const lexical = win32.join(junction, "settings.json");
-    const physical = "C:\\physical\\settings.json";
+    const lexical = win32.join(junction, "host-owned.json");
+    const physical = "C:\\physical\\host-owned.json";
     const unrelated = "C:\\other\\note.txt";
     let recovered = false;
     let startupWalks = 0;
@@ -414,7 +414,7 @@ describe("desktop host resource startup", () => {
       if (refusal === "incomplete") expect(io.readlink).not.toHaveBeenCalled();
       recovered = true;
       configureHostResources({ resourcePath: PACKAGED_RESOURCES, isPackaged: true });
-      expect(canonicalizePathForMatch(lexical)).toBe("c:/physical/settings.json");
+      expect(canonicalizePathForMatch(lexical)).toBe("c:/physical/host-owned.json");
       expect(isSensitivePath(unrelated, "write")).toBe("runtime-settings-file");
       expect(isSensitivePath(physical, "write")).toBe("runtime-settings-file");
       expect(protectedControlEntryFor(physical)).toBe("runtime-settings-file");

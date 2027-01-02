@@ -39,9 +39,9 @@ describe("HomeAwayCard", () => {
   });
 
   it("says when the counts may be short, and names a source it could not read", () => {
-    render(<HomeAwayCard state={{ kind: "summary", summary: { since: SINCE, completed: 20, failed: 0, needsYou: 0, partial: true }, errors: ["작업 보드를 불러오지 못했습니다."] }} />);
+    render(<HomeAwayCard state={{ kind: "summary", summary: { since: SINCE, completed: 20, failed: 0, needsYou: 0, partial: true }, errors: ["업무 보드를 불러오지 못했습니다."] }} />);
     expect(screen.getByTestId("home-away-partial")).toBeTruthy();
-    expect(screen.getByTestId("home-away-error").textContent).toBe("작업 보드를 불러오지 못했습니다.");
+    expect(screen.getByTestId("home-away-error").textContent).toBe("업무 보드를 불러오지 못했습니다.");
   });
 
   it("says the last visit could not be read rather than loading forever or counting from nowhere", () => {

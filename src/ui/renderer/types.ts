@@ -585,7 +585,7 @@ export type AvePreloadApi = {
     >;
     new: () => Promise<{ ok: true; sessionId: string } | SideChatOperationFailure>;
     load: (sessionId: string) => Promise<
-      | { ok: true; sessionId: string; messages: SerializedHistoryMessage[] }
+      | { ok: true; sessionId: string; messages: SerializedHistoryMessage[]; savedDetailsCopy?: string }
       | (SideChatOperationFailure & { messages: SerializedHistoryMessage[] })
     >;
     /** Reads a child of the active side-chat session; optional only in partial fixtures. */
@@ -756,6 +756,8 @@ export type AvePreloadApi = {
   chatSessionResume: (sessionId: string, options?: { take: boolean }) => Promise<{
     ok: boolean; compacted: boolean; compactedAt: string | null; removedMessageCount: number;
     error?: string;
+    /** The chat's saved details were damaged: where the copy of them is. */
+    savedDetailsCopy?: string;
     /** On `session-open-in-other-group`: the chat group whose loop holds the session. */
     holderChatGroupId?: string;
     /** On the same refusal: the paired computer that has it open. */
@@ -1290,6 +1292,8 @@ export type AvePreloadApi = {
   onNotificationToast?: (h: (payload: NotificationToastPayload) => void) => () => void;
   onNotificationClicked?: (h: (payload: NotificationClickPayload) => void) => () => void;
   notifyClick?: (payload: NotificationClickPayload) => Promise<{ ok: boolean }>;
+  /** `gone` when the file is no longer there; `null` for a notice that has none. */
+  revealNoticeFile?: (id: string) => Promise<"shown" | "gone" | null>;
 
   /**
    * Dev tools bridge — only useful in non-production NODE_ENV. Renderer
@@ -1402,7 +1406,7 @@ export type AveUserApprovalApi = {
 };
 
 export type AddRuleResult =
-  | { ok: true; rule: PermissionRule }
+  | { ok: true; rule: PermissionRule; placesBeyondLimit?: number }
   | { ok: false; error: string; message?: string };
 
 export type RemoveRuleResult =

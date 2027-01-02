@@ -34,7 +34,7 @@ import { hookChainFromDispatch } from "./pipeline/audit-entries.js";
 import { runScriptHook, scriptHookRefusal } from "./invocation-services.js";
 import { HookInputMutationRequest, attachHookControlContext, hookInfluenceContext, type HookInfluenceScope } from "../hooks/hook-influence.js";
 import { canReadVerifiedShellPaths } from "./shell-path-policy.js";
-import { powerShellProgramRefusal } from "../permissions/rules/powershell-exfiltration.js";
+import { powerShellProgramRefusal, powerShellReadFromText } from "../permissions/rules/powershell-exfiltration.js";
 import type { VerifiedReadPath } from "../permissions/rules/verified-read-inputs.js";
 import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
 import { hostTerminalApprovalFacts } from "./pipeline/host-terminal-approval.js";
@@ -65,9 +65,7 @@ import {
   isCanonicalPowerShellTool,
   findPowerShellCommandPathViolation,
   findPowerShellAstPathViolationInDecision,
-  containedPreCardParseWanted,
-  prepareContainedPowerShellVariableRead,
-  containedVariableOperandViolation,
+  powerShellTextReadsOutside,
   parsePowerShellAstBeforeCard,
   type PreCardPowerShellParse,
   validatePowerShellCommandStructure,
@@ -82,7 +80,8 @@ import {
   isFileCopyCheckpointSupported,
 } from "./file-tools.js";
 import { extractShellCommands } from "../shared/shell-command-fields.js";
-import { isShellExecutionAnalysisLimit, type ShellPathPolicyViolation } from "./shell-path-policy.js";
+import type { ShellPathPolicyViolation } from "./shell-path-policy.js";
+import { isShellExecutionAnalysisLimit } from "../permissions/rules/shell-floor-policy.js";
 // Effective invocation-origin SoT (AsyncLocalStorage). The plugin-surface executor
 // enters a `runWithInvocationOrigin` frame for every card/panel/plugin call, so this
 // is defined ("mcp-app" | "ui" | "plugin") ONLY on that path; the model's main-loop
@@ -239,8 +238,7 @@ import {
   type ResolvedPluginOperation,
 } from "./plugin-operation-governance.js";
 import type { PluginOperationPrincipal } from "../permissions/plugin-operation-grant.js";
-import type { HostPluginGenerationState } from "../plugins/plugin-host-generation.js";
-import type { PluginGenerationLease } from "../plugins/plugin-generation-coordinator.js";
+import type { GenerationLease } from "../plugins/plugin-host-generation.js";
 import { errorMessage } from "../shared/error-message.js";
 import { isRecord } from "../shared/is-record.js";
 
@@ -249,13 +247,6 @@ const log = createLogger("executor");
 /** Host shutdown closed plugin generation admission; the runtime rejects with this code, and no policy decided the refusal. */
 function endedByPluginRuntimeShutdown(error: unknown): boolean {
   return isRecord(error) && error.code === "plugin-runtime-shutdown";
-}
-
-function containedDynamicPathReason({ reason, candidate }: ShellPathPolicyViolation): string {
-  const named = candidate === undefined || reason.includes(candidate) ? reason : `${reason}: ${candidate}`;
-  // Path advice fits only a path operand; a count, pattern, filter or command name needs a literal value.
-  if (!/path argument|pipeline path/u.test(reason)) return `${named}. Use a literal value instead.`;
-  return `${named}. Use a literal path, or pipe the item into the command (for example Get-ChildItem -Filter *.csv | Select-Object -First 1 | Get-Content).`;
 }
 
 /**
@@ -554,7 +545,6 @@ async function runToolInvocationAttempt(
     let conversationRouteSelection: ConversationShellRouteSelection | undefined;
     let preparedShellInvocation: PreparedShellInvocation | undefined;
     let preCardPowerShellParse: PreCardPowerShellParse | undefined;
-    let releasePowerShellReadPolicy: (() => void) | undefined;
     let shellApprovalDirectory: ShellApprovalDirectory | undefined;
     let verifiedShellCommand: VerifiedShellCommand | undefined;
     let commandRoute: CommandRoute | undefined;
@@ -747,7 +737,7 @@ async function runToolInvocationAttempt(
     let generationAccess: ReturnType<
       InvocationRunnerServices["pluginGenerationAccessProvider"]
     >;
-    let generationLease: PluginGenerationLease<HostPluginGenerationState> | undefined;
+    let generationLease: GenerationLease | undefined;
     // An aborted call runs leaseless, so a pending generation transition cannot hold it (or the quit join); the
     // owner and model-hidden denies still precede its abort refusal.
     if (tool.pluginGeneration && !abortSignal?.aborted) {
@@ -1275,7 +1265,7 @@ async function runToolInvocationAttempt(
       : parseHostShellExecutionInput(finalInput);
     if (hostShellInput !== undefined && sessionId !== undefined &&
       (process.platform === "darwin" || process.platform === "linux")) {
-      conversationRouteSelection = services.permissionManager?.selectConversationShellRoute(sessionId);
+      conversationRouteSelection = services.permissionManager?.selectConversationShellRoute(sessionId, permissionContext?.remoteControllerAuthority);
     }
     // Tree U3: a shell waits for a pending container start check instead of taking a host route, and its row says so meanwhile.
     // Past the bound its plan stays blocked and the permission check refuses it with the retry notice.
@@ -1698,13 +1688,14 @@ async function runToolInvocationAttempt(
         if (hasRemoteApprover()) return false;
         if (permissionContext.headless === true) return true;
         if (!beganUnseen(permissionContext.start) && !checkFileAttendance && !checkShellAttendance()) return false;
-        return services.approvalGate?.hasToolApprovalRecipient?.(approvalSessionId) === false;
+        // A page counts only where the person began the turn: for a schedule, a window has to show the chat right now.
+        return services.approvalGate?.hasToolApprovalRecipient?.(approvalSessionId) === false
+          && (ownerAwayTurn || beganUnseen(permissionContext.start) || services.approvalGate.hasPageRecipient?.(approvalSessionId) !== true);
       },
       rationaleAvailable: rationaleBatchContext !== undefined || rationaleResumeContext !== undefined,
       ...(approvalCacheKey ? { approvalCacheKey } : {}),
       approvalMemory,
       shellAnalysisLimited: undefined,
-      containedPowerShellRead: undefined,
       windowsNativeInvocation: undefined,
       disposableSubstrate,
       get disposableShellRoute() { return disposableShellRouteSelected(); },
@@ -2733,40 +2724,11 @@ async function runToolInvocationAttempt(
               const { ast, command } = preCardPowerShellParse;
               shellPathViolation = withLocalityDecision(() => findPowerShellAstPathViolationInDecision(
                 ast, resolvedCwd, executionCwd, invocationRuntimeAllowedDirectories, blockReadsOutsideWorkingDirectories, command,
-                undefined, undefined, undefined, answeredRoots));
+                undefined, undefined, answeredRoots));
             }
-          } else if (hostShellExecutionPlan !== undefined && isWindowsContainerShell(hostShellExecutionPlan) && typeof finalInput.command === "string"
-            && invocationPermissionContext.disposableSubstrate === undefined && invocationPermissionContext.headless !== true && !ownerAwayTurn
-            && registeredUnattendedStageOf(sessionId) === undefined && invocationPermissionContext.admissionDenial?.code !== "contained-command-length"
-            && containedPreCardParseWanted(finalInput.command, resolvedCwd)) {
-            // The tool refuses a dynamic path operand after consent on this route, so an attended request is refused before its card.
-            // The approved run takes this parse instead of launching its own.
-            // A variable operand the text proves needs no parser, so the answer does not change with the parser's speed.
-            const proven = containedVariableOperandViolation(finalInput.command, resolvedCwd, executionCwd,
-              invocationRuntimeAllowedDirectories, blockReadsOutsideWorkingDirectories);
-            const parsed = proven === undefined
-              ? await parsePowerShellAstBeforeCard(finalInput.command, resolvedCwd, hostShellExecutionPlan, sessionId, abortSignal) : undefined;
-            preCardPowerShellParse = parsed;
-            const violation = parsed === undefined ? proven : withLocalityDecision(() => findPowerShellAstPathViolationInDecision(
-              parsed.ast, resolvedCwd, executionCwd, invocationRuntimeAllowedDirectories, blockReadsOutsideWorkingDirectories, parsed.command, undefined, undefined,
-              invocationPermissionContext.windowsNativeInvocation));
-            // Only an operand the parser leaves unresolved, or a pipeline target or command that comes from a variable or a subexpression;
-            // wildcard, home, provider and location paths keep their card and the refusal after consent.
-            if (violation?.kind === "dynamic-path" && (violation.unresolvedOperand === true || violation.fromVariable === true) && violation.parserFailed !== true) {
-              const reason = containedDynamicPathReason(violation);
-              const prepared = parsed !== undefined && violation.unresolvedOperand === true
-                ? await prepareContainedPowerShellVariableRead(parsed, executionCwd, invocationRuntimeAllowedDirectories,
-                  typeof finalInput.timeoutSeconds === "number" ? finalInput.timeoutSeconds : undefined, reason, abortSignal)
-                : undefined;
-              if (prepared && "violation" in prepared && prepared.violation.kind === "sensitive-path") {
-                shellPathViolation = prepared.violation;
-              } else if (prepared && "analysisCommand" in prepared) {
-                releasePowerShellReadPolicy = prepared.dispose;
-                invocationPermissionContext.containedPowerShellRead = { command: finalInput.command, cwd: resolvedCwd, analysis: prepared.analysisCommand };
-              } else {
-                invocationPermissionContext.admissionDenial = { code: "contained-dynamic-path", reason };
-              }
-            }
+          } else if (powerShellReadFromText(hostShellExecutionPlan) && blockReadsOutsideWorkingDirectories && typeof finalInput.command === "string"
+            && invocationPermissionContext.disposableSubstrate === undefined) {
+            shellPathViolation = powerShellTextReadsOutside(finalInput.command, resolvedCwd, [executionCwd, ...invocationRuntimeAllowedDirectories, ...answeredRoots]);
           }
         } else {
           // A command typed into a terminal runs in the directory that
@@ -3406,7 +3368,7 @@ async function runToolInvocationAttempt(
       hostTerminalReapproval: hostTerminalReapproval !== undefined,
       ...(taintedProjectRead ? { taintedProjectRead: true as const } : {}),
       ...(checksSearchedFiles ? { checksSearchedFiles: true as const } : {}),
-      pluginRuntimeInstance: generationLease?.generation.state.runtime.instance,
+      pluginRuntimeInstance: generationLease?.generation?.state.runtime.instance,
       directoryAuthorization,
       paths: invocationPermissionContext.paths,
       secretRead: invocationPermissionContext.secretRead,
@@ -3579,7 +3541,7 @@ async function runToolInvocationAttempt(
     const terminalBackend = hostTerminalRoute?.decidedBackend;
     const executeAuthorized = () => executeAuthorizedToolInvocation({
       originalToolUse,
-      pluginRuntimeInstance: generationLease?.generation.state.runtime.instance,
+      pluginRuntimeInstance: generationLease?.generation?.state.runtime.instance,
       services,
       tool,
       toolUse,
@@ -3714,7 +3676,6 @@ async function runToolInvocationAttempt(
         ? await generationAccess.runWithLease(generationLease, executeAdmitted)
         : await executeAdmitted();
     } finally {
-      releasePowerShellReadPolicy?.();
       conversationRouteSelection?.release();
       shellApprovalDirectory?.dispose();
       disposePreparedShellInvocation(preparedShellInvocation);

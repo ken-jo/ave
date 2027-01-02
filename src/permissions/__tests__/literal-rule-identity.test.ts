@@ -1,5 +1,4 @@
 import "../../__tests__/support/trusted-powershell.js";
-import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { describe, expect, it } from "vitest";
 import { withCurrentShellRuleVersion } from "../../shared/shell-rule-version.js";
 import { canonicalRuleSpecifier, parseRuleSpecifier } from "../rules/rule-specifier.js";
@@ -8,8 +7,6 @@ import { canonicalPowerShellName } from "../rules/powershell-command-policy.js";
 import { inspectPowerShellCommand, proveLiteralPowerShell } from "../rules/powershell-exfiltration.js";
 import { encodedPowerShellExecutionReason } from "../rules/powershell-encoded-command.js";
 import { buildShellRuleApproval } from "../rules/shell-rule-approval.js";
-
-withSourceHostResources();
 
 const CWD = "/work/project";
 // #223 executable-bound startup admission: literal identity does not prove win32 startup.

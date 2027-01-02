@@ -22,7 +22,8 @@ import {
 import { ScriptedTurnProvider as ScriptedProvider } from "./support/conversation-loop-fixtures.js";
 import { PermissionManager } from "../../permissions/permission-manager.js";
 
-vi.mock("../structured-compact.js", () => ({
+vi.mock("../structured-compact.js", async (importOriginal) => ({
+  IncompleteSummaryError: (await importOriginal<typeof import("../structured-compact.js")>()).IncompleteSummaryError,
   DEFAULT_PRESERVE_RECENT_TURNS: 5,
   compactWithBoundary: vi.fn(),
   renderBoundaryAsPreamble: vi.fn(() => "## Compact preamble"),
@@ -207,6 +208,27 @@ describe("runPreflightGuard — estimate-based trigger", () => {
     );
     const preservedOldAnswer = messages.find((message) => message.content === "latest a");
     expect(preservedOldAnswer?.meta?.turnSummary).toBeUndefined();
+  });
+
+  it.each(["summary", "truncation"])("keeps the original rows if the owner refuses a %s snapshot", async mode => {
+    const settings = makeSettings(true, "claude-sonnet-4-5", "claude");
+    const history = makeHistoryExceedingEstimateThreshold(getModelPreflightThreshold("claude", "claude-sonnet-4-5"));
+    const memoryManager = makeMemoryManager(history);
+    Object.defineProperty(memoryManager.sessions, "turnOwnerSignal", { value: new AbortController().signal });
+    vi.mocked(memoryManager.sessions.saveCheckpointSnapshot).mockRejectedValueOnce(new Error("snapshot refused"));
+    const loop = new ConversationLoop(makeDeps({ settingsService: settings, memoryManager }));
+    await loop.resetAndResume("abe633f3-a47a-4758-874e-abe9160daf36");
+    const provider = makeTurnProvider();
+    (loop as unknown as { provider: typeof provider }).provider = provider;
+    const before = loop.getHistory().getMessages().slice();
+    expect(before.length).toBeGreaterThan(0);
+    vi.mocked(compactWithBoundary).mockResolvedValueOnce(mode === "summary"
+      ? makeSyntheticCompactResult(history) : makeSyntheticContentTruncatedResult(history));
+    const onCompactOccurred = vi.fn();
+    await loop.runTurn("continue", { onCompactOccurred }, undefined, userKeyboardTurn());
+    expect(memoryManager.sessions.saveCheckpointSnapshot).toHaveBeenCalledOnce();
+    expect(onCompactOccurred).not.toHaveBeenCalled();
+    expect(loop.getHistory().getMessages().slice(0, before.length)).toEqual(before);
   });
 
   it("persists content-truncated compacts as checkpoint context carriers", async () => {

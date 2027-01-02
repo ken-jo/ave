@@ -72,7 +72,7 @@ it("reviews the host graph and only confirms after the user clicks save", async 
   expect(confirmWorkflowTemplate).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole("button", { name: t("workflowTemplates.review") }));
   expect(await screen.findByRole("dialog", { name: proposal.draft.name })).toBeTruthy();
-  expect(screen.getByText(proposal.graphHash)).toBeTruthy();
+  expect(screen.getByRole("dialog", { name: proposal.draft.name })).not.toHaveTextContent(proposal.graphHash);
   expect(screen.getByText("Read the source notes")).toBeTruthy();
   expect(getWorkflowTemplateProposal).toHaveBeenCalledWith(proposal.id);
   expect(confirmWorkflowTemplate).not.toHaveBeenCalled();
@@ -172,7 +172,9 @@ it("edits a host proposal as a new draft and confirms only the edited hash", asy
   const goal = dialog.getByLabelText(t("workflowTemplates.goal"));
   fireEvent.change(goal, { target: { value: "Read this week's source notes" } });
   fireEvent.click(dialog.getByRole("button", { name: t("workflowTemplates.reviewVersion") }));
-  expect(await dialog.findByText(editedHash)).toBeVisible();
+  expect(await dialog.findByRole("heading", { name: t("workflowTemplates.reviewVersion") })).toBeVisible();
+  expect(dialog.getByText("Read this week's source notes")).toBeInTheDocument();
+  expect(screen.getByRole("dialog", { name: proposal.draft.name })).not.toHaveTextContent(editedHash);
   expect(draftWorkflowTemplate).toHaveBeenCalledExactlyOnceWith(null, expect.objectContaining({
     stages: [expect.objectContaining({ goal: "Read this week's source notes" })],
   }));

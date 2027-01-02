@@ -1,10 +1,14 @@
 import type { MainWindow } from "../main/main-window-host.js";
 import { configureMarketplaceProxyResolver } from "../marketplace/net/host-network-gate.js";
 import type { BootHost } from "./host-runtime.js";
-import { isAveHomeConfigurationOwner } from "../shared/ave-home-configuration-access.js";
+import { SessionRepository } from "../memory/session-repository.js";
+import { sessionCore } from "../main/session-runtime.js";
+import { isAveHomeConfigurationOwner, sessionTurnOwner } from "../shared/ave-home-configuration-access.js";
 /** Create core services before loading plugins. */
 
-import { SettingsService } from "../data/settings-store.js";
+import type { SettingsService } from "../data/settings-store.js";
+import { unreadSettingsPath } from "../data/settings-read-state.js";
+import { openSettings } from "./open-settings.js";
 import { initPiiRedactionPolicy } from "../audit/dlp-filter.js";
 import { getIsPackaged } from "./dev-flags.js";
 import { installBootModelCatalog } from "../core/model-catalog/bundled.js";
@@ -129,7 +133,7 @@ export async function bootstrapCoreServices(mainWindow: MainWindow | null, host:
 
 
   // Seed fresh installs from supported OS language preferences; query only after app readiness.
-  const settingsService = new SettingsService({
+  const settingsService = await openSettings({
     userDataPath: host.userDataPath,
     sealLegacyMarketplace: true,
     systemLocale: host.systemLocale,
@@ -197,7 +201,7 @@ export async function bootstrapCoreServices(mainWindow: MainWindow | null, host:
   });
 
   configureSeatbeltLocalPorts(() => settingsService.get("features")?.isolatedCommandLocalPorts === true);
-  configureEnclosingRepository(() => settingsService.get("features")?.includeEnclosingRepository !== false);
+  configureEnclosingRepository(() => unreadSettingsPath() === undefined && settingsService.get("features")?.includeEnclosingRepository !== false);
   const toolRegistry = new ToolRegistry();
   // Register shell tools with canonical permission metadata so approval and AST validation apply.
   toolRegistry.register(new BashTool());
@@ -233,12 +237,13 @@ export async function bootstrapCoreServices(mainWindow: MainWindow | null, host:
 }
 
 export function selectBootSessionRepositoryFactory(settingsService: Pick<SettingsService, "get">): MemoryManagerOptions["createSessionRepository"] {
-  return process.platform === "win32"
-    ? aveDir => new WindowsSessionRepository({
+  if (process.platform === "win32") {
+    return aveDir => new WindowsSessionRepository({
       aveDir,
       ...sessionSearchIndexPolicySource(() => settingsService.get("features")?.sessionIndexingWithoutContainment),
-    })
-    : undefined;
+    });
+  }
+  return sessionCore() ? aveDir => new SessionRepository({ aveDir, turnOwner: sessionTurnOwner }) : undefined;
 }
 
 export async function verifySessionSearchIndex(memoryManager: MemoryManager): Promise<void> {

@@ -9,6 +9,7 @@ import { agentPluginComponentDigests } from "../../plugins/contribution-approval
 import { assertCarriedApprovalsHold, carryApprovals, contributionTrustPath, type LocalReceiptSelector } from "../../plugins/plugin-contribution-trust.js";
 import { openFeatureNamespace } from "../../main/storage/feature-namespace.js";
 import { agentPluginDataDir } from "./agent-plugin-data.js";
+import type { PackageGenerationLeases } from "../../plugins/package-generation-leases.js";
 import { hashHookCommandFiles } from "../../hooks/hook-config-trust.js";
 import type { HookComponentConsent } from "../../shared/git-marketplace.js";
 import type { InstalledAgentPluginRuntime } from "./service.js";
@@ -41,13 +42,13 @@ export class AgentPluginHookRuntime {
   private trust: PluginHookTrustStore | undefined;
   private readonly serialize = createSerialQueue();
 
-  constructor(private readonly manager: ScriptHookManager, private readonly options: AgentPluginHookRuntimeOptions = {}) {
+  constructor(private readonly manager: ScriptHookManager, generations: Pick<PackageGenerationLeases, "registerPackageGenerationSource">, private readonly options: AgentPluginHookRuntimeOptions = {}) {
     this.trust = options.trust;
     this.ownerPrefix = options.local ? LOCAL_AGENT_PLUGIN_OWNER_PREFIX : "agent-plugin/";
-    manager.registerGenerationLeaseSource(this.ownerPrefix, async (pluginId, activationId) => {
+    generations.registerPackageGenerationSource(this.ownerPrefix, (pluginId, activationId) => {
       const name = pluginId.slice(this.ownerPrefix.length);
       const current = this.active.get(name);
-      if (!current || current.activationId !== activationId) throw new Error(`hook generation ${activationId} is retired`);
+      if (!current || current.activationId !== activationId) return undefined;
       current.leases += 1;
       let released = false;
       return { release: () => {

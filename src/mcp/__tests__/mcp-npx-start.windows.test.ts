@@ -6,19 +6,14 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest
 import { useVerifiedAveHomePrivacy as installVerifiedAveHomePrivacy } from "../../__tests__/support/ave-home-privacy.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { unusedNetworkFetch } from "../../__tests__/support/network-fetch-stubs.js";
-import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { processExists } from "../../main/managed-child-processes.js";
+import { bindExtensionFileDenies, savedFileDenies } from "../../permissions/rules/scoped-rule-matcher.js";
 import { ToolRegistry } from "../../tools/registry.js";
 import { McpClient } from "../mcp-client.js";
 import { resolveHostLaunch } from "../stdio-command.js";
 import { reviewedHostImage } from "../stdio-route.js";
 import type { McpStdioServerConfig } from "../types.js";
 import { buildPolicy, governanceWithPolicy, stdioApproval } from "./test-helpers.js";
-
-const refused = vi.hoisted(() => ({ paths: [] as string[] }));
-vi.mock("../../permissions/os-sandbox.js", async (original) => ({
-  ...await original<typeof import("../../permissions/os-sandbox.js")>(), getUserReadDenies: () => refused.paths,
-}));
 
 /** Like npx, the entry script starts the package as a child process. The package ignores the end of its input. */
 const NPX_CLI = `
@@ -40,7 +35,6 @@ if (process.argv[2] !== "package") {
 `;
 
 describe.runIf(process.platform === "win32")("an unconfined server saved as npx", () => {
-  withSourceHostResources();
   installVerifiedAveHomePrivacy();
   let root: string;
   let nodeDir: string;
@@ -64,7 +58,7 @@ describe.runIf(process.platform === "win32")("an unconfined server saved as npx"
     copyFileSync(process.env.AVE_TEST_NODE_EXEC_PATH ?? process.execPath, join(nodeDir, "node.exe"));
     writeFileSync(script, NPX_CLI);
   });
-  afterEach(() => { refused.paths = []; });
+  afterEach(() => bindExtensionFileDenies(async () => []));
   afterAll(() => cleanupTmpDir(root));
 
   const server = (command: string, extra?: Partial<McpStdioServerConfig>): McpStdioServerConfig =>
@@ -128,9 +122,10 @@ describe.runIf(process.platform === "win32")("an unconfined server saved as npx"
     });
 
     it("refuses an npx script in a folder that the user's rules refuse", async () => {
-      const { npm, start } = reviewed("denied");
-      refused.paths = [npm];
-      await expect(start()).rejects.toThrow("mcp-policy-refused: Server path is denied");
+      const { start } = reviewed("denied");
+      const pattern = "Read(denied/node_modules/**)";
+      bindExtensionFileDenies(async () => [savedFileDenies(root, [{ pattern, action: "deny" }])].filter(saved => saved !== undefined));
+      await expect(start()).rejects.toThrow(pattern);
     });
   });
 

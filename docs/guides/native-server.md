@@ -67,9 +67,9 @@ export AVE_USER_DATA_DIR="$HOME/.config/ave-server"
 export AVE_SECRET_KEY_FILE="/path/to/protected/ave.key"
 ```
 
-`AVE_HOME` owns host state such as sessions, permissions, discovery files, and
-the host-instance lock. `AVE_USER_DATA_DIR` owns application settings and the
-application secret document. `--user-data-dir=<directory>` overrides that
+`AVE_HOME` owns host state such as application settings, sessions, permissions,
+discovery files, and the host-instance lock. `AVE_USER_DATA_DIR` owns the
+application secret document. Hosts that use one `AVE_HOME` share its settings. `--user-data-dir=<directory>` overrides that
 second path; it does not replace `AVE_HOME`. Keep both locations stable across
 restarts. Only one desktop or native host can own the same `AVE_HOME` at a time.
 
@@ -95,7 +95,7 @@ for the precise storage and file checks.
 Configure a new profile directly while its host is stopped. Create its two
 directories with owner-only access. For a compatible API endpoint, place this
 minimal non-secret configuration in
-`$AVE_USER_DATA_DIR/ave-settings.json`, replacing the example endpoint and
+`$AVE_HOME/config/ave-settings.json`, replacing the example endpoint and
 model ID with your configured values:
 
 ```json

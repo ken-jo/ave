@@ -437,7 +437,7 @@ function heldStrings(text: string): ReadonlySet<string> | undefined {
 }
 
 /** Whether an unreadable run record may be discarded; `work-board-run-owner-unknown` when its own start names no project that can be read. */
-type DiscardVerdict = boolean | "work-board-run-owner-unknown";
+type DiscardVerdict = boolean | "work-board-run-owner-unknown" | "work-board-run-owner-unread";
 
 function rowIdOf(row: unknown): number | undefined {
   const id = typeof row === "object" && row !== null ? (row as { id?: unknown }).id : undefined;
@@ -2166,7 +2166,7 @@ export class WorkBoardStore {
       }
       return verdict === true;
     });
-    if (outcome === "refused") return verdict === "work-board-run-owner-unknown" ? { status: "invalid", reason: verdict } : { status: "not_found" };
+    if (outcome === "refused") return typeof verdict === "string" ? { status: "invalid", reason: verdict } : { status: "not_found" };
     if (outcome === "changed") return { status: "invalid", reason: "work-board-row-changed" };
     if (outcome === "too-large") return { status: "invalid", reason: "template-runs-too-large" };
     await this.pruneSettledRuns().catch((error: Error) => log.warn("[work-board-store] runs were not pruned after a discard: %s", error.message));

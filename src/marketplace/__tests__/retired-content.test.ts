@@ -9,11 +9,9 @@ import { updateHistoryStore } from "../updates/history.js";
 import { assertRetiredThemeConsent, parseConsentFingerprint } from "../updates/consent-record.js";
 import { validateCachedSnapshotText, validateIndexText } from "../catalog/validate.js";
 import { treeDigest } from "../resolve/tree-digest.js";
-import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 
 const log = vi.hoisted(() => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() }));
 vi.mock("../log.js", () => ({ createMarketplaceLogger: () => log }));
-withSourceHostResources();
 
 const AT = "2026-09-23T00:00:00.000Z";
 const INSTALL_ID = "00000000-0000-4000-8000-000000000001";

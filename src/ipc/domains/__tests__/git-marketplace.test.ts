@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { wirePackageGenerations } from "../../../__tests__/support/package-generations.js";
 import { EventEmitter } from "node:events";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { useConfigurationOwner } from "../../../__tests__/support/configuration-owner.js";
@@ -42,7 +43,6 @@ import { translate } from "../../../i18n/translate.js";
 import { ENTRY_SUBJECT, failureText, warningText } from "../../../ui/renderer/tabs/git-marketplace/labels.js";
 import { afterQueuedCallbacks, deferred } from "../../../__tests__/support/deferred.js";
 import { setupCommittedAveHome } from "../../../__tests__/support/committed-ave-home.js";
-import { withSourceHostResources } from "../../../__tests__/support/source-host-resources.js";
 import { aveHome } from "../../../shared/ave-home.js";
 import { ScriptHookManager } from "../../../hooks/script-hook-manager.js";
 import { ContentLedger, installPayloadDir } from "../../../marketplace/content/ledger.js";
@@ -303,7 +303,6 @@ describe("the press on Install", () => {
 });
 
 describe("agent-plugin credential removal on Windows", () => {
-  withSourceHostResources();
   useConfigurationOwner();
 
   it.runIf(process.platform === "win32").each(["none", "grant deletion", "index write", "grant deletion after rollback"] as const)(
@@ -376,6 +375,7 @@ describe("agent-plugin credential removal on Windows", () => {
           registerSource(kind, { ...source, list: () => source.list().map((server) => ({ ...server, auth: "oauth" })) }));
         const deps = {
           settingsService: settings, mcpManager: manager, getMainWindow: () => null,
+          pluginBundleLifecycle: wirePackageGenerations(manager),
           pluginPaths: { registryPath: join(home, "plugins", "registry.json") },
           pluginMarketplace: { listInstalledPackages: async () => [] },
         } as unknown as IpcDeps;
@@ -1815,7 +1815,6 @@ describe("git marketplace IPC boundary", () => {
 });
 
 describe("portable agent plugin lifecycle", () => {
-  withSourceHostResources();
   setupCommittedAveHome("portable-content");
   it.each(["notes.review", "7notes", "con"])("activates, reopens and removes %s through the installed content runtime and Marketplace IPC", async (name) => {
     const home = aveHome();
@@ -1826,6 +1825,7 @@ describe("portable agent plugin lifecycle", () => {
       async () => { throw new Error("Unexpected MCP request"); }, undefined, undefined, undefined, settingsService);
     const deps = {
       settingsService, scriptHookManager, mcpManager, pluginPaths: resolvePluginPaths(),
+      pluginBundleLifecycle: wirePackageGenerations(mcpManager, scriptHookManager),
       pluginMarketplace: { listInstalledPackages: async () => [] },
       getMainWindow: () => null, getAppWindows: () => [],
     } as unknown as IpcDeps;

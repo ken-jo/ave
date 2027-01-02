@@ -5,7 +5,7 @@ import { act, cleanup, fireEvent, waitFor, within } from "@testing-library/react
 import { userEvent } from "@testing-library/user-event";
 import { renderApp } from "../../../../test/renderer/render-app.js";
 import { deferred, focusTile, splitIntoNTiles, submitChatMessage, toggleTileMaximized } from "../../../../test/renderer/helpers.js";
-import { MOCK_DEFAULT_SESSION_ID, MOCK_DEFAULT_SETTINGS } from "../../../../test/renderer/mock-ave-api.js";
+import { holdChatAnswer, MOCK_DEFAULT_SESSION_ID, MOCK_DEFAULT_SETTINGS } from "../../../../test/renderer/mock-ave-api.js";
 import { fakeLlmSettings } from "../../../shared/__tests__/fake-llm-settings.js";
 import { legacyChatSink } from "../../../__tests__/support/legacy-chat-sink.js";
 import { TEST_IDS, testIdSelector } from "../../../shared/test-ids.js";
@@ -774,7 +774,7 @@ describe("ChatView", () => {
 
     await waitFor(() => {
       expect(container.querySelector('[title="second_permission_tool"]')).not.toBeNull();
-      expect(container.textContent).toContain("내장");
+      expect(container.textContent).not.toContain("익스텐션");
       expect(container.textContent).toContain("두 번째 승인 목적");
       expect(container.querySelector('[title="first_permission_tool"]')).toBeNull();
       expect(container.textContent).not.toContain("첫 번째 승인 목적");
@@ -817,7 +817,7 @@ describe("ChatView", () => {
     const { container, api } = await renderApp({ hasApiKey: true });
     const abort = vi.fn(async () => ({ ok: true }));
     Object.assign(api, { chatAbort: abort });
-    api.chatSend.mockImplementationOnce(() => deferred<{ ok: true }>().promise);
+    holdChatAnswer(api, deferred<{ ok: true }>().promise);
     await submitChatMessage(container, "question");
     const list = document.createElement("div");
     document.body.append(list);
@@ -854,7 +854,7 @@ describe("ChatView", () => {
   it("shows the WorkGroup progress immediately after send before model events arrive", async () => {
     const pendingSend = deferred<{ ok: true }>();
     const { container, api } = await renderApp({ hasApiKey: true });
-    api.chatSend.mockImplementationOnce(async () => pendingSend.promise);
+    holdChatAnswer(api, pendingSend.promise);
 
     await submitChatMessage(container, "바로 진행 상태 확인");
 
@@ -873,7 +873,7 @@ describe("ChatView", () => {
   it("does not render a standalone Thinking assistant body before stream output", async () => {
     const pendingSend = deferred<{ ok: true }>();
     const { container, api, emitChatStream } = await renderApp({ hasApiKey: true });
-    api.chatSend.mockImplementationOnce(async () => pendingSend.promise);
+    holdChatAnswer(api, pendingSend.promise);
 
     await submitChatMessage(container, "대기 상태 확인");
 
@@ -1439,7 +1439,7 @@ describe("ChatView", () => {
     const held = deferred<{ ok: true }>();
     for (const tile of busy) {
       await focusTile(tile);
-      api.chatSend.mockReturnValueOnce(held.promise);
+      holdChatAnswer(api, held.promise);
       const pane = within(tile.element);
       fireEvent.change(pane.getByTestId(TEST_IDS.composerTextarea), { target: { value: `Hold ${tile.chatGroupId}` } });
       await act(async () => { fireEvent.click(pane.getByTestId("composer-send-button"));
@@ -1681,7 +1681,7 @@ describe("ChatView", () => {
     const launcher = app.getByTestId("sidebar-new-chat");
     const user = userEvent.setup();
     const held = deferred<{ ok: true }>();
-    api.chatSend.mockReturnValueOnce(held.promise);
+    holdChatAnswer(api, held.promise);
     await submitChatMessage(sourcePane, "Keep the source turn running");
     await act(async () => { emitChatQueueRunning("main", true); });
     await source.findByTestId("composer-cancel-button");
@@ -1727,7 +1727,7 @@ describe("ChatView", () => {
     const held = deferred<{ ok: true }>();
     for (const tile of tiles) {
       await focusTile(tile);
-      api.chatSend.mockReturnValueOnce(held.promise);
+      holdChatAnswer(api, held.promise);
       await submitChatMessage(tile.element, `Hold ${tile.chatGroupId}`);
       await act(async () => { emitChatQueueRunning(tile.chatGroupId, true); });
       expect(within(tile.element).getByTestId("composer-cancel-button")).toBeVisible();
@@ -1761,7 +1761,7 @@ describe("ChatView", () => {
     const destination = api.chatGroup("group-2");
     const turn = deferred<{ ok: true }>();
     const allocation = deferred<{ ok: false; error: string }>();
-    api.chatSend.mockReturnValueOnce(turn.promise);
+    holdChatAnswer(api, turn.promise);
     destination.chatNew.mockReturnValueOnce(allocation.promise);
     await submitChatMessage(pane, "Source is working");
     await act(async () => { emitChatQueueRunning("main", true); });
@@ -1809,7 +1809,7 @@ describe("ChatView", () => {
     const launcher = app.getByTestId("sidebar-new-chat");
     const turn = deferred<{ ok: true }>();
     const verification = deferred<{ sessionId: string; messages: [] }>();
-    api.chatSend.mockReturnValueOnce(turn.promise);
+    holdChatAnswer(api, turn.promise);
     const save = vi.fn(async () => savedClipboardImage);
     Object.assign(window.ave, { attach: { ...window.ave.attach, release: vi.fn(async () => ({ ok: true })), saveClipboardImage: save } });
     await submitChatMessage(pane, "Keep the source active");
@@ -2019,7 +2019,7 @@ describe("ChatView", () => {
     const held = deferred<{ ok: true }>();
     for (const tile of busy) {
       await focusTile(tile);
-      api.chatSend.mockReturnValueOnce(held.promise);
+      holdChatAnswer(api, held.promise);
       await send(tile.element, `Hold ${tile.chatGroupId}`);
       await act(async () => { emitChatQueueRunning(tile.chatGroupId, true); });
     }
@@ -2029,7 +2029,7 @@ describe("ChatView", () => {
     expect(api.chatNew.mock.lastCall?.[1]).toEqual({ preserveResumeTarget: true });
     for (const tile of busy) expect(within(tile.element).getByTestId("composer-cancel-button")).toBeVisible();
 
-    api.chatSend.mockReturnValueOnce(held.promise);
+    holdChatAnswer(api, held.promise);
     await send(idle.element, "Make the fourth chat busy");
     await act(async () => { emitChatQueueRunning("main", true, "fresh-with-three-busy"); });
     const calls = api.chatNew.mock.calls.length;
@@ -2074,7 +2074,7 @@ describe("ChatView", () => {
     if (!primary) throw new Error("Primary tile missing");
     const held = deferred<{ ok: true }>();
     for (const tile of busy) {
-      api.chatSend.mockReturnValueOnce(held.promise);
+      holdChatAnswer(api, held.promise);
       await submitChatMessage(tile.element, `Hold ${tile.chatGroupId}`);
       await act(async () => { emitChatQueueRunning(tile.chatGroupId, true); });
     }
@@ -2108,7 +2108,7 @@ describe("ChatView", () => {
       })).toMatchObject({ ok: true });
     });
     const held = deferred<{ ok: true }>();
-    api.chatSend.mockReturnValueOnce(held.promise);
+    holdChatAnswer(api, held.promise);
     await submitChatMessage(busy.element, "Hold the second pane");
     await toggleTileMaximized(busy);
     const next = api.chatGroup("group-3");
@@ -2131,7 +2131,7 @@ describe("ChatView", () => {
     const [spare, busy] = await splitIntoNTiles(container, 2);
     if (!spare || !busy) throw new Error("Expected both panes");
     const held = deferred<{ ok: true }>();
-    api.chatSend.mockReturnValueOnce(held.promise);
+    holdChatAnswer(api, held.promise);
     const active = within(busy.element);
     fireEvent.change(active.getByTestId(TEST_IDS.composerTextarea), { target: { value: "Keep running" } });
     await act(async () => { fireEvent.click(active.getByTestId("composer-send-button")); });
@@ -2709,7 +2709,7 @@ describe("ChatView", () => {
     });
 
     const pendingSend = deferred<{ ok: true }>();
-    api.chatSend.mockImplementationOnce(async () => pendingSend.promise);
+    holdChatAnswer(api, pendingSend.promise);
     await submitChatMessage(container, "둘째 질문");
     await act(async () => {
       emitChatStream({ type: "text_delta", text: "둘째 답변 작성 중" });
@@ -2729,7 +2729,7 @@ describe("ChatView", () => {
   it("moves a tool_use assistant round into the active WorkGroup before tool events arrive", async () => {
     const { container, api, emitChatStream } = await renderApp({ hasApiKey: true });
     const pendingSend = deferred<{ ok: true }>();
-    api.chatSend.mockImplementationOnce(async () => pendingSend.promise);
+    holdChatAnswer(api, pendingSend.promise);
     await submitChatMessage(container, "직접 도구 호출");
     await act(async () => {
       emitChatStream({ type: "text_delta", text: "도구를 바로 호출하겠습니다" });

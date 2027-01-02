@@ -3,7 +3,8 @@ import { afterEach } from "vitest";
 import * as approvalSurfaces from "../../main/approval-surfaces.js";
 import type { SurfaceRef } from "../../permissions/approval-surface-registry.js";
 
-let nextId = 0;
+// Counts down without end, so it starts below every number that a fixture picks for itself.
+let nextId = -1_000_000;
 const fixtures = new Map<object, ReturnType<typeof approvalSurfaces.attachApprovalSurface>>();
 
 /** Give a renderer fixture the same host registration as a real window. */

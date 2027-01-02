@@ -5,14 +5,11 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { requestBoundShellCard } from "../../__tests__/support/host-shell-approval.js";
 import { buildIssuedHostShellExecutionPlan } from "../../__tests__/support/issued-host-shell-plan.js";
-import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { ApprovalGate, type ApprovalRequest } from "../approval-gate.js";
 import { buildPermissionEvaluationContext } from "../evaluation-context.js";
 import { buildHostShellExecutionPermitBinding } from "../host-shell-execution-permit.js";
 import { isGitBashBuiltinCommand, resolveGitBashExecutable } from "../rules/git-bash-executable.js";
-
-withSourceHostResources();
 
 // The Windows Git Bash host card (owner G1): exact and token-prefix project rules for a command Ave can prove, bound to its executable's NTFS identity.
 const GIT_BASH_PLAN = buildIssuedHostShellExecutionPlan({

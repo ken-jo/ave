@@ -5,7 +5,8 @@ export type AppRelaunchError =
   | "update-install-in-progress"
   | "relaunch-in-progress"
   | "relaunch-unsupported"
-  | "relaunch-failed";
+  | "relaunch-failed"
+  | "only-at-this-computer";
 
 export type AppRelaunchResult = { ok: true } | { ok: false; error: AppRelaunchError };
 
@@ -17,4 +18,5 @@ export const APP_RESTART_ERROR_KEYS: Record<AppRelaunchError, string> = {
   "relaunch-in-progress": "permissionsTab.sandboxRestartBusy",
   "relaunch-unsupported": "permissionsTab.sandboxRestartUnsupported",
   "relaunch-failed": "permissionsTab.sandboxRestartFailed",
+  "only-at-this-computer": "formatIpcError.onlyAtThisComputer",
 };

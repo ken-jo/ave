@@ -4,7 +4,7 @@ import { useSettings } from "../use-settings.js";
 import type { AppSettings, AveApi } from "../../types.js";
 import { makeMockAveApi } from "../../../../../test/renderer/mock-ave-api.js";
 import { fakeAppSettings } from "../../../../../test/renderer/fake-app-settings.js";
-import { LLM_VENDOR_DEFAULTS, OPENAI_COMPATIBLE_VENDOR_PRESETS } from "../../../../shared/llm-vendor-defaults.js";
+import { LLM_VENDOR_DEFAULTS } from "../../../../shared/llm-vendor-defaults.js";
 import { FALLBACK_CONTEXT_WINDOW } from "../../../../shared/model-host-policy.js";
 import { llmModelListCacheKey } from "../../../../shared/llm-model-list.js";
 import { useCostEstimate } from "../use-cost-estimate.js";
@@ -35,7 +35,7 @@ function makeSettings(): AppSettings {
 describe("useSettings", () => {
   it("warns for a newly deprecated shipped default and removes it from the composer choices", async () => {
     const catalog = activeModelCatalog();
-    const model = OPENAI_COMPATIBLE_VENDOR_PRESETS.deepseek.defaultModel;
+    const model = "deepseek-flash";
     const provider = requiredFixture(catalog.providers.deepseek);
     const initial = makeSettings();
     initial.llm.provider = "deepseek";

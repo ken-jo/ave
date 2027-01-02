@@ -21,6 +21,7 @@ import { errorMessage } from "../../shared/error-message.js";
 import type { ComponentConsent, HookComponentConsent, McpComponentConsent } from "../../shared/git-marketplace.js";
 import { UNAUTHORIZED_FRAME, admitHostRendererSender } from "../gated.js";
 import type { IpcDeps } from "../types.js";
+import { unreadSettingsPath, whenSettingsRead } from "../../data/settings-read-state.js";
 import { broadcastSettingsSnapshot, mutateMarketplaceProviderPresets } from "./settings.js";
 import { announceStateChange } from "../state-changes.js";
 import { createCoreCommands } from "../core-command.js";
@@ -372,10 +373,12 @@ export async function loadInstalledContent(deps: IpcDeps, assetToken: string, ro
     import("../../marketplace/content/agent-plugin-mcp-runtime.js"),
     deps.scriptHookManager ? import("../../marketplace/content/agent-plugin-hook-runtime.js") : undefined,
   ]);
-  const mcpRuntime = new AgentPluginMcpRuntime(deps.mcpManager, {
+  const generations = deps.pluginBundleLifecycle;
+  if (!generations) throw new Error("installed content requires the extension generation lifecycle");
+  const mcpRuntime = new AgentPluginMcpRuntime(deps.mcpManager, generations, {
     onConnectionChanged: () => announceExtensionChange(deps, { change: "content" }),
   });
-  const hookRuntime = hooks && deps.scriptHookManager ? new hooks.AgentPluginHookRuntime(deps.scriptHookManager) : undefined;
+  const hookRuntime = hooks && deps.scriptHookManager ? new hooks.AgentPluginHookRuntime(deps.scriptHookManager, generations) : undefined;
   let service: InstalledContentService;
   const store = await ContentStore.open({
     root,
@@ -431,16 +434,17 @@ export function registerMarketplaceContentHandlers(
   const servedFile = command("content.servedFile", async ({ kind, name, path }: { kind: string; name: string; path: string }) =>
     (await loaded())?.service.servedFile(kind, name, path) ?? null);
   installContentAssetProtocolHandler(protocol, assetToken, (kind, name, path) => servedFile({ kind, name, path }));
-  deps.settingsService.onChanged("marketplaceContentRecoveryRequired", () => {
-    announceExtensionChange(deps, { change: "content" });
-  });
+  const announceContent = () => { announceExtensionChange(deps, { change: "content" }); };
+  deps.settingsService.onChanged("marketplaceContentRecoveryRequired", () => { whenSettingsRead(announceContent); });
 
   const installed = command(CHANNELS.marketplaceContent.installed, async (): Promise<InstalledContentResult> => {
     const runtime = await loaded();
     if (!runtime) return { ok: false, error: "installed-content-unavailable" };
     if (!deps.pluginBundleLifecycle) throw new Error("installed content requires the extension generation lifecycle");
     const content = runtime.service.installed();
-    const targets = runtime.store.lifecycle().flatMap((state) => {
+    // What is installed is judged by the settings: while they cannot be read, no package is in doubt and no restart helps.
+    const settingsRead = unreadSettingsPath() === undefined;
+    const targets = !settingsRead ? [] : runtime.store.lifecycle().flatMap((state) => {
       if (state.state === "settled" || state.state === "removed") return [];
       const { kind, name, canRepair, canRemove } = state.target;
       if (kind === "language") {
@@ -451,7 +455,7 @@ export function registerMarketplaceContentHandlers(
     });
     const recovery = targets.map(({ kind, name }) => `${kind}:${name}`);
     const repair = targets.filter(({ canRepair }) => canRepair).map(({ kind, name }) => `${kind}:${name}`);
-    const hold = runtime.store.hasRecoveryHold();
+    const hold = settingsRead && runtime.store.hasRecoveryHold();
     return { ok: true, content: {
       ...content,
       mcpDiagnostics: runtime.mcpDiagnostics(),

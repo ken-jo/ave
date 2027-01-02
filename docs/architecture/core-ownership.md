@@ -27,10 +27,62 @@ a transport error. A missing receipt leaves the exit unconfirmed.
 The host supplies the launch function. After a ready process crashes,
 `CoreProcess` waits for the child and
 all pipes to close, then starts a fresh epoch with a new key. It permits
-three restarts within any five-minute window before profile reservation. A startup error, bad handshake,
-invalid protocol, deliberate shutdown or exhausted restart budget ends the
-attempt. No pending call transfers to the next epoch. Each credential is
+up to three automatic restarts within five minutes. A startup error, bad
+handshake, invalid protocol or deliberate shutdown ends the attempt. After
+the fourth recoverable loss the supervisor pauses. Only a verified, fresh
+local keyboard send can request one more start while the original host
+still holds its profile reader. Check the conversation and cancellation
+before launching and before admitting that send. The automatic budget
+stays spent. A previously published loopback listener waits for recovery
+and rotates its credential. It cannot initiate recovery.
+
+Stopping a turn ends the caller's wait without shortening the transport
+deadline. A late admission is released in the same epoch. The next turn
+for that conversation waits for cleanup while unrelated conversations
+can continue. Only failure of the shared transport or its original
+deadline retires the epoch. No pending call transfers to the next epoch. Each credential is
 valid for one child only. A fresh connection starts with no pending grant.
+
+Before enabling this by default on Windows, verify that stopping during
+an answer cannot stall the final transcript save for the full write
+deadline, and that a stalled shared service (not just its client relay)
+can recover without restarting the application. Neither case is covered
+by the direct-child cancellation check.
+
+## Session control on Windows, macOS and Linux
+
+Build a development checkout with `AVE_BUILD_SESSION_CORE=1`. Start the
+desktop, command or server host with `AVE_NATIVE_SESSION_CORE=1`. Both
+settings are opt-in. The runtime setting is scrubbed from packaged hosts.
+On Unix, build with the locked dependencies already present in the local
+Cargo cache. Linux executes a verified descriptor on ext, XFS, Btrfs or
+tmpfs. macOS uses the private development build path, checks identity
+before and after spawning and passes an open descriptor for the child to
+compare with its executable path before reading the key. These path checks
+cannot exclude a same-user replacement and restoration inside the launch
+window. They do not establish publisher identity.
+
+The host explicitly negotiates `sessionControl` before admitting a turn.
+The same Rust state machine implements `core/sessionTurn`,
+`core/sessionRemoteTurn` and `core/sessionLocalApi`. The older Windows
+methods address that same state. Absence of the requested capability fails
+startup. An ordinary lifecycle probe does not request it.
+
+- On Windows this selects the shared logon service. Each connection must
+  confirm its profile reservation and the host must hold the matching reader.
+- On macOS and Linux the host first obtains its existing exclusive SQLite
+  transaction. A private core for that host controls turns and credentials
+  only while the transaction is held. It receives no filesystem authority.
+  The child exits on loss of the host. A replacement must pass image and
+  protocol checks again and inherits no work. Sharing a single process
+  between independent Unix hosts and moving the file writer remain open.
+
+Use `scripts/check-core-stdio.ts` with the built executable. On Unix it
+also stages the image, starts through the verified descriptor, interrupts
+the owner and checks the next epoch, stale tickets and authentication.
+On Windows the `--windows-sharing` case checks legacy and common methods
+against the same live service. These probes do not establish that a signed
+desktop package starts or that the model loop has moved out of the host.
 
 ## Windows service trial
 
@@ -40,6 +92,8 @@ location in the host bundle. Before opening the profile, launch that build
 with `AVE_NATIVE_WINDOWS_QUERIES=1` to select the native owner. Omit the
 runtime flag for the control group. A normal build has no pin and the
 packaged app cannot opt in. The experiment has no installer payload.
+The [cutover checklist](#cutover-checklist) covers the separate internal
+package and the difference between package and signer verification.
 
 The first asynchronous OS query or profile reservation starts
 the owner. Concurrent requests share that start. Each launch
@@ -74,14 +128,50 @@ cancels only its connection. The shutdown receipt follows cancellation,
 worker join and release of the profile. The last disconnect allows a
 short idle interval before the listener exits.
 
+For large session lists the confirmed profile owner can rank up to 20,000
+transcripts through the same read channel, independently of the search
+index. The request has a fixed tag and accepts no path. The owner scans
+the pinned directory in batches and queries each leaf relative to that
+handle because an open writer can leave directory entries out of date.
+The owner returns the newest 128 rows and any ties at the cutoff. The
+host checks the count and returned names, breaks timestamp ties, and
+rechecks ownership, project scope and the displayed files by descriptor.
+If a filter exhausts that prefix, the host reads a complete page.
+Only simultaneous requests share work. If the hint is unavailable or inconsistent,
+the host ranks valid names locally while retaining the owner checks. A lost
+owner fails the request.
+
 The confirmed profile service also answers bounded read-only search queries
 against the existing Windows session index. It accepts structured filters
-and search text. SQL and paths are selected by the service. The host retains
-source admission and the original transcript search for uncovered ranges.
+and search text. An idle inventory can also request up to 128 session IDs
+at a time by decimal SQLite row ID. SQL and paths are selected by the
+service. The host retains source admission and the original transcript
+search for uncovered ranges. The inventory checks for entirely absent
+rows in an otherwise usable index. An unreadable or declined page stops
+that inventory without publication. Older services can decline this optional
+read without losing the connection. Each page carries the pinned file
+identity and change clock. Before copying the source for a repair, the
+owner compares that generation with the handle pinned through commit.
+Each successful batch invalidates the inventory. A pass can publish up
+to three batches of at most 128 rows each. If work remains, a new pass
+starts after an idle delay with fresh admission. Foreground contention
+defers the pass up to five times with increasing delays. Closing the
+store cancels both running and scheduled work. Refused writes are never
+retried. This does not retire a crash marker or replace startup corruption
+recovery.
 The host projects admitted session rows. The profile owner validates and
 applies those rows in an isolated database, checks the sealed transaction
 and publishes the index. Each batch has an unpredictable token and
 ordered parts. A matching single row can skip database replacement.
+When a Windows store closes, it stops scheduling index work and retains
+the rows still owed by later saves. If a foreground incremental update
+has started staging rows, normal shutdown gives that transaction up to
+one second to finish its commit and conditional marker cleanup before
+retiring the sandbox and profile owner. The existing shutdown deadline
+can cut this short. No search, inventory, rebuild or queued transaction
+gets this grace period. Publication still checks live authority. An
+unfinished update leaves a repair marker for recovery at the next boot.
+
 Before the first source mutation the profile owner creates a durable
 search repair marker if none exists. Creation cannot replace an existing
 record of outstanding rows. Marker cleanup requires a matching file
@@ -118,8 +208,24 @@ probe. The service then holds the sole writer reservation. The host opens
 a read-only transaction in rollback mode before confirming the reservation
 in the same epoch. A host reader alone cannot approve a write. It prevents
 both older and newer clients from starting after a service crash until the
-old host exits. Losing a reserved owner is terminal for that connection.
-The host must be restarted to elect another writer.
+old host exits. If the initial reservation or reader attachment fails,
+the host closes the writer. Once confirmed, the same host can keep its
+reader and resume in a new epoch. It must confirm the replacement before
+sending protected work. It never resends a turn to that replacement.
+
+An unsubmitted keyboard message can wait for the same host to restore
+its profile. Recheck the session and retained reader before admitting it.
+On failure the renderer keeps the draft. Replay, remote control and
+unattended requests cannot use that wait to carry authority across epochs.
+
+The Windows profile writer admits one turn per conversation through the
+negotiated `core/windowsTurn` capability. It returns a ticket local to that
+connection. Only that session and ticket can release the slot after
+persistence. Loss discards all tickets, withdraws pending approval cards
+and cancels the affected turns. A detached shell retains its original
+profile lifetime until its process group has been retired.
+The host still runs the conversation loop and provider calls. Admission
+does not authorize a tool, grant permission or change the model request.
 
 ### Configuration and permission files
 
@@ -165,6 +271,23 @@ in place must still match its original identity. The only two-link exception bel
 in-progress history transfer. The host supplies a verified checkpoint number.
 Rust derives the snapshot path under the pinned session directory and checks
 both names against one file identity and change time across the grant.
+
+A pre-compaction snapshot takes the same slot. Before preparing messages,
+the host binds the writer generation, the sessions and checkpoint directories,
+and the previous file identity or its absence. Rust derives the destination
+from the session ID and positive checkpoint number. It refuses linked files
+and large history archives. The host keeps the original history until the
+writer confirms publication. A refusal or lost receipt stops compaction.
+Snapshots cannot overwrite history archives of 128 MiB or more. Reads of
+live and saved history wait behind the same transcript's publication and
+recheck the owner before opening the file. Unknown entries, including files
+the user put in a session directory, block deletion of that session.
+A retired journal and recognized interrupted stages can be removed only
+under their expected parents. The host uses the checkpoint writer's lock
+protocol to reclaim an expired lease and rechecks every sibling before
+passing the refreshed directory stamp to the service. A live lease blocks
+the operation.
+
 Above 1 MiB the authenticated profile owner requests `prepareUpload`.
 Only after that transaction is admitted may the host interleave data with
 control frames. A leading NUL identifies a data record at a frame boundary.
@@ -204,7 +327,86 @@ newline state. An ambiguous write must never be replayed. The host still
 constructs interrupted messages for display and manages indexes, history
 and independent profiles.
 
+### Local API and queued input
+
+In the session trial the host binds the HTTP listener and writes
+discovery. The confirmed Rust profile owns one bearer digest. Open, check
+and close require the current connection. A new profile starts with no
+registration. The host sends only a digest of a well-formed credential over
+the private channel. There is no local authentication fallback. Public
+agent cards retain their existing discovery rules.
+
+Owner loss closes live connections, including event streams, and cancels
+pending local approvals. A replacement can publish a new port and key only
+after confirming the retained profile reader. Shutdown cancels recovery.
+Clients must read discovery again. Neither an interrupted request nor an
+old approval transfers to the new connection. This does not move HTTP
+parsing, remote access or the conversation loop into the service.
+
+A waiting message stays in its queue until the owner admits the input.
+Progress before admission cannot consume the row. Owner loss pauses the
+queue for the user to resume explicitly.
+
+### Input acknowledgement
+
+For a model turn with persistence enabled, both session runtimes wait for
+the existing pre-journal save before reporting input acceptance. The
+desktop can display the pending message immediately. A crash before the
+first save can still lose an unacknowledged draft. A crash after the
+rename can leave a saved row without a receipt. Check the conversation
+before submitting it again.
+
+A lost publication receipt requires proof of the same synced transcript
+under the current owner's file lock. Retry only a transient failure known
+to precede publication, with the same original and authority. Never replay
+an unresolved grant. If saving cannot be confirmed, keep the live input
+once in memory and warn once per outage. Acceptance means that the live
+turn owns the input. It does not guarantee persistence during an outage.
+
+A submission can be refused even when the invocation finishes normally.
+A matching input event confirms the desktop draft. Queued and remote
+submissions use the same admission callback. A remote request carries
+its own host-bound identity. Only a confirmed input releases its pending
+text and attachments. Commands and blocked prompts have their own
+acknowledgement paths. Editing and resubmitting older rows, prepared
+prompts and app-emitted messages can still acknowledge before a save.
+
+### Paired remote turns
+
+The host checks the paired share and reserves the conversation synchronously.
+In the session trial, execution also needs a ticket for the confirmed
+profile. The service receives a digest of the host-derived actor, pairing,
+share, scope and public turn identity. Only that connection can cancel or
+finish the matching ticket. Cancellation does not release the slot. A close
+discards it, and the host aborts the turn on reader or profile loss. The host
+rechecks the share before applying a cancellation. A stale receipt cannot
+pause the goal of a subsequent conversation. Queued messages take a ticket
+only when dispatched. An older peer can negotiate without this capability,
+but the request then fails before transmission.
+
+An immediate send keeps its attachment and receipt reserved until the
+input is admitted. Registration alone cannot acknowledge it. Before admission,
+a failed generation releases the claim for an explicit retry. After admission,
+the host blocks replay even if the model fails. Queued sends acknowledge the
+queue reservation immediately.
+
+Run the shared service probe with `--windows-sharing` to exercise two
+connections, wrong bindings, stale tickets and relay loss. The command
+port tests cover revoked shares, cancellation during registration and
+late replies. Pairing, HTTP and model execution still run in the host.
+
 ### Policy decisions
+
+A host selecting session control uses the same Rust policy on Windows,
+macOS and Linux. The handshake must also advertise `sessionPolicy`. Without
+it, a policy request fails before transmission. The host checks its
+profile and generation again after the response. The older Windows method
+continues to use the same evaluator for clients that still send it.
+
+The private channel check compares the five projections of each request
+with the host decision pipeline. It checks reconnected and stale epochs
+separately. The Unix probe also revokes the host lock during a pending
+request. These checks do not grant filesystem access to the Unix core.
 
 For initial and post-review decisions including unattended calls, the service receives
 bounded decision facts and returns a verdict code. The host holds the
@@ -225,7 +427,8 @@ owner pipe, final execution checks and kill-on-close job independent.
 The private configuration channel cannot submit commands. AppContainer
 holders, token queries and installation receipts keep their own entry
 points. A changed image or a retired owner prevents a new launch.
-Switching defaults requires the signed trials and release gates below.
+Losing the profile owner stops background shells as well as foreground
+commands. Switching defaults requires the trials and release gates below.
 
 ## One migration path
 
@@ -242,6 +445,61 @@ needed. For a measured performance motivation, attribute a visible stall
 of at least 50 ms to core work, or show at least 100 ms and 20% of a user
 wait removed. A renderer batching delay or a synthetic ping cost cannot
 establish that result.
+
+### Cutover checklist
+
+Keep the ordinary installer and both development switches independent.
+Record the exact build, OS, architecture, profile type, workload and outcome
+for each item. A development executable or protocol probe cannot establish
+the behavior of an installed app.
+
+Before enabling the service by default:
+
+- [ ] **Packaging.** Check the internal package for each target architecture.
+  Verify the core, helpers, DLLs and unpacked ASAR locations against the
+  manifest and pinned binary. Verify the installed ACLs, path locks and
+  ordinary account startup. Reject image replacement after restart or upgrade.
+  Record signer identity and validation separately. Unsigned packages
+  cannot establish publisher identity.
+- [ ] **Single authority.** Verify desktop, headless server and command clients
+  against the same user-session service. Exercise older profiles and competing
+  readers, denial of a second writer, independent profiles, handoff and final
+  shutdown. Record which process owns listeners, authentication, approval,
+  execution, data and recovery. Inventory remaining in-process services.
+- [ ] **Recovery.** On Windows, macOS and Linux test normal quit, mid-turn
+  failure, quit during a turn, replacement failure and restart exhaustion.
+  Verify no stale grants, automatic replay, lost input, orphan jobs or
+  corrupted snapshots. Reject old epochs and credentials before effects.
+  Interrupt a paired send between registration and input admission and
+  verify one accepted copy after retry. Verify the interrupted transcript
+  distinguishes a lost core from user cancellation and host shutdown.
+  Test a stalled peer separately from an exited peer. The development
+  trial observed a stop delayed by 10.5 seconds on a stalled peer. Test
+  the fourth loss in five minutes, rejection of replay and recovery on
+  a fresh verified send after automatic recovery stops. Check the missing or replaced executable
+  message without disclosing the local path.
+- [ ] **Listeners.** Confirm event streams and incomplete requests close on
+  loss. Check a second loss during registration, bind and discovery publication.
+  Resume only with the same host reader and a fresh capability. Shutdown must
+  cancel recovery. Verify the remote surface independently of loopback.
+- [ ] **Compatibility.** Compare decisions, command ordering, recovered rows
+  and provider request bytes for existing and new profiles. On the same
+  machine, run `node scripts/perf/bench-provider-requests.mjs <reference-tree> <candidate-tree>`
+  for 51 offline request comparisons. Run
+  `src/engine/turn/__tests__/resume-compaction.test.ts` in both trees to
+  verify three recent summaries and a single consolidation. Exercise interrupted
+  writes with fresh, expired and replaced checkpoint leases.
+- [ ] **Responsiveness.** Compare the same scripted turns, tools and repeated
+  inputs on each build. Record main loop p99 and maximum (targets 16 and
+  50 ms), input p95 (50 ms), first delta regression (at most 5 ms), search,
+  tool overhead, startup, shutdown and retained memory. Separate initialization
+  from steady state and distinguish provider delay from local work.
+- [ ] **Internal use.** Record one internal release with zero attributable
+  core-loss regressions before switching defaults. Include the denominator
+  and report missing coverage explicitly.
+
+Before removing the old path, keep the compatibility route for one release
+and repeat mixed-client, recovery, dependency, package and startup checks.
 
 ### Service boundaries
 

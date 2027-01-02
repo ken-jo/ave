@@ -247,8 +247,10 @@ export function useSettings(api: AveApi): UseSettingsResult {
         ? deprecation : null;
       setDeprecatedLlmModel((current) => current && nextNotice && modelDeprecationKey(current) === key ? current : nextNotice);
       setDueSoonReminderOn(settings.alerts?.kinds[DUE_SOON_KIND_KEY]?.enabled === true);
-      setIdleMemoryNoticeUndelivered(settings.system?.idleMemoryNoticeSeen === undefined);
-      setIdleMemoryNoticeVisible(settings.system?.idleMemoryNoticeSeen !== true
+      // A file that could not be read does not say whether the person saw the notice.
+      const settingsRead = settings.activeChatModel?.kind !== "none" || settings.activeChatModel.reason !== "settings-not-read";
+      setIdleMemoryNoticeUndelivered(settingsRead && settings.system?.idleMemoryNoticeSeen === undefined);
+      setIdleMemoryNoticeVisible(settingsRead && settings.system?.idleMemoryNoticeSeen !== true
         && (settings.features?.idlePreferenceRefresh === true || settings.features?.idleMemoryConsolidation === true));
       const nextSubscriptionRuntime = activeSubscriptionRuntimeFromSettings(settings);
       activeSubscriptionRuntimeRef.current = nextSubscriptionRuntime;

@@ -7,7 +7,32 @@ const DISPLAY_ENCODED_PARAMETER_RE = /^(?:[-–—―]+|\/)(?:e|ec|en|enc|enco|e
 export function isEncodedPowerShellParameter(value: string): boolean { return DISPLAY_ENCODED_PARAMETER_RE.test(value); }
 
 const DISPLAY_SCRIPT_PARAMETER_RE = /^(?:[-–—―]+|\/)(?:c|co|com|comm|comma|comman|command|commandwithargs|cwa|f|fi|fil|file)(?::.*)?$/i;
-const DISPLAY_VALUE_PARAMETER_RE = /^(?:[-–—―]+|\/)(?:workingdirectory|configurationname|configurationfile|custompipename|executionpolicy|inputformat|outputformat|settingsfile|version|windowstyle)$/i;
+const VALUE_PARAMETERS = ["workingdirectory", "configurationname", "configurationfile", "custompipename", "executionpolicy", "inputformat", "outputformat", "settingsfile", "version", "windowstyle"];
+const DISPLAY_VALUE_PARAMETER_RE = new RegExp(`^(?:[-–—―]+|/)(?:${VALUE_PARAMETERS.join("|")})$`, "i");
+
+/** The place behind the switches and their values: of a script parameter, or of the bare word that is the text or the file. */
+function behindSwitches(args: readonly string[]): number {
+  for (let index = 0; index < args.length; index += 1) {
+    const word = args[index] ?? "", name = /^(?:[-–—―]+|\/)([a-z]+)$/iu.exec(word)?.[1]?.toLowerCase();
+    if (name === undefined || isScriptParameter(word)) return index;
+    if (name === "ep" || name === "wd" || VALUE_PARAMETERS.some((value) => value.startsWith(name))) index += 1;
+  }
+  return args.length;
+}
+
+const isScriptParameter = (word: string): boolean => isEncodedPowerShellParameter(word) || DISPLAY_SCRIPT_PARAMETER_RE.test(word);
+
+/** Where `powershell "text"` has its text, or -1 where a script parameter, a script file or nothing stands there. */
+export function powerShellTextPosition(args: readonly string[]): number {
+  const at = behindSwitches(args), word = args[at];
+  return word === undefined || isScriptParameter(word) || /^[^\s;|&]+\.ps1$/iu.test(word) ? -1 : at;
+}
+
+/** Whether PowerShell takes its text from standard input: nothing names one, or `-` does. */
+export function readsPowerShellInput(args: readonly string[]): boolean {
+  const at = behindSwitches(args), word = args[at];
+  return word === undefined || word === "-" || isScriptParameter(word) && args[at + 1] === "-";
+}
 
 // Reject the complement of the positive literal alphabet before reading option prefixes.
 const UNPROVEN_ARGUMENT_CHARACTER_RE = /[^\p{L}\p{N}\p{P}\p{S} ]/u;
@@ -60,7 +85,8 @@ export function decodePowerShellEncodedCommands(input: ShellCommandInput, dialec
   return scripts;
 }
 
-function decodeLiteralOperand(operand: string): string | null {
+/** The text of an encoded command; null where the operand is no base64 of one. */
+export function decodeLiteralOperand(operand: string): string | null {
   const encoded = operand.replace(/[\t\n\v\f\r ]+/g, "");
   if (!/^[A-Za-z0-9+/]+={0,2}$/.test(encoded) || encoded.replace(/=+$/, "").length % 4 === 1) return null;
   const bytes = Buffer.from(encoded, "base64");

@@ -1,4 +1,5 @@
 /** Guided setup applies one host-owned configuration after readiness; advanced listener controls remain separate. */
+import { ENDED_NOT_SAVED } from "../../../shared/ended-not-saved.js";
 import { Loader } from "../../../components/ui/loader.js";
 import { createPortal } from "react-dom";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -6,7 +7,7 @@ import { useTranslation } from "../../../i18n/react.js";
 import { Badge } from "../../../components/ui/badge.js";
 import { Button } from "../../../components/ui/button.js";
 import { SettingsSection } from "../components/PageShell.js";
-import { TAILNET_OBSERVER_PORT_BLOCKED, type TailnetObserverSnapshot } from "../../../shared/tailnet-observer-config.js";
+import { isTailnetWatchOnly, TAILNET_OBSERVER_PORT_BLOCKED, type TailnetObserverSnapshot } from "../../../shared/tailnet-observer-config.js";
 import { useCopyFlash } from "../hooks/use-copy-flash.js";
 import {
   TailnetObserverSection,
@@ -61,7 +62,7 @@ function ConnectButton({
 }) {
   return (
     <Button
-      className="gap-1.5"
+      className="min-w-28 gap-1.5"
       disabled={busy}
       onClick={() => void onConnect()}
       data-testid={testId}
@@ -178,6 +179,20 @@ export function TailnetSetupCard({ api, onCreateInvitation, onSetupClosed, onSna
     setAdmissionBusy(false);
   }, [admissionBusy, api, readSnapshot]);
 
+  // Computers set up before phones could act stay watch-only until the owner presses this.
+  const allowControl = useCallback(async () => {
+    if (busy || snapshot === null) return;
+    setBusy(true);
+    setError(null);
+    setErrorOutput(null);
+    const result = await api.tailnetObserver.apply({
+      ...snapshot.saved, enabled: true, pairedSharingEnabled: true, controllerEnabled: true,
+    });
+    await readSnapshot();
+    if (!result.ok) setError(result.error);
+    setBusy(false);
+  }, [api, busy, readSnapshot, snapshot]);
+
   // The manual form is both the escape hatch beside the connect button and the one on the status card. Only the first of
   // those can finish setup, so a save made from the status card refreshes the facts and leaves the form open.
   const finishFromManualForm = useCallback(async () => {
@@ -269,21 +284,18 @@ export function TailnetSetupCard({ api, onCreateInvitation, onSetupClosed, onSna
    * is no pairing to waive an approval for, and a control that cannot act is
    * worse than an absent one.
    */
-  const admissionWarning = admissionError?.enabling === false ? t("tailnetSetup.ownDeviceAdmissionReleaseFailed")
+  const admissionWarning = admissionError?.code === ENDED_NOT_SAVED ? t("formatIpcError.endedNotSaved")
+    : admissionError?.enabling === false ? t("tailnetSetup.ownDeviceAdmissionReleaseFailed")
     : snapshot.ownDeviceAdmission === null ? t("tailnetSetup.ownDeviceAdmissionUnavailable")
     : admissionError ? tailnetObserverErrorText(admissionError.code, t) : null;
-  const ownDeviceAdmissionControl = snapshot.effective.pairedSharingEnabled ? (
+  const ownDeviceAdmissionControl = snapshot.effective.enabled && snapshot.effective.pairedSharingEnabled ? (
     <div className="min-w-0 space-y-1" data-testid="tailnet-own-device-admission">
       <div className="flex flex-wrap items-center gap-2">
-        {snapshot.ownDeviceAdmission === true && (
-          <Badge variant="secondary" data-testid="tailnet-own-device-admission-state">
-            {t("tailnetSetup.ownDeviceAdmissionOn")}
-          </Badge>
-        )}
         {snapshot.ownDeviceAdmission !== false ? (
           <Button
             key="release"
-            variant="ghost"
+            className="min-w-28"
+            variant="outline"
             disabled={admissionBusy}
             onClick={() => void setOwnDeviceAdmission(false)}
             data-testid="tailnet-own-device-admission-release"
@@ -292,6 +304,7 @@ export function TailnetSetupCard({ api, onCreateInvitation, onSetupClosed, onSna
           </Button>
         ) : (
           <Button
+            className="min-w-28"
             variant="outline"
             disabled={admissionBusy}
             onClick={() => void setOwnDeviceAdmission(true)}
@@ -299,6 +312,11 @@ export function TailnetSetupCard({ api, onCreateInvitation, onSetupClosed, onSna
           >
             {t("tailnetSetup.ownDeviceAdmissionAllow")}
           </Button>
+        )}
+        {snapshot.ownDeviceAdmission === true && (
+          <Badge variant="secondary" data-testid="tailnet-own-device-admission-state">
+            {t("tailnetSetup.ownDeviceAdmissionOn")}
+          </Badge>
         )}
       </div>
       {admissionWarning === null ? (
@@ -314,6 +332,8 @@ export function TailnetSetupCard({ api, onCreateInvitation, onSetupClosed, onSna
       )}
     </div>
   ) : null;
+
+  const watchOnly = isTailnetWatchOnly(snapshot.effective);
 
   const manualToggle = (
     <Button
@@ -346,7 +366,15 @@ export function TailnetSetupCard({ api, onCreateInvitation, onSetupClosed, onSna
           {portBlockText}
         </p>
       ) : null}
-      {!showSetup ? (
+      {watchOnly ? (
+        <div className="mb-3 space-y-2 rounded-md border border-border bg-card p-3" data-testid="tailnet-setup-watch-only">
+          <p className="text-body-sm">{t("tailnetSetup.watchOnly")}</p>
+          <Button variant="outline" disabled={busy} onClick={() => void allowControl()} data-testid="tailnet-setup-allow-control">
+            {t("tailnetSetup.allowControl")}
+          </Button>
+        </div>
+      ) : null}
+      {!showSetup && snapshot.effective.enabled ? (
         <div className="min-w-0 space-y-3" data-testid="tailnet-setup-status">
           <p className="text-body-sm font-medium">{t("tailnetSetup.statusTitle")}</p>
           <p
@@ -459,9 +487,11 @@ export function TailnetSetupCard({ api, onCreateInvitation, onSetupClosed, onSna
               >
                 {tailnetEnvironmentText(snapshot.environment, t)}
               </p>
-              <p className="text-micro text-muted-foreground">
-                {t("tailnetSetup.connectDescription")}
-              </p>
+              {watchOnly ? null : (
+                <p className="text-body-sm" data-testid="tailnet-setup-phone-can">
+                  {t("tailnetSetup.connectDescription")}
+                </p>
+              )}
             </div>
             <div className="flex flex-wrap items-center gap-2">
               <ConnectButton busy={busy} label={t("tailnetSetup.connect")} onConnect={connect} t={t} />

@@ -25,7 +25,7 @@ const workflow = parse(readFileSync(resolve(root, ".github/workflows/ci.yml"), "
 describe("Vitest tier selection", () => {
   it("names only collected native suites", () => {
     const collected = new Set(collectedVitestFiles(root));
-    expect(NATIVE_TIER_TESTS).toHaveLength(22);
+    expect(NATIVE_TIER_TESTS).toHaveLength(24);
     expect(NATIVE_TIER_TESTS).toContain("src/permissions/__tests__/sealed-dependency-worker.native.test.ts");
     expect(NATIVE_TIER_TESTS).toContain("src/sandbox/__tests__/mxc-runtime-grant.windows.test.ts");
     for (const test of NATIVE_TIER_TESTS) expect(collected.has(test), test).toBe(true);
@@ -190,7 +190,7 @@ describe("Vitest tier CI wiring", () => {
       default_vitest_tiers: gh("steps.tiers.outputs.default_vitest_tiers || 'default,native'"),
       tier_job_native: gh("steps.tiers.outputs.tier_job_native || 'false'"),
       vitest_tier_job: gh("steps.tiers.outputs.vitest_tier_job || 'false'"),
-      windows_tier_tests: gh("steps.docs-impact.outputs.docs_only != 'true' && steps.tiers.outputs.windows_tiers != ''"),
+      windows_tier_tests: gh("!github.event.pull_request.draft && steps.docs-impact.outputs.docs_only != 'true' && steps.tiers.outputs.windows_tiers != ''"),
     });
   });
 

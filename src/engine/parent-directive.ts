@@ -22,6 +22,8 @@ export type ParentDirectiveDropReason =
   | "terminal-recipient"
   | "child-not-resumable"
   | "recipient-unavailable"
+  // The stored record of the sender or the child cannot be read now: the same message may be sent again.
+  | "record-unreadable"
   | "pending-cap"
   | "storage-failed"
   | "mailbox-unavailable";

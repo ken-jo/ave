@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { wirePackageGenerations } from "../../__tests__/support/package-generations.js";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -14,7 +15,6 @@ import { writeAuthorityFileAtomicAtPath } from "../../main/storage/feature-names
 import { bindAveHomeAuthority } from "../../shared/ave-home-authority.js";
 import { bootWindowsHomeDriftFixture } from "../../__tests__/support/windows-home-drift.js";
 import { useConfigurationOwner } from "../../__tests__/support/configuration-owner.js";
-import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { deferred } from "../../__tests__/support/deferred.js";
 import * as networkGuard from "../../core/network-guard.js";
@@ -272,7 +272,6 @@ function createSession(state: Fixture, options: { store?: Map<string, string>; c
 }
 
 describe("remote authorization", () => {
-  withSourceHostResources();
   useConfigurationOwner();
 
   it.runIf(process.platform === "win32").each(["held response", "refresh on reply", "reconnect", "unleased reconnect"] as const)("handles bundled OAuth predecessors across %s", async (outcome) => {
@@ -367,7 +366,8 @@ describe("remote authorization", () => {
     };
     const manager = new McpManager(new McpGovernance(join(home, "policy.json")), registry, networkFetch, configPath,
       undefined, undefined, secrets, { secrets, redirectCatchers: new AuthRedirectCatchers(), openAuthorizationUrl });
-    const runtime = new AgentPluginMcpRuntime(manager, { trust: new PluginMcpTrustStore(), dataDirForPackage: async () => root });
+    const generations = wirePackageGenerations(manager);
+    const runtime = new AgentPluginMcpRuntime(manager, generations, { trust: new PluginMcpTrustStore(), dataDirForPackage: async () => root });
     if (isReconnect) manager.registerBundledCredentialSource("agent-plugin", {
       installedPackages: async () => new Set([item.name]),
       list: () => [{ ...declaration, packageName: item.name, serverName: "remote" }],
@@ -394,7 +394,7 @@ describe("remote authorization", () => {
         return;
       }
       const owner = predecessorTool.pluginGeneration;
-      const lastLease = outcome === "reconnect" ? undefined : runtime.acquireExact(owner.pluginId, owner.generationId);
+      const lastLease = outcome === "reconnect" ? undefined : await generations.acquireExact(owner.pluginId, owner.generationId);
       const oldCall = manager.callTool(predecessorTool.mcpServerId, "read", { call: "predecessor" });
       void oldCall.catch(() => {});
       try {

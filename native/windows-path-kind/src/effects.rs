@@ -23,6 +23,7 @@ pub use home::boot::recover_configuration_marker;
 pub use home::configuration::commit_configuration;
 pub use home::journal::settle_journal;
 pub use home::profile::{ProfilePin, SearchIndexPin};
+pub use home::session_catalog::session_catalog;
 pub use home::search_index::{SearchReceipt, SearchStage};
 pub fn valid_session_id(id: &str) -> bool {
     home::replace::valid_session_id(id)

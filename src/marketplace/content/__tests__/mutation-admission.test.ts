@@ -7,7 +7,7 @@ import { describe, expect, it, vi } from "vitest";
 import * as storeModule from "../store.js";
 import * as ledgerModule from "../ledger.js";
 import { EMPTY_MARKETPLACE_POLICY } from "../../sources/policy.js";
-import { SettingsService, settingsFilePath, type AppSettings } from "../../../data/settings-store.js";
+import { SettingsService, type AppSettings } from "../../../data/settings-store.js";
 import { unavailableSecretEncryption } from "../../../__tests__/support/host-runtime.js";
 import { marketplaceProviderPresetSecretKey } from "../../../shared/marketplace-package-assets.js";
 import { deferred } from "../../../__tests__/support/deferred.js";
@@ -17,10 +17,12 @@ import { createContentActivation, loadInstalledContent } from "../../../ipc/doma
 import type { IpcDeps } from "../../../ipc/types.js";
 import { writeAuthorityFileAtomicAtPath, writeFileAtomicAtPath } from "../../../main/storage/feature-namespace.js";
 import { McpGovernance } from "../../../mcp/mcp-governance.js";
+import { wirePackageGenerations } from "../../../__tests__/support/package-generations.js";
 import { McpManager } from "../../../mcp/mcp-manager.js";
 import { ToolRegistry } from "../../../tools/registry.js";
 import { InstalledContentService } from "../service.js";
 import { revocationRegistry } from "../../../plugins/revocation/revocation-registry.js";
+import { seedableSettingsFile } from "../../../__tests__/support/settings-file.js";
 
 const { ContentStore, stageLocalAgentPlugin } = storeModule;
 const { ContentLedger } = ledgerModule;
@@ -63,7 +65,10 @@ describe("installed content mutation admission", () => {
       setInstalledPackages: vi.fn(), setInstalledAgentPlugins,
       prepareInstalledAgentPlugins: (items: unknown) => () => setInstalledAgentPlugins(items),
     };
-    const deps = { settingsService, mcpManager, skillStore, getMainWindow: () => null } as unknown as IpcDeps;
+    const deps = {
+      settingsService, mcpManager, skillStore, getMainWindow: () => null,
+      pluginBundleLifecycle: wirePackageGenerations(mcpManager),
+    } as unknown as IpcDeps;
     const snapshots = (version: string, label: string): { loaded: storeModule.LoadedContent[]; broken: [] } => {
       const dir = join(fixture.root, "packages", version);
       const origin = { sourceId: "fixture", sourceOrigin: "custom" as const, commit: "a".repeat(40),
@@ -201,7 +206,10 @@ describe("installed content mutation admission", () => {
       setInstalledPackages: vi.fn(), setInstalledAgentPlugins,
       prepareInstalledAgentPlugins: (items: unknown) => () => setInstalledAgentPlugins(items),
     };
-    const deps = { settingsService, mcpManager, skillStore, getMainWindow: () => null } as unknown as IpcDeps;
+    const deps = {
+      settingsService, mcpManager, skillStore, getMainWindow: () => null,
+      pluginBundleLifecycle: wirePackageGenerations(mcpManager),
+    } as unknown as IpcDeps;
     const snapshots = (version: string, label: string): { loaded: storeModule.LoadedContent[]; broken: [] } => {
       const dir = join(fixture.root, "packages", version);
       const origin = { sourceId: "fixture", sourceOrigin: "custom" as const, commit: "a".repeat(40),
@@ -390,7 +398,7 @@ describe("installed content mutation admission", () => {
       settingsSelections: () => settingsService.getSavedMarketplaceContentSelection(),
     });
     const active = await open(settings);
-    const settingsPath = settingsFilePath(fixture.root);
+    const settingsPath = seedableSettingsFile();
     const original = readFileSync(settingsPath);
     const refused = new Error("Fixture refused before settings write");
     // A cut-off install never reaches the step that takes its row back.
@@ -447,7 +455,7 @@ describe("installed content mutation admission", () => {
       await bootFixture();
       const packageRoot = join(fixture.root, "packages");
       const ledgerPath = join(packageRoot, "ledger.json");
-      const settingsPath = settingsFilePath(fixture.root);
+      const settingsPath = seedableSettingsFile();
       const options = { userDataPath: fixture.root, encryption: unavailableSecretEncryption, secretPolicy: "development" } as const;
       const bootSettings = () => new SettingsService({ ...options, sealLegacyMarketplace: true });
       const initial = new SettingsService(options);
@@ -519,9 +527,11 @@ describe("installed content mutation admission", () => {
 
       for (let restart = 0; restart < 2; restart++) {
         const restarted = bootSettings();
+        const mcpManager = new McpManager(new McpGovernance(), new ToolRegistry(), fetch);
         const { store: reopened } = await loadInstalledContent({
           settingsService: restarted,
-          mcpManager: new McpManager(new McpGovernance(), new ToolRegistry(), fetch),
+          mcpManager,
+          pluginBundleLifecycle: wirePackageGenerations(mcpManager),
           getMainWindow: () => null,
         } as unknown as IpcDeps, "token", packageRoot);
         const selection = restarted.getSavedMarketplaceContentSelection();

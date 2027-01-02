@@ -5,7 +5,7 @@ import { Children, memo, useContext, useEffect, useRef } from "react";
 import { ResumeInProgressContext } from "./transcript-log-context.js";
 import { ChevronDown, ChevronRight } from "lucide-react";
 import { debugLog, isDebugStreamEnabled } from "../../../lib/debug-stream.js";
-import { formatDuration, KOREAN_DURATION_UNITS } from "../../../lib/turn-summary-format.js";
+import { formatDuration } from "../../../lib/turn-summary-format.js";
 import { useTranslation } from "../../../i18n/react.js";
 
 interface WorkGroupProps {
@@ -49,14 +49,12 @@ function WorkGroupImpl({ control, stepCount, streaming, children, turnDurationMs
   const displayOpen = forceOpen || open;
   const completedDuration =
     completed && turnDurationMs !== undefined && turnDurationMs >= 0
-      ? formatDuration(
-          turnDurationMs,
-          locale.startsWith("ko") ? KOREAN_DURATION_UNITS : undefined,
-        )
+      ? formatDuration(turnDurationMs, locale)
       : undefined;
-  const resuming = useContext(ResumeInProgressContext) && streaming;
+  const progress = useContext(ResumeInProgressContext);
+  const resuming = progress === true && streaming;
   const headerLabel = streaming && !resuming
-    ? progressLabel ?? t("workGroup.working")
+    ? progress === "reconnecting" ? t("chatView.reconnecting") : progressLabel ?? t("workGroup.working")
     : completed
       ? completedDuration
         ? t("workGroup.completedWithDuration", { duration: completedDuration })

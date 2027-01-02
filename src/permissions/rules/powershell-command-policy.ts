@@ -327,6 +327,7 @@ export const POWERSHELL_COMMAND_POLICIES: Readonly<Record<string, PowerShellComm
   "push-location": { aliases: ["pushd"], effects: ["cwd-write"], parameters: ["path", "literalpath", "passthru?", "stackname"] },
   "pop-location": { aliases: ["popd"], effects: ["cwd-write"], parameters: ["passthru?", "stackname"] },
   "out-string": { aliases: [], effects: ["local"], parameters: ["inputobject", "width", "stream?"] },
+  "out-null": { aliases: [], effects: ["local"], parameters: ["inputobject"] },
   "get-date": { aliases: [], effects: ["local"], parameters: ["date", "format", "uformat"] },
   "join-path": { aliases: [], effects: ["local"], parameters: ["path", "childpath", "additionalchildpath*", "resolve?"] },
   "expand-archive": { aliases: [], effects: ["local"], sourceEffect: "read", destination: { parameters: ["destinationpath"], position: 1 }, parameters: ["path", "literalpath", "destinationpath", "force?", "passthru?"] },
@@ -378,7 +379,7 @@ export function bindsPowerShellProviderPaths(name: string): boolean {
   return policy !== undefined ? policy.native === undefined : hasPowerShellCmdletShape(canonical);
 }
 
-export const POWERSHELL_ANALYSIS_LIMITS = Object.freeze({ inputChars: 8_000, depth: 16, expressionDepth: 24 });
+export const POWERSHELL_ANALYSIS_LIMITS = Object.freeze({ inputChars: 65_536, depth: 16, expressionDepth: 24 });
 
 export class PowerShellStructuralLimitError extends Error {}
 
@@ -402,3 +403,14 @@ export class PowerShellAnalysisContext {
   }
   private exceed(): never { this.limited = true; throw new PowerShellStructuralLimitError("PowerShell structural limit exceeded"); }
 }
+
+// Every cmdlet's common parameters; a value they take is never a path operand.
+export const COMMON_PARAMETERS: readonly { name: string; switch: boolean }[] = [
+  "erroraction", "errorvariable", "warningaction", "warningvariable", "informationaction", "informationvariable",
+  "outvariable", "outbuffer", "pipelinevariable", "progressaction",
+].map((name) => ({ name, switch: false })).concat([{ name: "verbose", switch: true }, { name: "debug", switch: true }]);
+export const COMMON_PARAMETER_ALIASES = new Map([
+  ["ea", "erroraction"], ["ev", "errorvariable"], ["wa", "warningaction"], ["wv", "warningvariable"], ["infa", "informationaction"],
+  ["iv", "informationvariable"], ["ov", "outvariable"], ["ob", "outbuffer"], ["pv", "pipelinevariable"], ["proga", "progressaction"],
+  ["vb", "verbose"], ["db", "debug"],
+]);

@@ -3,6 +3,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { settleMacrotask } from "../../__tests__/test-helpers.js";
+import { movedStamps, otherFiles } from "../../__tests__/support/moved-file.js";
 import * as homeTrust from "../../shared/ave-home-trust.js";
 import { GATED_EFFECT_PATHS } from "../../permissions/effect-enforcement.js";
 import {
@@ -264,6 +265,32 @@ describe("the background consent an install gives", () => {
 });
 
 describe("background effect approvals", () => {
+  it.each(movedStamps)("saves an approval and a removal after %s", async (_name, move) => {
+    const path = approvalsFile();
+    const subject = (id: string) => backgroundEffectSubject(declaring({ id }), marketplaceEntry({ packagePath: `plugins/${id}` }));
+    const approvals = new PluginBackgroundEffectApprovals(path);
+    await approvals.approve(subject("removed"));
+    move(path);
+    await approvals.approve(subject("new"));
+    move(path);
+    await approvals.revoke("removed");
+    const restored = new PluginBackgroundEffectApprovals(path);
+    expect(restored.isApproved(subject("new"))).toBe(true);
+    expect(restored.isApproved(subject("removed"))).toBe(false);
+  });
+
+  it.each(otherFiles)("approves nothing over %s", async (_name, replace) => {
+    const path = approvalsFile();
+    const subject = (id: string) => backgroundEffectSubject(declaring({ id }), marketplaceEntry({ packagePath: `plugins/${id}` }));
+    const approvals = new PluginBackgroundEffectApprovals(path);
+    await approvals.approve(subject("first"));
+    replace(path);
+    const found = readFileSync(path);
+    await expect(approvals.approve(subject("new"))).rejects.toThrow("changed before publication");
+    expect(approvals.isApproved(subject("new"))).toBe(false);
+    expect(readFileSync(path)).toEqual(found);
+  });
+
   it("retries a locked file without restoring grants revoked or pruned while it was locked", async () => {
     const path = approvalsFile();
     const subject = (id: string) => backgroundEffectSubject(declaring({ id }), marketplaceEntry({ packagePath: `plugins/${id}` }));

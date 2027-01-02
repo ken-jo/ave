@@ -21,6 +21,7 @@ import { createDynamicTool } from "../base.js";
 import { ToolExecutor } from "../executor.js";
 import { ToolRegistry } from "../registry.js";
 import { userPermissionContext } from "./tool-context-fixture.js";
+import { applyUnansweredCardCloseMinutes, DEFAULT_UNANSWERED_CARD_CLOSE_MINUTES } from "../../shared/unanswered-card-close.js";
 
 const invocationCorrelationId = trackInvocationCorrelations();
 
@@ -176,7 +177,7 @@ describe("executor denial history and manual rerun", () => {
     const checks = vi.spyOn(current.manager, "checkDetailed");
     if (lane === "owner-away-skip") {
       current.surfaces.register(SESSION_ID, testSurface(current.sender));
-      current.gate.setOwnerAwayAutoSkipMinutes(1);
+      applyUnansweredCardCloseMinutes(1);
       vi.useFakeTimers();
     }
     try {
@@ -207,7 +208,10 @@ describe("executor denial history and manual rerun", () => {
       expect(entry).toMatchObject({ toolName, source: "plugin", reason: "Nobody can approve this request; do not retry." });
       expect(entry.inputSummary).not.toContain(current.input.password);
       expect(readFileSync(current.historyFile, "utf8")).not.toContain(current.input.password);
-    } finally { if (lane === "owner-away-skip") vi.useRealTimers(); }
+    } finally {
+      applyUnansweredCardCloseMinutes(DEFAULT_UNANSWERED_CARD_CLOSE_MINUTES);
+      if (lane === "owner-away-skip") vi.useRealTimers();
+    }
   });
 
   it("records a headless terminal denial with redacted display data and no persisted replay", async () => {

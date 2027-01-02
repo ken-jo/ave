@@ -24,6 +24,7 @@ export function queueTypedAddresses(items: readonly { readonly typedAddresses?: 
 
 interface QueueInputSource {
   readonly appSource?: string;
+  readonly fromPage?: true;
 }
 
 /** Mixed batches retain app provenance for the whole delivery; text is enveloped by the host send boundary. */
@@ -33,12 +34,13 @@ export function queueAppSource(items: readonly QueueInputSource[]): string | und
   return sources.values().next().value;
 }
 
-/** Preserve queue order and stop a batch before a different app's text. User text keeps the group's app provenance. */
+/** Preserve queue order and stop a batch before a different app's text. User text keeps the group's app provenance.
+ * A message from a paired page shares no delivery: its authority is not the one of the others. */
 export function groupQueueItems<T extends QueueInputSource>(items: readonly T[]): T[][] {
   const groups: T[][] = [];
   let source: string | undefined;
   for (const item of items) {
-    if (groups.length === 0 || (source !== undefined && item.appSource !== undefined && source !== item.appSource)) {
+    if (groups.length === 0 || item.fromPage || groups[groups.length - 1].some(({ fromPage }) => fromPage) || (source !== undefined && item.appSource !== undefined && source !== item.appSource)) {
       groups.push([]);
       source = undefined;
     }

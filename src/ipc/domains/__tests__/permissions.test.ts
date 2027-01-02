@@ -52,6 +52,9 @@ const egressRuntimeMock = vi.hoisted(() => ({
 const { checkProxyMock } = vi.hoisted(() => ({ checkProxyMock: vi.fn<typeof import("../../../main/proxy-check.js").checkProxy>(async () => "ok") }));
 vi.mock("../../../main/proxy-check.js", async (importOriginal) => ({ ...await importOriginal<typeof import("../../../main/proxy-check.js")>(), checkProxy: checkProxyMock }));
 vi.mock("../../../permissions/egress-runtime.js", () => egressRuntimeMock);
+// It lists real folders under Windows names, which no other host has; its own test covers it.
+vi.mock("../../../permissions/windows-closed-files.js", async (importOriginal) => ({ ...await importOriginal<typeof import("../../../permissions/windows-closed-files.js")>(),
+  placesBeyondWindowsLimit: async () => undefined }));
 
 vi.mock("../../../permissions/policy-store.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../../permissions/policy-store.js")>();
@@ -517,6 +520,19 @@ describe("permissions IPC handlers", () => {
         expect.anything(),
       );
     }
+  });
+
+  it("stores a typed file rule in the form in which rules are written", async () => {
+    const { deps, permissionManager } = await setup();
+    Object.assign(deps.conversationLoop, { getSessionExecutionCwd: () => process.cwd() });
+    // Only the isolation of macOS looks at the path itself, and it knows no drives.
+    const { setProcessPlatform } = await import("../../../__tests__/support/process-platform.js");
+    const own = process.platform;
+    setProcessPlatform("win32");
+    try { for (const [typed, stored] of [["Read(C:\\Users\\example\\x.txt)", "Read(C:/Users/example/x.txt)"], [" Edit(C:\\work\\**) ", "Edit(C:/work/**)"], ["Read(private/key.txt)", "Read(private/key.txt)"]] as const) {
+      expect(await invoke(PERMISSIONS.addRule, { pattern: typed, action: "deny", intent: USER_INTENT }), typed).toMatchObject({ ok: true });
+      expect(permissionManager.addRulePersist).toHaveBeenLastCalledWith({ pattern: stored, action: "deny" }, { kind: "user" });
+    } } finally { setProcessPlatform(own); }
   });
 
   it("addRule and removeRule apply validated rule mutations", async () => {

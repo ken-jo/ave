@@ -47,7 +47,7 @@ function BusyComposer({ command, subscribe, sessionId = "session", initialAppSou
     <>
       <MessageQueuePanel
         store={input.store} onSendNow={input.sendNow} onQueueShortcut={input.handleQueueShortcut}
-        heldByApproval={input.held} notice={input.notice}
+        heldByApproval={input.held} notice={input.notice} paused={input.paused} onResume={input.resume}
         {...(input.queueDraftOverLimit === undefined ? {} : { draftCount: input.queueDraftOverLimit.count })}
         refusedDrafts={input.refusedDrafts} canRestoreDraft={input.canRestoreDraft} onRestoreDraft={input.restoreRefusedDraft}
       />
@@ -102,6 +102,100 @@ async function renderBusyComposer(beforeAdd: (input: Extract<ConversationInputCo
   const switchSession = (sessionId: string) => act(async () => { mounted.rerender(view(sessionId)); });
   return { textarea: field(), field, type, sendAfter, rows, command, switchSession };
 }
+
+it("distinguishes the pending keyboard draft from a new one with identical text", async () => {
+  const pending = deferred<void>();
+  const onAsk = vi.fn<Parameters<typeof useConversationInput>[0]["onAsk"]>(() => pending.promise);
+  const { result, rerender } = renderHook((draftIdentity: object) => useConversationInput({
+    composerRef: useRef<ComposerHandle>(null), currentSessionId: "session", question: DRAFT.text, attachments: NO_ATTACHMENTS,
+    draftIdentity, setQuestion: vi.fn(), setAttachments: vi.fn(), onAsk, onAbort: vi.fn(),
+  }), { initialProps: DRAFT });
+  act(() => {
+    result.current.handleComposerSend(captureComposerKeyboardIntent());
+    result.current.handleComposerSend(captureComposerKeyboardIntent());
+  });
+  expect(onAsk).toHaveBeenCalledOnce();
+  const current = onAsk.mock.calls[0][2]?.canReplaceDraft;
+  expect(current?.()).toBe(true);
+  rerender({ ...DRAFT });
+  expect(current?.()).toBe(false);
+  await act(async () => { pending.resolve(); });
+});
+
+it("shows the single post-stop reservation separately until a second Stop returns it to the paused queue", async () => {
+  const queue = new ConversationInputQueue();
+  const afterStopId = requiredFixture(queue.add("fresh", "queue"));
+  queue.pause();
+  const state = { sessionId: "session", snapshot: queue.snapshot(), held: false, running: true, stopping: true } as const;
+  const command = vi.fn<QueueCommand>(async () => ({ ok: true, ...state, afterStopId, revision: 1 }));
+  let publish!: (next: ConversationInputState) => void;
+  const subscribe = (listener: typeof publish) => { publish = listener; return () => {}; };
+  await act(async () => { render(<BusyComposer command={command} subscribe={subscribe} />); });
+  expect(screen.getByTestId("message-queue-row-after-stop")).toHaveTextContent(t("composerBusyEnter.queueAction"));
+  expect(screen.queryByTestId("message-queue-row-send-now-button")).toBeNull();
+  expect(screen.queryByTestId("message-queue-resume")).toBeNull();
+  act(() => publish({ ...state, revision: 2 }));
+  expect(screen.queryByTestId("message-queue-row-after-stop")).toBeNull();
+  expect(screen.getByTestId("message-queue-row-text")).toHaveTextContent("fresh");
+  expect(screen.getByTestId("message-queue-resume")).toBeVisible();
+  expect(command.mock.calls).toEqual([[{ kind: "snapshot" }]]);
+});
+
+it("reserves typed text after the answer frame ends without clearing a later draft or adopting selected rows", async () => {
+  const queue = new ConversationInputQueue();
+  const earlier = requiredFixture(queue.add("earlier", "queue"));
+  queue.select(earlier, true);
+  queue.pause();
+  const state = { ok: true, sessionId: "session", snapshot: queue.snapshot(), held: false, running: true, stopping: true, revision: 1 } as const;
+  const accepted = deferred<void>();
+  const command = vi.fn(async (input: ConversationInputCommand, _intent?: unknown): Promise<ConversationInputReply> => {
+    if (input.kind === "interrupt") await accepted.promise;
+    return state;
+  });
+  const setQuestion = vi.fn();
+  const onAsk = vi.fn();
+  const { result, rerender } = renderHook((draftIdentity: object) => useConversationInput({
+    command, composerRef: useRef<ComposerHandle>(null), currentSessionId: "session",
+    question: DRAFT.text, draftIdentity, attachments: NO_ATTACHMENTS,
+    setQuestion, setAttachments: vi.fn(), onAsk, onAbort: vi.fn(),
+  }), { initialProps: DRAFT });
+  await act(async () => {});
+  expect(result.current.stopping).toBe(true);
+  const intent = captureComposerKeyboardIntent();
+  act(() => { result.current.handleComposerSend(intent); });
+  expect(command.mock.calls.at(-1)).toEqual([{
+    kind: "interrupt", generation: queue.generation, afterStop: true, ids: [], draft: DRAFT,
+  }, intent]);
+  rerender({ ...DRAFT });
+  await act(async () => { accepted.resolve(); });
+  expect(setQuestion).not.toHaveBeenCalled();
+  expect(onAsk).not.toHaveBeenCalled();
+  expect(result.current.streaming).toBe(true);
+});
+
+it.each([
+  { question: "/compact", appSource: undefined },
+  { question: "from an app", appSource: "app:example" },
+])("preserves $question during stop settlement without lending it a keyboard gesture", async ({ question, appSource }) => {
+  const queue = new ConversationInputQueue();
+  const command = vi.fn<QueueCommand>(async () => ({
+    ok: true, sessionId: "session", snapshot: queue.snapshot(), held: false, running: true, stopping: true, revision: 1,
+  }));
+  const setQuestion = vi.fn();
+  const onAsk = vi.fn();
+  const { result } = renderHook(() => useConversationInput({
+    command, composerRef: useRef<ComposerHandle>(null), currentSessionId: "session", question, appSource,
+    attachments: NO_ATTACHMENTS, setQuestion, setAttachments: vi.fn(), onAsk, onAbort: vi.fn(),
+  }));
+  await act(async () => {});
+  await act(async () => {
+    result.current.handleComposerSend(captureComposerKeyboardIntent());
+    expect(await result.current.sendSuggestion("suggestion")).toBe(false);
+  });
+  expect(command.mock.calls).toEqual([[{ kind: "snapshot" }]]);
+  expect(setQuestion).not.toHaveBeenCalled();
+  expect(onAsk).not.toHaveBeenCalled();
+});
 
 it("hands over a typing proof with a composer message and an edit, and none with a suggestion card", async () => {
   const command = vi.fn(async (_input: ConversationInputCommand, _intent?: unknown): Promise<ConversationInputReply> =>

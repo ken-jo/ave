@@ -320,7 +320,7 @@ export function buildInternalApiSurface() {
       >,
     load: async (sessionId: string) =>
       ipcRenderer.invoke(CHANNELS.sidechat.load, sessionId) as Promise<
-        | { ok: true; sessionId: string; messages: SerializedHistoryMessage[] }
+        | { ok: true; sessionId: string; messages: SerializedHistoryMessage[]; savedDetailsCopy?: string }
         | (SideChatOperationFailure & { messages: SerializedHistoryMessage[] })
       >,
     getSubAgentTranscript: async (request: SubAgentTranscriptRequest) =>
@@ -1079,6 +1079,7 @@ export function buildInternalApiSurface() {
   },
   notifyClick: async (payload: NotificationClickPayload) =>
     ipcRenderer.invoke(CHANNELS.notification.clicked, payload),
+  revealNoticeFile: async (id: string): Promise<"shown" | "gone" | null> => ipcRenderer.invoke(CHANNELS.notification.revealFile, id),
 
   /** Dev tools bridge; only useful in non-production builds. Renderer floating panel uses this to adjust the token
    * preflight threshold at runtime (so compact scenarios can be reproduced without filling the actual model context window). */

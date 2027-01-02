@@ -3,7 +3,9 @@ import {
   SessionGoalMissingError,
   SessionGoalStore,
   SessionGoalTextError,
+  stopTurnAndGoal,
 } from "../session-goal-store.js";
+import { createConversationActivityCoordinator } from "../../engine/conversation-activity-coordinator.js";
 import { SESSION_GOAL_CEILING, type SessionGoal } from "../../shared/session-goal.js";
 import { makeSessionGoalStore } from "../../__tests__/test-helpers.js";
 
@@ -17,6 +19,23 @@ function memoryStore() {
 }
 
 describe("SessionGoalStore", () => {
+  it("still stops and settles a turn before surfacing an unreadable goal", async () => {
+    const activity = createConversationActivityCoordinator();
+    const locked = new Error("metadata locked");
+    const goal = new SessionGoalStore({
+      load: () => { throw locked; },
+      save: async () => { throw new Error("unexpected write"); },
+    });
+    const events: string[] = [];
+    activity.onIdle(() => events.push("idle"));
+    await expect(stopTurnAndGoal(goal, SESSION, activity, () => {
+      events.push("stop");
+      return true;
+    }, async () => { events.push("settled"); })).rejects.toBe(locked);
+    expect(events).toEqual(["stop", "settled", "idle"]);
+    expect(activity.isBusy()).toBe(false);
+  });
+
   it("caches a cleared goal and keeps listener snapshots separate", async () => {
     let loads = 0;
     const store = new SessionGoalStore({

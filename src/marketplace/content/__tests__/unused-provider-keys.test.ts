@@ -6,13 +6,14 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { unavailableSecretEncryption } from "../../../__tests__/support/host-runtime.js";
 import { createNodeSecretEncryption } from "../../../data/node-secret-encryption.js";
 import { SecretDocumentStore, type SecretEncryption, type SecretPolicy } from "../../../data/secret-document-store.js";
-import { SettingsService, settingsFilePath } from "../../../data/settings-store.js";
+import { SettingsService } from "../../../data/settings-store.js";
 import { createContentActivation } from "../../../ipc/domains/marketplace-content.js";
 import type { IpcDeps } from "../../../ipc/types.js";
 import { resolveConfigurationFile } from "../../../shared/ave-home-configuration-access.js";
 import { marketplaceProviderPresetSecretKey } from "../../../shared/marketplace-package-assets.js";
 import { EMPTY_MARKETPLACE_POLICY } from "../../sources/policy.js";
 import { ContentStore } from "../store.js";
+import { seedableSettingsFile } from "../../../__tests__/support/settings-file.js";
 
 const warnings = vi.hoisted((): unknown[][] => []);
 vi.mock("../../../lib/logger.js", async (importOriginal) => {
@@ -50,7 +51,7 @@ beforeEach(() => {
   secretPolicy = "development";
   warnings.length = 0;
   fixture.bootFixture();
-  settingsFile = settingsFilePath(fixture.root);
+  settingsFile = seedableSettingsFile();
 });
 
 const options = () => ({ userDataPath: fixture.root, encryption, secretPolicy });

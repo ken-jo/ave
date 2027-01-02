@@ -127,7 +127,7 @@ describe("SharedConversationProjectionStore", () => {
 
     const replay = store.read(CONVERSATION_ID);
     expect(replay.events.map((event) => event.event)).toEqual([
-      { kind: "approval.waiting-local", tool: "builtin:list_files" },
+      { kind: "approval.waiting-local", tool: "list_files" },
       { kind: "approval.waiting-local" },
       { kind: "approval.waiting-local" },
     ]);

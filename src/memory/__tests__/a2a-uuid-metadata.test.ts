@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { MemoryManager } from "../memory-manager.js";
 import { type SessionMetadata } from "../session-repository.js";
+import { metadataIfReadable } from "../session-metadata-read.js";
 
 const COLLIDING_UUID = "aaaaaaaa-aaaa-4aaa-8aaa-010123456789";
 const CHILD_ID = `sub-abcdefab-${COLLIDING_UUID}`;
@@ -37,10 +38,10 @@ describe("A2A structural UUID metadata", () => {
 
   it("writes and reloads phone-colliding child and internal-origin UUIDs", async () => {
     await memory.sessions.saveSessionMetadata(CHILD_ID, metadata());
-    expect(memory.sessions.loadSessionMetadata(CHILD_ID)).toMatchObject(metadata());
+    expect(metadataIfReadable(memory.sessions.readSessionMetadataStrict(CHILD_ID))).toMatchObject(metadata());
     const reloaded = new MemoryManager({ aveDir: directory });
     try {
-      expect(reloaded.sessions.loadSessionMetadata(CHILD_ID)).toMatchObject(metadata());
+      expect(metadataIfReadable(reloaded.sessions.readSessionMetadataStrict(CHILD_ID))).toMatchObject(metadata());
     } finally {
       reloaded.sessions.closeSearchIndex();
     }

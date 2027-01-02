@@ -1,4 +1,5 @@
 import { cpSync, lstatSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { wirePackageGenerations } from "../../../__tests__/support/package-generations.js";
 import { tmpdir } from "node:os";
 import { join, sep, win32 } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -10,7 +11,6 @@ import { boundBundledCredential, bundledCredentialDeclaration, readBoundBundledC
 import type { InstalledAgentPluginRuntime } from "../service.js";
 import { AgentPluginMcpRuntime } from "../agent-plugin-mcp-runtime.js";
 import { deriveAgentPluginComponents } from "../agent-plugin-components.js";
-import { withSourceHostResources } from "../../../__tests__/support/source-host-resources.js";
 import { simulateWindowsRoutes } from "../../../__tests__/support/simulated-mcp-routes.js";
 import { setProcessPlatform } from "../../../__tests__/support/process-platform.js";
 import { localFs } from "../../../shared/local-path-io.js";
@@ -19,7 +19,6 @@ vi.mock("../../../shared/windows-path-facts.js", async original =>
   (await import("../../../__tests__/support/simulated-win32-drive.js")).simulatedWindowsPathFacts(await original()));
 
 const roots: string[] = [];
-withSourceHostResources();
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
 
 function packageFixture(): { item: InstalledAgentPluginRuntime; dataDir: string } {
@@ -59,8 +58,8 @@ describe("installed agent plugin MCP publication", () => {
     const disconnect = vi.fn(async () => undefined);
     const manager = { prepareBundledGeneration: prepare, publishBundledGeneration: publish,
       discardBundledGeneration: vi.fn(), disconnectBundledGeneration: disconnect,
-      stageBundledCredentialDrop: vi.fn(async () => async () => undefined), registerGenerationLeaseSource: vi.fn() };
-    const runtime = new AgentPluginMcpRuntime(manager as never, {
+      stageBundledCredentialDrop: vi.fn(async () => async () => undefined) };
+    const runtime = new AgentPluginMcpRuntime(manager as never, wirePackageGenerations(), {
       trust: new PluginMcpTrustStore(), dataDirForPackage: async () => dataDir,
     });
     await runtime.sync([item]);
@@ -96,8 +95,7 @@ describe("installed agent plugin MCP publication", () => {
       discardBundledGeneration: discard,
       disconnectBundledGeneration: vi.fn(async () => undefined),
       stageBundledCredentialDrop: vi.fn(async () => async () => undefined),
-      registerGenerationLeaseSource: vi.fn(),
-    } as never, { trust, dataDirForPackage: async () => dataDir });
+    } as never, wirePackageGenerations(), { trust, dataDirForPackage: async () => dataDir });
     await expect(runtime.activate(item, [{ name: "notes", digest: "b".repeat(64) }])).rejects.toThrow(/not admitted/u);
     expect(discard).toHaveBeenCalledWith(prepared);
     expect(projection && trust.isApproved(projection)).toBe(false);
@@ -120,8 +118,7 @@ describe("installed agent plugin MCP publication", () => {
       discardBundledGeneration: vi.fn(),
       disconnectBundledGeneration: vi.fn(async () => undefined),
       stageBundledCredentialDrop: vi.fn(async () => async () => undefined),
-      registerGenerationLeaseSource: vi.fn(),
-    } as never, { trust, dataDirForPackage: async () => dataDir });
+    } as never, wirePackageGenerations(), { trust, dataDirForPackage: async () => dataDir });
     await expect(runtime.activate(item, [{ name: "notes", digest: "f".repeat(64) }])).rejects.toThrow(/does not match/u);
     expect(prepare).not.toHaveBeenCalled();
     await runtime.activate(item, [{ name: "notes", digest: "b".repeat(64) }]);
@@ -150,9 +147,8 @@ describe("installed agent plugin MCP publication", () => {
       discardBundledGeneration: vi.fn(async () => undefined),
       disconnectBundledGeneration: vi.fn(async () => undefined),
       stageBundledCredentialDrop: stageDrop,
-      registerGenerationLeaseSource: vi.fn(),
     };
-    const runtime = new AgentPluginMcpRuntime(manager as never, { trust: new PluginMcpTrustStore(), dataDirForPackage: async () => dataDir });
+    const runtime = new AgentPluginMcpRuntime(manager as never, wirePackageGenerations(), { trust: new PluginMcpTrustStore(), dataDirForPackage: async () => dataDir });
     await runtime.activate(withCredential("1.0.0", "FIRST_TOKEN", "a".repeat(64)));
     saved = boundBundledCredential(bundledCredentialDeclaration({ transport: "stdio", auth: "api-key", apiKeyEnv: "FIRST_TOKEN" }), "private-value");
     refusePublication = true;
@@ -182,9 +178,8 @@ describe("installed agent plugin MCP publication", () => {
       discardBundledGeneration: vi.fn(),
       disconnectBundledGeneration: vi.fn(async () => undefined),
       stageBundledCredentialDrop: stageDrop,
-      registerGenerationLeaseSource: vi.fn(),
     };
-    const runtime = new AgentPluginMcpRuntime(manager as never, { trust: new PluginMcpTrustStore(), dataDirForPackage: async () => dataDir });
+    const runtime = new AgentPluginMcpRuntime(manager as never, wirePackageGenerations(), { trust: new PluginMcpTrustStore(), dataDirForPackage: async () => dataDir });
     await runtime.activate(withCredential("1.0.0", "FIRST_TOKEN", "a".repeat(64)));
     saved = boundBundledCredential(first, "private-value");
     await runtime.deactivate(item.name);
@@ -198,7 +193,7 @@ describe("installed agent plugin MCP publication", () => {
   });
 
   function leased(options: { trust?: PluginMcpTrustStore; dataDir: string; prepare?: (projections: unknown[], trust: PluginMcpTrustStore) => Promise<void>; publish?: () => void }) {
-    let acquire!: (pluginId: string, activationId: string) => Promise<{ release(): void }>;
+    const generations = wirePackageGenerations();
     const prepared: Array<{ activationId: string; projections: Array<Parameters<PluginMcpTrustStore["isApproved"]>[0]>; admitted: boolean[] }> = [];
     const disconnected: string[] = [];
     const manager = {
@@ -210,13 +205,11 @@ describe("installed agent plugin MCP publication", () => {
       publishBundledGeneration: vi.fn(() => options.publish?.()),
       discardBundledGeneration: vi.fn(async () => undefined),
       disconnectBundledGeneration: vi.fn(async (_pluginId: string, activationId: string) => { disconnected.push(activationId); }),
-      getBundledGenerationDegraded: vi.fn(() => []),
+      getBundledGenerationDegraded: vi.fn((): unknown[] => []),
       stageBundledCredentialDrop: vi.fn(async () => async () => undefined),
-      registerGenerationLeaseSource: vi.fn((_prefix: string, source: typeof acquire) => { acquire = source; }),
     };
-    const runtime = new AgentPluginMcpRuntime(manager as never, { trust: options.trust ?? new PluginMcpTrustStore(), dataDirForPackage: async () => options.dataDir });
-    expect(manager.registerGenerationLeaseSource).toHaveBeenCalledWith("agent-plugin/", expect.any(Function));
-    return { runtime, manager, prepared, disconnected, acquire: (pluginId: string, activationId: string) => acquire(pluginId, activationId) };
+    const runtime = new AgentPluginMcpRuntime(manager as never, generations, { trust: options.trust ?? new PluginMcpTrustStore(), dataDirForPackage: async () => options.dataDir });
+    return { runtime, manager, prepared, disconnected, acquire: (pluginId: string, activationId: string) => generations.acquireExact(pluginId, activationId) };
   }
 
   it("prepares stdio and HTTP siblings when native locality refuses one working directory", async () => {
@@ -232,7 +225,7 @@ describe("installed agent plugin MCP publication", () => {
         blocked: { ...stdio, cwd: "./private" }, notes: stdio, remote: http,
       } },
     } };
-    const { runtime, prepared } = leased({ dataDir });
+    const { runtime, manager, prepared } = leased({ dataDir });
     const platform = process.platform;
     const denied = Object.assign(new Error("Access denied"), { code: "EACCES" });
     // Let the Windows locality walker inspect fixture paths using the host's separators.
@@ -251,6 +244,10 @@ describe("installed agent plugin MCP publication", () => {
       expect(runtime.diagnostics(item.name, item.generationId)).toEqual([{
         packageName: item.name, subject: "mcp.json#blocked", stage: "preparation", reason: "working-directory", severity: "warning",
       }]);
+      const blocked = { name: ".vscode", folder: "D:\\data" };
+      manager.getBundledGenerationDegraded.mockReturnValue([{ localId: "notes", code: "name-in-the-way", blocked }]);
+      expect(runtime.diagnostics(item.name, item.generationId)[1]).toEqual({
+        packageName: item.name, subject: "mcp.json#notes", stage: "connection", reason: "name-in-the-way", severity: "warning", blocked });
     } finally {
       setProcessPlatform(platform);
       restore?.();
@@ -271,13 +268,13 @@ describe("installed agent plugin MCP publication", () => {
     first = prepared[0]!.activationId;
     const inFlight = await acquire("agent-plugin/meeting-kit", first);
     expect(runtime.hasCallsInFlight("meeting-kit")).toBe(true);
-    await expect(acquire("agent-plugin/other-kit", first)).rejects.toThrow(/is retired/u);
+    await expect(acquire("agent-plugin/other-kit", first)).rejects.toThrow(/is not active/u);
 
     const { retired } = await runtime.activate({ ...item, version: "1.1.0", generationId: "c".repeat(64) });
     const second = prepared[1]!.activationId;
     expect(second).not.toBe(first);
     expect(await atPublication).toBe("refused");
-    await expect(acquire("agent-plugin/meeting-kit", first)).rejects.toThrow(/is retired/u);
+    await expect(acquire("agent-plugin/meeting-kit", first)).rejects.toThrow(/is not active/u);
     const next = await acquire("agent-plugin/meeting-kit", second);
     next.release();
     let settled = false;

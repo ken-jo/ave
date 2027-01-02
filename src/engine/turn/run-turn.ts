@@ -1,4 +1,6 @@
+import { unreadSettingsPath } from "../../data/settings-read-state.js";
 import { floorFromFileReads, holdsOnlyFiles, takenInBefore, type TurnContent } from "../../shared/turn-content.js";
+import { approvalSurfaceNow } from "./approval-surface-now.js";
 import { beganUnseen, nobodyToAsk, wokenForPerson } from "../../shared/turn-start.js";
 import { logPermissionEvent, permissionLogId } from "../../lib/permission-log.js";
 import { routeInput } from "../../core/route-input.js";
@@ -29,7 +31,7 @@ import type { ChatInputOrigin } from "../../shared/chat-origin.js";
 import { userContentText, type MessageMeta } from "../llm/types.js";
 import { ARCHIVED_NOTE } from "../summary-transcript.js";
 import type * as QueryLoopModule from "./query-loop.js";
-import { isOwnComputerJob, isRemoteConnection, isRemoteControllerBoundToSession, isRemoteUserOrigin } from "../../shared/chat-origin.js";
+import { isOwnComputerJob, isOwnersConnection, isRemoteConnection, isRemoteControllerAuthorityCurrent, isRemoteControllerBoundToSession, isRemoteUserOrigin } from "../../shared/chat-origin.js";
 import { typedOwnAddressMeta } from "../typed-own-address.js";
 import { continuedTurnHeldOtherContent, continuedTurnHeldOtherInput, continuedTurnTookExternalContent, initialToolTrustOrigin, otherPrincipalOf, summarizePermissionUserIntent, turnContent, turnStartToolTrustOrigin,
 } from "./trust-origin.js";
@@ -62,12 +64,14 @@ import { createDlpSafeUuid } from "../../shared/dlp-safe-id.js";
 import type { LeaveReason } from "../../shared/orchestrator.js";
 import { aggregateSubscriptionUsage } from "./subscription-usage-telemetry.js";
 import { TurnJournal, isHostExitAbort, registerRunningTurn } from "./turn-journal.js";
+import { interruptionDetail } from "../../shared/host-exit-abort.js";
 import { prepareLargeResume } from "./session.js";
 import { HOST_EXIT_INTERRUPTION } from "../../memory/session-turn-journal.js";
 import type { MemoryCaptureTaintReason } from "../../memory/memory-capture-service.js";
 import { hookInfluenceContext } from "../../hooks/hook-influence.js";
 import { runWithWindowsExtensionDesktopOwner } from "../../permissions/windows-extension-launch.js";
 import { settlePendingExtensionStarts } from "../../permissions/extension-start-consent.js";
+import { metadataIfReadable } from "../../memory/session-metadata-read.js";
 
 const log = createLogger("ave");
 
@@ -104,15 +108,18 @@ function commitsHostInjectedMessages(stopReason: TurnStopReason | undefined,
 
 /** Flush accepted history even when queryLoop throws; repeated whole-session writes are idempotent.
  * Log durability failures without replacing the turn error already being reported. */
-async function flushTranscript(self: LoopContext, reason: string): Promise<void> {
-  if (self.deps.disableSessionPersistence) return;
+async function flushTranscript(self: LoopContext, reason: string): Promise<boolean> {
+  if (self.deps.disableSessionPersistence) return true;
   try {
     const sessions = self.deps.memoryManager.sessions;
     const messages = self.history.getMessages();
     if (reason === "turn-accepted") await sessions.saveSession(self.sessionId, messages, "before-journal");
     else await sessions.saveSession(self.sessionId, messages);
+    return true;
   } catch (err) {
-    log.warn(`transcript flush failed (${reason}): %s`, err);
+    if (reason === "turn-accepted") log.warn("Input save could not be confirmed");
+    else log.warn(`transcript flush failed (${reason}): %s`, err);
+    return false;
   }
 }
 
@@ -134,7 +141,7 @@ async function notifyTurnFailed(self: LoopContext): Promise<void> {
 async function notifyUnsaved(self: LoopContext, sessionId: string): Promise<void> {
   if (self.deps.disableSessionPersistence) return;
   try {
-    if (!self.deps.memoryManager.sessions.claimUnsavedNotice(sessionId)) return;
+    if (!self.deps.memoryManager.sessions.claimUnsavedNotice?.(sessionId)) return;
     await self.deps.notificationService?.fire({
       kind: "system",
       title: t("be_conversationLoop.notificationUnsavedTitle"),
@@ -277,6 +284,9 @@ async function runTurnInSpan(
       );
     }
     const turnSignal = ac.signal;
+    const interruptedBeforeRun = (): TurnResult => ({
+      text: "", toolCalls: [], route: "general", stopReason: "interrupted", ...interruptionDetail(turnSignal.reason),
+    });
     if (!turnSignal.aborted) self.notifyTurnActivated();
     const noApprover = nobodyToAsk(self.deps);
     const skillProject = self.deps.skillMemory ? self.getSessionProjectContext().projectRoot : undefined;
@@ -304,13 +314,16 @@ async function runTurnInSpan(
     );
     let skillEvidenceCommitted = false;
     let skillCommand: string | undefined;
-    // Extension starts nothing confines wait for a person: a verified local turn asks one card each, a turn nobody can answer starts none.
+    // Extension starts nothing confines wait for a person: a turn the owner sent, here or from a paired device of theirs, asks one card each
+    // (owner decision 2027-01-02); a turn nobody can answer starts none.
     // Any other turn only runs the ones a backend has come to confine since.
-    const personPresent = userKeyboardVerified && !isRemoteControllerTurn && options.unattendedAuthority === undefined && !noApprover;
-    const runWithLocalOwner = <T>(operation: () => T): T => personPresent
+    const nobodyNow = () => nobodyToAsk({ headless: self.deps.headless, approvalSurface: approvalSurfaceNow(self.deps, effectiveSessionId, options.remoteControllerAuthority) });
+    const sentByOwner = isRemoteControllerTurn ? isRemoteUserOrigin(inputOrigin) && isOwnersConnection(options.remoteControllerAuthority) : userKeyboardVerified;
+    const personPresent = () => sentByOwner && isRemoteControllerAuthorityCurrent(options.remoteControllerAuthority) && options.unattendedAuthority === undefined && !nobodyNow();
+    const runWithLocalOwner = <T>(operation: () => T): T => personPresent()
       ? runWithWindowsExtensionDesktopOwner(effectiveSessionId, turnSignal, operation)
       : operation();
-    void runWithLocalOwner(() => settlePendingExtensionStarts(personPresent || noApprover ? { sessionId: effectiveSessionId, attended: personPresent } : undefined));
+    void runWithLocalOwner(() => settlePendingExtensionStarts(personPresent() || nobodyNow() ? { sessionId: effectiveSessionId, attended: personPresent() } : undefined));
     const runLifecycle = <T>(operation: () => Promise<T>): Promise<T> => {
       const inherited = turnExtensionPolicyContext.getStore();
       const otherPrincipal = otherPrincipalOf(lifecycleProvenance.toolTrustOrigin, lifecycleProvenance.approvalReasonPrefix) ||
@@ -319,7 +332,8 @@ async function runTurnInSpan(
         ...inherited,
         allowExternalHooks: inherited?.allowExternalHooks !== false,
         headless: self.deps.headless,
-        approvalSurface: self.deps.approvalSurface, remoteControllerAuthority: options.remoteControllerAuthority,
+        get approvalSurface() { return approvalSurfaceNow(self.deps, effectiveSessionId, options.remoteControllerAuthority); },
+        remoteControllerAuthority: options.remoteControllerAuthority,
         floor: turnFloor(inherited?.floor, otherPrincipal ? otherPrincipalFloor(lifecycleProvenance.approvalReasonPrefix ?? "This principal requires local approval for the action.", floorFromFileReads(lifecycleProvenance.content)) : undefined),
         overlayTriggerOrigin: lifecycleProvenance.overlayTriggerOrigin, abortSignal: turnSignal,
       }), operation));
@@ -329,6 +343,7 @@ async function runTurnInSpan(
     let retainHostInjectedMessages = false;
     let turnStateFinalized = false;
     let userTurnAppended = false;
+    let inputSaveFailed = false;
     let transcriptPersistedAfterLoop = false;
     let journal: TurnJournal | null = null;
     // Host exit aborts and waits for turns to settle after their final durability write.
@@ -348,11 +363,35 @@ async function runTurnInSpan(
       await self.dropPendingGuidance(stepLimitReached && !turnSignal.aborted ? "step-limit" : "turn-ended", callbacks);
     };
 
+    let releaseTurn: (() => Promise<void>) | undefined;
     try {
+    const settingsPath = unreadSettingsPath();
+    if (settingsPath !== undefined) {
+      const err = t("be_conversationLoop.settingsNotRead", { path: settingsPath });
+      callbacks?.onError?.(err);
+      throw new Error(err);
+    }
     let routeResult = routeInput(turnInput);
     // The row this turn will add, which a move away from an easy model that lost its provider names before the row exists.
     const userMessageId = options.userMessageId ?? createDlpSafeUuid();
     try {
+      // A pre-cancelled local chat still records its interruption. A command
+      // or a turn requiring a separate writer must not start without a claim.
+      const sessions = self.deps.memoryManager.sessions;
+      if (turnSignal.aborted && (routeResult.route === "command" || sessions?.turnOwnerSignal)) {
+        return interruptedBeforeRun();
+      }
+      const admission = !turnSignal.aborted && sessions?.beginOwnedTurn?.(
+        effectiveSessionId,
+        // Turn finalization detaches the parent before we return the ticket.
+        abortSignal ? AbortSignal.any([turnSignal, abortSignal]) : turnSignal,
+      );
+      if (admission) {
+        // An in-flight claim can still succeed after Stop. Collect the ticket
+        // so the outer finally releases it before the next turn starts.
+        releaseTurn = await admission;
+        turnSignal.throwIfAborted();
+      }
       if (self.providerPending) {
         await raceWithAbort(self.whenProviderReady(), turnSignal);
         turnSignal.throwIfAborted();
@@ -377,7 +416,7 @@ async function runTurnInSpan(
         throw new Error(err);
       }
     } catch (error) {
-      if (turnSignal.aborted) return { text: "", toolCalls: [], route: "general", stopReason: "interrupted" };
+      if (turnSignal.aborted) return interruptedBeforeRun();
       throw error;
     }
     const classification = routeResult.route === "command" ? "command" : "general";
@@ -400,7 +439,8 @@ async function runTurnInSpan(
         // Skills run as model turns with visible loading; builtins and user command files win name collisions.
         routeResult = { route: "llm", input: turnInput };
       } else {
-        if (options.replay && turnSignal.aborted) return { text: "", toolCalls: [], route: "general", stopReason: "interrupted" };
+        if (turnSignal.aborted) return interruptedBeforeRun();
+        callbacks?.onInputAdmitted?.();
         // Session commands must release the turn controller before entering a session transition.
         if (routeResult.command !== "compact") self.currentAbortController = null;
         const replay = options.replay && { ...options.replay, signal: turnSignal };
@@ -434,6 +474,8 @@ async function runTurnInSpan(
         ));
     if (promptGate.decision === "deny") {
       // Refused input is displayed but never accepted into history or query execution.
+      if (callbacks?.onInputAdmitted && turnSignal.aborted) return interruptedBeforeRun();
+      callbacks?.onInputAdmitted?.();
       self.currentAbortController = null;
       const refusalText = t("be_conversationLoop.userPromptBlocked", {
         reason: promptGate.reason,
@@ -658,12 +700,14 @@ async function runTurnInSpan(
         : {}),
     };
 
-    const fromOwnComputer = isRemoteUserOrigin(inputOrigin) && (isRemoteConnection(options.remoteControllerAuthority) || isOwnComputerJob(options.remoteControllerAuthority));
-    // The composer or the command line says what was typed there. A job comes from neither; a message sent again keeps what it had.
-    if ((isUserKeyboardOrigin(inputOrigin) || inputOrigin === "queue-auto" || fromOwnComputer) && options.resumesInterruptedTurn !== true) {
+    const fromOwner = isRemoteUserOrigin(inputOrigin) && (isOwnersConnection(options.remoteControllerAuthority) || isOwnComputerJob(options.remoteControllerAuthority));
+    // The composer or the command line says what was typed there. A job and the phone page report nothing, and their text counts as typed
+    // (owner decision 2026-11-02); a message sent again keeps what it had.
+    const reportsTyping = !fromOwner || isRemoteConnection(options.remoteControllerAuthority);
+    if ((isUserKeyboardOrigin(inputOrigin) || inputOrigin === "queue-auto" || fromOwner) && options.resumesInterruptedTurn !== true) {
       const kept = replaced?.typedOwnAddresses?.sessionId === effectiveSessionId ? replaced.typedOwnAddresses.addresses : [];
       Object.assign(userMeta, typedOwnAddressMeta(effectiveSessionId, input,
-        isOwnComputerJob(options.remoteControllerAuthority) ? "all" : [...options.typedAddresses ?? [], ...kept]));
+        reportsTyping ? [...options.typedAddresses ?? [], ...kept] : "all"));
     }
 
     // Stamp exactly the row holding a child report, whether turn input or guidance.
@@ -674,7 +718,9 @@ async function runTurnInSpan(
     if (self.sessionToolHelp && !self.deps.disableSessionPersistence && self.history.length === 0
       && self.sessionKind === "main" && effectiveSessionId === self.sessionId) {
       const { sessions } = self.deps.memoryManager;
-      if (!sessions.loadSessionMetadata(effectiveSessionId)?.toolHelp) {
+      // The update below looks again under the lock, and refuses a record it cannot read.
+      const stored = metadataIfReadable(sessions.readSessionMetadataStrict(effectiveSessionId));
+      if (!stored?.toolHelp) {
         const toolHelp = self.sessionToolHelp;
         const project = self.sessionProjectIsDefault ? undefined : self.getSessionProjectContext();
         await sessions.updateSessionMetadata(effectiveSessionId, (current) => {
@@ -684,10 +730,10 @@ async function runTurnInSpan(
       }
     }
     // The prompt gate can still refuse or be cancelled. Only now may replay revoke the old rows' quote evidence.
-    if (options.replay) {
-      if (turnSignal.aborted) return { text: "", toolCalls: [], route: "general", stopReason: "interrupted" };
-      options.replay.accept();
+    if ((options.replay || callbacks?.onInputAdmitted) && turnSignal.aborted) {
+      return interruptedBeforeRun();
     }
+    options.replay?.accept();
     const isFirstMessage = self.history.length === 0;
     if (options.compactTools && options.unattendedAuthority && isFirstMessage && self.sessionSource !== "resume"
       && self.sessionKind === "main"
@@ -718,13 +764,17 @@ async function runTurnInSpan(
         },
       });
     }
-    userTurnAppended = true;
     const influence = hookInfluenceContext.getStore();
+    // Persist hook context with the question, but publish its progress only
+    // once the receiving surface has a turn to attach it to.
+    let pendingGuidance: Array<() => void> | undefined = influence ? [] : undefined;
     if (influence) {
-      influence.onContext = ({ text }) => {
-        memoryCaptureTaint.add("staged-guidance");
-        const row = self.history.append({ role: "user", content: text, meta: { hostInjectionId: randomUUID(), withinTurn: true, hostInputKind: "guidance" } });
-        callbacks?.onGuidanceInjected?.(text, { messageId: row.meta.messageId });
+      influence.onContext = ({ text, ownHook }) => {
+        memoryCaptureTaint.add(ownHook ? "own-hook" : "staged-guidance");
+        const row = self.history.append({ role: "user", content: text, meta: { hostInjectionId: randomUUID(), withinTurn: true, hostInputKind: "guidance", ...(ownHook ? { ownHook } : {}) } });
+        const publish = () => callbacks?.onGuidanceInjected?.(text, { messageId: row.meta.messageId });
+        if (pendingGuidance) pendingGuidance.push(publish);
+        else publish();
       };
       for (const added of influence.context) influence.onContext(added);
     }
@@ -732,6 +782,15 @@ async function runTurnInSpan(
       role: "user",
       historySize: self.history.length,
     });
+    // The existing baseline write is the receipt boundary. A save failure
+    // leaves one live in-memory turn, with one notice per storage outage.
+    inputSaveFailed = !await flushTranscript(self, "turn-accepted");
+    userTurnAppended = true;
+    callbacks?.onInputAdmitted?.();
+    if (pendingGuidance) for (const publish of pendingGuidance) publish();
+    pendingGuidance = undefined;
+    if (inputSaveFailed) void notifyUnsaved(self, effectiveSessionId);
+
     const judged = self.deps.picksModelByTask && self.sessionKind === "main" && !noApprover
       && (userKeyboardVerified || isRemoteControllerTurn) && options.unattendedAuthority === undefined
       && !options.routineScope && !turnExtensionPolicyContext.getStore()?.unattendedStage && !self.deps.modelOverride;
@@ -756,8 +815,6 @@ async function runTurnInSpan(
     // Runs beside the steps below that do not depend on the model; the first one that does waits for it.
     const picking = judged ? (await import("../orchestrator.js")).judgeTask(self, isFirstMessage, taskMessage)
       : delegated ? (await import("../orchestrator.js")).judgeDelegated(self, delegated.fromOutside, taskMessage) : undefined;
-    // Persist accepted input before preflight or provider work can throw and erase the question.
-    await flushTranscript(self, "turn-accepted");
     // Start append journaling after the baseline flush; snapshot partial streaming text for crash recovery.
     if (!self.deps.disableSessionPersistence) {
       journal = new TurnJournal(self.deps.memoryManager, self.sessionId, self.history);
@@ -791,7 +848,7 @@ async function runTurnInSpan(
 
     // The first attended turn re-admits, once, the notes Ave's own change history vouches for, before this turn's prompt reads notes
     // (owner decision 2026-12-21). A failure leaves them held out, which is the safe state, and the next attended turn tries again.
-    if (personPresent && self.sessionKind !== "subagent" && isAveHomeMemoryNoteReadmissionDue()) {
+    if (personPresent() && !isRemoteControllerTurn && self.sessionKind !== "subagent" && isAveHomeMemoryNoteReadmissionDue()) {
       try {
         const readmission = await self.deps.memoryManager.readmitLegacyMemoryNotesOnce();
         if (readmission) {
@@ -927,6 +984,12 @@ async function runTurnInSpan(
         && (committedHostInput || self.history.getMessages().some((message) => message.meta?.messageId === turnUserMessage.meta.messageId))
         ? turnUserMessage
         : undefined;
+    // Only a sent guidance row survives retirement. Persist its receipts with
+    // the row so a failed save cannot consume mail the next attempt still needs.
+    if ((result.initialProviderUnavailable || result.providerFailurePasses) && options.resumeGuidanceReceipts && reportRow?.meta?.failedTurn
+      && reportRow.meta.hostInputKind === "guidance") {
+      self.history.updateRowMeta(reportRow, { resumeGuidanceReceipts: options.resumeGuidanceReceipts });
+    }
     if (!committedHostInput) {
       initialGuidanceId = null;
       agentMessageInputId = null;
@@ -1244,7 +1307,11 @@ async function runTurnInSpan(
     skillEvidenceCommitted = true;
     const end = lifecycleProvenance;
     const onlyFileReads = holdsOnlyFiles(contentNow({ trustOrigin: end.toolTrustOrigin, approvalReasonPrefix: end.approvalReasonPrefix, stagedOrigin: end.overlayTriggerOrigin, agentMessageJoined: false }));
-    return { ...result, route: routeResult.route, endTrustOrigin: end.toolTrustOrigin, ...(onlyFileReads ? { onlyFileReads: true as const } : {}) };
+    return {
+      ...result, route: routeResult.route, endTrustOrigin: end.toolTrustOrigin,
+      ...(onlyFileReads ? { onlyFileReads: true as const } : {}),
+      ...(result.stopReason === "interrupted" ? interruptionDetail(turnSignal.reason) : {}),
+    };
   } finally {
     if (!skillEvidenceCommitted) void skillMemory?.finish(null, false);
     try {
@@ -1274,12 +1341,16 @@ async function runTurnInSpan(
       if (self.activeTurnJournal === journal) self.activeTurnJournal = null;
       await journal.end();
     }
-    await notifyUnsaved(self, effectiveSessionId);
+    if (!inputSaveFailed) await notifyUnsaved(self, effectiveSessionId);
     await finalizeTurnState();
-    // Notify settlement last, after persistence and guidance dispositions, before observers can start work.
-    self.emitTurnSettled(effectiveSessionId);
     } finally {
-      runningTurn.settle();
+      try {
+        if (releaseTurn) await releaseTurn();
+      } finally {
+        // A failed release cannot strand listeners waiting for settlement.
+        try { self.emitTurnSettled(effectiveSessionId); }
+        finally { runningTurn.settle(); }
+      }
     }
   }
 }

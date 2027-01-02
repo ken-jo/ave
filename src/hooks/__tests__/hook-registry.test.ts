@@ -11,7 +11,7 @@ import type { HookConfigEntry } from "../hook-config.js";
 
 function shHook(over: Partial<DiscoveredHook> & Pick<DiscoveredHook, "fileName" | "hookType">): DiscoveredHook {
   return {
-    path: `/home/alice/.config/ave/hooks/${over.fileName}`,
+    path: `/home/alice/.ave/hooks/${over.fileName}`,
     sha256: "deadbeef",
     size: 10,
     ...over,
@@ -38,7 +38,7 @@ describe("buildHookRegistry — normalization + merge", () => {
     expect(e.source).toBe("sh");
     expect(e.event).toBe("pre");
     expect(e.matcher).toBe("bash");
-    expect(e.command).toEqual(["/home/alice/.config/ave/hooks/pre-guard.sh"]);
+    expect(e.command).toEqual(["/home/alice/.ave/hooks/pre-guard.sh"]);
     expect(e.id).toBe("sh:pre-guard.sh");
     if (e.source === "sh") {
       expect(e.discovered.sha256).toBe("deadbeef");

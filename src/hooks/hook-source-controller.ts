@@ -1,19 +1,17 @@
-import { existsSync, readFileSync, readdirSync, realpathSync, statSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { isEntryMissing, readEntryState } from "../lib/entry-state.js";
 import { bindAveHomeAuthority, bindAveHomeFilesSync, replaceAveHomeAuthorityFileIfAsync, withAveHomeAuthorityLock } from "../shared/ave-home-authority.js";
 import { basename, dirname, join, resolve } from "node:path";
 import { createHash } from "node:crypto";
-import { parseConfigurationObject } from "../shared/configuration-document.js";
 import { t } from "../i18n/index.js";
-import { asidePath, defaultLockfilePath, disableHook, isOlderThan, readHookList, readHookListForChange, readLockfile, reportProjectHooksOff, reportUnconfirmedHooks, setHookListAside, UNREAD_HOOK_SHA256, type DiscoveredHook } from "./hook-discovery.js";
+import { asidePath, defaultLockfilePath, disableHook, isOlderThan, isSameHooksDir, readHookList, readHookListForChange, readLockfile, reportProjectHooksOff, reportUnconfirmedHooks, setHookListAside, UNREAD_HOOK_SHA256, type DiscoveredHook } from "./hook-discovery.js";
 import { HOOKS_CONFIG_FILENAME, lookAtActiveHooks } from "./hook-config-trust.js";
-import type { HookConfigEntry } from "./hook-config.js";
-import { acceptHookTrust, disableHookTrust, hookDefinitionSummary, listHookTrustState, type HookTrustCommandOptions, type HookTrustCommandResult, type HookTrustRow } from "./hook-trust-commands.js";
+import { refusingEntries, type HookConfigEntry } from "./hook-config.js";
+import { acceptHookTrust, disableHookTrust, hookEntrySummary, listHookTrustState, type HookTrustCommandOptions, type HookTrustCommandResult, type HookTrustRow } from "./hook-trust-commands.js";
 import { buildHookRegistry } from "./hook-registry.js";
 import { BLOCKING_HOOK_EVENTS, type HookEvent } from "./script-hook-types.js";
 import type { ScriptHookManager } from "./script-hook-manager.js";
 import type { HookRuntimePolicy, HookSourceKind } from "./hook-source-policy.js";
-import { disabledHookOriginalName } from "./hook-disable-state.js";
 import type { HookTrustReviewRequest } from "../shared/hook-trust-review.js";
 import { createLogger } from "../lib/logger.js";
 import { createHookTrustValidator } from "./hook-trust-validator.js";
@@ -43,12 +41,19 @@ function optionsFor(source: HookSourceLocation, controller: SourceController): H
     ...(source.id === "user" ? {} : { sourceId: source.id }), hookSource: source.kind };
 }
 
+function isUserHooksDir(hooksDir: string, controller: SourceController): boolean {
+  const user = controller.sources.get("user")?.hooksDir;
+  return user !== undefined && isSameHooksDir(hooksDir, user);
+}
+
 // Every project hook read starts here: a project whose protected names are unresolved after a sandboxed run has no hook source.
-function projectLocation(root: string): HookSourceLocation | undefined {
+// The folder above the Ave home is no project for hooks: its `.ave/hooks` is the person's own folder, loaded and reviewed as that.
+function projectLocation(root: string, controller: SourceController): HookSourceLocation | undefined {
   let canonical: string;
   try { canonical = realpathSync(root); } catch { return undefined; }
   if (!isHostWorkspaceConsumable(canonical)) return undefined;
   const hooksDir = join(canonical, ".ave", "hooks");
+  if (isUserHooksDir(hooksDir, controller)) return undefined;
   return { id: `project:${canonical}`, kind: "project", projectRoot: canonical, hooksDir, disabledDir: join(hooksDir, ".disabled") };
 }
 
@@ -56,15 +61,12 @@ function isProjectTrusted(source: HookSourceLocation, controller: SourceControll
   return source.projectRoot !== undefined && (readLockfile(controller.lockfilePath)?.trustedProjects ?? []).includes(source.projectRoot);
 }
 
-function userHooksDisabled(source: HookSourceLocation | undefined): boolean {
-  if (!source) return false;
-  const active = join(source.hooksDir, HOOKS_CONFIG_FILENAME);
-  try {
-    const candidates = !isEntryMissing(active) ? [active] : readdirSync(source.disabledDir)
-      .filter((name) => disabledHookOriginalName(name) === HOOKS_CONFIG_FILENAME)
-      .map((name) => join(source.disabledDir, name)).sort((left, right) => statSync(right).mtimeMs - statSync(left).mtimeMs);
-    return candidates.length > 0 && parseConfigurationObject(readFileSync(candidates[0], "utf8")).disableAllHooks === true;
-  } catch { return false; }
+/** The person's switch for all hooks, from the last hooks.json they confirmed: what stands in the file now may be somebody else's. */
+function userHooksDisabled(controller: SourceController): boolean {
+  const source = controller.sources.get("user");
+  if (!source || isEntryMissing(join(source.hooksDir, HOOKS_CONFIG_FILENAME))) return false;
+  const confirmed = readHookList(controller.lockfilePath).lockfile?.hooks.find((entry) => entry.sourceId === undefined && entry.fileName === HOOKS_CONFIG_FILENAME);
+  return confirmed?.disablesAll === true;
 }
 
 function trustedSource(source: HookSourceLocation, controller: SourceController): { shHooks: DiscoveredHook[]; configEntries: HookConfigEntry[]; signature: string } {
@@ -80,23 +82,26 @@ function trustedSource(source: HookSourceLocation, controller: SourceController)
     if (mayHaveRun) reportProjectHooksOff(source.projectRoot ?? source.hooksDir, mayHaveRun.fileName);
     return untrusted;
   }
-  const unconfirmed = diff.filter((entry) => entry.state === "unconfirmed").map(({ hook, unusable }) => ({ hook, unusable,
-    text: t(unusable ? "be_hooks.hookUnreadable" : lost === "unreadable" ? "be_hooks.listUnreadable" : "be_hooks.listDamaged", { name: hook.fileName }) }));
+  const unconfirmed = diff.filter((entry) => entry.state === "unconfirmed").map(({ hook, unusable, judged }) => ({ hook, unusable, judged,
+    text: t(judged ? "be_hooks.hookChanged" : unusable ? "be_hooks.hookUnreadable" : lost === "unreadable" ? "be_hooks.listUnreadable" : "be_hooks.listDamaged", { name: hook.fileName }) }));
   // The events and matchers of something that cannot be read are not known, so it may judge every call and every prompt.
-  const everyCall = (name: string, text: string): HookConfigEntry[] => BLOCKING_HOOK_EVENTS.map((event) =>
-    ({ id: `${name}#${event}`, event, command: [name], timeoutMs: 0, source: "config", hookSource: source.kind, unconfirmed: text }));
-  const scriptGuards: DiscoveredHook[] = unconfirmed.filter(({ hook }) => hook.fileName !== HOOKS_CONFIG_FILENAME)
+  const everyCall = (name: string, text: string): HookConfigEntry[] => refusingEntries(name, text, source.kind, BLOCKING_HOOK_EVENTS.map((event) => ({ event })));
+  const scriptGuards: DiscoveredHook[] = unconfirmed.filter(({ hook, judged }) => !judged && hook.fileName !== HOOKS_CONFIG_FILENAME)
     .map(({ hook, text }) => ({ ...hook, hookSource: source.kind, sourceId: source.id, unconfirmed: text }));
   const configGuards: HookConfigEntry[] = [
-    ...unconfirmed.filter(({ hook }) => hook.fileName === HOOKS_CONFIG_FILENAME).flatMap(({ hook, unusable, text }) => unusable ? everyCall(hook.fileName, text)
+    ...unconfirmed.flatMap(({ hook, text, judged }) => refusingEntries(hook.fileName, text, source.kind, judged ?? [])),
+    ...unconfirmed.filter(({ hook, judged }) => !judged && hook.fileName === HOOKS_CONFIG_FILENAME).flatMap(({ hook, unusable, text }) => unusable ? everyCall(hook.fileName, text)
       : found.config.entries.map((entry) => ({ ...entry, hookSource: source.kind, unconfirmed: text }))),
     ...(folderHeld && unconfirmed.length === 0 ? everyCall(basename(source.hooksDir), t("be_hooks.folderUnreadable")) : []),
   ];
   const first = scriptGuards[0]?.fileName ?? configGuards[0]?.command[0];
   const blocking = [...scriptGuards.map((hook): HookEvent => hook.hookType), ...configGuards.map((entry) => entry.event)]
     .some((event) => (BLOCKING_HOOK_EVENTS as readonly HookEvent[]).includes(event));
-  reportUnconfirmedHooks(controller.lockfilePath, source.id, first === undefined || controller.policy.allowManagedHooksOnly
-    || userHooksDisabled(controller.sources.get("user")) ? undefined : { fileName: first, blocking });
+  // All hooks stay off, and the person hears that their new hooks.json does not count yet.
+  const switchWaits = source.id === "user" && userHooksDisabled(controller) ? unconfirmed.find(({ hook, judged }) => judged && hook.fileName === HOOKS_CONFIG_FILENAME) : undefined;
+  reportUnconfirmedHooks(controller.lockfilePath, source.id, controller.policy.allowManagedHooksOnly ? undefined
+    : switchWaits ? { fileName: HOOKS_CONFIG_FILENAME, blocking: false }
+    : first === undefined || userHooksDisabled(controller) ? undefined : { fileName: first, blocking });
   const guardSignature = [unconfirmed.map(({ hook, text }) => [hook.fileName, hook.sha256, text]), folderHeld];
   if (!projectTrusted) return { shHooks: scriptGuards, configEntries: configGuards, signature: JSON.stringify(["untrusted", guardSignature]) };
   for (const entry of diff) {
@@ -112,9 +117,9 @@ function trustedSource(source: HookSourceLocation, controller: SourceController)
   });
   return { shHooks: [...trusted.filter((hook) => hook.fileName !== HOOKS_CONFIG_FILENAME)
     .map((hook) => ({ ...hook, hookSource: source.kind, sourceId: source.id, validateTrust: validator(hook.fileName, hook.sha256) })), ...scriptGuards],
-    configEntries: found.config.errors.length === 0 && trusted.some((hook) => hook.fileName === HOOKS_CONFIG_FILENAME)
+    configEntries: [...(found.config.errors.length === 0 && trusted.some((hook) => hook.fileName === HOOKS_CONFIG_FILENAME)
       ? found.config.entries.map((entry) => ({ ...entry, hookSource: source.kind,
-        validateTrust: validator(HOOKS_CONFIG_FILENAME, found.config.trustHash ?? "") })) : configGuards,
+        validateTrust: validator(HOOKS_CONFIG_FILENAME, found.config.trustHash ?? "") })) : []), ...configGuards],
     signature: JSON.stringify([trusted.map((hook) => [hook.fileName, hook.sha256]), guardSignature]),
   };
 }
@@ -132,12 +137,12 @@ function asideRows(source: HookSourceLocation, controller: SourceController): Ho
 }
 
 export function registerHookSourceController(manager: ScriptHookManager, policy: HookRuntimePolicy,
-  sources: HookSourceLocation[], lockfilePath = defaultLockfilePath()): void {
+  sources: HookSourceLocation[], lockfilePath = defaultLockfilePath()): { userHooksOff: boolean } {
   const controller: SourceController = { sources: new Map(sources.map((source) => [source.id, source])), policy, lockfilePath, signatures: new Map() };
   controllers.set(manager, controller);
   const { signatures } = controller;
   const refresh = () => {
-    const disabled = userHooksDisabled(controller.sources.get("user"));
+    const disabled = userHooksDisabled(controller);
     for (const source of controller.sources.values()) {
       if (source.kind === "project") continue;
       const loaded = trustedSource(source, controller);
@@ -153,8 +158,8 @@ export function registerHookSourceController(manager: ScriptHookManager, policy:
     let root = resolve(cwd);
     for (;;) {
       const hooksDir = join(root, ".ave", "hooks");
-      if (!isEntryMissing(hooksDir)) {
-        const source = projectLocation(root);
+      if (!isEntryMissing(hooksDir) && !isUserHooksDir(hooksDir, controller)) {
+        const source = projectLocation(root, controller);
         if (!source) return [];
         controller.sources.set(source.id, source);
         const loaded = trustedSource(source, controller);
@@ -170,22 +175,23 @@ export function registerHookSourceController(manager: ScriptHookManager, policy:
   });
   // The person hears at the start, and not first with a refused call, that hooks wait for an answer.
   try { refresh(); } catch (error) { log.warn("hook sources not loaded at the start, the next call loads them: %s", (error as Error).message); }
+  return { userHooksOff: policy.allowManagedHooksOnly || userHooksDisabled(controller) };
 }
 
 export function listRuntimeHookTrustState(manager: ScriptHookManager, projectRoot?: string): Extract<HookTrustCommandResult, { verb: "list" }> {
   const controller = controllers.get(manager);
-  if (!controller) return listHookTrustState();
+  if (!controller) return listHookTrustState({ showText: true });
   if (projectRoot) {
-    const source = projectLocation(projectRoot);
+    const source = projectLocation(projectRoot, controller);
     if (source) controller.sources.set(source.id, source);
   }
   const active: HookTrustRow[] = [];
   const disabled: HookTrustRow[] = [];
-  const currentProject = projectRoot ? projectLocation(projectRoot) : undefined;
+  const currentProject = projectRoot ? projectLocation(projectRoot, controller) : undefined;
   for (const source of controller.sources.values()) {
     if (source.kind === "project" && source.id !== currentProject?.id) continue;
     if (source.kind !== "user" && isEntryMissing(source.hooksDir) && !existsSync(source.disabledDir)) continue;
-    const listed = listHookTrustState(optionsFor(source, controller));
+    const listed = listHookTrustState({ ...optionsFor(source, controller), showText: true });
     // Without trust in its project a hook refuses nothing once the list can be read: it waits like a new one.
     const off = source.kind === "project" && !isProjectTrusted(source, controller) && readHookList(controller.lockfilePath).lost === undefined;
     const decorate = (row: HookTrustRow): HookTrustRow => ({ ...row, ...(off && row.state === "unconfirmed" ? { state: "new" as const } : {}), sourceId: source.id, hookSource: source.kind,
@@ -198,7 +204,7 @@ export function listRuntimeHookTrustState(manager: ScriptHookManager, projectRoo
     active.push({ fileName: entry.id, hookType: entry.event === "post" || entry.event === "perm" ? entry.event : "pre",
       sha256: entry.reviewedHash ?? createHash("sha256").update(JSON.stringify(entry)).digest("hex"), state: "managed", hashState: "trusted",
       sourceId: "managed", hookSource: "managed", source: "config", entryCount: 1,
-      entries: [{ id: entry.id, event: entry.event, ...(entry.matcher ? { matcher: entry.matcher } : {}), command: hookDefinitionSummary(entry) }] });
+      entries: [hookEntrySummary(entry)] });
   }
   return { ok: true, verb: "list", active, disabled };
 }
@@ -215,7 +221,7 @@ export async function reviewRuntimeHookTrust(manager: ScriptHookManager, request
   }
   const source = controller.sources.get(request.sourceId);
   if (!source || controller.policy.allowManagedHooksOnly) return { ok: false, error: "managed-hook-policy" };
-  if (source.kind === "project" && (!currentProjectRoot || projectLocation(currentProjectRoot)?.id !== source.id)) {
+  if (source.kind === "project" && (!currentProjectRoot || projectLocation(currentProjectRoot, controller)?.id !== source.id)) {
     return { ok: false, error: "hook-review-stale" };
   }
   if (request.action === "set-aside") {
@@ -230,7 +236,7 @@ export async function reviewRuntimeHookTrust(manager: ScriptHookManager, request
     const projectRoot = source.projectRoot;
     const stillReviewed = () => {
       if (controllers.get(manager) !== controller || controller.sources.get(request.sourceId) !== source
-        || controller.policy.allowManagedHooksOnly || !currentProjectRoot || projectLocation(currentProjectRoot)?.id !== source.id) return false;
+        || controller.policy.allowManagedHooksOnly || !currentProjectRoot || projectLocation(currentProjectRoot, controller)?.id !== source.id) return false;
       const listed = listHookTrustState(opts);
       const row = [...listed.active, ...listed.disabled].find((entry) => entry.fileName === request.fileName);
       return row !== undefined && row.sha256 === request.expectedSha256;

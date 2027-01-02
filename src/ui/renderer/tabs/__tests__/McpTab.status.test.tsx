@@ -36,6 +36,11 @@ it.each([
 it.each([
   ["en", "mcp-isolated-exit: MCP server exited", ["The server ended while isolated, before it answered. A folder or site it needs may not be allowed. Check Settings → MCP servers → Server confinement."]],
   ["ko", "mcp-isolated-exit: MCP server exited", ["서버가 격리된 상태에서 응답하기 전에 종료되었습니다. 서버에 필요한 폴더나 사이트가 허용되지 않았을 수 있습니다. 설정 → MCP 서버 → 서버 격리에서 확인하세요."]],
+  ["en", "mcp-package-start-failed:executable-unavailable", ["MCP executable is unavailable"]],
+  ["ko", "mcp-package-start-failed:executable-unavailable", ["MCP 실행 파일을 사용할 수 없습니다"]],
+  ["ko", "mcp-package-start-failed:connection_failed", ["MCP 서버 연결에 실패했습니다"]],
+  ["en", 'mcp-name-in-the-way:{"name":".vscode","folder":"D:\\\\data"}', ["D:\\data contains .vscode, which keeps this server from starting. Move or delete .vscode, then turn the extension or server off and on again."]],
+  ["ko", 'mcp-name-in-the-way:{"name":".vscode","folder":"D:\\\\data"}', ["D:\\data 폴더에 .vscode이(가) 있어 서버를 시작하지 못했습니다. .vscode을(를) 옮기거나 삭제한 다음 익스텐션이나 서버를 껐다가 다시 켜세요."]],
   ["en", "mcp-isolation-refused: probe failed", ["probe failed", "The server was not started because its isolation could not be set up. Check Settings → MCP servers → Server confinement."]],
   ["ko", "mcp-isolation-refused: probe failed", ["probe failed", "격리를 준비하지 못해 서버를 시작하지 않았습니다. 설정 → MCP 서버 → 서버 격리에서 확인하세요."]],
 ] as const)("explains in %s a start that isolation ended (%s)", async (locale, lastError, texts) => {

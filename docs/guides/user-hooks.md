@@ -4,7 +4,7 @@ Ave runs reviewed command and HTTP hooks through one trust and dispatch pipeline
 
 ## Configuration
 
-Configure user hooks in `~/.config/ave/hooks/hooks.json`. Legacy `pre-*.sh`, `post-*.sh`, and `perm-*.sh` files remain in that directory. Application preferences remain in `ave-settings.json` under the application user-data directory. Hook source trust and administrator policy are separate from ordinary application preferences.
+Configure user hooks in `~/.ave/hooks/hooks.json`. Legacy `pre-*.sh`, `post-*.sh`, and `perm-*.sh` files remain in that directory. Ave does not read the earlier folder `~/.config/ave/hooks`: move your files yourself, without `.lockfile.json`, and review them again. Application preferences are in `~/.ave/config/ave-settings.json`. Hook source trust and administrator policy are separate from ordinary application preferences.
 
 ```json
 {
@@ -28,13 +28,13 @@ The executable keeps its existing path binding and trust checks. A command still
 
 Argument values otherwise stay unchanged. Options starting with `-` remain verbatim: `--output=/tmp/result.json` keeps its option semantics. The exact definition hash covers all arguments, including options and values that name no file. Changing any argument, an included file's contents or symlink target, or whether an operand names a regular file requires re-trust. The bound directory is part of command identity, so a package update that moves a command to another generation directory requires renewed consent even when file bytes are unchanged.
 
-New or changed scripts and configuration are quarantined and skipped until you trust their current hash. Open **Settings → Permissions → Review hook trust** to inspect source, hash and state, then choose **Trust this hash** or **Disable**. These controls apply to the displayed source, so identically named files from different sources remain distinct. The user-source CLI alternative is `/permission hooks list`, then `/permission hooks accept hooks.json` or `/permission hooks accept pre-check.sh`. Accepting `hooks.json` approves that exact configuration and its current referenced-file set. PATH-resolved interpreters are not content-pinned. A changed definition needs a new review; trust is not a blanket grant for future edits. Enrollment requires local user input and uses the existing lockfile and quarantine.
+A new script or configuration is quarantined and skipped until you choose **Use** for it in Settings > Permissions; the row shows when it runs, what it runs and, under "Show content", its text. When one that judges tool calls (`pre`, `perm`) changes after you chose to use it, the calls it judged are refused until you choose **Use** again or **Do not use**; the row shows the changed lines. other hooks are skipped until then. While the program of a hook is not on this computer, its row names the program; a hook that can refuse goes on refusing what it checks. After editing your own hook, one click on its row or one `/permission hooks accept` ends this, and the next call runs it. Open **Settings → Permissions → Review hook trust** to inspect source, hash and state, then choose **Trust this hash** or **Disable**. These controls apply to the displayed source, so identically named files from different sources remain distinct. The user-source CLI alternative is `/permission hooks list`, then `/permission hooks accept hooks.json` or `/permission hooks accept pre-check.sh`. Accepting `hooks.json` approves that exact configuration and its current referenced-file set. PATH-resolved interpreters are not content-pinned. A changed definition needs a new review; trust is not a blanket grant for future edits. Enrollment requires local user input and uses the existing lockfile and quarantine.
 
 Administrator-managed hooks are trusted by policy and cannot be disabled through user controls. Administrator `allowManagedHooksOnly` excludes user, system, project and plugin hook sources. A user-level disable-all affects non-managed hooks only. Project hooks need both a trusted project and a reviewed definition; user and system hooks remain independent of project trust. No hook signing is required.
 
 | Source | Location and review |
 | --- | --- |
-| User | `~/.config/ave/hooks/`; review the current script or `hooks.json` hash |
+| User | `~/.ave/hooks/`; review the current script or `hooks.json` hash |
 | System | `hooks/` beside the administrator policy file; reviewed as a non-managed source |
 | Project | `<project>/.ave/hooks/`; trust the project in the review surface, then trust each listed definition |
 | Managed | The administrator policy file's `hooks` field; trusted by policy |
@@ -58,7 +58,7 @@ The administrator policy is `/Library/Application Support/Ave/policy.json` on ma
 }
 ```
 
-To temporarily disable non-managed hooks, set `"disableAllHooks": true` at the top level of the user `hooks.json`. It cannot suppress managed hooks. A malformed or unreadable administrator policy refuses non-managed execution and supplies no managed hooks or HTTP exceptions; fix the policy before relying on hook execution.
+To temporarily disable non-managed hooks, set `"disableAllHooks": true` at the top level of the user `hooks.json` and confirm the file like any changed hook. The switch counts only from the text you confirmed last: a new or changed file does not turn hooks off or on until you confirm it. Deleting the file ends the switch. It cannot suppress managed hooks. While the administrator policy cannot be read or parsed, or one of its hooks before a tool or at the permission step cannot be used, every tool call is refused with the file and the reason; repair it and restart Ave. Any other definition this Ave cannot use, such as an event it does not know, is left out and named in a notice; the rest holds.
 
 Enrollment does not grant shell authority. Hook commands enter the central permission pipeline with their actual argv, cwd, sandbox plan and trusted turn context. Auto requests consume reviewer evidence before any human fallback; ordinary cards may offer their supported rule and scope choices. Forced floors remain one-shot, except that the card for missing isolation can also be answered for the conversation. Headless requests that require a human deny with no-retry guidance. Policy, normalized effect and physical cwd identity are rechecked before spawn. Hooks never override target-tool permission or dispatch privileged chat commands. Authenticated, session-bound remote users run hooks through the same path as local users; see the [owner decision 2026-11-02](../architecture/permission-decision-tree.md).
 
@@ -222,7 +222,7 @@ Observe-only events retain their existing control-flow behavior on HTTP failures
 
 ## Example script
 
-Save this as `~/.config/ave/hooks/check-command.cjs`, then use the configuration above, review it, and enroll `hooks.json`. On the next matching `bash` invocation, authorize the hook command if shell policy asks. A blocked invocation surfaces the script's stderr in the tool result; lifecycle failures appear in the host log.
+Save this as `~/.ave/hooks/check-command.cjs`, then use the configuration above, review it, and enroll `hooks.json`. On the next matching `bash` invocation, authorize the hook command if shell policy asks. A blocked invocation surfaces the script's stderr in the tool result; lifecycle failures appear in the host log.
 
 ```js
 let input = "";

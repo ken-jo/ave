@@ -6,16 +6,14 @@ import { expect, it, vi } from "vitest";
 import { stagedMessaging } from "../../../__tests__/support/mutation-admission-fixture.js";
 import { unavailableSecretEncryption } from "../../../__tests__/support/host-runtime.js";
 import { cleanupTmpDir } from "../../../__tests__/support/tmp-dir-teardown.js";
-import { SettingsService, settingsFilePath } from "../../../data/settings-store.js";
+import { SettingsService } from "../../../data/settings-store.js";
 import { createContentActivation } from "../../../ipc/domains/marketplace-content.js";
 import type { IpcDeps } from "../../../ipc/types.js";
 import * as settingsFiles from "../../../shared/ave-home-authority.js";
-import { withSourceHostResources } from "../../../__tests__/support/source-host-resources.js";
 import { ContentStore } from "../store.js";
 import { recordLegacySettingsSupersession } from "../ledger.js";
 import { writeAuthorityFileAtomicAtPath } from "../../../main/storage/feature-namespace.js";
-
-withSourceHostResources();
+import { seedableSettingsFile } from "../../../__tests__/support/settings-file.js";
 
 it("holds an unknown passive inventory when its ledger has disappeared", async () => {
   const { unlink } = await import("node:fs/promises");
@@ -76,7 +74,7 @@ it("restores a committed receipt without treating a failed directory flush as co
   try {
     const { store } = await openMessaging(root);
     const { entry } = await store.install(stagedMessaging());
-    const path = settingsFilePath(root);
+    const path = seedableSettingsFile();
     const settings = readFileSync(path, "utf8");
     const ledgerPath = join(root, "packages", "ledger.json");
     const key = `${entry.kind}:${entry.name}`;
@@ -112,7 +110,7 @@ it("keeps proved absence after refusing the first settings selection and permits
   vi.stubEnv("AVE_HOME", root);
   try {
     const { settings, store } = await openMessaging(root);
-    const settingsPath = settingsFilePath(root);
+    const settingsPath = seedableSettingsFile();
     expect(existsSync(settingsPath)).toBe(false);
     const replace = settingsFiles.replaceAveHomeAuthorityFileIfAsync;
     const writer = vi.spyOn(settingsFiles, "replaceAveHomeAuthorityFileIfAsync").mockImplementation((...args) => {
@@ -148,7 +146,7 @@ it("withholds repair controls when the purported repair source cannot supply pro
   const root = await mkdtemp(join(tmpdir(), "review-repair-proof-"));
   vi.stubEnv("AVE_HOME", root);
   try {
-    const settingsPath = settingsFilePath(root);
+    const settingsPath = seedableSettingsFile();
     const { dirname } = await import("node:path");
     const packages = join(root, "packages");
     await mkdir(dirname(settingsPath), { recursive: true });

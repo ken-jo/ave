@@ -7,14 +7,17 @@ export interface OwnedMxcShellLaunch extends MxcShellLaunch {
   release(): Promise<void>;
 }
 
+/** A launch of a test closes nothing unless the test says so. */
+type Closed = "savedFileDenies" | "secretsClosedIn";
+
 /** Prepare a launch as its shell owner does: a preparation that fails disposes what it allocated before rejecting. */
 export async function prepareOwnedMxcShellLaunch(
-  input: PrepareMxcShellLaunchInput,
+  input: Omit<PrepareMxcShellLaunchInput, Closed> & Partial<Pick<PrepareMxcShellLaunchInput, Closed>>,
   lifecycle: ContainedShellLifecycle = createContainedShellLifecycle(),
 ): Promise<OwnedMxcShellLaunch> {
   let launch: MxcShellLaunch;
   try {
-    launch = await prepareMxcShellLaunch(input, lifecycle);
+    launch = await prepareMxcShellLaunch({ savedFileDenies: undefined, secretsClosedIn: undefined, ...input }, lifecycle);
   } catch (error) {
     const failures = await lifecycle.dispose();
     if (failures.length > 0) throw new AggregateError([error, ...failures], "contained shell launch failed and so did its release");

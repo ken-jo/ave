@@ -256,7 +256,7 @@ export function useChatState(
       if (!acceptAssistantRoundFrame(ev, assistantRoundRef, boundariesRef.current, setEntries, thoughtRef.current)) return;
       if (ev.type === "resume_progress") {
         if (ev.stage && (streamId === null || streamId !== supersededStreamIdRef.current)) {
-          setResumeProgress({
+          setResumeProgress(ev.stage === "reconnected" ? undefined : {
             stage: ev.stage,
             ...(ev.current !== undefined && { current: ev.current }),
             ...(ev.total !== undefined && { total: ev.total }),
@@ -393,7 +393,7 @@ export function useChatState(
         const text = streamRef.current;
         const thought = thoughtRef.current;
         const interrupted = ev.interrupted === true || (streamId !== null && streamId === supersededStreamIdRef.current);
-        setEntries((p) => settleAssistantRound(p, text, thought, { type: "done", route: ev.route, interrupted }));
+        setEntries((p) => settleAssistantRound(p, text, thought, { type: "done", route: ev.route, interrupted, interruptedBy: ev.interruptedBy }));
         streamRef.current = "";
         thoughtRef.current = "";
         const answer = ev.answerSucceeded;
@@ -637,14 +637,14 @@ export function useChatState(
     setIsRecoveryExhausted(false);
   }, [releaseActiveStream, resetHistoryPage, retireEdit, suggestions]);
 
-  const appendUserMessage = useCallback((content: string, injectHint?: "queue" | "interrupt"): void => {
+  const appendUserMessage = useCallback((content: string, injectHint?: "queue" | "interrupt", sendRequestId?: string): void => {
     flushStreamingText();
     suggestions.reset();
-    setEntries((p) => appendUserEntry(p, content, injectHint));
+    setEntries((p) => appendUserEntry(p, content, injectHint, undefined, sendRequestId));
   }, [flushStreamingText, suggestions]);
 
-  const dropUserMessage = useCallback((content: string): void => {
-    setEntries((p) => dropOptimisticUserEntry(p, content));
+  const dropUserMessage = useCallback((content: string, sendRequestId?: string): void => {
+    setEntries((p) => dropOptimisticUserEntry(p, content, sendRequestId));
   }, []);
 
   const appendAssistantStatus = useCallback((content: string): void => {

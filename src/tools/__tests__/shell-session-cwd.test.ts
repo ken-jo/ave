@@ -2,7 +2,6 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { mockPosixShellChild } from "./support/posix-shell-child.js";
 import { getHostShellExecutionPlan } from "../../permissions/sandbox-capability.js";
 
@@ -24,8 +23,6 @@ import { preparedShellCwdProbe } from "../prepared-shell-invocation.js";
 import { ToolRegistry } from "../registry.js";
 import { _trackShellSessionCwdForTest, BashTool, spawnWithSandbox } from "../shell-tools.js";
 import { prepareSandboxFixture } from "./support/prepared-shell.js";
-
-withSourceHostResources();
 
 const SHELL_TIMEOUT_SECONDS = 10;
 
@@ -233,7 +230,7 @@ describe.skipIf(process.platform === "win32")("bash session working directory", 
     const command = "cd sub && printf ok";
     const prepared = prepareSandboxFixture(command, root);
     expect(preparedShellCwdProbe(prepared).probe).toBeDefined();
-    const result = await spawnWithSandbox(command, root, [root], SHELL_TIMEOUT_SECONDS, prepared,
+    const result = await spawnWithSandbox(command, root, [root], SHELL_TIMEOUT_SECONDS, prepared, undefined, undefined,
       undefined, undefined, undefined, sessionId, undefined, mockPosixShellChild());
     expect(result.output).toBe("ok");
     expect(result.reportedCwd).toBe(join(root, "sub"));

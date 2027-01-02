@@ -8,6 +8,7 @@ import { writePermissionSettings } from "../../permissions/permission-settings-s
 import { aveHome, ensureAveHomePrivate } from "../../shared/ave-home.js";
 import { migrateAveHomeConfiguration } from "../../shared/ave-home-configuration.js";
 import type { AppCommandMutationPort } from "../app-command-cards.js";
+import { storedMetadata } from "../../__tests__/support/stored-metadata.js";
 
 export const FIRST = "0f2c1a3e-1b2c-4d5e-8f90-a1b2c3d4e5f6";
 export const SECOND = "1a2b3c4d-5e6f-4a1b-8c2d-3e4f5a6b7c8d";
@@ -59,9 +60,9 @@ export function cardHost() {
   const sessions = {
     hasSessionMetadataFile: (id: string) => state.conversations.has(id),
     loadSession: (id: string) => (state.conversations.has(id) ? [] : null),
-    loadSessionMetadata: (id: string) => {
+    readSessionMetadataStrict: (id: string) => {
       const row = state.conversations.get(id);
-      return row ? { title: row.title, sessionKind: row.sessionKind } : null;
+      return storedMetadata(row ? { title: row.title, sessionKind: row.sessionKind } : null);
     },
     getSessionListEntry: (id: string) => {
       const row = state.conversations.get(id);

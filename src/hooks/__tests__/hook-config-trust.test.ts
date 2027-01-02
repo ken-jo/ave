@@ -22,6 +22,7 @@ import {
 import { runHookTrustWorkflow } from "../hook-trust-prompt.js";
 import { acceptHookTrust, listHookTrustState } from "../hook-trust-commands.js";
 import { wireHookSystem } from "../../boot/steps/hook-system-wiring.js";
+import { homeAsTilde } from "../../shared/home-tilde.js";
 import { writeJsonConfig, hookDirLayout, type HookDirLayout } from "./test-helpers.js";
 
 let tmpDir: string;
@@ -262,7 +263,7 @@ describe("hooks.json TOFU diff — quarantine by default", () => {
     expect(existsSync(configPath)).toBe(true);
   });
 
-  it("a CHANGED hooks.json on a later boot is re-quarantined", async () => {
+  it("a CHANGED hooks.json on a later boot stays in place and its commands stop loading", async () => {
     writeJsonConfig(configPath, ALLOW_CONFIG);
     await runHookTrustWorkflow({
       ...layout,
@@ -280,8 +281,10 @@ describe("hooks.json TOFU diff — quarantine by default", () => {
         },
       },
     });
-    expect(seen).toContain(`changed:${HOOKS_CONFIG_FILENAME}`);
-    expect(result.disabledHooks.map((h) => h.fileName)).toContain(HOOKS_CONFIG_FILENAME);
+    // Nothing asks at the start: the calls it judged are refused until the person confirms it.
+    expect(seen).toEqual([]);
+    expect(result.disabledHooks).toEqual([]);
+    expect(existsSync(configPath)).toBe(true);
     expect(result.trustedConfigEntries).toEqual([]);
   });
 });
@@ -307,7 +310,7 @@ describe("hooks.json /permission hooks accept restores + loads", () => {
     expect(configRow?.state).toBe("trusted");
     expect(configRow?.source).toBe("config");
     expect(configRow?.entryCount).toBe(1);
-    expect(configRow?.entries?.[0]).toMatchObject({ event: "pre", command: join(hooksDir, "policy.sh") });
+    expect(configRow?.entries?.[0]).toMatchObject({ event: "pre", command: homeAsTilde(join(hooksDir, "policy.sh")) });
   });
 
   it("accept rejects an identity that is not the exact config literal (no traversal)", async () => {

@@ -58,7 +58,7 @@ async function setup(options: { owner?: ReturnType<typeof ownerFixture>; include
   const send = vi.fn();
   const { registerTailnetSharingHandlers } = await import("../tailnet-sharing.js");
   registerTailnetSharingHandlers({
-    tailnetSharingOwnerService: f.owner,
+    tailnetSharing: { owner: () => f.owner, subscribe: f.owner.subscribe },
     getMainWindow: () => options.includeWindow
       ? { isDestroyed: () => false, webContents: { send } }
       : null,
@@ -177,4 +177,13 @@ it.each(["tailnet-owner-identity-unavailable", "tailnet-owner-identity-mismatch"
   f.owner.createCurrentConversationShare.mockRejectedValueOnce(new TailnetOwnerIdentityError(code));
   await expect(invokeFileIpcHandler(handlers, CHANNELS.tailnetSharing.activatePairing, { intent, id: PAIRING_ID })).resolves.toEqual({ ok: false, error: code });
   await expect(invokeFileIpcHandler(handlers, CHANNELS.tailnetSharing.createCurrentConversationShare, { intent, pairingId: PAIRING_ID, permission: "control" })).resolves.toEqual({ ok: false, error: code });
+});
+
+it("says when a revocation holds but was not saved", async () => {
+  const { EndedNotSavedError } = await import("../../../shared/ended-not-saved.js");
+  const f = await setup();
+  f.owner.revokeShare.mockRejectedValueOnce(new EndedNotSavedError(new Error("locked")));
+  f.owner.revokePairing.mockRejectedValueOnce(new EndedNotSavedError(new Error("locked")));
+  await expect(invokeFileIpcHandler(handlers, CHANNELS.tailnetSharing.revokeShare, { intent, id: SHARE_ID })).resolves.toEqual({ ok: false, error: "ended-not-saved" });
+  await expect(invokeFileIpcHandler(handlers, CHANNELS.tailnetSharing.revokePairing, { intent, id: PAIRING_ID })).resolves.toEqual({ ok: false, error: "ended-not-saved" });
 });

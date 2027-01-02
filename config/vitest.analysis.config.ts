@@ -3,7 +3,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { normalizePath } from "vite";
 import { defineConfig } from "vitest/config";
-import { CiVitestSequencer } from "./ci-vitest-sequencer.js";
+import { CiVitestSequencer, WindowsBatchSequencer } from "./ci-vitest-sequencer.js";
 import { electronNodeNormalizerArgument } from "../scripts/run-vitest-under-electron.mjs";
 import { documentGuardImportArgument } from "../scripts/lib/document-consumer-node-options.mjs";
 import { assertAllowedDocumentRead } from "../scripts/lib/document-consumer-guard.mjs";
@@ -47,6 +47,7 @@ const DEFAULT_MAX_WORKERS = 4;
 const hostSetupFiles = [
   rootPath("src/i18n/testing/vitest-ambient-intl.ts"),
   rootPath("src/__tests__/vitest-ave-home.ts"),
+  rootPath("src/__tests__/vitest-host-resources.ts"),
   rootPath("src/__tests__/vitest-model-catalog.ts"),
   rootPath("src/__tests__/vitest-approval-presentation.ts"),
   rootPath("src/__tests__/vitest-native-addons.ts"),
@@ -99,7 +100,9 @@ export default defineConfig({
     // Limit workers to leave CPU headroom for subprocess-heavy tests.
     // AVE_VITEST_MAX_WORKERS must be a positive integer and can reflect a host CPU quota.
     maxWorkers: vitestMaxWorkers(process.env.AVE_VITEST_MAX_WORKERS),
-    sequence: process.env.AVE_CI_WEIGHTED_SHARDS === "1" ? { sequencer: CiVitestSequencer } : undefined,
+    sequence: process.env.AVE_WINDOWS_TEST_PLAN && process.env.AVE_WINDOWS_TEST_SHARD
+      ? { sequencer: WindowsBatchSequencer }
+      : process.env.AVE_CI_WEIGHTED_SHARDS === "1" ? { sequencer: CiVitestSequencer } : undefined,
     // VM pools retain contexts until recycling; only this root setting limits their heap.
     // Leave memory headroom for native allocations outside the heap.
     vmMemoryLimit: "2048MB",
@@ -155,7 +158,7 @@ export default defineConfig({
             // Backend tests require forks for native modules, confinement and mock identity.
             pool: "vmForks",
             // Pin Korean to preserve renderer string assertions and exercise the catalog.
-            setupFiles: [rootPath("src/i18n/testing/vitest-ambient-intl.ts"), rootPath("src/__tests__/vitest-ave-home.ts"), rootPath("src/__tests__/vitest-model-catalog.ts"), rootPath("src/__tests__/vitest-vm-exit-hooks.ts"), rootPath("src/__tests__/vitest-renderer-web-streams.ts")],
+            setupFiles: [rootPath("src/i18n/testing/vitest-ambient-intl.ts"), rootPath("src/__tests__/vitest-ave-home.ts"), rootPath("src/__tests__/vitest-host-resources.ts"), rootPath("src/__tests__/vitest-model-catalog.ts"), rootPath("src/__tests__/vitest-vm-exit-hooks.ts"), rootPath("src/__tests__/vitest-renderer-web-streams.ts")],
             include: rendererTestGlobs,
             exclude: baseExclude,
           },

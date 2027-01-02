@@ -150,6 +150,8 @@ it("validates component diagnostics and refreshes them on installed state change
     { ...diagnostic, subject: "https://example.test/private?secret=probe" },
     { ...diagnostic, reason: "connection_failed" },
     { ...diagnostic, raw: "private probe" },
+    { ...diagnostic, stage: "connection", reason: "name-in-the-way" },
+    { ...diagnostic, stage: "connection", reason: "name-in-the-way", blocked: { name: ".vscode" } },
   ]) {
     vi.mocked(api.installed).mockResolvedValueOnce({ ok: true, content: view({ mcpDiagnostics: [invalid] as never }) });
     await act(async () => { changed(); });

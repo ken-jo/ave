@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { seedableSettingsFile } from "../../__tests__/support/settings-file.js";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -38,7 +39,7 @@ describe("sidebar visibility settings", () => {
   it("scrubs the released sidebar tab once while accepting retired and unknown migration markers", async () => {
     const service = new SettingsService({ encryption, userDataPath });
     await service.patch({});
-    const settingsPath = join(userDataPath, "ave-settings.json");
+    const settingsPath = seedableSettingsFile();
     const markers = [
       "subagent-autonomous-wake-default-flip", "marketplace-provider-preset-endpoint-unmirror",
       "marketplace-provider-preset-model-slot", "llm-vendor-id-package-names",
@@ -64,14 +65,14 @@ describe("sidebar visibility settings", () => {
     const service = new SettingsService({ encryption, userDataPath });
     expect(service.get("system")).not.toHaveProperty("sidebarState");
     await service.patch({ system: { ...service.get("system"), sidebarWidth: 280 } });
-    const saved = JSON.parse(readFileSync(join(userDataPath, "ave-settings.json"), "utf8"));
+    const saved = JSON.parse(readFileSync(seedableSettingsFile(), "utf8"));
     expect(saved.system).not.toHaveProperty("sidebarState");
   });
 
   it.each(["expanded", "rail", "hidden"] as const)("persists and restores the explicit %s choice", async (sidebarState) => {
     const service = new SettingsService({ encryption, userDataPath });
     await service.patch({ system: { ...service.get("system"), sidebarState } });
-    const saved = JSON.parse(readFileSync(join(userDataPath, "ave-settings.json"), "utf8"));
+    const saved = JSON.parse(readFileSync(seedableSettingsFile(), "utf8"));
     expect(saved.system.sidebarState).toBe(sidebarState);
     const reloaded = new SettingsService({ encryption, userDataPath });
     expect(reloaded.get("system")).toHaveProperty("sidebarState", sidebarState);
@@ -80,7 +81,7 @@ describe("sidebar visibility settings", () => {
   it("drops an invalid stored choice and refuses an invalid patch without losing a valid choice", async () => {
     const service = new SettingsService({ encryption, userDataPath });
     await Promise.all(writes);
-    const settingsPath = join(userDataPath, "ave-settings.json");
+    const settingsPath = seedableSettingsFile();
     writeFileSync(settingsPath, JSON.stringify({ ...service.getAll(), system: { ...service.get("system"), sidebarState: "invalid" } }));
     const reloaded = new SettingsService({ encryption, userDataPath });
     expect(reloaded.get("system")).not.toHaveProperty("sidebarState");

@@ -1,4 +1,3 @@
-import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { getHostShellExecutionPlan } from "../../permissions/sandbox-capability.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -25,8 +24,6 @@ afterEach(() => {
   backgroundShellManager.disposeSession("bash-dialect");
   vi.restoreAllMocks();
 });
-
-withSourceHostResources();
 
 describe("Bash dialect across execution paths", () => {
   it("executes arrays and here-strings in the foreground", async () => {
@@ -85,7 +82,7 @@ describe("Bash dialect across execution paths", () => {
     const home = preparedShellCommand(prepared).homePath;
     if (home === undefined) throw new Error("Expected a prepared sandbox HOME");
     expect(existsSync(home)).toBe(true);
-    const result = await spawnWithSandbox(COMMAND, context().cwd, [context().cwd], 15, prepared);
+    const result = await spawnWithSandbox(COMMAND, context().cwd, [context().cwd], 15, prepared, undefined, undefined);
     expect(result).toMatchObject({ isError: true, metadata: { isolation: "unavailable" } });
     expect(existsSync(home)).toBe(false);
   });

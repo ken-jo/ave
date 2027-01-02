@@ -11,7 +11,6 @@ import { requiredFixture } from "../../__tests__/support/required-fixture.js";
 import type { ScheduleRunRecord } from "../../shared/routines-types.js";
 import { escapeJsonForFence } from "../../shared/fence-sanitizer.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
-import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { userKeyboardTurn } from "../../__tests__/support/user-keyboard-turn.js";
 import { getLlmVendorSettings } from "../../shared/llm-vendor-defaults.js";
 import { ConversationLoop, type ConversationLoopDeps } from "../conversation-loop.js";
@@ -29,8 +28,7 @@ import { estimateMessagesTokens } from "../auto-compact.js";
 import { CompressionStatus } from "../../shared/compact-status.js";
 import { makeConversationLoopDeps } from "./conversation-loop-test-helpers.js";
 import { readSecretsThrough } from "../../__tests__/support/settings-secrets.js";
-
-withSourceHostResources();
+import { metadataIfReadable } from "../../memory/session-metadata-read.js";
 
 vi.mock("../llm/provider-factory.js", async (original) => ({
   ...await original<typeof import("../llm/provider-factory.js")>(),
@@ -384,7 +382,7 @@ describe("hidden compaction instance persistence", () => {
     expect(reopenedChildren.listSessions({ kind: "all" }).map((entry) => entry.id)).toEqual([visibleChildId]);
     expect(reopenedSideChat.listSessions({ kind: "all" }).map((entry) => entry.id)).toEqual([sideChatId]);
     expect(reopenedChildren.listSubAgentSessionsForOrigin(sessionId).map((entry) => entry.childSessionId)).toEqual([visibleChildId]);
-    const metadata = reopenedMain.loadSessionMetadata(sessionId);
+    const metadata = metadataIfReadable(reopenedMain.readSessionMetadataStrict(sessionId));
     expect(metadata?.checkpoints).toHaveLength(2);
     const savedHistory = reopenedMain.loadSession(sessionId) as GenericMessage[] | null;
     const savedBoundary = requiredFixture(savedHistory).find((message) => message.meta?.compactBoundary);

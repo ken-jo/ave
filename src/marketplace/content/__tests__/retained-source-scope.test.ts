@@ -2,13 +2,11 @@ import { promises as fs } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { registerSupplementalMutationAdmissionFixture } from "../../../__tests__/support/mutation-admission-fixture.js";
-import { withSourceHostResources } from "../../../__tests__/support/source-host-resources.js";
 import { writeAuthorityFileAtomicAtPath } from "../../../main/storage/feature-namespace.js";
 import { retainedCommitsFrom } from "../../sources/retained.js";
 import { contentLedgerOrigins } from "../ledger.js";
 
 describe("catalogue retention scoped to one source", () => {
-  withSourceHostResources();
   const fixture = registerSupplementalMutationAdmissionFixture();
 
   it("allows a pending rewrite decision but withholds the source if its pinned snapshot disappears", async () => {

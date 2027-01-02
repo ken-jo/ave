@@ -8,7 +8,6 @@ import { join, posix } from "node:path";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { cardGate, defined, probe } from "../../../../__tests__/support/forced-shell-card.js";
 import { setProcessPlatform } from "../../../../__tests__/support/process-platform.js";
-import { withSourceHostResources } from "../../../../__tests__/support/source-host-resources.js";
 import { captureTerminalCommands } from "../../../../__tests__/support/terminal-observation.js";
 import { cleanupTmpDir } from "../../../../__tests__/support/tmp-dir-teardown.js";
 import { t } from "../../../../i18n/runtime.js";
@@ -62,8 +61,6 @@ vi.mock("../../../../lib/shell-resolver.js", async original => ({
 
 const ORIGINAL_PLATFORM = process.platform;
 const EXPLICIT_HOST = { kind: "host", reason: "explicit-host" } as const;
-
-withSourceHostResources();
 
 afterEach(() => {
   setProcessPlatform(ORIGINAL_PLATFORM);

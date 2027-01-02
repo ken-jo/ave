@@ -16,6 +16,7 @@ import { hostFrameEvent, isolatedAppFrameEvent } from "../../__tests__/test-help
 import type { UsageSessionSource } from "../../engine/usage-stats.js";
 import { configureHostResources } from "../../main/host-resources.js";
 import type { SessionRepository } from "../../memory/session-repository.js";
+import { storedMetadata } from "../../__tests__/support/stored-metadata.js";
 
 const { CHANNELS } = await import("../../contract/app-contract.js");
 const { ALERTS, ROUTINES, WORK_BOARD, WORK_APPROVALS } = await import("../../shared/ipc-channels.js");
@@ -99,8 +100,8 @@ function makeDeps(): never {
   const sessions = {
     listSessionIds: () => [],
     loadSession: () => null,
-    loadSessionMetadata: () => null,
-  } satisfies UsageSessionSource & Pick<SessionRepository, "loadSessionMetadata">;
+    readSessionMetadataStrict: () => storedMetadata(null),
+  } satisfies UsageSessionSource & Pick<SessionRepository, "readSessionMetadataStrict">;
   return {
     getMainWindow: () => null,
     getAppWindows: () => appWindows,
@@ -217,6 +218,7 @@ const HOST_ONLY_CHANNELS: ReadonlyArray<readonly [string, string, unknown[]]> = 
   ["settings", CHANNELS.settings.hasApiKey, ["claude"]],
   ["settings", CHANNELS.settings.takeDamagedCopyNotice, []],
   ["settings", CHANNELS.settings.revealDamagedCopy, []],
+  ["plugins", CHANNELS.notification.revealFile, ["main:1"]],
   ["chat", CHANNELS.starred.list, []],
   ["settings", CHANNELS.shell.openExternal, ["https://example.com/"]],
   // Plugin management — the host settings screen, not the plugin bridge.

@@ -1,9 +1,10 @@
 import { z } from "zod";
 import type { ConversationInputQueue } from "../engine/conversation-input-queue.js";
 import { CONVERSATION_INPUT_MAX_CHARS, CONVERSATION_INPUT_MAX_ROWS } from "./conversation-input-limits.js";
+import { MAX_TYPED_ADDRESS_LENGTH } from "./typed-own-address.js";
 
 const InputId = z.string().uuid();
-const TypedAddresses = z.array(z.string().max(32)).max(64).optional();
+const TypedAddresses = z.array(z.string().max(MAX_TYPED_ADDRESS_LENGTH)).max(64).optional();
 const InputText = z.string().max(CONVERSATION_INPUT_MAX_CHARS);
 
 export const ConversationInputCommandSchema = z.discriminatedUnion("kind", [
@@ -18,7 +19,11 @@ export const ConversationInputCommandSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("select"), generation: InputId, id: InputId, selected: z.boolean() }),
   z.object({ kind: z.literal("resume"), generation: InputId }),
   z.object({ kind: z.literal("clear"), generation: InputId }),
-  z.object({ kind: z.literal("interrupt"), generation: InputId, ids: z.array(InputId).max(CONVERSATION_INPUT_MAX_ROWS), draft: z.object({ text: InputText, appSource: z.string().max(256).optional(), typedAddresses: TypedAddresses }).optional() }),
+  z.object({
+    kind: z.literal("interrupt"), generation: InputId, ids: z.array(InputId).max(CONVERSATION_INPUT_MAX_ROWS),
+    afterStop: z.literal(true).optional(),
+    draft: z.object({ text: InputText, appSource: z.string().max(256).optional(), typedAddresses: TypedAddresses }).strict().optional(),
+  }).strict(),
 ]);
 
 export type ConversationInputCommand = z.infer<typeof ConversationInputCommandSchema>;
@@ -38,6 +43,10 @@ export interface ConversationInputState {
   readonly snapshot: ReturnType<ConversationInputQueue["snapshot"]>;
   readonly held: boolean;
   readonly running: boolean;
+  /** A main conversation is settling Stop and can hold a new typed draft until its turn lease closes. */
+  readonly stopping?: true;
+  /** Only this row will send when the old lease and input holds clear. */
+  readonly afterStopId?: string;
   readonly revision: number;
 }
 

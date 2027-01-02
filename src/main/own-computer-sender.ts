@@ -7,11 +7,13 @@ import { agreePairing, commitmentHolds, isRaw32Bytes, newPairingKeyPair, newPair
 import type { OwnComputerList } from "./own-computer-list.js";
 import type { OwnComputerRecords } from "./own-computer-records.js";
 import type { OwnComputerOpenFailure, OwnComputerPairingFailure } from "../shared/own-computers.js";
+import { reportDamagedCopy } from "./storage/feature-namespace.js";
 import { isUuid } from "./tailnet-pairing-binding.js";
 
 const log = createLogger("own-computers");
 
 const KEYS_NAME = "own-computer-keys-v1";
+const DAMAGED_KEYS_NAME = `${KEYS_NAME}-damaged`;
 const KEYS_MAX_BYTES = 64 * 1024;
 const POLL_MS = 2_000;
 
@@ -55,19 +57,53 @@ export function createOwnComputerSender({ records, computers, secrets, send, now
   let withdraw: (() => void) | undefined;
   const states = new Map<string, OutgoingState>();
 
-  const keys = (): Record<string, string> => {
+  /** Null: the keys cannot be read now, which says nothing about them. */
+  const readKeys = (): { readonly keys: Record<string, string>; readonly damaged?: string } | null => {
+    let text: string;
     try {
-      const parsed: unknown = JSON.parse(secrets.read(KEYS_NAME, KEYS_MAX_BYTES) ?? "{}");
-      if (isRecord(parsed) && Object.values(parsed).every(isRaw32Bytes)) return parsed as Record<string, string>;
+      text = secrets.read(KEYS_NAME, KEYS_MAX_BYTES) ?? "{}";
     } catch (err) {
       log.warn({ err }, "own computer keys could not be read");
+      return null;
     }
+    try {
+      const parsed: unknown = JSON.parse(text);
+      if (isRecord(parsed) && Object.values(parsed).every(isRaw32Bytes)) return { keys: parsed as Record<string, string> };
+    } catch { /* Damaged, as below. The parser's message could quote a key. */ }
+    log.warn("own computer keys are damaged");
     // Lost keys mean pairing again: each computer then shows as ended and can be removed.
-    return {};
+    return { keys: {}, damaged: text };
+  };
+  const storedCopy = (): string | undefined => {
+    try {
+      return secrets.read(DAMAGED_KEYS_NAME, KEYS_MAX_BYTES) || undefined;
+    } catch {
+      // No key can be taken out of a copy that cannot be read, so it does not stay.
+      return "unreadable";
+    }
+  };
+  /** The copy of damaged keys once `id` is withdrawn: only what the computers still paired need. Empty when none does, or when
+   * the text cannot be taken apart and could still hold the withdrawn key. */
+  const copyWithout = (id: string, text: string | undefined): string | undefined => {
+    if (text === undefined) return undefined;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(text);
+    } catch { /* The parser's message could quote a key. */ }
+    if (!isRecord(parsed)) return "";
+    const paired = new Set(records.current().outgoing.map((entry) => entry.id).filter((other) => other !== id));
+    const needed = Object.entries(parsed).filter(([other]) => paired.has(other));
+    return needed.length > 0 ? JSON.stringify(Object.fromEntries(needed)) : "";
   };
   const updateKeys = createSerialQueue();
   const setKey = (id: string, key: string | undefined, validate?: () => void) => updateKeys(async () => {
-    const { [id]: _previous, ...rest } = keys();
+    const saved = readKeys();
+    if (!saved) throw new Error("The saved keys cannot be read now");
+    // Encrypted like the keys themselves, never a plain file. A withdrawn key stays in no copy.
+    const copy = key === undefined ? copyWithout(id, saved.damaged ?? storedCopy()) : saved.damaged;
+    if (copy !== undefined) await secrets.write(DAMAGED_KEYS_NAME, copy);
+    if (copy && saved.damaged !== undefined) reportDamagedCopy();
+    const { [id]: _previous, ...rest } = saved.keys;
     const next = JSON.stringify(key === undefined ? rest : { ...rest, [id]: key });
     validate?.();
     await secrets.write(KEYS_NAME, next, validate);
@@ -144,7 +180,7 @@ export function createOwnComputerSender({ records, computers, secrets, send, now
 
   const access: OwnComputerSender["access"] = async (id) => {
     const computer = records.current().outgoing.find((entry) => entry.id === id);
-    const key = keys()[id];
+    const key = readKeys()?.keys[id];
     const target = computer && key ? (await computers())?.others.find(({ nodeId }) => nodeId === computer.nodeId) : undefined;
     return target?.online && key ? { origin: target.origin, key } : null;
   };
@@ -184,7 +220,8 @@ export function createOwnComputerSender({ records, computers, secrets, send, now
 
     async check() {
       const list = await computers();
-      const saved = keys();
+      const saved = readKeys()?.keys;
+      if (!saved) return;
       await Promise.all(records.current().outgoing.map(async ({ id, nodeId }) => {
         const target = list?.others.find((computer) => computer.nodeId === nodeId);
         const key = saved[id];
@@ -202,7 +239,9 @@ export function createOwnComputerSender({ records, computers, secrets, send, now
 
     async open(id) {
       const computer = records.current().outgoing.find((entry) => entry.id === id);
-      if (!computer || keys()[id] === undefined) return { ok: false, error: "not-paired" };
+      const saved = readKeys();
+      if (computer && !saved) return { ok: false, error: "keys-unreadable" };
+      if (!computer || saved?.keys[id] === undefined) return { ok: false, error: "not-paired" };
       const target = await access(id);
       if (!target) return { ok: false, error: "offline" };
       const answer = await send(target.origin, "open", {}, target.key);
@@ -216,8 +255,9 @@ export function createOwnComputerSender({ records, computers, secrets, send, now
 
     async cut(id) {
       const computer = records.current().outgoing.find((entry) => entry.id === id);
-      if (!computer) return false;
-      const key = keys()[id];
+      const saved = readKeys();
+      if (!computer || !saved) return false;
+      const key = saved.keys[id];
       await remove([id]);
       log.info({ computer: computer.name }, "own computer cut off from here");
       // The other computer forgets the key too if it can be reached; if not, nobody holds it any more.

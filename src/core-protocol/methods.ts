@@ -16,12 +16,26 @@ export interface MainToCoreRequests {
   "core/windowsQuery": { params: M.CoreWindowsQueryParams; result: M.CoreWindowsQueryResult };
   /** Reserves the profile writer and confirms the host's lifetime read guard. The same host resumes after a lost core. */
   "core/windowsProfile": { params: M.CoreRequestParams & { readonly operation: "reserve" | "resume" | "confirm" }; result: { readonly status: "reserved" | "held" | "refused" } };
+  /** Ticket zero claims the session. A nonzero ticket releases that exact turn. */
+  "core/windowsTurn": { params: M.CoreTurnParams; result: M.CoreTurnResult };
+  /** The profile owner checks a SHA-256 digest without receiving the local API credential. */
+  "core/windowsLocalApi": { params: M.CoreLocalApiParams; result: M.CoreLocalApiResult };
+  /** Register an opaque binding with ticket zero. Cancellation and completion require the issued ticket. */
+  "core/windowsRemoteTurn": { params: M.CoreRemoteTurnParams; result: M.CoreTurnResult };
+  /** Claim or release a turn on the negotiated session control connection. */
+  "core/sessionTurn": { params: M.CoreTurnParams; result: M.CoreTurnResult };
+  /** Open, check or close a local API digest on the negotiated session control connection. */
+  "core/sessionLocalApi": { params: M.CoreLocalApiParams; result: M.CoreLocalApiResult };
+  /** Register, cancel or finish a remote turn on the negotiated session control connection. */
+  "core/sessionRemoteTurn": { params: M.CoreRemoteTurnParams; result: M.CoreTurnResult };
+  /** Decide bounded evidence only when the session owner advertises policy support. */
+  "core/sessionPolicy": { params: M.CorePolicyParams; result: M.CorePolicyResult };
   /** Searches the reserved profile index without accepting a database path or SQL. */
   "core/windowsSessionSearch": { params: M.CoreRequestParams & { readonly request: string }; result: { readonly response: string } };
   /** Stages and commits bounded index work for the reserved profile. */
   "core/windowsSessionIndex": { params: M.CoreRequestParams & { readonly request: string }; result: { readonly response: string } };
   /** Resolves a reviewed request using the current profile owner. */
-  "core/windowsPolicy": { params: M.CoreRequestParams & { readonly evidence: string }; result: { readonly decision: string } };
+  "core/windowsPolicy": { params: M.CorePolicyParams; result: M.CorePolicyResult };
   /** Prepares, authorizes, cancels or migrates configuration on a core advertising windowsConfiguration. */
   "core/windowsConfiguration": { params: M.CoreWindowsConfigurationParams; result: M.CoreWindowsConfigurationResult };
   /** Runs the core's teardown and answers with its receipt before the core exits. */
@@ -230,6 +244,13 @@ const MAIN_TO_CORE_REQUESTS = {
   "core/ping": true,
   "core/windowsQuery": true,
   "core/windowsProfile": true,
+  "core/windowsLocalApi": true,
+  "core/windowsRemoteTurn": true,
+  "core/windowsTurn": true,
+  "core/sessionTurn": true,
+  "core/sessionLocalApi": true,
+  "core/sessionRemoteTurn": true,
+  "core/sessionPolicy": true,
   "core/windowsSessionSearch": true,
   "core/windowsSessionIndex": true,
   "core/windowsPolicy": true,

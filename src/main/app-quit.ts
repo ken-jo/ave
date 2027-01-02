@@ -1,3 +1,6 @@
+import { activeIndexPublication } from "../memory/session-index-queue.js";
+import { runWithAbortableDeadline } from "../shared/abortable-deadline.js";
+import { sessionCore } from "./session-runtime.js";
 import { windowsQueryCore } from "./windows-paths/query-core.js";
 import { getServiceShutdown, requireServiceShutdown } from "./service-shutdown.js";
 import type { BootHost } from "../boot/host-runtime.js";
@@ -229,13 +232,26 @@ export async function runIncompleteBootShutdown(host: BootHost | undefined = shu
 // This private child is outside the managed process pool. Even when an
 // earlier shutdown stage hangs, retire its restart authority on the deadline.
 function stopQueriesOnAbort(signal: AbortSignal): void {
-  const queries = windowsQueryCore();
+  const queries = sessionCore();
   if (!queries) return;
+  // Include outstanding turn releases and listener retirement in the same
+  // control-only wait allowance as the final process shutdown.
+  queries.beginShutdown();
   const stop = () => {
-    void queries.shutdown()?.catch(() => log.warn("shutdown: Windows query service did not confirm exit"));
+    void queries.shutdown()?.catch(() => log.warn("shutdown: session service did not confirm exit"));
   };
   if (signal.aborted) stop();
   else signal.addEventListener("abort", stop, { once: true });
+}
+
+// Let a transaction already staging an incremental update finish before sandbox
+// retirement revokes it. A stalled owner must not consume the quit deadline.
+// Expiry leaves the durable repair marker and the ordinary shutdown backstop.
+async function settleSessionIndex(signal: AbortSignal): Promise<void> {
+  const pending = activeIndexPublication();
+  if (!pending || !windowsQueryCore()?.ownsProfile || signal.aborted) return;
+  const result = await runWithAbortableDeadline(() => pending, { deadlineMs: 1_000, callerAbortSignal: signal });
+  if (!result.ok && result.reason === "deadline") log.warn("shutdown: session index still pending at owner retirement");
 }
 
 async function cleanupIncompleteBoot(host: BootHost | undefined, signal: AbortSignal, heldCleanup: Promise<void> | undefined): Promise<void> {
@@ -248,7 +264,8 @@ async function cleanupIncompleteBoot(host: BootHost | undefined, signal: AbortSi
     () => bootMcpDisconnect?.(),
     () => bootPluginShutdown?.stopRuntime(signal),
     () => closeMarketplace?.(),
-    () => windowsQueryCore()?.shutdown(),
+    () => settleSessionIndex(signal),
+    () => sessionCore()?.shutdown(),
     () => getServiceShutdown()?.stopHostDocumentEngineSessions(),
     () => getServiceShutdown()?.stopSubscriptionRuntimes(),
     () => disposeBrowserUploads(),
@@ -416,12 +433,14 @@ export async function runAppShutdownCleanup(options: {
       // the application exits.
       await forceKillAndDrainManagedChildProcesses(`${options.reason} graceful shutdown`);
       if (signal.aborted) return;
+      await settleSessionIndex(signal);
+      if (signal.aborted) return;
       await releaseOsSandboxForExit(signal);
       } catch (error) {
         shutdownFailed = true;
         shutdownFailure = error;
       } finally {
-        const queries = windowsQueryCore();
+        const queries = sessionCore();
         if (queries) {
           try { await queries.shutdown(); } catch (error) {
             shutdownFailure = shutdownFailed ? new AggregateError([shutdownFailure, error], "Core shutdown failed") : error;

@@ -4,7 +4,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { readFile, readdir } from "node:fs/promises";
 import { resolve } from "node:path";
 import type { ScriptHookManager } from "../hooks/script-hook-manager.js";
-import { PluginHookTrustStore, preparePluginHookGeneration, type PreparedPluginHookProjection } from "../hooks/plugin-hook-projection.js";
+import { pluginHookRuns, PluginHookTrustStore, preparePluginHookGeneration, type PluginHookRun, type PreparedPluginHookProjection } from "../hooks/plugin-hook-projection.js";
 import type { SkillStore } from "../main/skill-store.js";
 import type { SkillOverlay } from "../main/skill-overlay.js";
 import type { PersonaPromptStore } from "../main/persona-prompt-store.js";
@@ -36,6 +36,7 @@ import type { PluginRuntime } from "./runtime.js";
 import type {
   ActivePluginGenerationSnapshot,
   CommittedPluginGeneration,
+  GenerationLease,
   HostPluginGenerationState,
   PluginRuntimeGenerationLifecycle,
   PluginRuntimeGenerationProjection,
@@ -43,6 +44,7 @@ import type {
   RetiringPluginRuntimeGeneration,
 } from "./plugin-host-generation.js";
 import type { PluginGenerationLease } from "./plugin-generation-coordinator.js";
+import { PackageGenerationLeases, type PackageGenerationLeaseSource } from "./package-generation-leases.js";
 import { createLogger } from "../lib/logger.js";
 import {
   PluginRetirementJournal,
@@ -163,6 +165,10 @@ export interface PluginContributionTrustRow {
   /** Null means approval coverage cannot be determined. */
   approvalDigest: string | null;
   status: "approved" | "approval_required";
+  /** What a hook runs, and when. */
+  runs?: PluginHookRun[];
+  /** The version whose hook the person confirmed, when this version changed it. */
+  changedSince?: string;
 }
 
 /** Bind approval to the reviewed artifact generation and component digest. */
@@ -183,6 +189,7 @@ export class PluginBundleLifecycle implements PluginBundleLifecycleHandler {
   readonly hookTrust: PluginHookTrustStore;
   readonly mcpTrust: PluginMcpTrustStore;
   private readonly coordinator = new PluginGenerationCoordinator<HostPluginGenerationState>();
+  private readonly packageGenerations = new PackageGenerationLeases();
   private readonly tails = new Map<string, Promise<void>>();
   private readonly lifecycleQueueContext = new AsyncLocalStorage<ReadonlyMap<string, LifecycleQueueToken>>();
   private readonly activeLifecycleQueueTokens = new WeakSet<LifecycleQueueToken>();
@@ -314,14 +321,20 @@ export class PluginBundleLifecycle implements PluginBundleLifecycleHandler {
     return this.coordinator.acquire(pluginId);
   }
 
-  acquireExact(pluginId: string, generationId: string): Promise<PluginGenerationLease<HostPluginGenerationState>> {
+  registerPackageGenerationSource(ownerPrefix: string, source: PackageGenerationLeaseSource): void {
+    this.packageGenerations.registerPackageGenerationSource(ownerPrefix, source);
+  }
+
+  acquireExact(pluginId: string, generationId: string): Promise<GenerationLease> {
+    if (this.packageGenerations.owns(pluginId)) return this.packageGenerations.acquireExact(pluginId, generationId);
     return this.coordinator.acquireExact(pluginId, generationId);
   }
 
   runWithLease<T>(
-    lease: PluginGenerationLease<HostPluginGenerationState>,
+    lease: GenerationLease,
     operation: () => Promise<T>,
   ): Promise<T> {
+    if (!lease.generation) return operation();
     return this.coordinator.runWithLease(lease, operation);
   }
 
@@ -425,6 +438,8 @@ export class PluginBundleLifecycle implements PluginBundleLifecycleHandler {
         ...trustRowOwner(projection.owner),
         approvalDigest: projection.approvalDigest,
         status: this.hookTrust.isApproved(projection) ? "approved" : "approval_required",
+        runs: pluginHookRuns(projection),
+        changedSince: this.hookTrust.changedSince(projection),
       })),
       ...generation.state.mcpServers.map((projection): PluginContributionTrustRow => ({
         kind: "mcpServer",
@@ -461,12 +476,12 @@ export class PluginBundleLifecycle implements PluginBundleLifecycleHandler {
       if (approve) assertReviewedBinding(pluginId, localId, projection, binding);
       const wasApproved = this.hookTrust.isApproved(projection);
       if (approve) await this.hookTrust.approve(projection);
-      else await this.hookTrust.revoke(projection);
+      else await this.hookTrust.revoke(projection, true);
       try {
         const preparedHooks = this.deps.hookManager.preparePluginGeneration(
           generation.state.hooks,
           this.hookTrust,
-          { pluginId, generationId: generation.generationId },
+          { pluginId, generationId: generation.generationId, name: generation.state.runtime.manifest.name },
         );
         await this.coordinator.quiesce(
           pluginId,
@@ -802,7 +817,7 @@ export class PluginBundleLifecycle implements PluginBundleLifecycleHandler {
           this.deps.hookManager.preparePluginGeneration(
             candidate.state.hooks,
             this.hookTrust,
-            { pluginId, generationId: candidate.generationId },
+            { pluginId, generationId: candidate.generationId, name: candidate.state.runtime.manifest.name },
           );
         preparedLoopback =
           await this.deps.loopbackManager.prepareGeneration(

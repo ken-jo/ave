@@ -10,7 +10,6 @@ import { bindRemoteControllerToSession } from "../../shared/chat-origin.js";
 import { setReviewerForTest } from "../../__tests__/support/reviewer-judge.js";
 // Admission denials and forced approvals must precede tool execution.
 import { afterEach, describe, it, expect, vi, onTestFinished } from "vitest";
-import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { hostFilesystemPath } from "../../__tests__/support/host-filesystem-path.js";
 import { setProcessPlatform } from "../../__tests__/support/process-platform.js";
@@ -85,8 +84,6 @@ import { approvalCacheKeyFor } from "../pipeline/display-mask.js";
 import { answeredApprovalDecision, answeringRequestAndWait } from "../../__tests__/support/answering-approval-gate.js";
 
 const invocationCorrelationId = trackInvocationCorrelations();
-
-withSourceHostResources();
 
 async function waitForApprovalPayload<T>(
   wc: ReturnType<typeof makeMockWebContents>,
@@ -2244,6 +2241,45 @@ describe("ToolExecutor — D4 ordered approval/execution (§4.5.3)", () => {
     expect(results.map((result) => result.tool_use_id)).toEqual(["pa", "pb"]);
     expect(results.map((result) => result.content)).toEqual(["A", "B"]);
   }, 15000);
+
+  it("does not execute a background approval after its profile has been replaced", async () => {
+    const access = await import("../../shared/ave-home-configuration-access.js");
+    let owner = new AbortController();
+    const caller = new AbortController();
+    const lifetime = vi.spyOn(access, "sessionTurnOwnerSignal").mockImplementation(() => owner.signal);
+    const surface = makeMockWebContents();
+    const gate = new ApprovalGate(testSurface(surface), undefined, 5_000, undefined, undefined, access.sessionTurnOwnerSignal);
+    const execute = vi.fn(async () => "approved");
+    const registry = new ToolRegistry();
+    registry.register(makeGenericTool("profile_write", execute));
+    const executor = new ToolExecutor(registry, undefined, fixtureManager(), undefined, gate);
+    const run = (id: string) => executor.executeAll([{ id, name: "profile_write", input: { value: id } }],
+      { sessionId: "background", abortSignal: caller.signal, permissionContext: userPermissionContext() });
+    const approve = async (index: number, replace: boolean) => {
+      const { id, nonce, hmac } = await waitForApprovalPayload<{ id: string; nonce: string; hmac: string }>(surface, index);
+      const decision = gate.resolveFromDesktopRenderer(id, { requestId: id, choice: "allow-once", nonce, hmac }, testSurface(surface));
+      expect(decision?.choice).toBe("allow-once");
+      if (replace) {
+        owner.abort();
+        owner = new AbortController();
+      }
+    };
+    try {
+      const previous = run("old-call");
+      await approve(0, true);
+      const [cancelled] = await previous;
+      expect(execute).not.toHaveBeenCalled();
+      expect(cancelled.is_error).toBe(true);
+      expect(caller.signal.aborted).toBe(false);
+      const next = run("new-call");
+      await approve(1, false);
+      expect((await next)[0].content).toBe("approved");
+      expect(execute).toHaveBeenCalledTimes(1);
+    } finally {
+      lifetime.mockRestore();
+      gate.disposeAll();
+    }
+  });
 
   it("hands the turn's abort signal to the approval gate and reports a stop as a stop", async () => {
     const executeSpy = vi.fn(async () => "should-not-run");
@@ -4448,7 +4484,7 @@ describe("ToolExecutor — script hook denial surfaces in audit hookChain (#811 
 
       // Match runtime hook results so source and commandIdentity are exercised through audit mapping.
       const denyingInvocation = {
-        hookPath: "/home/u/.config/ave/hooks/pre-block.sh",
+        hookPath: "/home/u/.ave/hooks/pre-block.sh",
         hookType: "pre" as const,
         decision: "deny" as const,
         reason: "blocked by SIEM policy",
@@ -4499,7 +4535,7 @@ describe("ToolExecutor — script hook denial surfaces in audit hookChain (#811 
       const chain = denyEntry?.hookChain as Array<Record<string, unknown>>;
       expect(chain).toHaveLength(1);
       expect(chain[0]).toMatchObject({
-        hookName: "/home/u/.config/ave/hooks/pre-block.sh",
+        hookName: "/home/u/.ave/hooks/pre-block.sh",
         hookType: "pre",
         event: "pre",
         action: "deny",

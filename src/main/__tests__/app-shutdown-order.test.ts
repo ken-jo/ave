@@ -632,6 +632,50 @@ describe("runAppShutdownCleanup ordering (critic M1)", () => {
     }
   });
 
+  it.each(["normal", "incomplete", "stalled"] as const)("settles admitted index work before retiring its owner (%s)", async mode => {
+    getServices.mockReturnValue(mode === "incomplete" ? undefined : makeServices());
+    vi.resetModules();
+    const shutdown = await configuredShutdown();
+    const windows = await import("../windows-paths/query-core.js");
+    const index = await import("../../memory/session-index-queue.js");
+    const core = new windows.WindowsQueryCore("unused", "");
+    const active = vi.spyOn(core, "ownsProfile", "get").mockReturnValue(true);
+    const retire = vi.spyOn(core, "shutdown").mockImplementation(async () => { calls.push("ownerClosed"); });
+    const selected = vi.spyOn(windows, "windowsQueryCore").mockReturnValue(core);
+    const admitted = deferred<void>();
+    const settling = deferred<void>();
+    const snapshot = vi.spyOn(index, "activeIndexPublication").mockImplementation(() => {
+      settling.resolve();
+      return admitted.promise;
+    });
+    if (mode === "stalled") vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const stopping = mode === "incomplete"
+      ? shutdown.runIncompleteBootShutdown()
+      : shutdown.runAppShutdownCleanup({ reason: "before-quit", exitOnTimeout: false });
+    try {
+      await settling.promise;
+      await afterQueuedCallbacks();
+      expect(retire).not.toHaveBeenCalled();
+      if (mode === "stalled") {
+        await vi.advanceTimersByTimeAsync(1_000);
+        expect(logWarn).toHaveBeenCalledWith("shutdown: session index still pending at owner retirement");
+      } else {
+        admitted.resolve();
+      }
+      await expect(stopping).resolves.toBe("completed");
+      expect(retire).toHaveBeenCalledOnce();
+      expect(calls.indexOf("ownerClosed")).toBeLessThan(calls.indexOf("closeFileLogSink"));
+    } finally {
+      admitted.resolve();
+      if (mode === "stalled") vi.useRealTimers();
+      await stopping;
+      snapshot.mockRestore();
+      selected.mockRestore();
+      retire.mockRestore();
+      active.mockRestore();
+    }
+  });
+
   it.each(["normal", "incomplete"] as const)("waits for marketplace construction and close during %s shutdown", async (mode) => {
     getServices.mockReturnValue(mode === "normal" ? makeServices() : undefined);
     vi.resetModules();
@@ -959,6 +1003,30 @@ describe("runAppShutdownCleanup ordering (critic M1)", () => {
     expect(calls[0]).toBe("unregister");
     expect(calls.at(-1)).toBe("closeFileLogSink");
     expect(calls.indexOf("unregister")).toBeLessThan(calls.indexOf("closeFileLogSink"));
+  });
+
+  it("starts the shared control deadline before local API retirement and reports an unconfirmed exit", async () => {
+    getServices.mockReturnValue(makeServices());
+    vi.resetModules();
+    const { runAppShutdownCleanup, registerTransportShutdown } = await configuredShutdown();
+    const runtime = await import("../session-runtime.js");
+    const { SessionCore } = await import("../session-core.js");
+    const core = new SessionCore(process.execPath, () => { throw new Error("Unexpected spawn"); }, 10_000);
+    const begin = vi.spyOn(core, "beginShutdown");
+    const retire = vi.spyOn(core, "shutdown").mockRejectedValue(new Error("Core lost during shutdown"));
+    const selected = vi.spyOn(runtime, "sessionCore").mockReturnValue(core);
+    registerTransportShutdown({
+      stopLocalApiServer, stopTailnetObserverServer, stopTelegramBridgeServer, stopRemoteA2AReceiverServer,
+    });
+    try {
+      await expect(runAppShutdownCleanup({ reason: "before-quit", exitOnTimeout: false })).resolves.toBe("failed");
+      expect(begin).toHaveBeenCalledBefore(stopLocalApiServer);
+      expect(stopLocalApiServer).toHaveBeenCalledBefore(retire);
+      expect(retire).toHaveBeenCalledOnce();
+      expect(logInfo).not.toHaveBeenCalledWith("shutdown cleanup completed");
+    } finally {
+      selected.mockRestore();
+    }
   });
 
   it("keeps subscription runtimes live through shutdown callbacks, then stops them at the service boundary", async () => {

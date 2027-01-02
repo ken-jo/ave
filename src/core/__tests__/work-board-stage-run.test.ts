@@ -125,7 +125,7 @@ it.each([
         { hook_event_name: "SubagentStop", agent_type: agentType, session_id: sessionId, stop_hook_active: false },
         { hook_event_name: "SubagentStop", agent_type: agentType, session_id: sessionId, stop_hook_active: true },
       ]);
-      expect(memory?.sessions.loadSessionMetadata(sessionId)).toMatchObject({ profileMode: agentType });
+      expect(memory?.sessions.readSessionMetadataStrict(sessionId)).toMatchObject({ metadata: { profileMode: agentType } });
       expect(prompts).toHaveLength(2);
       expect(prompts[0]).toContain("No one can answer a question from you while this stage runs, so do not ask the user any questions.");
       expect(prompts[0]).not.toContain("<ave-agent-mode-posture>");

@@ -2,16 +2,13 @@ import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, realpathSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { beforeAll, afterAll, describe, expect, it, vi } from "vitest";
-import { configureHostResources } from "../../main/host-resources.js";
+import { afterAll, describe, expect, it, vi } from "vitest";
 import type { ActivePluginGeneration } from "../../plugins/plugin-generation-coordinator.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
+import { setHookTrustListener, type HookTrustEvent } from "../hook-discovery.js";
 import { ScriptHookManager } from "../script-hook-manager.js";
 import { filterRegistryByEventAndTool } from "../hook-registry.js";
-import { PluginHookTrustStore, preparePluginHookGeneration as prepareWithDigests } from "../plugin-hook-projection.js";
-
-// Windows path admission pins through the shipped path-kind helper; boot configures its resources first.
-beforeAll(() => configureHostResources({ resourcePath: join(process.cwd(), "resources"), isPackaged: false }));
+import { pluginHookRuns, PluginHookTrustStore, preparePluginHookGeneration as prepareWithDigests } from "../plugin-hook-projection.js";
 
 // Prepare with an approval digest per hook that follows its fingerprint, as `extensionComponentDigests` gives for changed bytes.
 function preparePluginHookGeneration(generation: ActivePluginGeneration, root: string, dataDir: string) {
@@ -183,6 +180,62 @@ describe("plugin-owned Hook projections", () => {
     expect(trust.isApproved(newVersion)).toBe(false);
     expect(trust.isApproved(changed)).toBe(false);
     expect(trust.isApproved(restored)).toBe(true);
+  });
+
+  it("shows a file of the extension by its name inside the extension", () => {
+    const [projection] = preparePluginHookGeneration(generation("1.0.0", "r1"), payloadRoot, join(payloadRoot, "data"));
+    const [run] = pluginHookRuns(projection);
+    expect(run.event).toBe("pre");
+    expect(run.runs.split(" ")).toContain("hooks/policy.mjs");
+    expect(run.runs).not.toContain(realpathSync(payloadRoot));
+    expect(run.runs).not.toMatch(/[a-f0-9]{64}/u);
+  });
+
+  it("says which program of an extension's hook is not on this computer", () => {
+    const [projection] = preparePluginHookGeneration(generation("1.0.0", "r1"), payloadRoot, join(payloadRoot, "data"));
+    const programs = join(payloadRoot, "programs");
+    mkdirSync(programs);
+    vi.stubEnv("PATH", programs);
+    try {
+      expect(pluginHookRuns(projection)[0].missing).toEqual({ program: "node", guard: true });
+      writeFileSync(join(programs, process.platform === "win32" ? "node.exe" : "node"), "", { mode: 0o755 });
+      expect(pluginHookRuns(projection)[0].missing).toBeUndefined();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("tells the person once when an update brings changed hooks, and not after they turned the hook off", async () => {
+    const told: HookTrustEvent[] = [];
+    setHookTrustListener((event) => told.push(event));
+    try {
+      const trust = new PluginHookTrustStore();
+      const manager = new ScriptHookManager();
+      const prepare = (version: string, activation: string, digest: string) => {
+        const generationOf = { ...generation(version, activation), pluginId: "agent-plugin/told-hooks" };
+        const data = join(payloadRoot, "data");
+        return prepareWithDigests(generationOf, payloadRoot, data, new Map([["policy", digest.repeat(64)]]));
+      };
+      const publish = (projections: ReturnType<typeof prepare>) => manager.preparePluginGeneration(projections, trust).publish();
+      const first = prepare("1.0.0", "t1", "c");
+      publish(first);
+      expect(told).toEqual([]);
+      await trust.approve(first[0]);
+      publish(first);
+      publish(prepare("2.0.0", "t2", "c"));
+      expect(told).toEqual([]);
+      const changed = prepare("2.0.0", "t3", "d");
+      publish(changed);
+      publish(changed);
+      expect(told).toEqual([{ kind: "extension-switched-off", extension: "told-hooks", version: "2.0.0", hooks: [{ name: "policy", event: "pre" }] }]);
+      manager.removePluginGeneration("agent-plugin/told-hooks", "t1");
+      expect(manager.hooksOfType("pre")).toEqual([]);
+      await trust.approve(changed[0]);
+      await trust.revoke(changed[0], true);
+      expect(trust.changedSince(changed[0])).toBeUndefined();
+    } finally {
+      setHookTrustListener(undefined);
+    }
   });
 
   it("removes only the retired owner generation", () => {

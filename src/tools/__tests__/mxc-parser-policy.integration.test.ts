@@ -14,6 +14,7 @@ import { configureHostResources } from "../../main/host-resources.js";
 import { initializeOsSandbox, resetOsSandbox } from "../../permissions/os-sandbox.js";
 import * as mxcWindows from "../../permissions/mxc-windows.js";
 import { establishMxcRuntimeRoot, establishMxcSandboxHomesParent } from "../../permissions/mxc-runtime-root.js";
+import { checkParserStart } from "../../permissions/windows-confinement-evidence.js";
 import { __resetActiveSandboxCapabilityForTest, __resetSandboxRequestedAtBootForTest, __resetWindowsSandboxSubstrateForTest,
   getHostShellExecutionPlan, setActiveSandboxCapability, setShellSandboxRequestedAtBoot, setWindowsSandboxSubstrate } from "../../permissions/sandbox-capability.js";
 import * as policyHome from "../../shared/policy-home.js";
@@ -77,11 +78,13 @@ function expectMinimalParserPolicy(launch: Launch): void {
   expect(launch.rows.filter(path => !related(path))).toEqual([]);
 }
 
-async function parseOnce(project: string): Promise<void> {
-  expect(await parsePowerShellAstBeforeCard("git status", project, getHostShellExecutionPlan(), "parser-policy")).toBeDefined();
+async function parseOnce(project: string) {
+  const parsed = await parsePowerShellAstBeforeCard("git status", project, getHostShellExecutionPlan("host"), "parser-policy");
+  expect(parsed).toBeDefined();
+  return parsed;
 }
 
-// Answers in the parser's own form, so the tool reports the line as a parse error and starts no command.
+// Answers in the parser's own form, as a parse error.
 function networkCheckScript(port: number): string {
   return `
 $tcp = 'connected'
@@ -113,23 +116,11 @@ describe.runIf(process.platform === "win32")("MXC pre-card parser policy", () =>
     });
   });
 
-  it("gives the parser after consent the project only for a text that may load from it", TIMEOUT, async (testContext) => {
+  // In this order: the second row proves the parser's form without a proxy entry for the rest of the file.
+  it.for(["with", "without"] as const)("gives a parser %s a proxy entry no connection to another listener on this computer", TIMEOUT, async (form, testContext) => {
     await inContainer(testContext.skip, () => [], async ({ project, launches }) => {
-      const run = async (command: string) => {
-        const before = launches().length;
-        const context = { cwd: project, extraAllowedDirectories: [], metadata: {}, hostShellExecutionPlan: getHostShellExecutionPlan() };
-        const result = await new PowerShellTool().execute({ command, timeoutSeconds: 60 }, context);
-        expect(result.isError, result.output).toBe(false);
-        return launches()[before] as Launch;
-      };
-      expectMinimalParserPolicy(await run("Write-Output first"));
-      expectMinimalParserPolicy(await run("Write-Output later"));
-      expect((await run("# using\nWrite-Output loading")).grants.readwrite).toContain(project);
-    });
-  });
-
-  it("gives the parser no connection to another listener on this computer", TIMEOUT, async (testContext) => {
-    await inContainer(testContext.skip, () => [], async ({ project, launches }) => {
+      if (form === "without") await checkParserStart(mxcWindows.getHostWxcExecIdentity());
+      const request = vi.spyOn(mxcWindows, "buildMxcShellRequest");
       let connections = 0;
       const server = createServer((socket) => { connections += 1; socket.on("error", () => {}); socket.destroy(); });
       try {
@@ -137,13 +128,12 @@ describe.runIf(process.platform === "win32")("MXC pre-card parser policy", () =>
         await once(server, "listening");
         const script = networkCheckScript((server.address() as AddressInfo).port);
         vi.spyOn(powerShellAst, "containedPowerShellAstParser").mockReturnValue(script);
-        const context = { cwd: project, extraAllowedDirectories: [], metadata: {}, hostShellExecutionPlan: getHostShellExecutionPlan() };
-        const contained = await new PowerShellTool().execute({ command: "Write-Output ok", timeoutSeconds: 60 }, context);
-        expect(contained.output).toContain("parse error: tcp=failed name=failed");
+        expect((await parseOnce(project))?.ast.errors).toEqual(["tcp=failed name=failed"]);
         expect(connections).toBe(0);
         const started = launches();
         expect(started.length).toBeGreaterThan(0);
         for (const launch of started) expectMinimalParserPolicy(launch);
+        expect(request.mock.calls.map(([input]) => input.proxyUrl === undefined ? "without" : "with")).toEqual([form]);
 
         // The control proves the listener and the line. The name fails here too: `.invalid` exists nowhere, so it says nothing about name look-up.
         const control = await promisify(execFile)(resolveTrustedPowerShellExecutable()?.executable ?? "", [
@@ -161,8 +151,10 @@ describe.runIf(process.platform === "win32")("MXC pre-card parser policy", () =>
     await inContainer(testContext.skip, base => [join(base, "elsewhere")], async ({ base, project, launches }) => {
       mkdirSync(join(base, "elsewhere"));
       const context = { cwd: project, extraAllowedDirectories: [], metadata: {}, hostShellExecutionPlan: getHostShellExecutionPlan() };
+      const request = vi.spyOn(mxcWindows, "buildMxcShellRequest");
       const result = await new PowerShellTool().execute({ command: "Write-Output ok", timeoutSeconds: 60 }, context);
       expect(result.isError, result.output).toBe(false);
+      expect(request.mock.calls.at(-1)?.[0].proxyUrl).toBeDefined();
       const command = launches().at(-1);
       expect(command?.grants.readwrite).toContain(project);
       expect(command?.rows).toEqual(expect.arrayContaining([join(base, "elsewhere"), `${join(base, "policy-home", ".ssh")}\\`]));

@@ -4,7 +4,6 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useVerifiedAveHomePrivacy as installVerifiedAveHomePrivacy } from "../../__tests__/support/ave-home-privacy.js";
 import { setProcessPlatform } from "../../__tests__/support/process-platform.js";
-import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { matchReadPatterns, rankMxcFilesystem, type MxcMatchedFolder } from "../../permissions/mxc-windows.js";
 import { initializeOsSandbox, resetOsSandbox } from "../../permissions/os-sandbox.js";
 import { registerSavedWriteFolderSource } from "../../permissions/saved-write-folders.js";
@@ -13,7 +12,6 @@ import { observeMxcShellFilesystem, shellPolicyModel } from "../../tools/mxc-she
 import { resolveShellPathRuntimes } from "../contained-path-runtime.js";
 
 installVerifiedAveHomePrivacy();
-withSourceHostResources();
 
 describe.runIf(process.platform === "win32")("read rules of the person in an installed runtime's folder", () => {
   let root: string;
@@ -51,7 +49,7 @@ describe.runIf(process.platform === "win32")("read rules of the person in an ins
   }
   const rank = (reads: readonly string[], userDenyRead: readonly string[], matched: readonly MxcMatchedFolder[] = []) =>
     rankMxcFilesystem(shellPolicyModel({ allowWrite: [project], allowRead: reads, denyRead: [], denyWrite: [], protectedFloor: [], userDenyRead }),
-      undefined, undefined, undefined, matched);
+      undefined, undefined, matched);
 
   it.each<[string, () => readonly string[], readonly string[]]>([
     ["a pattern anywhere", () => ["**/*.pem"], ["certs\\B.PEM", "certs\\a.pem"]],
@@ -128,7 +126,7 @@ describe.runIf(process.platform === "win32")("read rules of the person in an ins
   it("does not list the folder again when a launch observes and re-checks its policy", async () => {
     const { folders } = await resolved(["**/*.pem"]);
     const list = vi.spyOn(localFs, "opendir");
-    const { observation, seal } = observeMxcShellFilesystem({
+    const { observation, seal } = observeMxcShellFilesystem({ closedFiles: undefined,
       cwd: project, sandboxHome: join(root, "user"), matchedFolders: folders.flatMap(({ matched }) => matched ?? []),
       filesystem: { allowWrite: [project], allowRead: folders.map(({ folder }) => folder), denyRead: [], denyWrite: [] },
     }, () => {}, undefined);

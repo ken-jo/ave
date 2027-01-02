@@ -51,6 +51,8 @@ import type { PaneChatSurface } from "../../shared/browser-surface.js";
 import { queueRowOnly } from "../../shared/conversation-input-command.js";
 import { formatQueueInject } from "../../shared/conversation-input-grouping.js";
 import { type ConversationInputAdmission, ConversationInputBinding, createConversationInputSteerer, observeQueueReadiness } from "../handlers/conversation-input.js";
+import { SessionMetadataUnreadableError, knownMetadata, openForPerson, unreadableCode } from "../../memory/session-metadata-read.js";
+import { SESSION_DAMAGED } from "../../shared/session-unreadable.js";
 
 const MAX_PANE_TAB_ID_LENGTH = 256;
 const DEADLINE_MS = Number.MAX_SAFE_INTEGER;
@@ -184,10 +186,13 @@ export function registerSideChatHandlers(deps: IpcDeps): void {
   // the rail would otherwise take it in beside whatever conversation is open. A closed tab's archived chat may open there.
   // The refusal offers the tab as a navigation target only when it is open in the asking window, as for a held pane.
   const recordedPaneRefusal = (sessionId: string, windowId: number): SideChatOperationFailure | undefined => {
-    // A metadata read failure is not "no pane": it surfaces to the caller rather than letting the rail take the conversation.
-    const row: { paneTabId?: unknown; archivedAt?: unknown } | null | undefined = store?.sessions.loadSessionMetadata(sessionId);
-    const paneTabId = row?.paneTabId;
-    if (typeof paneTabId !== "string" || row?.archivedAt !== undefined) return undefined;
+    const read = store?.sessions.readSessionMetadataStrict(sessionId);
+    if (!read) return undefined;
+    // A failed read is not "no pane": the rail must not take the conversation.
+    const unreadable = unreadableCode(read);
+    if (unreadable) return { ok: false, error: unreadable };
+    const { paneTabId, archivedAt } = knownMetadata(read) ?? {};
+    if (paneTabId === undefined || archivedAt !== undefined) return undefined;
     const inWindow = parseTabId(paneTabId) !== null && browserTabRegistry.windowsHoldingTab(paneTabId).includes(windowId);
     return { ok: false, error: "session-open-in-pane", ...(inWindow ? { paneTabId } : {}) };
   };
@@ -341,6 +346,7 @@ export function registerSideChatHandlers(deps: IpcDeps): void {
     ) : undefined;
     const binding = new ConversationInputBinding(() => loop.getSessionEpoch(), {
       terminal,
+      allowDraftAfterStop: true,
       getSessionId: () => loop.getSessionId(),
       isCurrent: () => !window.isDestroyed() && !contents.isDestroyed() && mainWindowForContents(contents)?.id === window.id
         && turns.queueTarget === target && (!target.surface || panes.get(window.id, target.surface.tabId) === loop),
@@ -507,7 +513,7 @@ export function registerSideChatHandlers(deps: IpcDeps): void {
           if (target.load !== undefined || pane === null) await loop.newConversation("main", undefined, lease);
         });
       } catch (err) {
-        return { ok: false as const, error: (err as Error).message };
+        return { ok: false as const, error: err instanceof SessionMetadataUnreadableError ? err.code : (err as Error).message };
       } finally {
         turns.reserved = false;
         const inputQueue = inputQueueByLoop.get(loop);
@@ -781,11 +787,20 @@ export function registerSideChatHandlers(deps: IpcDeps): void {
   const loadSideChat = async (senderWindow: MainWindow, sessionId: string) => {
     if (railLoop.isSessionTransitioning()) return { ok: false as const, error: "streaming-active", messages: [] };
     const refusal = paneOwnershipRefusal(sessionId, senderWindow.id) ?? recordedPaneRefusal(sessionId, senderWindow.id);
-    if (refusal) return { ...refusal, messages: [] };
+    // The opening below replaces a damaged record.
+    if (refusal && refusal.error !== SESSION_DAMAGED) return { ...refusal, messages: [] };
     return railLoop.runSessionTransition("sidechat-load", async (lease) => {
       await abortTurnOf(railLoop);
       const previous = railLoop.getSessionId();
-      const loaded = await railLoop.loadSession(sessionId, lease);
+      let loaded: boolean;
+      let savedDetailsCopy: string | undefined;
+      try {
+        ({ opened: loaded, savedDetailsCopy } = await openForPerson(
+          store?.sessions, sessionId, () => railLoop.loadSession(sessionId, lease)));
+      } catch (error) {
+        if (!(error instanceof SessionMetadataUnreadableError)) throw error;
+        return { ok: false as const, error: error.code, messages: [] };
+      }
       if (!loaded) {
         return { ok: false as const, error: "session-not-found", messages: [] };
       }
@@ -797,6 +812,7 @@ export function registerSideChatHandlers(deps: IpcDeps): void {
         ok: true as const,
         sessionId: railLoop.getSessionId(),
         messages: messages.map(serializeHistoryMessage),
+        ...(savedDetailsCopy === undefined ? {} : { savedDetailsCopy }),
       };
     });
   };

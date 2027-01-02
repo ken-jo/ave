@@ -71,8 +71,10 @@ function assignShards(ids: readonly number[], files: readonly string[], weight: 
     shard.weightMs += weightMs;
     shard.elapsedMs = elapsedMs;
   }
-  return shards.map(({ id, batches, weightMs, elapsedMs }) => ({
-    id, batches: batches.map(batch => batch.files).filter(batch => batch.length > 0), files: batches.flatMap(batch => batch.files), weightMs, elapsedMs,
+  // The aggregate gate verifies consecutive IDs. Order the work before assigning them.
+  shards.sort((a, b) => b.elapsedMs - a.elapsedMs || a.id - b.id);
+  return shards.map(({ batches, weightMs, elapsedMs }, index) => ({
+    id: ids[index], batches: batches.map(batch => batch.files).filter(batch => batch.length > 0), files: batches.flatMap(batch => batch.files), weightMs, elapsedMs,
   }));
 }
 

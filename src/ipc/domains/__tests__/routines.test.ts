@@ -1,7 +1,6 @@
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { deferred } from "../../../__tests__/support/deferred.js";
-import { withSourceHostResources } from "../../../__tests__/support/source-host-resources.js";
 import { futureIso, TEST_OWNER } from "../../../main/__tests__/routines-fixture.js";
 import { withRoutinesStore } from "../../../main/__tests__/support/routines-store.js";
 import { RoutinesScheduler } from "../../../main/routines-scheduler.js";
@@ -9,13 +8,13 @@ import { RoutinesStore } from "../../../main/routines-store.js";
 import { scheduleRunKey } from "../../../shared/routines-types.js";
 import type { IpcDeps } from "../../types.js";
 
-withSourceHostResources();
-
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { ROUTINES } from "../../../shared/ipc-channels.js";
 import { requiredFixture } from "../../../__tests__/support/required-fixture.js";
 import { hostFrameEvent } from "../../../__tests__/test-helpers.js";
 import { SUGGESTIONS_SESSION_ID } from "../../../shared/suggestions-session.js";
+import type { SessionMetadataRead } from "../../../memory/session-metadata-read.js";
+import { storedMetadata } from "../../../__tests__/support/stored-metadata.js";
 
 const handlers = new Map<string, (...args: unknown[]) => unknown>();
 
@@ -85,7 +84,7 @@ function makeDeps(
           title: "",
           ...session,
         }))),
-        loadSessionMetadata: vi.fn((_id: string): { projectRoot?: string; noTranscript?: true } | null => ({})),
+        readSessionMetadataStrict: vi.fn((_id: string): SessionMetadataRead<{ projectRoot?: string; noTranscript?: true }> => storedMetadata({})),
         hasSessionTranscript: vi.fn((_id: string) => true),
         deleteSession: vi.fn(async () => undefined),
         touchSessionTranscript: vi.fn(),
@@ -412,7 +411,7 @@ describe("대화에 연결 IPC", () => {
   async function withChats(chats: Record<string, { projectRoot?: string; noTranscript?: true }>) {
     const deps = await setup([]);
     const memory = deps.memoryManager as typeof deps.memoryManager & Record<string, unknown>;
-    memory.sessions.loadSessionMetadata = vi.fn((id: string) => chats[id] ?? null);
+    memory.sessions.readSessionMetadataStrict = vi.fn((id: string) => storedMetadata(chats[id]));
     memory.sessions.hasSessionTranscript = vi.fn((id: string) => chats[id] !== undefined && chats[id].noTranscript !== true);
     return deps;
   }
@@ -429,6 +428,9 @@ describe("대화에 연결 IPC", () => {
     expect(await invoke(ROUTINES.add, { ...base, targetSessionId: "4e7b1c2d-0a1b-4c3d-8e9f-0123456789ab" })).toEqual({ ok: false, error: "chat-not-found" });
     expect(await invoke(ROUTINES.add, { ...base, targetSessionId: "3d6a4adc-4ac3-43f4-a05a-2238f5eec649" })).toEqual({ ok: false, error: "chat-not-found" });
     expect(await invoke(ROUTINES.add, { ...base, targetSessionId: "2c5f39cb-3fb2-42e3-994f-1127e4ddb538" })).toEqual({ ok: false, error: "chat-other-project" });
+    // Of no known project, so not of the default one either.
+    deps.memoryManager.sessions.readSessionMetadataStrict.mockReturnValueOnce({ failure: "locked" });
+    expect(await invoke(ROUTINES.add, { ...base, targetSessionId: "2c5f39cb-3fb2-42e3-994f-1127e4ddb538" })).toEqual({ ok: false, error: "session-unreadable" });
     expect(await invoke(ROUTINES.add, { ...base, targetSessionId: 7 })).toEqual({ ok: false, error: "invalid-input" });
     expect(deps.routinesStore.add).not.toHaveBeenCalled();
     expect(await invoke(ROUTINES.add, { ...base, targetSessionId: CHAT })).toEqual({ ok: true, routine: { id: "new" } });
@@ -497,7 +499,7 @@ describe("stored routine conversation links", () => {
 describe("routine occurrence session checks", () => {
   it.each(["available", "metadata-deleted", "transcript-deleted"])("checks a shared session once per request across 500 runs and two routines: %s", async (availability) => {
     const deps = await setup([]);
-    if (availability === "metadata-deleted") deps.memoryManager.sessions.loadSessionMetadata.mockReturnValue(null);
+    if (availability === "metadata-deleted") deps.memoryManager.sessions.readSessionMetadataStrict.mockReturnValue(storedMetadata(null));
     if (availability === "transcript-deleted") deps.memoryManager.sessions.hasSessionTranscript.mockReturnValue(false);
     const records = ["routine-a", "routine-b"].map((routineId, group) => ({
       id: routineId, trigger: "schedule", execution: "llm-session", targetSessionId: "shared-chat",

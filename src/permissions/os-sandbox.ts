@@ -50,6 +50,7 @@ import { canonicalizePathForMatch, caseFoldForMatch, createPathCanonicalizer, fo
 import { tailnetListenerPorts, TAILNET_LOOPBACK_DESTINATION } from "../shared/tailnet-listener-port.js";
 import { createLogger } from "../lib/logger.js";
 import { errorMessage } from "../shared/error-message.js";
+import { windowsProgramRoots } from "../shared/system-program-folders.js";
 import { t } from "../i18n/index.js";
 import { hostDirectoryFloorPierces } from "../plugins/sandbox-authority.js";
 import { resolvePluginPaths } from "../plugins/plugin-paths.js";
@@ -68,7 +69,7 @@ import {
   isPosixExtensionConfinementForcedAtBoot,
   isShellSandboxRequestedAtBoot,
 } from "./sandbox-capability.js";
-import { defaultHooksDir } from "../hooks/hook-discovery.js";
+import { defaultHooksDir, isSameHooksDir } from "../hooks/hook-discovery.js";
 import { deferWatchedReceipt, WatchedQuarantineError, prepareAbsentProtectedWatch, resetWatchedRows, sweepWatchedRows } from "./windows-watched-rows.js";
 
 import type {
@@ -1262,6 +1263,16 @@ function getProtectedReadDenyPaths(
   return [...getDefaultSensitiveDenyPaths(userDataDir), ...(customDenies ?? [])];
 }
 
+/**
+ * The read boundaries of a macOS or Linux holder. A hook that starts in the folder of the person's hooks pierces that folder's
+ * own row; the Ave home above it stays closed. No other pierce opens a row here.
+ */
+export function holderReadBoundaries(floorPierces: readonly string[]): string[] {
+  const rows = getDefaultSensitiveReadDenyPaths();
+  return [...(floorPierces.some((path) => isSameHooksDir(path)) ? rows.filter((path) => !isSameHooksDir(path)) : rows),
+    ...aveHomeReadBoundaryRoots(), ...appOwnedSandboxPrivateRoots()];
+}
+
 // The MXC admitted rank uses this floor to withhold reads under protected paths
 // and recognize the reviewed exceptions carried by the policy.
 /**
@@ -1270,10 +1281,10 @@ function getProtectedReadDenyPaths(
  * grant may re-open beneath, the protected read floor as secrets, the user's own read denies, and the sensitive write
  * floor. The write-root protections are added per start from the holder's write roots.
  */
-export function seatbeltHolderFloorRows(): readonly PolicyFloorRow[] {
+export function seatbeltHolderFloorRows(floorPierces: readonly string[] = []): readonly PolicyFloorRow[] {
   const userDenies = getUserReadDenies();
   return Object.freeze([
-    ...[...getDefaultSensitiveReadDenyPaths(), ...aveHomeReadBoundaryRoots(), ...appOwnedSandboxPrivateRoots()]
+    ...holderReadBoundaries(floorPierces)
       .map((path) => policyFloorRow(path, "denied", "read-boundary", false)),
     ...getProtectedReadDenyFloor().filter((path) => !userDenies.includes(path)).map((path) => policyFloorRow(path, "denied", "secrets", false)),
     ...userDenies.map((path) => policyFloorRow(path, "denied", "user-deny", false)),
@@ -1326,16 +1337,17 @@ function writeRootsOutsideReadDenies(roots: readonly string[], floor: readonly s
   return withholdUnder(roots, floor, [], "write root");
 }
 
-// The only reads a wrap may ask to hold inside the floor: the configured saved-session root and a host directory catalog row that pierces the floor. Exact user hook files are checked separately when a wrap names its pierces. A ceiling, not a grant — each wrap names its own in `floorPierces`.
+// The only reads a wrap may ask to hold inside the floor: the configured saved-session root and a host directory catalog row that pierces the floor. The folder of the person's hooks and files in it are checked separately when a wrap names its pierces. A ceiling, not a grant — each wrap names its own in `floorPierces`.
 function floorPierceCeiling(): string[] {
   return [...getConfiguredSessionReadPolicy().allowRead, ...hostDirectoryFloorPierces()]
     .map((path) => canonicalizePathForMatch(path));
 }
 
-// Only regular files physically beneath the hook directory can pierce its read floor.
-function isHookScriptRead(path: string): boolean {
+// The hook directory itself, for a hook that starts there, and regular files physically beneath it can pierce its read floor.
+function isHookFolderRead(path: string): boolean {
   const canonical = resolve(canonicalizePathForMatch(path));
-  const root = caseFoldForMatch(resolve(defaultHooksDir()));
+  const root = caseFoldForMatch(resolve(canonicalizePathForMatch(defaultHooksDir())));
+  if (caseFoldForMatch(canonical) === root) return true;
   if (!caseFoldForMatch(canonical).startsWith(`${root}${sep}`)) return false;
   try {
     // The canonical spelling can be opaque or lexical; only a proven local route is looked up.
@@ -1356,7 +1368,7 @@ function readGrantsOutsideReadDenies(
 ): string[] {
   const ceiling = floorPierceCeiling();
   for (const pierce of floorPierces) {
-    if (!ceiling.includes(canonicalizePathForMatch(pierce)) && !isHookScriptRead(pierce)) {
+    if (!ceiling.includes(canonicalizePathForMatch(pierce)) && !isHookFolderRead(pierce)) {
       throw new Error(`sandbox: ${pierce} is not a read the host lets re-open the protected floor`);
     }
   }
@@ -1520,15 +1532,7 @@ function windowsProfileHome(): string | undefined {
 }
 
 function windowsMachineRoots(): string[] {
-  const drive = process.env.SystemDrive ?? "C:";
-  return [
-    process.env.ProgramData ?? "C:\\ProgramData",
-    process.env.ProgramFiles ?? `${drive}\\Program Files`,
-    process.env["ProgramFiles(x86)"] ?? `${drive}\\Program Files (x86)`,
-    process.env.ProgramW6432, process.env.CommonProgramFiles,
-    process.env["CommonProgramFiles(x86)"], process.env.CommonProgramW6432,
-    process.env.SystemRoot ?? process.env.windir ?? `${drive}\\Windows`, process.env.windir,
-  ].filter((path): path is string => Boolean(path));
+  return [process.env.ProgramData || "C:\\ProgramData", ...windowsProgramRoots()];
 }
 
 /** Plugin envelopes name literal directories. Native path resolution stays at pinned admission. */
@@ -1872,7 +1876,7 @@ function getDefaultSensitiveDenyPaths(
   const electronUserData = electronUserDataDirs(userDataDir, homes);
   const raw = [
     // The sensitive-path table, projected to literal absolute paths Projected from the single authority, SENSITIVE_PATH_ENTRIES in src/permissions/sensitive-paths.ts, which the in-process host-tool guard projects into globs. Do NOT hand-add a `join(home, …)` entry here — add a row to that table and BOTH surfaces deny it.
-    ...SENSITIVE_PATH_ENTRIES.filter((entry) => sensitiveEntryOnSandboxFloor(entry)).flatMap((entry) => {
+    ...SENSITIVE_PATH_ENTRIES.filter((entry) => !entry.closedByFolder && sensitiveEntryOnSandboxFloor(entry)).flatMap((entry) => {
       let paths: string[];
       switch (entry.anchor) {
         case "ave-home":

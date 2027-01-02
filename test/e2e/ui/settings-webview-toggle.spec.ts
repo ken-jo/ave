@@ -1,14 +1,14 @@
 import { test, expect } from './fixtures';
-import path from 'node:path';
 import fs from 'node:fs';
 import { closeInlineSettings, openInlineSettings } from './inline-settings.js';
+import { e2eSettingsFile } from "./settings-file.js";
 
 test('webView.preferredFlow toggle persists to settings.json', async ({
   app,
   mainWindow,
-  userDataDir,
+  aveHome,
 }) => {
-  const settingsPath = path.join(userDataDir, 'ave-settings.json');
+  const settingsPath = e2eSettingsFile(aveHome);
   const settingsPage = await openInlineSettings(app, mainWindow, 'web');
 
   const radiogroup = settingsPage.locator('[data-testid="webview-preferred-flow"]').first();

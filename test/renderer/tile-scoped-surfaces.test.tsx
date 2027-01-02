@@ -18,7 +18,7 @@ import {
   mountedTileIds,
   toggleTileMaximized,
 } from "./helpers.js";
-import { MOCK_DEFAULT_SESSION_ID, MOCK_DEFAULT_SETTINGS, MOCK_SIDE_CHAT_SESSION_ID, type MockAveApi } from "./mock-ave-api.js";
+import { holdChatAnswer, MOCK_DEFAULT_SESSION_ID, MOCK_DEFAULT_SETTINGS, MOCK_SIDE_CHAT_SESSION_ID, type MockAveApi } from "./mock-ave-api.js";
 import { MAIN_CHAT_GROUP_ID, MAX_CHAT_GROUPS } from "../../src/contract/app-contract.js";
 import { BLOCKING_SURFACE_SELECTOR, TEST_IDS, chatSidePanelLauncherTestId, testIdSelector } from "../../src/shared/test-ids.js";
 import type { MarketplaceAnnouncement } from "../../src/shared/marketplace-announcements.js";
@@ -28,6 +28,19 @@ import { A2ATaskState } from "../../src/shared/a2a.js";
 import { SUGGESTIONS_SESSION_ID } from "../../src/shared/suggestions-session.js";
 import { requestNewChatDraft } from "../../src/ui/renderer/chat-draft-request.js";
 import { t } from "../../src/i18n/runtime.js";
+
+function holdTileAnswers(api: MockAveApi) {
+  const pending: Array<{ resolve: (value: { ok: true }) => void }> = [];
+  const announce = api.chatSend.getMockImplementation();
+  if (!announce) throw new Error("Missing chat admission mock");
+  api.chatSend.mockImplementation(async (...args: unknown[]) => {
+    const gate = deferred<{ ok: true }>();
+    pending.push(gate);
+    await announce(...args);
+    return gate.promise;
+  });
+  return pending;
+}
 
 // Advance frames after committed layout when proving surface ownership and focus.
 beforeEach(() => {
@@ -790,7 +803,7 @@ describe("a turn parked on an approval, with two tiles", () => {
     await waitFor(() => expect(toast()?.textContent).toContain("third-provider"));
   });
 
-  it("calls the conversation by its title on the card and in the review details, never by its id", async () => {
+  it("names a conversation on the card by its title or not at all: never by its id or a stand-in for it", async () => {
     const { container, emitApproval } = await renderApp({ hasApiKey: true });
     const [, second] = await splitIntoTwoTiles(container);
 
@@ -799,14 +812,12 @@ describe("a turn parked on an approval, with two tiles", () => {
     });
 
     await waitFor(() => expect(dock(second!.element)).toHaveLength(1));
+    // This conversation has no title yet. Its stored label only spells the start of its id ("Session session-"), which is
+    // no name a person knows it by: the card calls it what its tile calls it, on its line and in the review details.
     const label = second!.element.querySelector('[data-testid="approval-conversation"]');
-    expect(label?.textContent).not.toContain(`session-${second!.chatGroupId}`);
-    expect(label?.textContent?.trim().length).toBeGreaterThan(0);
-    // The details name it as the card does: an id is no name a person knows a conversation by. This conversation has no
-    // title yet, so nothing stands in quotation marks either.
-    const named = second!.element.querySelector('[data-testid="approval-conversation-id"]')?.textContent ?? "";
-    expect(named).not.toContain(`session-${second!.chatGroupId}`);
-    expect(named).toBe(label?.textContent?.trim());
+    expect(label?.textContent?.trim()).toBe(t("mainToolbar.newChat"));
+    expect(second!.element.querySelector('[data-testid="approval-conversation-id"]')?.textContent).toBe(t("mainToolbar.newChat"));
+    expect(dock(second!.element)[0]?.textContent).not.toContain("session-");
   });
 
   it("tells the waiting tile that its queued messages are held by the approval", async () => {
@@ -815,7 +826,7 @@ describe("a turn parked on an approval, with two tiles", () => {
     if (!primary || !second) throw new Error("Missing split chat tiles");
 
     // Keep a turn pending so subsequent input enters the queue.
-    api.chatSend.mockImplementationOnce(() => new Promise(() => {}));
+    holdChatAnswer(api, new Promise(() => {}));
     await submitChatMessage(second.element, "첫 질문");
     await waitFor(() => expect(api.chatSend).toHaveBeenCalledTimes(1));
     await act(async () => { emitChatQueueRunning(second.chatGroupId, true); });
@@ -1651,7 +1662,7 @@ describe("opening a conversation while another is mid-turn", () => {
   it("a narrow canvas adopts the conversation without splitting the canvas", async () => {
     const pendingSend = deferred<{ ok: true }>();
     const { container, api, releasedGroupIds } = await renderApp({ ...withOtherSession, shellWidth: 600, canvasWidth: 600 });
-    api.chatSend.mockImplementationOnce(async () => pendingSend.promise);
+    holdChatAnswer(api, pendingSend.promise);
 
     await submitChatMessage(container, "아직 답하는 중");
     await waitFor(() => expect(api.chatSend).toHaveBeenCalled());
@@ -1681,7 +1692,7 @@ describe("opening a conversation while another is mid-turn", () => {
   it("a wide canvas opens the adopted conversation on its own, not as a split", async () => {
     const pendingSend = deferred<{ ok: true }>();
     const { container, api } = await renderApp(withOtherSession);
-    api.chatSend.mockImplementationOnce(async () => pendingSend.promise);
+    holdChatAnswer(api, pendingSend.promise);
 
     await submitChatMessage(container, "아직 답하는 중");
     await waitFor(() => expect(api.chatSend).toHaveBeenCalled());
@@ -1704,7 +1715,7 @@ describe("opening a conversation while another is mid-turn", () => {
   it("a notification for the busy conversation brings its tile back after a pick hid it", async () => {
     const pendingSend = deferred<{ ok: true }>();
     const { container, api, emitNotificationClicked } = await renderApp(withOtherSession);
-    api.chatSend.mockImplementationOnce(async () => pendingSend.promise);
+    holdChatAnswer(api, pendingSend.promise);
     await submitChatMessage(container, "아직 답하는 중");
     await waitFor(() => expect(api.chatSend).toHaveBeenCalled());
     await act(async () => { fireEvent.click(await rowFor(container, OTHER_SESSION)); });
@@ -1724,7 +1735,7 @@ describe("opening a conversation while another is mid-turn", () => {
   it("⌥Enter on a conversation still splits beside a running turn", async () => {
     const pendingSend = deferred<{ ok: true }>();
     const { container, api } = await renderApp(withOtherSession);
-    api.chatSend.mockImplementationOnce(async () => pendingSend.promise);
+    holdChatAnswer(api, pendingSend.promise);
     await submitChatMessage(container, "아직 답하는 중");
     await waitFor(() => expect(api.chatSend).toHaveBeenCalled());
 
@@ -1747,7 +1758,7 @@ describe("opening a conversation while another is mid-turn", () => {
     // A non-chat view must not disable navigation back to the streaming conversation.
     const pendingSend = deferred<{ ok: true }>();
     const { container, api } = await renderApp(withOtherSession);
-    api.chatSend.mockImplementationOnce(async () => pendingSend.promise);
+    holdChatAnswer(api, pendingSend.promise);
 
     await submitChatMessage(container, "아직 답하는 중");
     await waitFor(() => expect(api.chatSend).toHaveBeenCalled());
@@ -1779,12 +1790,7 @@ describe("opening a conversation while another is mid-turn", () => {
 
   it("refuses out loud when every other conversation is busy, and never evicts the primary", async () => {
     const { container, api, releasedGroupIds } = await renderApp(withOtherSession);
-    const pending: Array<{ resolve: (value: { ok: true }) => void }> = [];
-    api.chatSend.mockImplementation(async () => {
-      const gate = deferred<{ ok: true }>();
-      pending.push(gate);
-      return gate.promise;
-    });
+    const pending = holdTileAnswers(api);
 
     const tiles = await splitIntoNTiles(container, MAX_CHAT_GROUPS);
     expect(tiles).toHaveLength(MAX_CHAT_GROUPS);
@@ -1815,7 +1821,7 @@ describe("opening a conversation while another is mid-turn", () => {
   it("opens an empty New Chat and sends there while the busy chat keeps its unsent draft", async () => {
     const pendingSend = deferred<{ ok: true }>();
     const { container, api, releasedGroupIds } = await renderApp({ ...withOtherSession, shellWidth: 600, canvasWidth: 600 });
-    api.chatSend.mockImplementationOnce(async () => pendingSend.promise);
+    holdChatAnswer(api, pendingSend.promise);
 
     await submitChatMessage(container, "아직 답하는 중");
     await waitFor(() => expect(api.chatSend).toHaveBeenCalled());
@@ -1854,7 +1860,7 @@ describe("opening a conversation while another is mid-turn", () => {
     const openWhileBusy = async (width = 600) => {
       const pendingSend = deferred<{ ok: true }>();
       const rendered = await renderApp({ ...withOtherSession, shellWidth: width, canvasWidth: width });
-      rendered.api.chatSend.mockImplementationOnce(async () => pendingSend.promise);
+      holdChatAnswer(rendered.api, pendingSend.promise);
       await submitChatMessage(rendered.container, "아직 답하는 중");
       await waitFor(() => expect(rendered.api.chatSend).toHaveBeenCalled());
       await act(async () => { fireEvent.click(rendered.container.querySelector('[data-testid="sidebar-new-chat"]')!); });
@@ -1931,7 +1937,7 @@ describe("opening a conversation while another is mid-turn", () => {
   it("a prepared draft during a turn opens in the adopted tile, never in the busy one", async () => {
     const pendingSend = deferred<{ ok: true }>();
     const { container, api, releasedGroupIds } = await renderApp({ ...withOtherSession, shellWidth: 600, canvasWidth: 600 });
-    api.chatSend.mockImplementationOnce(async () => pendingSend.promise);
+    holdChatAnswer(api, pendingSend.promise);
     await submitChatMessage(container, "아직 답하는 중");
     await waitFor(() => expect(api.chatSend).toHaveBeenCalled());
     api.chatNew.mockClear();
@@ -1962,12 +1968,7 @@ describe("opening a conversation while another is mid-turn", () => {
 
   it("New Chat at the ceiling with every tile busy refuses out loud instead of going dead (#2348)", async () => {
     const { container, api, releasedGroupIds } = await renderApp(withOtherSession);
-    const pending: Array<{ resolve: (value: { ok: true }) => void }> = [];
-    api.chatSend.mockImplementation(async () => {
-      const gate = deferred<{ ok: true }>();
-      pending.push(gate);
-      return gate.promise;
-    });
+    const pending = holdTileAnswers(api);
     const tiles = await splitIntoNTiles(container, MAX_CHAT_GROUPS);
     for (const [index, tile] of tiles.entries()) {
       await focusTile(tile);
@@ -2037,7 +2038,7 @@ describe("opening a conversation while another is mid-turn", () => {
       });
       await waitFor(() => expect(rendered.container.querySelector('[data-testid="sidebar-project-proj-b"]')).not.toBeNull());
       const pendingSend = deferred<{ ok: true }>();
-      rendered.api.chatSend.mockImplementationOnce(async () => pendingSend.promise);
+      holdChatAnswer(rendered.api, pendingSend.promise);
       await submitChatMessage(rendered.container, "아직 답하는 중");
       await waitFor(() => expect(rendered.api.chatSend).toHaveBeenCalled());
       rendered.api.chatNew.mockClear();
@@ -2116,12 +2117,7 @@ describe("opening a conversation while another is mid-turn", () => {
 
     it("a New Chat refused at the ceiling leaves the window on the project it was on", async () => {
       const rendered = await renderApp(projectWindow as never);
-      const pending: Array<{ resolve: (value: { ok: true }) => void }> = [];
-      rendered.api.chatSend.mockImplementation(async () => {
-        const gate = deferred<{ ok: true }>();
-        pending.push(gate);
-        return gate.promise;
-      });
+      const pending = holdTileAnswers(rendered.api);
       const tiles = await splitIntoNTiles(rendered.container, MAX_CHAT_GROUPS);
       for (const [index, tile] of tiles.entries()) {
         await focusTile(tile);
@@ -2187,7 +2183,7 @@ describe("opening a conversation while another is mid-turn", () => {
     const mainTile = tiles.find((tile) => tile.chatGroupId === MAIN_CHAT_GROUP_ID)!;
     await focusTile(mainTile);
     const pendingSend = deferred<{ ok: true }>();
-    api.chatSend.mockImplementationOnce(async () => pendingSend.promise);
+    holdChatAnswer(api, pendingSend.promise);
     await submitChatMessage(mainTile.element, "아직 답하는 중");
     await waitFor(() => expect(api.chatSend).toHaveBeenCalled());
     api.chatNew.mockClear();
@@ -2271,7 +2267,7 @@ describe("opening a conversation while another is mid-turn", () => {
   it("clicking the streaming conversation's own row is navigation, not a load", async () => {
     const pendingSend = deferred<{ ok: true }>();
     const { container, api } = await renderApp(withOtherSession);
-    api.chatSend.mockImplementationOnce(async () => pendingSend.promise);
+    holdChatAnswer(api, pendingSend.promise);
 
     await submitChatMessage(container, "아직 답하는 중");
     await waitFor(() => expect(api.chatSend).toHaveBeenCalled());
@@ -2295,7 +2291,7 @@ describe("opening a conversation while another is mid-turn", () => {
   it("keeps a hidden tile's card with it, undrawn, and marks its sidebar row", async () => {
     const pendingSend = deferred<{ ok: true }>();
     const { container, api, emitOverlayShow } = await renderApp({ ...withOtherSession, shellWidth: 600, canvasWidth: 600 });
-    api.chatSend.mockImplementationOnce(async () => pendingSend.promise);
+    holdChatAnswer(api, pendingSend.promise);
 
     await submitChatMessage(container, "아직 답하는 중");
     await waitFor(() => expect(api.chatSend).toHaveBeenCalled());
@@ -2336,7 +2332,7 @@ describe("opening a conversation while another is mid-turn", () => {
   it("keeps a hidden tile's question parked in it, and marks its sidebar row", async () => {
     const pendingSend = deferred<{ ok: true }>();
     const { container, api, emitAskUserQuestion } = await renderApp({ ...withOtherSession, shellWidth: 600, canvasWidth: 600 });
-    api.chatSend.mockImplementationOnce(async () => pendingSend.promise);
+    holdChatAnswer(api, pendingSend.promise);
 
     await submitChatMessage(container, "아직 답하는 중");
     await waitFor(() => expect(api.chatSend).toHaveBeenCalled());
@@ -2381,7 +2377,7 @@ describe("opening a conversation while another is mid-turn", () => {
     const { container, api, emitApproval, emitAskUserQuestion } = await renderApp({
       ...withOtherSession, shellWidth: 600, canvasWidth: 600,
     });
-    api.chatSend.mockImplementationOnce(() => send.promise);
+    holdChatAnswer(api, send.promise);
     await submitChatMessage(container, "Read the notes");
     await waitFor(() => expect(api.chatSend).toHaveBeenCalled());
     const tile = collectTiles(container)[0].element;
@@ -2442,7 +2438,7 @@ describe("opening a conversation while another is mid-turn", () => {
     const card = (id: string) => approvalRequest({ id, sessionId, nonce: id, hmac: id });
     const options = { ...withOtherSession, shellWidth: 600, canvasWidth: 600 };
     const first = await renderApp(options);
-    first.api.chatSend.mockImplementationOnce(async () => pending.promise);
+    holdChatAnswer(first.api, pending.promise);
     await submitChatMessage(first.container, "Read the notes");
     await waitFor(() => expect(first.api.chatSend).toHaveBeenCalled());
     await expandSidebar(first.container);
@@ -2505,7 +2501,7 @@ describe("opening a conversation while another is mid-turn", () => {
   it("keeps a hidden tile's approval parked in it, and marks its sidebar row", async () => {
     const pendingSend = deferred<{ ok: true }>();
     const { container, api, emitApproval } = await renderApp({ ...withOtherSession, shellWidth: 600, canvasWidth: 600 });
-    api.chatSend.mockImplementationOnce(async () => pendingSend.promise);
+    holdChatAnswer(api, pendingSend.promise);
 
     await submitChatMessage(container, "아직 답하는 중");
     await waitFor(() => expect(api.chatSend).toHaveBeenCalled());
@@ -2550,7 +2546,7 @@ describe("opening a conversation while another is mid-turn", () => {
     const pendingSend = deferred<{ ok: true }>();
     const { container, api } = await renderApp(withOtherSession);
     const [, second] = await splitIntoTwoTiles(container);
-    api.chatSend.mockImplementationOnce(async () => pendingSend.promise);
+    holdChatAnswer(api, pendingSend.promise);
 
     await focusTile(second!);
     await submitChatMessage(second!.element, "아직 답하는 중");
@@ -2584,12 +2580,7 @@ describe("opening a conversation while another is mid-turn", () => {
 
   it("releases the loop of the group it set aside, and says so", async () => {
     const { container, api, releasedGroupIds } = await renderApp(withOtherSession);
-    const pending: Array<{ resolve: (value: { ok: true }) => void }> = [];
-    api.chatSend.mockImplementation(async () => {
-      const gate = deferred<{ ok: true }>();
-      pending.push(gate);
-      return gate.promise;
-    });
+    const pending = holdTileAnswers(api);
 
     const tiles = await splitIntoNTiles(container, MAX_CHAT_GROUPS);
     await focusTile(tiles[1]!);

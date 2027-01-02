@@ -4,7 +4,7 @@ import type { UserOwnedSurface, UserOwnedSurfaceChoice } from "../shared/permiss
 import type { ToolEffectEvidence } from "./tool-effect-evidence.js";
 import type { UnattendedStageEntry } from "./unattended-lane-registry.js";
 import { decideUnattended, hasUnattendedEnvelopeEvidence, UNATTENDED_DENY_MESSAGE } from "./unattended-lane.js";
-import { decideCheckpointedProjectWrite, decideContainedShell, decideHeadlessContainedShell, decideHeadlessProjectWrite, isNativeShellRequest, NO_APPROVER_MESSAGE } from "./headless-decisions.js";
+import { decideCheckpointedProjectWrite, answersTransferByMode, decideContainedShell, decideHeadlessContainedShell, decideHeadlessProjectWrite, isNativeShellRequest, NO_APPROVER_MESSAGE } from "./headless-decisions.js";
 
 export { NO_APPROVER_MESSAGE } from "./headless-decisions.js";
 
@@ -75,9 +75,10 @@ export interface PermissionDecisionRequest {
   /** For the refusal text: the same file goes out when it is sent in a command of its own. */
   sendAlone?: true;
   // Display-only: what the path evidence matched, for the card's reason line. No stage reads it.
-  pathFacts?: { protectedEntry?: string; secretPattern?: string; deletedRoot?: string };
+  // `openWrites` stays also when another floor came first: everything the evidence leaves open about the writes.
+  pathFacts?: { protectedEntry?: string; secretPattern?: string; deletedRoot?: string; openWrites?: readonly string[] };
   fileWrite?: { insideProject: boolean; checkpointAvailable: boolean; directoryApproved?: boolean; headlessEdit?: { targetEligible: boolean; projectGrant?: string; approvalGeneration?: string; /** The grant is the files switch of a schedule: only what a checkpoint can restore. */ restorable?: true } };
-  shell?: { sandboxed: boolean; readOnlyProven: boolean; unproven: boolean; destructive: boolean; escalated?: boolean; /** Rule "Project programs". */ projectWork?: true; /** A path the command uses could not be read from its text. */ unresolvedPath?: true; ordinaryHost?: true; verifiedHostRead?: true; headlessTargetBlocked?: true; headlessExecution?: true; /** Allow mode: nothing but everyday git work and new repositories. */ gitWorkOnly?: true };
+  shell?: { sandboxed: boolean; readOnlyProven: boolean; unproven: boolean; destructive: boolean; escalated?: boolean; /** Rule "Project programs". */ projectWork?: true; /** It only gets an address of this computer or the home network, which the user wrote or not. */ getsOwnAddress?: "written" | "other"; /** A schedule whose switch is on may run this program, but not in this form, or not with the write paths of its stage. */ buildRefused?: { readonly writePaths?: readonly string[] }; /** With nobody there: one plain command that gets an address or sends ordinary project files. The mode answers it. */ transfersByMode?: true; /** A path the command uses could not be read from its text. */ unresolvedPath?: true; ordinaryHost?: true; verifiedHostRead?: true; headlessTargetBlocked?: true; headlessExecution?: true; /** Allow mode: nothing but everyday git work and new repositories. */ gitWorkOnly?: true };
   reviewer?: { level?: "low" | "medium" | "high"; status: "success" | "error" | "abort"; breakerOpen?: boolean };
   manualRerun?: boolean;
   agentBrowser?: true;
@@ -125,6 +126,34 @@ const SHELL_CONVERSATION_REASON = "You allowed this command for this conversatio
 
 export const SHELL_ANALYSIS_LIMIT_REASON = "Shell path analysis ran out of budget, so nothing is proven about where this command reads or writes; it needs your approval.";
 export const SHELL_UNRESOLVED_OPERAND_REASON = "A path in this shell command is only known when it runs, so nothing is proven about where it reads or writes; it needs your approval.";
+
+// New inputs require a wire field by default. Name the projections whose keys
+// differ and explicitly exclude local-only facts. No raw values are copied.
+type WireFields<T, Names> = {
+  [K in keyof T as K extends keyof Names ? Names[K] & string : K]-?: boolean | string;
+};
+type PolicyInput = PermissionDecisionRequest;
+type PolicyEvidence = Record<string, boolean | string> & WireFields<PolicyInput, {
+  tool: "kind"; ownExtensionPage: "ownPage"; headlessGitBashHost: "headlessGit";
+  unattendedEffect: "insideEnvelope"; unattendedInputSummary: never; unattendedCommand: "insideEnvelope";
+  onlyMakesFolders: "writePath"; unattendedNetwork: "networkConnection"; paths: "writePath";
+  routineTurn: "routine"; automationPause: "paused"; admissionDenial: "admissionDenied";
+  floorSessionEligible: "eligible"; competingFloor: "competing"; rules: "deny";
+  ruleAnalysisAsk: "analysis" | "analysisText"; askRuleGranted: "askGranted"; shellConversationGranted: "conversation";
+  inProjectReadOnly: "projectRead"; secretRead: "secret"; fileWrite: "insideProject"; shell: "shellKnown";
+  reviewer: "reviewed"; manualRerun: "manual"; userOwnedSurface: "surface";
+  sessionId: never; ownerAway: never; shellAnalysisLimited: never; conversationOffered: never;
+  askRuleSubject: never; shellConversationSubject: never; sendAlone: never; pathFacts: never;
+}> & WireFields<NonNullable<PolicyInput["shell"]>, {
+  sandboxed: "sandbox"; readOnlyProven: "readOnly"; getsOwnAddress: "writtenAddress";
+  verifiedHostRead: "verified"; headlessTargetBlocked: "blocked"; headlessExecution: "execution"; gitWorkOnly: "git";
+  // The host resolves these into the admission and proof flags before deciding.
+  buildRefused: never; unresolvedPath: never;
+}> & WireFields<NonNullable<PolicyInput["rules"]>, {
+  exactHostRule: "exactRule"; gitBashHostRule: "gitRule"; savedHostAllow: "savedHost";
+}> & WireFields<NonNullable<PolicyInput["fileWrite"]>, {
+  checkpointAvailable: "checkpoint"; headlessEdit: "edit"; directoryApproved: never;
+}> & WireFields<NonNullable<PolicyInput["reviewer"]>, { level: "risk"; status: "success" }>;
 
 // Keep paths, raw arguments, session identities, credentials, rule text and
 // reviewer prose local. Send only typed observations of this frozen request.
@@ -192,7 +221,10 @@ export function policyEvidence(r: PermissionDecisionRequest, projections = false
     blocked: !!shell?.headlessTargetBlocked,
     execution: !!shell?.headlessExecution,
     git: !!shell?.gitWorkOnly,
-  });
+    projectWork: !!shell?.projectWork,
+    writtenAddress: shell?.getsOwnAddress === "written",
+    transfersByMode: !!shell?.transfersByMode,
+  } satisfies PolicyEvidence);
 }
 
 export function policyDecision(request: PermissionDecisionRequest, code: string): PermissionPipelineDecision {
@@ -266,6 +298,7 @@ function renderDecision(request: PermissionDecisionRequest, code: string): Permi
     case "network-approval": return { outcome: "ask", reasonCode: code, reason: "This network action requires approval." };
     case "allow-mode": return { outcome: "allow", reasonCode: code, reason: "The mode allows this action." };
     case "read-only-shell": return { outcome: "allow", reasonCode: code, reason: "The sandboxed shell action is proven read-only." };
+    case "written-address": return { outcome: "sandbox-auto", reasonCode: "sandboxed-shell", reason: "The command only gets an address that the user wrote." };
     case "sandboxed-shell": return { outcome: "sandbox-auto", reasonCode: code, reason: "The sandbox confines this shell action." };
     case "restorable-write": return { outcome: "allow", reasonCode: "project-write", reason: "The project write can be restored." };
     case "project-write": return { outcome: "allow", reasonCode: code, reason: "Allow mode edits files in the working and allowed folders." };
@@ -402,7 +435,9 @@ export function decidePermission(request: PermissionDecisionRequest): Permission
       ? { outcome: "deny", reasonCode: HEADLESS_HOST_RULE_REQUIRED_CODE, reason: HEADLESS_HOST_RULE_REQUIRED_MESSAGE }
       : { outcome: "allow", reasonCode: HEADLESS_HOST_RULE_REASON_CODE, reason: "A current saved allow rule matches the host command." };
   }
-  if (request.headless && request.shell?.headlessExecution) return decideHeadlessContainedShell(request);
+  if (request.headless && request.shell?.headlessExecution) {
+    return answersTransferByMode(request) ? applyMode(request, "shell-approval", "This shell action requires approval.") : decideHeadlessContainedShell(request);
+  }
   if (request.ruleAnalysisAsk !== undefined) {
     return request.userOwnedSurface || request.agentBrowser || request.fileWrite?.headlessEdit
       ? askHuman(request, "rule-analysis-ask", request.ruleAnalysisAsk)

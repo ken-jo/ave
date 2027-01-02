@@ -315,36 +315,31 @@ describe("TailnetAccessContent", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Share current conversation" }));
 
     await waitFor(() => {
-      expect(createCurrentConversationShare).toHaveBeenCalledWith(PAIRING_ID, "observe", "8h");
+      expect(createCurrentConversationShare).toHaveBeenCalledWith(PAIRING_ID, "control", "8h");
     });
     fireEvent.change(screen.getByTestId("tailnet-access-share-duration"), { target: { value: "until-off" } });
     fireEvent.click(await screen.findByRole("button", { name: "Share current conversation" }));
-    await waitFor(() => expect(createCurrentConversationShare).toHaveBeenLastCalledWith(PAIRING_ID, "observe", "until-off"));
+    await waitFor(() => expect(createCurrentConversationShare).toHaveBeenLastCalledWith(PAIRING_ID, "control", "until-off"));
   });
 
-  // Handing over control is the one grant here that revoking cannot take back —
-  // whatever the other side drove has already run — so it is asked twice. The
-  // question is drawn in the row rather than by a window-modal browser dialog
-  // that would freeze the whole app for one pairing.
-  it("asks again in the row before granting control, and grants on confirm", async () => {
+  it("shares the conversation with control at one press and offers no watch-only choice", async () => {
     const { api, createCurrentConversationShare } = makeApi();
     render(<TailnetAccessContent api={api} />);
+    fireEvent.click(await screen.findByTestId("tailnet-access-create-share"));
+    await waitFor(() => expect(createCurrentConversationShare).toHaveBeenCalledWith(PAIRING_ID, "control", "8h"));
+    expect(screen.queryByTestId("tailnet-access-share-permission")).toBeNull();
+  });
 
-    fireEvent.change(await screen.findByTestId("tailnet-access-share-permission"), {
-      target: { value: "control" },
-    });
-    fireEvent.click(screen.getByTestId("tailnet-access-create-share"));
-
-    expect(await screen.findByTestId("tailnet-access-control-confirm")).toHaveTextContent(
-      "Allow your own paired account to send messages to the current conversation? Tool use follows the same permission rules and mode as local use.",
-    );
-    expect(createCurrentConversationShare).not.toHaveBeenCalled();
-
-    fireEvent.click(screen.getByTestId("tailnet-access-control-confirm-accept"));
-
-    await waitFor(() => {
-      expect(createCurrentConversationShare).toHaveBeenCalledWith(PAIRING_ID, "control", "8h");
-    });
+  it("shows nothing red and only titles while sharing is not switched on yet", async () => {
+    const { api } = makeApi();
+    vi.mocked(api.tailnetSharing.snapshot).mockResolvedValue({ ok: false, error: "tailnet-sharing-disabled" });
+    const fresh = configuredObserver();
+    vi.mocked(api.tailnetObserver.snapshot).mockResolvedValue({ ok: true, snapshot: { ...fresh, listeningPort: null, verifiedWebOrigin: null, effective: { ...fresh.effective, enabled: false } } });
+    render(<TailnetAccessContent api={api} />);
+    const step = await screen.findByTestId("tailnet-access-step-4");
+    await waitFor(() => expect(api.tailnetSharing.snapshot).toHaveBeenCalled());
+    expect(screen.queryByTestId("tailnet-access-feedback")).toBeNull();
+    expect(step).not.toHaveTextContent(t("tailnetAccessTab.disabled"));
   });
 
   it.each(["en", "ko"] as const)("states owner-only account access in %s", async locale => {
@@ -353,7 +348,6 @@ describe("TailnetAccessContent", () => {
     render(<TailnetAccessContent api={api} />);
     await screen.findByTestId("tailnet-access-create-invitation");
     expect(screen.getByText(t("tailnetAccessTab.pageDescription"))).toBeVisible();
-    expect(screen.getByText(t("tailnetAccessTab.pairingIsNotAccess"))).toBeVisible();
   });
 
   it.each([
@@ -366,6 +360,20 @@ describe("TailnetAccessContent", () => {
     const warning = await screen.findByTestId("tailnet-access-identity-warning");
     expect(warning).toHaveAttribute("role", "alert");
     expect(warning).toHaveTextContent(t(messageKey));
+  });
+
+  // A paired device is shown by its name. Its fingerprint is Ave's own handle for it and says nothing to a person.
+  it("names a paired device and the device a conversation is shared with, never by a fingerprint", async () => {
+    const { api, snapshot } = makeApi();
+    const [pairing] = SAFE_SNAPSHOT.pairings;
+    snapshot.mockResolvedValue({ ok: true, snapshot: {
+      ...SAFE_SNAPSHOT, pairings: [{ ...pairing, label: "거실 노트북" }],
+      shares: [{ id: "33333333-3333-4333-8333-333333333333", pairingId: PAIRING_ID, actorFingerprint: pairing.actorFingerprint, permission: "observe", expiresAt: INVITATION_EXPIRES_AT, isCurrentConversation: true }],
+    } });
+    const { container } = render(<TailnetAccessContent api={api} />);
+    await screen.findByTestId("tailnet-access-active-pairings");
+    expect(screen.getAllByText("거실 노트북").length).toBeGreaterThanOrEqual(2);
+    expect(container.textContent).not.toContain(pairing.actorFingerprint);
   });
 
   it("allows releasing saved own-device admission while owner verification is unavailable", async () => {
@@ -408,7 +416,7 @@ describe("TailnetAccessContent", () => {
 
     const approval = within(screen.getByTestId("tailnet-access-step-3"));
     const allow = await approval.findByTestId("tailnet-own-device-admission-allow");
-    expect(approval.getByText(t("tailnetAccessTab.disabled"))).toBeVisible();
+    expect(await approval.findByText(t("tailnetAccessTab.disabled"))).toBeVisible();
     expect(allow).toBeEnabled();
 
     await act(async () => { fireEvent.click(allow); });
@@ -460,18 +468,20 @@ describe("TailnetAccessContent", () => {
     expect(screen.queryByTestId("tailnet-access-issued-invitation")).toBeNull();
   });
 
-  it("cancelling the control question grants nothing", async () => {
-    const { api, createCurrentConversationShare } = makeApi();
-    render(<TailnetAccessContent api={api} />);
-
-    fireEvent.change(await screen.findByTestId("tailnet-access-share-permission"), {
-      target: { value: "control" },
-    });
-    fireEvent.click(screen.getByTestId("tailnet-access-create-share"));
-    fireEvent.click(await screen.findByTestId("tailnet-access-control-confirm-cancel"));
-
-    expect(screen.queryByTestId("tailnet-access-control-confirm")).toBeNull();
-    expect(createCurrentConversationShare).not.toHaveBeenCalled();
+  it("says that an ending was not saved", async () => {
+    const { api } = makeApi();
+    vi.spyOn(api.tailnetSharing, "revokePairing").mockResolvedValueOnce({ ok: false, error: "ended-not-saved" });
+    const shown: Element[] = [];
+    HTMLElement.prototype.scrollIntoView = function (this: HTMLElement) { shown.push(this); };
+    try {
+      render(<TailnetAccessContent api={api} />);
+      fireEvent.click((await screen.findAllByRole("button", { name: t("tailnetAccessTab.revokePairing") }))[0]);
+      const feedback = await screen.findByTestId("tailnet-access-feedback");
+      expect(feedback).toHaveTextContent(t("formatIpcError.endedNotSaved"));
+      expect(shown).toEqual([feedback]);
+    } finally {
+      Reflect.deleteProperty(HTMLElement.prototype, "scrollIntoView");
+    }
   });
 });
 
@@ -480,6 +490,17 @@ describe("Tailnet pairing step projection", () => {
   const empty = { invitations: [], pairings: [], shares: [] };
   const [pairing] = SAFE_SNAPSHOT.pairings;
   if (pairing === undefined) throw new Error("Missing fixture pairing");
+
+  it("asks to share an old watch-only conversation again once phones may act", () => {
+    const old = { id: "old", pairingId: pairing.id, permission: "observe" as const, expiresAt: null, isCurrentConversation: true } as (typeof SAFE_SNAPSHOT.shares)[number];
+    const active = { ...pairing, state: "active" as const, expiresAt: null };
+    const share = (controllerEnabled: boolean) => projectTailnetPairingSteps({
+      observer: { ...setup, effective: { ...setup.effective, controllerEnabled } },
+      sharing: { ...empty, pairings: [active], shares: [old] }, loading: false, now: Date.now(),
+    }).share;
+    expect(share(true)).toEqual({ status: "current", reason: "share-again" });
+    expect(share(false)).toEqual({ status: "done" });
+  });
   const pending: TailnetSharingSnapshot = {
     ...empty,
     pairings: [{ ...pairing, state: "pending", expiresAt: INVITATION_EXPIRES_AT }],

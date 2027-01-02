@@ -1,3 +1,5 @@
+import { interruptionDetail } from "../shared/host-exit-abort.js";
+import { approvalSurfaceNow } from "./turn/approval-surface-now.js";
 import { MODEL_CALL_FUNCTION_IDS } from "./telemetry/model-call-ids.js";
 import type { GuidanceDropReason } from "../shared/chat-origin.js";
 import { AsyncLocalStorage } from "node:async_hooks";
@@ -36,7 +38,7 @@ import type {
 } from "./llm/types.js";
 import { toolResultRowsWithId } from "./llm/types.js";
 import type { ReadableToolResult } from "../tools/tool-result-chunk.js";
-import type { SessionToolHelp } from "../memory/session-repository.js";
+import type { SessionMetadata, SessionToolHelp } from "../memory/session-repository.js";
 import type { SessionKind } from "../shared/session-lookup.js";
 import type { ActiveRolePrompt } from "../data/role-presets.js";
 import type { TurnMemoryUse } from "../prompts/system-prompt-builder.js";
@@ -112,6 +114,7 @@ import type {
   ProviderRequestDiagnostics,
   WorkspaceRootRevocationOptions,
 } from "./turn/types.js";
+import { knownMetadata, metadataIfReadable } from "../memory/session-metadata-read.js";
 
 const log = createLogger("ave");
 export type { TurnCallbacks, TurnResult, ConversationLoopDeps, RunTurnOptions } from "./turn/types.js";
@@ -670,7 +673,8 @@ export class ConversationLoop {
   }
 
   get subAgentsOnHard(): boolean {
-    return this.deps.memoryManager.sessions.loadSessionMetadata(this.sessionId)?.subAgentsOnHard === true;
+    const metadata = metadataIfReadable(this.deps.memoryManager.sessions.readSessionMetadataStrict(this.sessionId));
+    return metadata?.subAgentsOnHard === true;
   }
 
   /** Whether the next sub-agents of this conversation get their model by their task. Those that run keep theirs. */
@@ -856,7 +860,7 @@ export class ConversationLoop {
       sessionId: view.sessionId,
       rolePrompt: view.rolePrompt ?? null,
     }, memoryQuery, originSource, memoryUse) ?? [];
-    if (this.permissionManager?.conversationShellRoute(this.sessionId) !== "host") return items;
+    if (this.permissionManager?.conversationShellRoute(this.sessionId, view.remoteControllerAuthority) !== "host") return items;
     return [...items, { key: "hostShell", origin: "host", text: t("shellExecution.conversationHostContext") }];
   }
 
@@ -1212,8 +1216,8 @@ export class ConversationLoop {
   }
 
   public enterViewMode(compactNum: number): { messageIndexAtCreation: number } | null {
-    const checkpoints = this.deps.memoryManager.sessions.loadSessionMetadata(this.sessionId)?.checkpoints ?? [];
-    const target = checkpoints.find((c) => c.compactNum === compactNum);
+    const metadata = knownMetadata(this.deps.memoryManager.sessions.readSessionMetadataStrict(this.sessionId));
+    const target = metadata?.checkpoints?.find((c) => c.compactNum === compactNum);
     if (!target) return null;
     return { messageIndexAtCreation: target.messageCountAtTrigger };
   }
@@ -1283,11 +1287,11 @@ export class ConversationLoop {
     }));
   }
 
-  loadSession(sessionId: string, lease?: SessionTransitionLease): Promise<boolean> {
-    if (lease !== undefined) return loadSession(this, sessionId, lease);
+  loadSession(sessionId: string, lease?: SessionTransitionLease, childMetadata?: SessionMetadata): Promise<boolean> {
+    if (lease !== undefined) return loadSession(this, sessionId, lease, childMetadata);
     return this.runSessionTransition(
       "load-session",
-      (ownedLease) => loadSession(this, sessionId, ownedLease),
+      (ownedLease) => loadSession(this, sessionId, ownedLease, childMetadata),
     );
   }
 
@@ -1335,17 +1339,28 @@ export class ConversationLoop {
     if (this.projectWorkRevoked) {
       return { text: "", toolCalls: [], route: "general", stopReason: "interrupted", projectWorkRevoked: true };
     }
+    // Bind before policy admission. A replacement can accept the next turn,
+    // but cannot inherit this turn's approval, tool calls or provider stream.
+    const profile = this.deps.memoryManager.sessions?.turnOwnerSignal;
+    // A child can finish setup after the parent has lost its generation.
+    const parent = this.sessionKind === "subagent" ? turnExtensionPolicyContext.getStore()?.ownerSignal : undefined;
+    const owner = parent && profile ? AbortSignal.any([parent, profile]) : parent ?? profile;
+    if (owner?.aborted) return { text: "", toolCalls: [], route: "general", stopReason: "interrupted", ...interruptionDetail(owner.reason) };
+    if (owner) abortSignal = abortSignal ? AbortSignal.any([abortSignal, owner]) : owner;
     const sessionEpoch = this.sessionEpoch;
+    const turnSessionId = options?.sessionIdOverride ?? this.sessionId;
+    const approvalSurface = () => approvalSurfaceNow(this.deps, turnSessionId, options?.remoteControllerAuthority);
     const runWithPolicy = () => turnExtensionPolicyContext.run(
       resolveTurnExtensionPolicy(options?.remoteControllerAuthority, this.deps.headless === true, {
         // A helper inherits the owner's absence, never the single-use authority that opened the parent turn.
-        start: turnStartOf({ sessionId: options?.sessionIdOverride ?? this.sessionId, subagent: this.sessionKind === "subagent", host: this.deps, options }),
-        approvalSurface: this.deps.approvalSurface,
+        start: turnStartOf({ sessionId: turnSessionId, subagent: this.sessionKind === "subagent", host: { headless: this.deps.headless, approvalSurface: approvalSurface() }, options }),
+        get approvalSurface() { return approvalSurface(); },
         overlayTriggerOrigin: options?.originSource,
         ...(options?.approvalReasonPrefix ? { floor: {
           code: "other-principal", reason: options.approvalReasonPrefix,
         } } : {}),
         abortSignal,
+        ...(owner && { ownerSignal: owner }),
       }),
       () => runTurn(this, input, callbacks, abortSignal, options),
     );

@@ -512,9 +512,10 @@ const ko: Record<DocSlug, DocPage> = {
         id: "layout",
         h: "~/.ave",
         blocks: [
-          { p: "Ave는 데이터 디렉터리의 하위 폴더에 기능별 파일을 저장합니다. 앱 환경설정은 앱 프로필에 따로 저장합니다." },
+          { p: "Ave는 데이터 디렉터리의 하위 폴더에 기능별 파일을 저장합니다. 백업할 때는 ~/.ave를 복사하세요. 키와 내장 브라우저 데이터는 앱 데이터 폴더에 따로 있습니다." },
           { dl: [
-            ["config/settings.json", "허용 폴더 등 권한 설정. 앱 설정은 앱 프로필의 ave-settings.json에 저장됩니다."],
+            ["config/ave-settings.json", "앱 설정"],
+            ["config/settings.json", "허용 폴더 등 권한 설정"],
             ["secrets/", "비밀 값"],
             ["plugins/", "설치한 플러그인과 registry.json"],
             ["skills/", "스킬과 승인 기록"],
@@ -1047,9 +1048,10 @@ const en: Record<DocSlug, DocPage> = {
         id: "layout",
         h: "~/.ave",
         blocks: [
-          { p: "Ave stores feature files in subfolders of its data directory. App preferences are stored separately in the app profile." },
+          { p: "Ave stores feature files in subfolders of its data directory. To make a backup, copy ~/.ave. Keys and the built-in browser's data are kept apart, in the app data folder." },
           { dl: [
-            ["config/settings.json", "Permission settings such as allowed folders. App settings are stored in ave-settings.json in the app profile."],
+            ["config/ave-settings.json", "App settings"],
+            ["config/settings.json", "Permission settings such as allowed folders"],
             ["secrets/", "Secret values"],
             ["plugins/", "Installed plugins and registry.json"],
             ["skills/", "Skills and their approvals"],

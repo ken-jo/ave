@@ -141,6 +141,53 @@ describe("provider failure presentation", () => {
 });
 
 describe("provider reason behind a retry wrapper", () => {
+  it("keeps a verified provider 503 across fallback exhaustion", async () => {
+    const adapter = new ScriptedProvider([{
+      type: "error", error: "overloaded",
+      providerError: { origin: "provider", statusCode: 503, isRetryable: true, messagePreview: "overloaded" },
+    }]);
+    const provider = new FallbackProvider(adapter, [], () => "fixture-key");
+    vi.useFakeTimers();
+    try {
+      const pending = collectRoundStream({ provider, model: "test-model", systemPrompt: "", messages: [], toolSchemas: [], llmSettings: LLM_SETTINGS });
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(await pending).toMatchObject({ kind: "stream_error", unavailableBeforeOutput: true });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(["429 first", "429 last", "429 between", "unconfirmed", "usage"])("does not treat mixed attempts as a clean refusal (%s)", async scenario => {
+    let attempts = 0;
+    const adapter: LLMProvider = {
+      vendor: "openai",
+      async *streamTurn(): AsyncIterable<StreamEvent> {
+        const initial = ++attempts === 1;
+        if (initial && scenario === "unconfirmed") throw new Error("unconfirmed");
+        const limited = (scenario === "429 first" && initial)
+          || (scenario === "429 between" && attempts === 2)
+          || (scenario === "429 last" && !initial);
+        yield {
+          type: "error", error: "overloaded",
+          providerError: { origin: "provider", statusCode: limited ? 429 : 503, isRetryable: true, messagePreview: "overloaded" },
+          ...(initial && scenario === "usage" ? { usage: { inputTokens: 1, outputTokens: 0 } } : {}),
+        };
+      },
+    };
+    const provider = new FallbackProvider(adapter, [], () => "fixture-key");
+    vi.useFakeTimers();
+    try {
+      const pending = collectRoundStream({ provider, model: "test-model", systemPrompt: "", messages: [], toolSchemas: [], llmSettings: LLM_SETTINGS });
+      await vi.advanceTimersByTimeAsync(10_000);
+      const result = await pending;
+      expect(attempts).toBeGreaterThan(1);
+      expect(result.kind).toBe("stream_error");
+      expect(result).not.toHaveProperty("unavailableBeforeOutput");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   /** The shape OpenRouter returned on 429: a generic top-level message, the upstream reason in `metadata.raw`. */
   function rateLimitedAfterRetries(): RetryError {
     const lastError = new APICallError({
@@ -183,6 +230,32 @@ describe("provider reason behind a retry wrapper", () => {
       });
       expect(result.kind === "stream_error" ? result.userMessage : "").not.toContain("user_fixture");
     });
+
+  it.each([
+    ["ko", "Upstream stopped", "오류가 발생했습니다: Upstream stopped"],
+    ["en", "Upstream stopped", "An error occurred: Upstream stopped"],
+    ["ko", "fetch failed", undefined],
+    ["en", "fetch failed", undefined],
+  ] as const)("shows a repeated failure once classified (%s, %s)", async (locale, message, expected) => {
+    setLocale(locale);
+    const shown = classifyProviderError(message).userMessage;
+    // The adapter's event: `error` is already the classified text, the preview is the provider's own.
+    const adapter: LLMProvider = {
+      vendor: "openai",
+      async *streamTurn() {
+        yield { type: "error", error: shown, providerError: { origin: "unknown", messagePreview: message } };
+      },
+    };
+    vi.useFakeTimers();
+    try {
+      const pending = collectRoundStream({ provider: new FallbackProvider(adapter, [], () => "fixture-key"), model: "test-model",
+        systemPrompt: "", messages: [], toolSchemas: [], llmSettings: LLM_SETTINGS });
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(await pending).toMatchObject({ kind: "stream_error", userMessage: expected ?? shown });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 
   it("shows the provider's own message when the failure is not a rate limit", async () => {
     setLocale("en");

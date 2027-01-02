@@ -5,7 +5,7 @@ import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import { BaseSequencer, createVitest } from "vitest/node";
-import { CiVitestSequencer } from "../../config/ci-vitest-sequencer.js";
+import { CiVitestSequencer, WindowsBatchSequencer } from "../../config/ci-vitest-sequencer.js";
 
 import {
   AFFECTED_TEST_LIMIT,
@@ -335,6 +335,27 @@ describe("CI test selection fallbacks", () => {
     expect(() => validateCiShardCount(plan, runsCoverage(event, plan), platforms, wrong))
       .toThrow(`expected ${expected} Vitest shard(s)`);
     expect(() => validateCiShardCount(plan, runsCoverage(event, plan), platforms, expected)).not.toThrow();
+  });
+
+  it("keeps Windows batch priority across projects without moving timing tests ahead or dropping extra specs", async () => {
+    const context = await createVitest({ root, run: true, watch: false });
+    const args = process.argv.length;
+    try {
+      const paths = [
+        "src/permissions/__tests__/permission-decision-cost.test.ts",
+        "src/engine/__tests__/schedule-permission-grid.test.ts",
+        "src/ui/renderer/__tests__/ChatView-busy-enter-mode.test.tsx",
+        "src/engine/__tests__/conversation-loop-work-after-reading.test.ts",
+      ];
+      const files = await context.getRelevantTestSpecifications(paths);
+      expect(files).toHaveLength(4);
+      process.argv.push(...paths.slice(0, 3).map(path => `./${path}`));
+      const sorted = await new WindowsBatchSequencer(context).sort([...files].reverse());
+      expect(sorted.map(spec => resolve(spec.moduleId))).toEqual([...paths.slice(1), paths[0]].map(path => resolve(root, path)));
+    } finally {
+      process.argv.length = args;
+      await context.close();
+    }
   });
 
   it("selects every project and file in the full plan exactly once across the four shards", async () => {
@@ -818,8 +839,11 @@ describe("the must-run set", () => {
   const NOT_TREE_SCANNERS: Record<string, string> = {
     "src/marketplace/git/__tests__/repo.test.ts": "runs ls-tree on the temporary bare repository it creates",
     "src/memory/__tests__/project-agents-md.test.ts": "runs ls-files on the temporary project repository it creates",
+    "src/engine/__tests__/conversation-loop-work-after-reading-allow-reading.test.ts": "`git grep` is a shell command a made-up turn asks for, never runs",
     "src/permissions/__tests__/risk-classifier.test.ts": "`git grep` is a shell command it classifies, never runs",
+    "src/permissions/__tests__/shell-sandbox-rules.test.ts": "`git grep` is a shell command it judges, never runs",
     "src/shared/__tests__/shell-recursive-traversal.test.ts": "`git grep` is an argv it classifies as walking, never runs",
+    "src/tools/__tests__/mxc-git-discovery.integration.test.ts": "`git grep` runs inside a container on the temporary repository it creates",
     "src/work-board/workflow/__tests__/stage-workspace-ignored.test.ts": "runs ls-files and ls-tree on the temporary repository and its stage worktree",
     "src/work-board/workflow/__tests__/stage-workspaces-git.test.ts": "runs ls-files on the temporary repository it creates",
     "src/work-board/workflow/__tests__/stage-workspace-checkout.test.ts": "matches ls-tree argv inside a fake Git runner over temporary repositories",

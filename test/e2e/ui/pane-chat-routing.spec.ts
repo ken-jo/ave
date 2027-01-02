@@ -4,6 +4,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { MAIN_ENTRY, buildE2eBaseSettings, buildE2eSecrets, buildIsolatedElectronEnv, launchElectron, teardownSeededElectron } from "./seeded-electron.js";
+import { e2eSettingsFile } from "./settings-file.js";
 
 // Real list, preload and pane-history wiring against an isolated persisted conversation.
 test("pane-bound sidebar row reveals its terminal and chat without opening the rail", async ({}, testInfo) => {
@@ -23,7 +24,7 @@ test("pane-bound sidebar row reveals its terminal and chat without opening the r
     // The 기본 프로젝트 is AVE_HOME/workspace, as the running app resolves it.
     mkdirSync(join(featureHome, "workspace"), { recursive: true });
     const terminal = { kind: "terminal", tabId, ordinal: 1, cwd: null, url: null, projectRoot: realpathSync(join(featureHome, "workspace")) };
-    writeFileSync(join(userData, "ave-settings.json"), JSON.stringify({
+    writeFileSync(e2eSettingsFile(featureHome), JSON.stringify({
       ...buildE2eBaseSettings(true, "en"),
       system: { mainLayout: {
         version: 2, tree: { kind: "leaf", chatGroupId: "main" }, focusedId: "main",

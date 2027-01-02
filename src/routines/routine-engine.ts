@@ -19,6 +19,7 @@ import { turnExtensionPolicyContext } from "../shared/turn-extension-policy.js";
 import { routineSummaryOf } from "../shared/routine-summary.js";
 import { routineFailureWithHostDenial, routineToolsBlocked, routineTurnFailure } from "./routine-turn-outcome.js";
 import { redactOutgoingContent } from "../audit/outgoing-dlp.js";
+import { SessionMetadataUnreadableError } from "../memory/session-metadata-read.js";
 const log = createLogger("routine-engine");
 
 export interface Routine {
@@ -45,6 +46,8 @@ export interface Routine {
   displayText?: string;
   /** The files switch of the schedule; `holds` reads it live. */
   projectFiles?: { projectRoot: string; holds: () => boolean };
+  /** The addresses of this computer in the task text that the person saved. */
+  ownAddresses?: readonly string[];
 }
 
 export interface RoutineResult {
@@ -343,7 +346,14 @@ export class RoutineEngine {
     const loop = this.deps.createConversationLoop(normalizedInput);
     this.activeLoops.add(loop);
     try {
-      if (input.targetSessionId !== undefined && !(await loop.loadSession(input.targetSessionId))) {
+      let loaded = true;
+      try {
+        if (input.targetSessionId !== undefined) loaded = await loop.loadSession(input.targetSessionId);
+      } catch (error) {
+        if (!(error instanceof SessionMetadataUnreadableError)) throw error;
+        return { routineId: input.id, trigger: input.trigger, summary: "", generatedAt, failureReason: error.message };
+      }
+      if (!loaded) {
         return { routineId: input.id, trigger: input.trigger, summary: "", generatedAt, skipped: "chat-busy" };
       }
       const sessionId = input.targetSessionId ?? await loop.startRoutineConversation(
@@ -358,10 +368,13 @@ export class RoutineEngine {
       const skippedHostCalls = new Map<string, string>();
       const refusalNotices = new Set<string>();
       let needsApproval = false;
+      const scheduled = input.trigger === "schedule";
+      let admitted = false;
       try {
         // This turn has no stream, so it does not pass runStreamedTurn's outgoing DLP.
         const redact = (text: string) => redactOutgoingContent(loop.deps.settingsService, text, undefined).input;
         const runRoutineTurn = () => loop.runTurn(redact(input.prePrompt), {
+          ...(scheduled && { onInputAdmitted: () => { admitted = true; } }),
           onToolEnd: (name, result, isError, meta) => {
             if (isError && meta.refusalNotice !== undefined) refusalNotices.add(meta.refusalNotice);
             if (!isError || !meta.hostDenial || skippedHostCalls.has(meta.toolUseId)) return;
@@ -376,16 +389,22 @@ export class RoutineEngine {
           ...(input.displayText !== undefined ? { displayText: redact(input.displayText) } : {}),
         });
         const policy = turnExtensionPolicyContext.getStore();
-        const result = await (input.trigger === "schedule" ? turnExtensionPolicyContext.run(Object.freeze({
+        const result = await (scheduled ? turnExtensionPolicyContext.run(Object.freeze({
           ...policy, allowExternalHooks: policy?.allowExternalHooks ?? true, routineProjectApprovalSessionId: sessionId,
           ...(input.projectFiles ? { scheduleFiles: Object.freeze({ ...input.projectFiles, sessionId }) } : {}),
+          ...(input.ownAddresses ? { scheduleOwnAddresses: { sessionId, addresses: input.ownAddresses } } : {}),
         }), runRoutineTurn) : runRoutineTurn());
-        summary = extractSummaryTag(result.text ?? "");
-        failureReason = input.targetSessionId ? routineTurnFailure(result) : routineToolsBlocked(result);
+        // An interrupted turn can resolve normally without ever admitting its input.
+        if (scheduled && !admitted) {
+          failureReason = t("be_routineEngine.inputRefused");
+        } else {
+          summary = extractSummaryTag(result.text ?? "");
+          failureReason = input.targetSessionId ? routineTurnFailure(result) : routineToolsBlocked(result);
+        }
       } catch (err) {
         log.warn("runRoutine error (id=%s): %s", input.id, errorMessage(err));
         summary = t("be_routineEngine.runRoutineError", { message: errorMessage(err) });
-        if (input.targetSessionId) failureReason = errorMessage(err);
+        if (scheduled || input.targetSessionId) failureReason = errorMessage(err) || t("be_routineEngine.inputRefused");
       }
 
       failureReason = routineFailureWithHostDenial(failureReason, needsApproval);

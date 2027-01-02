@@ -1,9 +1,12 @@
 // Derive command/network risk from host evidence. A validated read declaration supplies only the ordinary fallback; containment and actual effects retain their own gates. Keep this pass free of I/O/global mutation (docs/architecture/architecture.md).
 import type { ToolCategory } from "../../tools/types.js";
 import type { PreparedShellAnalysis } from "../../shared/shell-analysis.js";
+import { namesCommandPath } from "../../shared/shell-effective-command.js";
 import { stripCommandPath, tokenizeShell, type ShellLeaf } from "../../shared/shell-tokenizer.js";
+import { isInstalledProgramPath } from "../../shared/system-program-folders.js";
 import { extractShellCommands } from "../../shared/shell-command-fields.js";
 import { hasNetworkTarget } from "./network-target.js";
+import { stripGlobalOptions } from "../rules/shell-prefix-policy.js";
 import { classifySedArgumentSlots } from "../../shared/shell-sed-arguments.js";
 import { parseTarListing } from "../../shared/shell-tar-listing.js";
 import type { ToolSource } from "../../shared/permission-review-status.js";
@@ -13,7 +16,7 @@ const READ_ONLY_COMMANDS: ReadonlySet<string> = new Set([
   // Pagers can run preprocessors or interactive shell escapes chosen by env, so argv cannot prove them read-only. cd is safe only when ordered path analysis resolves every later operand against the updated cwd; it changes no persistent state.
   "cd",
   "ls", "cat", "head", "tail", "pwd", "echo", "printf",
-  "grep", "egrep", "fgrep", "rg", "ag", "find", "fd", "wc", "stat", "file",
+  "grep", "egrep", "fgrep", "rg", "ag", "ack", "findstr", "jq", "find", "fd", "wc", "stat", "file",
   "du", "df", "tree", "which", "type", "whoami", "id", "hostname", "uname",
   "date", "env", "printenv", "uptime", "ps", "top", "sort", "uniq", "cut",
   // `awk` is intentionally ABSENT. awk has its own output-redirection (`print > "file"`), pipe-to-command (`print | "cmd"`), and system that execute arbitrary code inside the awk-program string. These are opaque to shell tokenization (correctly so — the shell sees a single-quoted literal string). Classifying awk as read-only would require a full awk-language parser; without one the classifier cannot distinguish `awk '{print $1}'` from `awk 'BEGIN{system("rm -rf /")}'`. Any awk call therefore classifies as `shell` (extra approval prompt — the safe, stated discipline of this module).
@@ -54,7 +57,7 @@ const MUTATING_SHORT_LETTERS: ReadonlyMap<string, ReadonlySet<string>> = new Map
 const READ_ONLY_GIT_SUBCOMMANDS: ReadonlySet<string> = new Set([
   "status", "log", "diff", "show", "rev-parse",
   "describe", "blame", "shortlog", "ls-files", "ls-tree", "cat-file",
-  "for-each-ref", "reflog", "whatchanged",
+  "for-each-ref", "reflog", "whatchanged", "rev-list", "merge-base",
 ]);
 
 // Unknown inspection flags escalate to shell; output, external driver, ordering and executable-selection options can write or execute and are deliberately excluded.
@@ -109,7 +112,20 @@ const GIT_INSPECTION_READ_ONLY_FLAGS: ReadonlySet<string> = new Set([
   "--committish", "--summary-only", "--numbered", "--email", "--group",
   "--incremental", "--line-number", "--score-debug", "--show-name",
   "--show-number", "--reverse-order", "--indent-heading",
+  // merge-base forms
+  "--is-ancestor", "--fork-point", "--octopus", "--independent",
 ]);
+
+// `git grep` reads the flags differently: `-O` starts a pager and `-f` reads patterns from a file, so neither they nor `--no-index` are listed.
+const GIT_GREP_READ_ONLY_FLAGS: ReadonlySet<string> = new Set([
+  "--cached", "--untracked", "--text", "--ignore-case", "--word-regexp", "--invert-match", "--full-name",
+  "--extended-regexp", "--basic-regexp", "--perl-regexp", "--fixed-strings", "--line-number", "--column",
+  "--files-with-matches", "--name-only", "--files-without-match", "--null", "--only-matching", "--count",
+  "--color", "--no-color", "--break", "--heading", "--show-function", "--function-context", "--context",
+  "--after-context", "--before-context", "--max-count", "--max-depth", "--recursive", "--no-recursive",
+  "--and", "--or", "--not", "--all-match", "--quiet",
+]);
+const GIT_GREP_READ_ONLY_CLUSTER = /^-(?:[aIiwvhHEGPFnlLzocpWqr]*(?:e.*|[ABCm]?\d*))$/u;
 
 // Short-flag letters that keep an inspection subcommand read-only, matched per letter so clusters (`-sn`) and glued values (`-U5`, `-M50%`) are covered. Same allow-list discipline: a letter outside this set escalates. `o` is deliberately absent — `-o` is `--output` for the diff family and `-O<orderfile>` reads a caller-named file.
 const GIT_INSPECTION_READ_ONLY_SHORT_LETTERS: ReadonlySet<string> = new Set([
@@ -145,6 +161,47 @@ const GIT_READ_ONLY_FLAGS: ReadonlyMap<string, ReadonlySet<string>> = new Map([
   ["remote", new Set(["-v", "--verbose", "show", "get-url"])],
 ]);
 
+/** The reads that Ave knows by their own flags or behind an option of git itself. */
+export const PROJECT_GIT_READS: ReadonlySet<string> = new Set(["rev-list", "merge-base", "grep", "worktree", "stash"]);
+
+// Their next word is the text to look for.
+const GIT_SEARCH_VERBS: ReadonlySet<string> = new Set(["log", "show", "diff"]);
+const GIT_SEARCH_OPTIONS: ReadonlySet<string> = new Set(["--grep", "--author", "--committer", "-S", "-G"]);
+
+/** The words behind a git subcommand that name files or revisions: no options, and not the text that the command looks for. */
+export function gitPathWords(verb: string, rest: readonly string[]): string[] {
+  const end = rest.includes("--") ? rest.indexOf("--") : rest.length;
+  if (verb !== "grep") {
+    return rest.filter((word, index) => index > end || !word.startsWith("-") && !(GIT_SEARCH_VERBS.has(verb) && GIT_SEARCH_OPTIONS.has(rest[index - 1] ?? "")));
+  }
+  const operands: string[] = [];
+  let textGiven = false;
+  let index = 0;
+  for (; index < rest.length && rest[index] !== "--"; index += 1) {
+    const word = rest[index] ?? "";
+    if (!word.startsWith("-")) operands.push(word);
+    else if (/^-[A-Za-df-z]*e/u.test(word)) {
+      textGiven = true;
+      if (/^-[A-Za-df-z]*e$/u.test(word)) index += 1;
+    }
+  }
+  return [...operands.slice(textGiven ? 0 : 1), ...rest.slice(index + 1)];
+}
+
+/** Whether the folder of a file pattern that git expands itself is written out. Magic in front counts only when it leaves the pattern as it reads. */
+function hasPlacedPattern(word: string): boolean {
+  const [head, names = "", short = ""] = /^:(?:\(([^)]*)\)|([!^/]*))/u.exec(word) ?? [""];
+  const magic = names.split(",");
+  if (!magic.every((name) => ["", "top", "glob", "icase", "literal", "exclude"].includes(name))) return false;
+  const path = word.slice(head.length);
+  // Outside Windows a backslash takes the meaning from the next sign.
+  if (process.platform !== "win32" && path.includes("\\")) return false;
+  return !/[*?[]/u.test(path) || !magic.includes("top") && !magic.includes("icase") && !short.includes("/") && !/[*?[].*[\\/][^\\/]/su.test(path);
+}
+
+// Flags of `git worktree list`; the other worktree commands write.
+const GIT_WORKTREE_LIST_FLAGS: ReadonlySet<string> = new Set(["--porcelain", "-v", "--verbose", "-z"]);
+
 // Escalate env assignments that select an interpreter, pager, editor, driver or preload; stripping them can hide the real execution. Ordinary tuning assignments remain inert, so constrain known execution-selecting names rather than all env variables.
 const EXECUTION_SELECTING_ENV_NAMES: ReadonlySet<string> = new Set([
   // Pagers / preprocessors
@@ -168,8 +225,25 @@ const EXECUTION_SELECTING_ENV_NAMES: ReadonlySet<string> = new Set([
   "PERL5OPT", "PERL5LIB", "PERLIO", "PYTHONSTARTUP", "PYTHONPATH",
   "PYTHONEXECUTABLE", "NODE_OPTIONS", "NODE_PATH", "RUBYOPT", "RUBYLIB",
   // Command-option overrides that can smuggle execution or mutation flags
-  "GREP_OPTIONS", "TAR_OPTIONS", "POSIXLY_CORRECT_EXEC",
+  "GREP_OPTIONS", "RIPGREP_CONFIG_PATH", "ACKRC", "ACK_OPTIONS", "ACK_PAGER", "ACK_PAGER_COLOR", "TAR_OPTIONS", "POSIXLY_CORRECT_EXEC",
 ]);
+
+// Everyday settings of a git command, by name and value: they choose its output, its language or its time zone, start at most `cat`, and name no file.
+const HARMLESS_GIT_VARIABLES: ReadonlyMap<string, RegExp> = new Map([
+  ["GIT_PAGER", /^(?:cat)?$/u], ["PAGER", /^(?:cat)?$/u], ["LESS", /^-?[FRSX]+$/u],
+  ["GIT_TERMINAL_PROMPT", /^[01]$/u], ["GIT_OPTIONAL_LOCKS", /^[01]$/u],
+  ["LANG", /^[\w.-]+$/u], ["LC_ALL", /^[\w.-]+$/u], ["LANGUAGE", /^[\w:.-]+$/u],
+  ["TZ", /^[A-Za-z]+(?:\/[A-Za-z_]+)*$/u], ["TERM", /^[\w-]+$/u], ["NO_COLOR", /^\w*$/u], ["CI", /^\w*$/u],
+]);
+
+/** Whether the value of this variable decides if a git command may get it. */
+export function isJudgedGitVariable(name: string): boolean {
+  return HARMLESS_GIT_VARIABLES.has(name) || selectsExecutionTarget(`${name}=`);
+}
+
+export function isHarmlessGitVariable(name: string, value: string): boolean {
+  return HARMLESS_GIT_VARIABLES.get(name)?.test(value) === true;
+}
 
 // True when the long option spelling abbreviates (or equals) one of the names.
 export function longOptionAbbreviates(arg: string, names: readonly string[]): boolean {
@@ -198,6 +272,7 @@ const LISTED_INPUT_OPTIONS: ReadonlyMap<string, OptionSpelling> = new Map<string
   ["file", { long: ["--files-from"], short: "f" }],
   ["tree", { long: ["--fromfile", "--fromtabfile"] }],
   ["find", { long: [], exact: "-files0-from" }],
+  ["ack", { long: ["--files-from"], short: "x" }],
 ]);
 
 function carriesOption(table: ReadonlyMap<string, OptionSpelling>, verb: string, args: readonly string[]): boolean {
@@ -210,7 +285,7 @@ function carriesOption(table: ReadonlyMap<string, OptionSpelling>, verb: string,
 // Options that name a program or command line for an otherwise read-only or local verb. A call carrying one runs that program, so it is never a read — on the host (this module's read-only table) or in a disposable guest (the guest allowlist reuses this check). Long options match by prefix, the way getopt_long resolves an abbreviation (`--compress-prog`); short options match anywhere in a cluster.
 const PROGRAM_OPTIONS: ReadonlyMap<string, OptionSpelling> = new Map<string, OptionSpelling>([
   ["sort", { long: ["--compress-program"] }],
-  ["ag", { long: ["--pager"] }],
+  ...(["ag", "ack"] as const).map((verb) => [verb, { long: ["--pager"] }] as [string, OptionSpelling]),
   ["rg", { long: ["--pre", "--hostname-bin"] }],
   ["fd", { long: ["--exec", "--exec-batch"], short: "xX" }],
   ["split", { long: ["--filter"] }],
@@ -255,7 +330,12 @@ export function isReadOnlyCommand(command: string, prepared?: PreparedShellAnaly
   const { leaves, parseError } = tokenizeShell(command, prepared);
   if (parseError) return false;
   if (leaves.length === 0) return false;
-  return leaves.every((leaf) => isReadOnlyShellLeaf(leaf, { dialect }));
+  return leaves.every((leaf) => !startsProgramByPath(leaf) && isReadOnlyShellLeaf(leaf, { dialect }));
+}
+
+/** Whether the command, or a runner in front of it, is a program that a path names outside the folders of the system. `./rg` may be any program, like `./tool`. */
+function startsProgramByPath({ argv, wrapperPrograms = [] }: ShellLeaf): boolean {
+  return [...argv.slice(0, 1), ...wrapperPrograms].some((word) => namesCommandPath(word) && !isInstalledProgramPath(word));
 }
 
 // Risk and path containment share leaf classification. Only containment may ignore redirect taint when judging verb operands separately: cat x > y reads x but writes y; whole-call risk must still reject the redirect.
@@ -272,7 +352,8 @@ export function isReadOnlyShellLeaf(
   }
 
   // An assignment that selects the interpreter/pager/diff-driver the verb then runs is the execution, not a detail of it. The tokenizer strips assignments to expose the verb; discarding them silently is what let `LESSOPEN='|/bin/sh %s' less f` read as `less`.
-  if (leaf.assignments.some(selectsExecutionTarget)) return false;
+  if (leaf.assignments.some((assignment) => selectsExecutionTarget(assignment)
+    && !(leaf.argv[0] === "git" && isHarmlessGitVariable(...assignment.split(/=(.*)/su) as [string, string])))) return false;
 
   const argv = leaf.argv;
   if (argv.length === 0) {
@@ -284,6 +365,8 @@ export function isReadOnlyShellLeaf(
   const spelling = stripCommandPath(argv[0]!);
   const powerShellCmdlet = options?.dialect === "powershell" && POWERSHELL_READ_ONLY_COMMANDS.has(spelling.toLowerCase());
   const verb = powerShellCmdlet ? spelling.toLowerCase() : spelling;
+  // Windows PowerShell hands a program its words without escaping a quote: with a space anywhere, one word can become two.
+  if (options?.dialect === "powershell" && !powerShellCmdlet && argv.some((arg) => arg.includes('"')) && argv.some((arg) => /\s/u.test(arg))) return false;
   // An option that hands the verb a program to run makes the leaf an execution, whatever the verb's read-only table says.
   if (namesProgramToRun(verb, argv.slice(1)) || carriesOption(LISTED_INPUT_OPTIONS, verb, argv.slice(1))) return false;
   if (verb === "git") {
@@ -301,6 +384,10 @@ export function isReadOnlyShellLeaf(
   // `tree -o FILE` writes the listing, and `tree -R` writes one listing per directory; the other options only print.
   if (verb === "tree" && argv.slice(1).some((arg) => shortClusterHas(arg, "oR"))) return false;
   if (verb === "file" && fileCompilesMagic(argv)) return false;
+  // `findstr /f:LIST` takes its files from a list, like the options above.
+  if (verb === "findstr" && argv.some((arg) => /^[-/][a-z]*f:/iu.test(arg))) return false;
+  // A jq filter that loads a module opens a file which no operand names.
+  if (verb === "jq" && argv.some((arg) => /\b(?:import|include)\b/u.test(arg))) return false;
   if (verb === "uniq" && hasUniqOutput(argv.slice(1))) return false;
   // A read-only verb still MUTATES when carrying a mutating flag (`find … -delete`, `sort -o`, …). Escalate to non-read-only.
   if (hasMutatingFlag(verb, argv.slice(1), leaf.argvHasExpandableDollar.slice(1))) return false;
@@ -344,11 +431,26 @@ export function selectsExecutionTarget(assignment: string): boolean {
 
 // True when the git leaf (full argv, `argv[0] === "git"`) is read-only. Unconditionally-read subcommands pass immediately. Ambiguous subcommands (`config`, `tag`, `branch`, `remote`) are read-only ONLY when EVERY post-subcommand token is a flag listed in GIT_READ_ONLY_FLAGS — any non-flag operand or write-mode flag escalates to shell. Default-strict: unlisted subcommands (including `commit`, `push`, `merge`, …) are shell.
 export function isReadOnlyGitLeaf(argv: readonly string[]): boolean {
+  if (argv[1] === "--version") return argv.length === 2;
+  // `-C <folder>` is a `cd` of git's own, whose folder path containment judges, and `--no-pager` starts one program less. Every other option before the subcommand escalates.
+  const words = stripGlobalOptions(argv) as readonly string[];
+  if (words.length < argv.length) {
+    const options = argv.slice(1, argv.length - words.length + 1);
+    return options.every((token, index) => token === "--no-pager" || token === "-C" || options[index - 1] === "-C" && !token.startsWith("-"))
+      && isReadOnlyGitLeaf(words) && gitPathWords(words[1] ?? "", words.slice(2)).every(hasPlacedPattern);
+  }
   const sub = argv[1];
   if (typeof sub !== "string") return false;
+  if (PROJECT_GIT_READS.has(sub) && !gitPathWords(sub, argv.slice(2)).every(hasPlacedPattern)) return false;
+  if (sub === "grep") return argv.slice(2).every((token) => !token.startsWith("-") || token === "--"
+    || (token.startsWith("--") ? GIT_GREP_READ_ONLY_FLAGS.has(token.replace(/=.*$/su, "")) : GIT_GREP_READ_ONLY_CLUSTER.test(token)));
+  if (sub === "worktree") return argv[2] === "list" && argv.slice(3).every((token) => GIT_WORKTREE_LIST_FLAGS.has(token));
+  if (sub === "stash") return argv[2] === "list" && argv.slice(3).every(isReadOnlyGitInspectionToken);
   if (READ_ONLY_GIT_SUBCOMMANDS.has(sub)) {
     // `git reflog expire` / `git reflog delete` rewrite the reflog; only its show/list/exists forms read. Any such word escalates, wherever it sits.
     if (sub === "reflog" && argv.slice(2).some((t) => t === "expire" || t === "delete")) return false;
+    // `git cat-file --batch` prints the objects that its input names, like the listed inputs above.
+    if (sub === "cat-file" && argv.some((token) => /^--batch(?:=|$)/u.test(token))) return false;
     // The subcommand name is not the whole answer: `git diff --output=~/.ssh/authorized_keys` writes, `git show --ext-diff` execs. Every FLAG must be in the read-only allow-list; non-flag tokens are revisions/pathspecs and are answered by path containment, not here.
     return argv.slice(2).every(isReadOnlyGitInspectionToken);
   }

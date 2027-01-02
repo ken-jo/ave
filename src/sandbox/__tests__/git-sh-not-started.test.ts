@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
-import { findsSshOfGitRuntime, gitChildTrace, gitFailedWithoutSh, gitShNotStarted, type GitWithoutSh } from "../git-sh-not-started.js";
+import { findsSshOfGitRuntime, gitChildTrace, gitFailedWithoutSh, gitShNotStarted, gitWithoutShText, type GitWithoutSh } from "../git-sh-not-started.js";
 
 // Recorded from git 2.56.0.windows.4: in the container, and on the host where sh runs. Times, files and lines are cut.
 const SID = "20270101T000000.000001Z-H00000000-P00000001";
@@ -105,6 +105,63 @@ describe("git's ssh", () => {
     for (const first of ["\\\\server\\share", "D:\\added", "own"]) findsSshOfGitRuntime(`${first};${WITHIN}`, HOST, file => { asked.push(file); return false; });
     expect(asked).toEqual([]);
   });
+});
+
+// Recorded from the same git against a made-up server on 127.0.0.1, with made-up helpers. The helper's exit code 66 is the one a container recorded for it.
+describe("git's sign-in over https", () => {
+  const ADDRESS = "https://example.test/remote.git";
+  const DASHED = `${SID}/20270101T000000.000002Z-H00000000-P00000002`;
+  const HTTP = `${DASHED}/20270101T000000.000003Z-H00000000-P00000003`;
+  const MANAGER = "git credential-manager";
+  const started = line("child_start", { child_id: 0, child_class: "remote-https", use_shell: false, argv: ["git", "remote-https", ADDRESS, ADDRESS] })
+    + `\n${line("child_start", { child_id: 0, child_class: "dashed", use_shell: false, argv: ["git-remote-https", ADDRESS, ADDRESS] }, DASHED)}`;
+  const helper = (code: number, command = MANAGER, action = "get", id = 0): string => [
+    line("child_start", { child_id: id, child_class: "?", use_shell: true, argv: [`${command} ${action}`] }, HTTP),
+    line("child_exit", { child_id: id, pid: 1000, code, t_rel: 0.065146 }, HTTP)].join("\n");
+  const error = (msg: string, fmt: string): string => line("error", { msg, fmt }, HTTP);
+  const noPrompt = error("could not read Username for 'https://example.test': terminal prompts disabled", "could not read %s%s");
+  const noAnswer = error("could not read Username for 'https://example.test': No such file or directory", "could not read %s%s");
+  const refused = error(`Authentication failed for '${ADDRESS}/'`, "Authentication failed for '%s'");
+  const forbidden = error(`unable to access '${ADDRESS}/': The requested URL returned error: 403`, "unable to access '%s': %s");
+  const failed = [exit(128, HTTP), line("child_exit", { child_id: 0, pid: 1000, code: 128 }, DASHED), exit(128, DASHED), exit(128)];
+  const prompt = (code: number): string => [
+    line("child_start", { child_id: 1, child_class: "?", use_shell: false, argv: ["bash", "-c", "cat >/dev/tty && read -r line </dev/tty && echo \"$line\""] }, HTTP),
+    line("child_exit", { child_id: 1, pid: 1000, code }, HTTP)].join("\n");
+
+  it.each<[string, string]>([
+    ["a helper that did not start", trace(started, helper(66), noPrompt, ...failed)],
+    ["a helper of another program", trace(started, helper(66, "'C:/Program Files/GitHub CLI/gh.exe' auth git-credential"), noPrompt, ...failed)],
+    ["two helpers that did not start", trace(started, helper(66), helper(66, "git credential-madeup", "get", 1), noPrompt, ...failed)],
+    ["a question to the person that did not start either", trace(started, helper(66), prompt(66), noAnswer, ...failed)],
+    ["git told not to ask", trace(started, helper(66), error("unable to get password from user", "unable to get password from user"), ...failed)],
+    ["a helper that only the person's own settings name, which the isolation does not show", trace(started, noPrompt, ...failed)],
+    ["a password for a name in the address", trace(started, error("could not read Password for 'https://alice@example.test': terminal prompts disabled", "could not read %s%s"), ...failed)],
+  ])("is named as the cause for %s", (_case, text) => {
+    expect(gitFailedWithoutSh(text)).toBe("sign-in");
+  });
+
+  it.each<[string, string]>([
+    ["a sign-in the server refused", trace(started, helper(0), helper(0, MANAGER, "erase", 1), refused, ...failed)],
+    ["a sign-in that may not write", trace(started, helper(0), forbidden, ...failed)],
+    ["a sign-in in the address that the server refused", trace(started, helper(66, MANAGER, "erase"), refused, ...failed)],
+    ["a sign-in that came another way and was refused", trace(started, helper(66), forbidden, ...failed)],
+    ["a helper that ran and knew no sign-in", trace(started, helper(1), noPrompt, ...failed)],
+    ["a public fetch that worked", trace(started, exit(0, HTTP), exit(0, DASHED), exit(0))],
+    ["a server that cannot be reached", trace(started, error(`unable to access '${ADDRESS}/': CONNECT tunnel failed, response 502`, "unable to access '%s': %s"), ...failed)],
+    ["a record cut before git ended", trace(started, helper(66), noPrompt)],
+  ])("is not named for %s", (_case, text) => {
+    expect(gitFailedWithoutSh(text)).toBeUndefined();
+  });
+});
+
+it.each<[GitWithoutSh, string, open: string, attendedOnly: string, nobody: string]>([
+  ["ssh", "gitNeedsSsh", "gitSignInOnHost", "gitSignInUnavailable", "gitSignInUnavailable"],
+  ["sign-in", "gitNeedsSavedSignIn", "gitSignInOnHost", "gitSignInUnavailable", "gitSignInUnavailable"],
+  ["proven", "gitNeedsSh", "gitShThroughBash", "gitShThroughBash", "gitShNobodyThere"],
+  ["probable", "gitProbablyNeedsSh", "gitShThroughBash", "gitShThroughBash", "gitShNobodyThere"],
+])("names the cause and the way that is open for %s", (kind, cause, open, attendedOnly, nobody) => {
+  expect([gitWithoutShText(kind, true, true), gitWithoutShText(kind, true, false), gitWithoutShText(kind, false, false)])
+    .toEqual([open, attendedOnly, nobody].map(way => [`sandboxPolicy.${cause}`, `sandboxPolicy.${way}`]));
 });
 
 describe("the record of a run", () => {

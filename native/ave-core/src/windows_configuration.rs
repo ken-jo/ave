@@ -321,7 +321,9 @@ impl Configuration {
                 if message.starts_with("permissions-v1\n") && !valid_object_document(&message, 7) {
                     return Ok(reply("refused"));
                 }
-                if message.starts_with("session-v1\n") && !valid_transcript(&message) {
+                if (message.starts_with("session-v1\n") && !valid_transcript(&message, 9))
+                    || (message.starts_with("snapshot-v1\n") && !valid_transcript(&message, 12))
+                {
                     return Ok(reply("refused"));
                 }
                 if message.starts_with("metadata-v1\n") && !valid_object_document(&message, 9) {
@@ -343,7 +345,10 @@ impl Configuration {
                     Some(Document::Journal)
                 } else if message.starts_with("metadata-stream-v1\n") {
                     Some(Document::Metadata)
-                } else if append_stream || message.starts_with("session-stream-v1\n") {
+                } else if append_stream
+                    || message.starts_with("session-stream-v1\n")
+                    || message.starts_with("snapshot-stream-v1\n")
+                {
                     Some(Document::Transcript)
                 } else {
                     None
@@ -516,8 +521,8 @@ fn valid_append(message: &str) -> bool {
             .all(|row| super::protocol::object::<&serde_json::value::RawValue>(row).is_ok())
 }
 
-fn valid_transcript(message: &str) -> bool {
-    let Some(body) = message.splitn(9, '\n').nth(8) else {
+fn valid_transcript(message: &str, fields: usize) -> bool {
+    let Some(body) = message.splitn(fields, '\n').nth(fields - 1) else {
         return false;
     };
     body.len() <= 1024 * 1024
@@ -528,7 +533,7 @@ fn valid_transcript(message: &str) -> bool {
                 .all(|row| super::protocol::object::<&serde_json::value::RawValue>(row).is_ok()))
 }
 
-fn lower_hex(text: &str) -> bool {
+pub(crate) fn lower_hex(text: &str) -> bool {
     text.bytes()
         .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
@@ -588,13 +593,17 @@ mod tests {
 
     #[test]
     fn session_rows_are_bounded_objects_with_complete_lines() {
-        let valid =
-            |body: &str| valid_transcript(&format!("session-v1\ns\nr\nd\ni\n\n1\nh\n{body}"));
-        for body in ["\n", "{}\n", "{\"text\":\"\\n\"}\n{}\n"] {
-            assert!(valid(body));
-        }
-        for body in ["", "{}", "[]\n", "{}\n\n", "{\n}\n", "{}\nnull\n"] {
-            assert!(!valid(body));
+        for (header, fields) in [
+            ("session-v1\ns\nr\nd\ni\n\n1\nh\n", 9),
+            ("snapshot-v1\ns\nr\nd\ni\np\nc\n1\n\n1\nh\n", 12),
+        ] {
+            let valid = |body: &str| valid_transcript(&format!("{header}{body}"), fields);
+            for body in ["\n", "{}\n", "{\"text\":\"\\n\"}\n{}\n"] {
+                assert!(valid(body));
+            }
+            for body in ["", "{}", "[]\n", "{}\n\n", "{\n}\n", "{}\nnull\n"] {
+                assert!(!valid(body));
+            }
         }
     }
 

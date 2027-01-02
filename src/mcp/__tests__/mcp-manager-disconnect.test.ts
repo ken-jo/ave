@@ -118,6 +118,20 @@ describe("teardown paths EMIT onServerDisconnected (exactly once each)", () => {
     expect(sink).toHaveBeenCalledWith("rm-srv");
   });
 
+  it("closes a remote connection whose removal cannot be saved, and says that the removal failed", async () => {
+    await writeFile(testConfigPath, JSON.stringify({ servers: [httpServer("rm-srv")] }), "utf-8");
+    const sink = vi.fn();
+    const mgr = await makeManager(sink);
+    await mgr.connectServer(httpServer("rm-srv"));
+    vi.spyOn(mgr as unknown as { commitServerMutation(): Promise<void> }, "commitServerMutation").mockRejectedValueOnce(new Error("refused"));
+    await expect(mgr.removeConfig("rm-srv", undefined, { ended: true })).rejects.toThrow("refused");
+    expect(sink.mock.calls).toEqual([["rm-srv"]]);
+    expect(mockDisconnect).toHaveBeenCalledTimes(1);
+    expect(mockUnregisterByMcp).toHaveBeenCalledWith("rm-srv");
+    expect(mgr.listServers()).toEqual([]);
+    expect(await mgr.getConfigs()).toMatchObject([{ id: "rm-srv" }]);
+  });
+
   it("disconnectAll emits once per connected id", async () => {
     const sink = vi.fn();
     const mgr = await makeManager(sink);

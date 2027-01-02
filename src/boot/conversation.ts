@@ -1,3 +1,5 @@
+import { registeredWorkspaceRoots } from "../permissions/workspace-authorized-roots.js";
+import { bindExtensionFileDenies } from "../permissions/rules/scoped-rule-matcher.js";
 import type { SubscriptionConnectionReader } from "../engine/turn/active-chat-model.js";
 import type { ProviderFetch } from "../engine/llm/marketplace-provider-fetch.js";
 import { postNotice } from "./desktop-loopback.js";
@@ -24,6 +26,7 @@ import { hostTerminalControlState, hostTerminalSession, hostTerminalShellName } 
 import { t } from "../i18n/index.js";
 import { browserCodeHolderUnavailableReason } from "../main/browser/browser-code-holder-admission.js";
 import { getAveHomePrivacyFailure } from "../shared/ave-home.js";
+import { sessionTurnOwnerSignal } from "../shared/ave-home-configuration-access.js";
 import { PermissionManager } from "../permissions/permission-manager.js";
 import { decisionMemo } from "../shared/local-path-io.js";
 import { readPermissionSettings, type PermissionSettingsFault } from "../permissions/permission-settings-store.js";
@@ -126,6 +129,7 @@ export async function createPermissionManager(): Promise<PermissionManager> {
   ]);
 
   await permissionManager.loadRulesFromFile();
+  bindExtensionFileDenies(() => permissionManager.savedFileDeniesOfProjects(registeredWorkspaceRoots().map(root => root.path)));
   return permissionManager;
 }
 
@@ -156,13 +160,15 @@ export async function createApprovalGate(
   return new ApprovalGate(
     surface,
     bootPolicy,
-    5 * 60 * 1000,
+    // No fixed wait: each card takes the person's setting when it opens.
+    undefined,
     notificationService,
     surface === null ? {
       onDenied: (requestId, toolName) => {
         process.stderr.write(`exec: auto-denied approval ${requestId} tool=${toolName}\n`);
       },
     } : undefined,
+    sessionTurnOwnerSignal,
   );
 }
 

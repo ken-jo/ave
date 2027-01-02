@@ -8,7 +8,6 @@ vi.mock("../../main/host-script-runtime.js", async (original) => ({
 
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
-import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { rankPosixContainerRows } from "../mxc-posix.js";
 import { buildPolicyModel, policyFloorRow, policyGrantRow } from "../policy-model.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -20,8 +19,6 @@ vi.mock("../../shared/policy-home.js", async (importOriginal) => ({
 
 import { getDefaultSensitiveReadDenyPaths, getDefaultSensitiveWriteDenyPaths } from "../os-sandbox.js";
 import { SENSITIVE_PATH_ENTRIES, sensitiveEntryOnSandboxFloor } from "../sensitive-paths.js";
-
-withSourceHostResources();
 
 const BROKER_DIRECTORY = "node_modules/@anthropic-ai/sandbox-runtime/vendor/srt-win";
 const FIXTURE_HOME = "/fixture-home/user";
@@ -137,7 +134,6 @@ const MAIN_FLOOR: readonly string[] = [
   `${FIXTURE_HOME}/AppData/Local/Microsoft/Edge SxS/User Data/`,
   `${FIXTURE_HOME}/AppData/Roaming/Thunderbird/`,
   `${FIXTURE_HOME}/AppData/Roaming/Mozilla/Firefox/Profiles/`,
-  `${FIXTURE_HOME}/.config/ave/hooks/`,
   "/etc/shadow",
   "/etc/sudoers",
   "/etc/passwd-",
@@ -176,6 +172,7 @@ const MAIN_FLOOR: readonly string[] = [
   `${FIXTURE_HOME}/.ave/packages/ledger.json`,
   `${FIXTURE_HOME}/.ave/packages/mcp-installs.json`,
   `${FIXTURE_HOME}/.ave/safety-filter/`,
+  `${FIXTURE_HOME}/.ave/hooks/`,
   `${FIXTURE_HOME}/.ave/skill-memory/`,
   `${FIXTURE_HOME}/.ave/skill-approvals.json`,
   USER_DATA,

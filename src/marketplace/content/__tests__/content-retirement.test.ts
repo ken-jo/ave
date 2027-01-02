@@ -4,7 +4,6 @@ import { describe, expect, it, vi } from "vitest";
 import {
   recoveryRuntime, registerSupplementalMutationAdmissionFixture,
 } from "../../../__tests__/support/mutation-admission-fixture.js";
-import { withSourceHostResources } from "../../../__tests__/support/source-host-resources.js";
 import { SettingsService } from "../../../data/settings-store.js";
 import * as windowsRename from "../../../lib/windows-write-through-rename.js";
 import * as authority from "../../../main/storage/feature-namespace.js";
@@ -20,7 +19,6 @@ const PRIOR_PIN = "a".repeat(40);
 const CURRENT_PIN = "c".repeat(40);
 
 describe("retained source and credential evidence", () => {
-  withSourceHostResources();
   const fixture = registerSupplementalMutationAdmissionFixture();
 
   it.each(["reset", "remove", "boot-trash"] as const)("retains historical source bytes during %s", async (mode) => {
@@ -98,7 +96,6 @@ describe("retained source and credential evidence", () => {
 });
 
 describe("retired payload and receipt preservation", () => {
-  withSourceHostResources();
   const fixture = registerSupplementalMutationAdmissionFixture();
   it.each(["digest mismatch", "migration refused"] as const)("preserves legacy theme evidence when %s", async (mode) => {
     vi.stubEnv("AVE_HOME", fixture.root);
@@ -135,7 +132,6 @@ describe("retired payload and receipt preservation", () => {
 });
 
 describe("immediate retirement", () => {
-  withSourceHostResources();
   const fixture = registerSupplementalMutationAdmissionFixture();
 
   it.runIf(process.platform === "win32")("keeps the selected payload when write-through replacement fails", async () => {

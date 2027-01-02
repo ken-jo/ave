@@ -49,10 +49,12 @@ function service(options: {
   } | null;
   lastStartError?: string | null;
   pairedSharingBootstrapFailed?: boolean;
+  sharing?: { start?: () => Promise<boolean>; end?: () => Promise<void> };
   writeConfigFile?: (file: TailnetObserverConfigFile) => Promise<void>;
   environment?: TailscaleEnvironment;
   probeEnvironment?: () => Promise<TailscaleEnvironment>;
   restartListener?: () => Promise<unknown>;
+  closeListener?: () => Promise<void>;
   choosePort?: (preferred: number) => Promise<number | null>;
   runServe?: (input: { cliPath: string; port: number }) => Promise<TailscaleServeOutcome>;
   ownDeviceAdmission?: boolean;
@@ -60,7 +62,7 @@ function service(options: {
   writeOwnDeviceAdmission?: (enabled: boolean) => Promise<void>;
 } = {}) {
   return createTailnetObserverConfigService({
-    pairedSharingBootstrapFailed: () => options.pairedSharingBootstrapFailed === true,
+    sharing: { start: async () => true, end: async () => undefined, ...options.sharing, failed: () => options.pairedSharingBootstrapFailed === true },
     readConfigFile: options.readConfigFile ?? (async () => options.file ?? null),
     writeConfigFile: options.writeConfigFile ?? (async () => undefined),
     env: options.env ?? {},
@@ -74,6 +76,7 @@ function service(options: {
     // running it happens to have Tailscale installed and a listener bound.
     probeEnvironment: options.probeEnvironment ?? (async () => options.environment ?? readyEnvironment()),
     restartListener: options.restartListener ?? (async () => undefined),
+    closeListener: options.closeListener ?? (async () => undefined),
     // Injected for the same reason: the admission record is real host state, and reading it would make this matrix depend on the developer's own.
     readOwnDeviceAdmission: options.readOwnDeviceAdmission ?? (async () => options.ownDeviceAdmission === true),
     writeOwnDeviceAdmission: options.writeOwnDeviceAdmission ?? (async () => undefined),
@@ -275,6 +278,16 @@ describe("Tailnet observer configuration service", () => {
       expect(order).toEqual(["write", "restart"]);
     });
 
+    it.each([["off", false], ["changed", true]] as const)("closes the listener when it cannot save that it is %s only if that means off", async (_name, enabled) => {
+      const closeListener = vi.fn(async () => undefined);
+      const restartListener = vi.fn(async () => undefined);
+      await expect(service({
+        writeConfigFile: async () => { throw new Error("locked"); }, closeListener, restartListener,
+      }).apply({ ...OFF_VIEW, enabled })).rejects.toThrow(enabled ? "locked" : "ended-not-saved");
+      expect(closeListener).toHaveBeenCalledTimes(enabled ? 0 : 1);
+      expect(restartListener).not.toHaveBeenCalled();
+    });
+
     it("surfaces a restart failure rather than reporting a save that did nothing", async () => {
       await expect(service({
         restartListener: async () => {
@@ -387,6 +400,7 @@ describe("Tailnet observer configuration service", () => {
         enabled: true,
         authorization: TAILNET_IDENTITY,
         port: DEFAULT_TAILNET_OBSERVER_PORT,
+        controllerEnabled: true,
         pairedSharingEnabled: true,
         webEnabled: true,
         webOrigin: WEB_ORIGIN,
@@ -583,4 +597,148 @@ it.each(["environment probe", "admission read"] as const)("discards forwarding e
     },
   };
   expect(await service(live).snapshot()).toMatchObject({ listeningPort: null, verifiedWebOrigin: null });
+});
+
+describe("the phone connection follows the person's press", () => {
+  const view = (over: Partial<TailnetObserverConfigView>): TailnetObserverConfigView => ({
+    enabled: true, authorization: { kind: "tailnet-identity" }, port: 47_800, controllerEnabled: true, pairedSharingEnabled: true, webEnabled: false, webOrigin: "", ...over,
+  });
+  const setup = (sharing?: { start?: () => Promise<boolean> }, over: Parameters<typeof service>[0] = {}) => {
+    const steps: string[] = [];
+    const config = service({
+      listeningPort: 47_800,
+      writeConfigFile: async () => { steps.push("save"); },
+      restartListener: async () => { steps.push("listener"); },
+      sharing: { start: async () => { steps.push("start"); return true; }, end: async () => { steps.push("end"); }, ...sharing },
+      ...over,
+    });
+    return { config, steps };
+  };
+
+  it("starts it before saving and before the listener", async () => {
+    const { config, steps } = setup();
+    await config.apply(view({}));
+    expect(steps).toEqual(["start", "save", "listener"]);
+  });
+
+  it("saves nothing when it cannot start", async () => {
+    const { config, steps } = setup({ start: async () => { throw new Error("tailnet-paired-sharing-runtime-unavailable"); } });
+    await expect(config.apply(view({}))).rejects.toThrow("tailnet-paired-sharing-runtime-unavailable");
+    expect(steps).toEqual([]);
+  });
+
+  it("ends it after the listener let go", async () => {
+    const { config, steps } = setup();
+    await config.apply(view({ enabled: false }));
+    expect(steps).toEqual(["save", "listener", "end"]);
+  });
+
+  it.each([[undefined, true], [{ enabled: true, authorization: { kind: "tailnet-identity" as const }, pairedSharingEnabled: true }, false]])("guided setup lets phones act, and keeps an earlier off (%o)", async (file, expected) => {
+    let saved: TailnetObserverConfigFile | undefined;
+    await service({ file: file ?? null, listeningPort: 47_800, writeConfigFile: async (next) => { saved = next; } }).guidedSetup();
+    expect(saved?.controllerEnabled === true).toBe(expected);
+  });
+
+  const GUIDED: TailnetObserverConfigFile = {
+    enabled: true, authorization: TAILNET_IDENTITY, port: 47_800, controllerEnabled: true, pairedSharingEnabled: true, webEnabled: true, webOrigin: WEB_ORIGIN,
+  };
+
+  it.each(["stopped", "logged-out", "cli-not-found", "cli-failed", "no answer"] as const)("switches off while Tailscale is %s, and keeps the page address for the next on", async (state) => {
+    let file: TailnetObserverConfigFile = GUIDED;
+    let environment: TailscaleEnvironment | null = state === "no answer" ? null : readyEnvironment({ state, dnsName: null, login: null });
+    const { config, steps } = setup({}, {
+      readConfigFile: async () => file, writeConfigFile: async (next) => { file = next; },
+      probeEnvironment: () => environment ? Promise.resolve(environment) : new Promise(() => undefined),
+    });
+    const saved = view({ webEnabled: true, webOrigin: WEB_ORIGIN });
+    await config.apply({ ...saved, enabled: false });
+    expect(steps).toEqual(["listener", "end"]);
+    expect(file).toEqual({ ...GUIDED, enabled: undefined });
+
+    environment = readyEnvironment();
+    await config.apply(saved);
+    expect(file).toEqual(GUIDED);
+  });
+
+  describe("when a press comes before the last one is through", () => {
+    /** A service whose start waits, and a listener that runs while the saved configuration says so. */
+    const slow = () => {
+      const state = { file: null as TailnetObserverConfigFile | null, running: false, listening: false, stored: [] as boolean[] };
+      const starts: Array<() => void> = [];
+      const config = createTailnetObserverConfigService({
+        env: {},
+        sharing: {
+          start: () => new Promise((resolve) => { starts.push(() => { const wasOff = !state.running; state.running = true; resolve(wasOff); }); }),
+          end: async () => { state.running = false; }, failed: () => false,
+        },
+        readConfigFile: async () => state.file, writeConfigFile: async (next) => { state.file = next; state.stored.push(next.enabled === true); },
+        restartListener: async () => { state.listening = state.file?.enabled === true; },
+        runtimeState: () => ({ listeningPort: state.listening ? 47_800 : null, activeConfig: null, lastStartError: null, portBlock: null }),
+        choosePort: async () => 47_800, runServe: async () => ({ ok: true }) as never,
+        probeEnvironment: async () => readyEnvironment(), readOwnDeviceAdmission: async () => false,
+      });
+      const begun = (count: number) => vi.waitFor(() => expect(starts).toHaveLength(count));
+      return { state, starts, begun, config };
+    };
+    const press = { card: "guidedSetup", form: "apply" } as const;
+
+    it.each(["card", "form"] as const)("stays off when off is the last one, and the %s had been pressed first", async (where) => {
+      const { config, state, starts, begun } = slow();
+      const first = press[where] === "apply" ? config.apply(view({})) : config.guidedSetup();
+      await begun(1);
+      const off = config.apply(view({ enabled: false }));
+      starts[0]?.();
+      await expect(off).resolves.toEqual({ outcome: "observer-off", restartNeeded: false });
+      await expect(first).resolves.toEqual(where === "form" ? { outcome: "observer-off", restartNeeded: false } : { ok: false, error: "tailnet-serve-not-listening", output: null });
+      expect(state).toMatchObject({ running: false, listening: false, stored: [false] });
+    });
+
+    it.each(["card", "form"] as const)("comes on when the %s is the last one", async (where) => {
+      const { config, state, starts, begun } = slow();
+      const first = config.apply(view({}));
+      await begun(1);
+      const off = config.apply(view({ enabled: false }));
+      const last = press[where] === "apply" ? config.apply(view({})) : config.guidedSetup();
+      starts[0]?.();
+      await begun(2);
+      expect(state).toMatchObject({ running: false, listening: false });
+      starts[1]?.();
+      await expect(last).resolves.toMatchObject(where === "form" ? { outcome: "applied" } : { ok: true });
+      await Promise.all([first, off]);
+      expect(state).toMatchObject({ running: true, listening: true, file: { enabled: true } });
+    });
+
+    it("stays off when on was still being saved", async () => {
+      let release: () => void = () => undefined;
+      const held = new Promise<void>((resolve) => { release = resolve; });
+      let file: TailnetObserverConfigFile | null = null;
+      const writing = vi.fn();
+      const { config } = setup({}, {
+        listeningPort: null, readConfigFile: async () => file,
+        writeConfigFile: async (next) => { writing(); if (next.enabled) await held; file = next; },
+      });
+      const on = config.apply(view({}));
+      await vi.waitFor(() => expect(writing).toHaveBeenCalledOnce());
+      const off = config.apply(view({ enabled: false }));
+      await new Promise((done) => setTimeout(done, 20));
+      release();
+      await Promise.all([on, off]);
+      expect(file).not.toHaveProperty("enabled");
+    });
+
+    it("does not come on by a card whose question to Tailscale was overtaken by off", async () => {
+      let answer: (environment: TailscaleEnvironment) => void = () => undefined;
+      let file: TailnetObserverConfigFile | null = null;
+      const { config, steps } = setup({}, {
+        probeEnvironment: () => new Promise((resolve) => { answer = resolve; }), listeningPort: null,
+        readConfigFile: async () => file, writeConfigFile: async (next) => { file = next; }, choosePort: async () => 47_800,
+      });
+      const connecting = config.guidedSetup();
+      await config.apply(view({ enabled: false }));
+      answer(readyEnvironment());
+      await expect(connecting).resolves.toMatchObject({ ok: false });
+      expect(steps).toEqual(["listener", "end"]);
+      expect(file).not.toHaveProperty("enabled");
+    });
+  });
 });

@@ -9,7 +9,6 @@ import { WINDOWS_COMMAND_LINE_LIMIT, WINDOWS_COMMAND_LINE_MARGIN, windowsCommand
 
 import {
   MXC_BASH_UNAVAILABLE_MESSAGE,
-  MxcProtectedReadCoverageError,
   buildMxcShellRequest,
   classifyMxcStartProbe,
   detectMxcPrerequisites,
@@ -20,6 +19,7 @@ import {
   parseMxcProbeOutput,
   pinnedWxcExecSha256,
   probeMxcPowerShellStart,
+  probeMxcStartWithoutProxy,
   powerShellMxcCommandLine,
   rankMxcFilesystem,
   wxcExecPathFor,
@@ -349,7 +349,7 @@ describe("isWindowsPathAtOrUnder", () => {
 
 describe("rankMxcFilesystem", () => {
   beforeEach(() => setLocale("en"));
-  it.runIf(process.platform === "win32")("ranks the local marker and denies the ancestor with or without read scanning", () => {
+  it.runIf(process.platform === "win32")("ranks the local marker and denies the ancestor", () => {
     configureHostResources({ resourcePath: resolve("resources"), isPackaged: false });
     const parent = realpathSync(mkdtempSync(join(tmpdir(), "ave-scan-discovery-")));
     const supported = vi.spyOn(gitDiscovery, "hostSupportsVacantGitRows").mockReturnValue(true);
@@ -357,26 +357,20 @@ describe("rankMxcFilesystem", () => {
       const project = join(parent, "project");
       const marker = join(project, ".git");
       const ancestor = join(parent, ".git");
-      const protectedFile = join(project, ".env");
       mkdirSync(project);
-      writeFileSync(protectedFile, "fixture");
       const model = shellPolicyModel({
         allowWrite: [project, parent], allowRead: [], denyRead: [], denyWrite: [marker], protectedFloor: [],
       });
       const scope = { project, cwd: project, vacantWriteDenies: [marker], independentWriteDenies: [] };
-      const scan = { deadline: Number.POSITIVE_INFINITY, requiredPaths: [project] };
-      const ordinary = rankMxcFilesystem(model, undefined, scope);
-      const scanned = rankMxcFilesystem(model, undefined, scope, scan);
-      expect(scanned.readwrite).toContain(project);
-      expect(scanned.readonly).toContain(marker);
-      expect(scanned.readonly).not.toContain(ancestor);
-      expect(scanned.denied).toContain(ancestor);
-      expect(scanned.watched).toHaveLength(2);
-      expect(scanned.watched).toEqual(ordinary.watched);
-      expect(scanned.denied).toContain(protectedFile);
+      const ranked = rankMxcFilesystem(model, undefined, scope);
+      expect(ranked.readwrite).toContain(project);
+      expect(ranked.readonly).toContain(marker);
+      expect(ranked.readonly).not.toContain(ancestor);
+      expect(ranked.denied).toContain(ancestor);
+      expect(ranked.watched).toHaveLength(2);
 
       mkdirSync(ancestor);
-      const existing = rankMxcFilesystem(model, undefined, scope, scan);
+      const existing = rankMxcFilesystem(model, undefined, scope);
       expect(existing.denied).toContain(ancestor);
       expect(existing.watched?.some(row => row.path === ancestor)).toBe(false);
     } finally {
@@ -385,31 +379,21 @@ describe("rankMxcFilesystem", () => {
     }
   });
 
-  it.runIf(process.platform === "win32")("completes a protected read scan beside an absent config.worktree", () => {
+  it.runIf(process.platform === "win32")("watches an absent config.worktree that appears after the ranking", () => {
     configureHostResources({ resourcePath: resolve("resources"), isPackaged: false });
     const project = realpathSync(mkdtempSync(join(tmpdir(), "ave-scan-held-")));
     const supported = vi.spyOn(gitDiscovery, "hostSupportsVacantGitRows").mockReturnValue(true);
     try {
-      // Outside a folder named .git, which the scan denies as a whole.
       const store = join(project, "store");
       const file = join(store, "config.worktree");
       mkdirSync(store);
       const model = shellPolicyModel({ allowWrite: [project], allowRead: [], denyRead: [], denyWrite: [file], ownWorktreeConfigs: [file], protectedFloor: [] });
-      const scan = { deadline: Number.POSITIVE_INFINITY };
-      const scanned = rankMxcFilesystem(model, undefined, scan);
-      expect(scanned).toEqual(rankMxcFilesystem(model));
-      expect(scanned.readonly).toEqual([file]);
-      // The name appears after the scan: the watch refuses the start.
-      const rows = scanned.watched ?? [];
+      const ranked = rankMxcFilesystem(model);
+      expect(ranked.readonly).toEqual([file]);
+      const rows = ranked.watched ?? [];
       expect(rows.map(row => row.path)).toEqual([file]);
       writeFileSync(file, "fixture");
       expect(() => claimMxcWatchedRows(rows, { commandId: "scan-held" }).start()).toThrow(file);
-      rmSync(file);
-      const marker = join(project, ".git");
-      mkdirSync(marker);
-      const local = shellPolicyModel({ allowWrite: [project], allowRead: [], denyRead: [], denyWrite: [join(marker, "config.worktree")],
-        ownWorktreeConfigs: [join(marker, "config.worktree")], protectedFloor: [] });
-      expect(rankMxcFilesystem(local, undefined, scan)).toEqual({ readwrite: [project], readonly: [], denied: [marker] });
     } finally {
       supported.mockRestore();
       rmSync(project, { recursive: true, force: true });
@@ -427,80 +411,16 @@ describe("rankMxcFilesystem", () => {
       mkdirSync(project, { recursive: true });
       const model = shellPolicyModel({ allowWrite: [directory, project], allowRead: [], denyRead: [], denyWrite: [], protectedFloor: [] });
       const scope = { project, cwd: project, vacantWriteDenies: [], independentWriteDenies: [] };
-      const scan = { deadline: Number.POSITIVE_INFINITY };
-      const ordinary = rankMxcFilesystem(model, undefined, scope);
-      const scanned = rankMxcFilesystem(model, undefined, scope, scan);
-      expect(scanned.readwrite).toEqual([directory]);
-      expect(scanned.denied).toContain(parent);
-      expect(scanned.readonly).not.toContain(ancestor);
-      expect(scanned.watched).toContainEqual(expect.objectContaining({ path: ancestor, anchor: parent }));
-      expect(scanned.watched).toEqual(ordinary.watched);
-      expect(() => rankMxcFilesystem(model, undefined, scope, { ...scan, requiredPaths: [project] }))
-        .toThrow("Protected read deny covers a required launch path");
+      const ranked = rankMxcFilesystem(model, undefined, scope);
+      expect(ranked.readwrite).toEqual([directory, project]);
+      expect(ranked.readonly).not.toContain(ancestor);
+      expect(ranked.watched).toContainEqual(expect.objectContaining({ path: ancestor, anchor: parent }));
     } finally {
       supported.mockRestore();
       rmSync(directory, { recursive: true, force: true });
     }
   });
 
-  it.runIf(process.platform === "win32")("refuses when a protected read deny covers a required home grant", () => {
-    configureHostResources({ resourcePath: resolve("resources"), isPackaged: false });
-    const directory = realpathSync(mkdtempSync(join(tmpdir(), "ave-required-home-")));
-    try {
-      const home = join(directory, ".ave", "issued-home");
-      mkdirSync(home, { recursive: true });
-      const model = shellPolicyModel({
-        allowWrite: [home], allowRead: [], denyRead: [], denyWrite: [], protectedFloor: [],
-      });
-      expect(rankMxcFilesystem(model).readwrite).toEqual([home]);
-      expect(() => rankMxcFilesystem(model, undefined, {
-        deadline: Number.POSITIVE_INFINITY, requiredPaths: [home],
-      })).toThrow(MxcProtectedReadCoverageError);
-    } finally {
-      rmSync(directory, { recursive: true, force: true });
-    }
-  });
-
-  it.runIf(process.platform === "win32")("refuses when a protected read deny covers an ancestor of the required cwd", () => {
-    configureHostResources({ resourcePath: resolve("resources"), isPackaged: false });
-    const directory = realpathSync(mkdtempSync(join(tmpdir(), "ave-required-cwd-")));
-    try {
-      const project = join(directory, "project");
-      const cwd = join(project, ".ssh", "sub");
-      mkdirSync(cwd, { recursive: true });
-      const model = shellPolicyModel({
-        allowWrite: [], allowRead: [project], denyRead: [], denyWrite: [], protectedFloor: [],
-      });
-      expect(rankMxcFilesystem(model).readonly).toEqual([project]);
-      const scan = { deadline: Number.POSITIVE_INFINITY };
-      expect(rankMxcFilesystem(model, undefined, scan).denied).toContain(join(project, ".ssh"));
-      expect(() => rankMxcFilesystem(model, undefined, {
-        ...scan, requiredPaths: [cwd],
-      })).toThrow(MxcProtectedReadCoverageError);
-    } finally {
-      rmSync(directory, { recursive: true, force: true });
-    }
-  });
-
-  it.runIf(process.platform === "win32")("keeps a required cwd grant in the managed workspace", () => {
-    configureHostResources({ resourcePath: resolve("resources"), isPackaged: false });
-    const directory = realpathSync(mkdtempSync(join(tmpdir(), "ave-required-workspace-")));
-    try {
-      const home = join(directory, ".ave");
-      const cwd = join(home, "workspace", "project");
-      mkdirSync(cwd, { recursive: true });
-      vi.stubEnv("AVE_HOME", home);
-      const model = shellPolicyModel({
-        allowWrite: [], allowRead: [cwd], denyRead: [], denyWrite: [], protectedFloor: [],
-      });
-      expect(rankMxcFilesystem(model, undefined, {
-        deadline: Number.POSITIVE_INFINITY, requiredPaths: [cwd],
-      }).readonly).toEqual([cwd]);
-    } finally {
-      vi.unstubAllEnvs();
-      rmSync(directory, { recursive: true, force: true });
-    }
-  });
   const home = "C:\\Users\\u";
   const repo = "C:\\Users\\u\\src\\repo";
   const sandboxHome = "C:\\Users\\u\\AppData\\Roaming\\Ave\\sandbox-homes\\h1";
@@ -623,6 +543,22 @@ describe("rankMxcFilesystem", () => {
   });
 });
 
+describe("probeMxcStartWithoutProxy", () => {
+  it("starts PowerShell once, in a container that asks for no network", async () => {
+    const d = deps();
+    await expect(probeMxcStartWithoutProxy(d)).resolves.toEqual({ state: "available", windowsBuild: "10.0.26300" });
+    expect(d.calls.map(args => args[0])).toEqual(["--config-base64"]);
+    const request = JSON.parse(Buffer.from(d.calls[0]?.[1] ?? "", "base64").toString("utf8"));
+    expect(request.network).toEqual({ egress: { default: "deny" }, ingress: { default: "deny", hostLoopback: "deny" } });
+    expect(Object.keys(request)).not.toContain("runtimeConfig");
+  });
+
+  it("reports the launcher's refusal as the shell's own start check does", async () => {
+    const d = deps({ runs: { "--config-base64": { code: 0xc0000142, stdout: "", stderr: START_DLL_INIT_FAILED } } });
+    await expect(probeMxcStartWithoutProxy(d)).resolves.toMatchObject({ state: "unavailable", reason: "unverified-session" });
+  });
+});
+
 describe("buildMxcShellRequest", () => {
   const base = {
     commandLine: "cmd.exe /d /c echo hi",
@@ -651,6 +587,14 @@ describe("buildMxcShellRequest", () => {
       network: { egress: { default: "deny" }, ingress: { default: "allow", hostLoopback: "allow" } },
       runtimeConfig: { networkProxy: "http://127.0.0.1:5882" },
       ui: { disable: false, clipboard: "none", injection: false },
+    });
+  });
+
+  it("asks for no network at all without a proxy and changes nothing else", () => {
+    const { runtimeConfig, network, ...rest } = buildMxcShellRequest(base);
+    expect({ runtimeConfig, network }).toMatchObject({ runtimeConfig: { networkProxy: base.proxyUrl } });
+    expect(buildMxcShellRequest({ ...base, proxyUrl: undefined })).toEqual({
+      ...rest, network: { egress: { default: "deny" }, ingress: { default: "deny", hostLoopback: "deny" } },
     });
   });
 

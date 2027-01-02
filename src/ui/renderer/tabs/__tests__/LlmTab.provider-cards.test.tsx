@@ -20,10 +20,11 @@ import { resolveContextWindowForRoute } from "../../../../shared/context-budget.
 import { supportsVision } from "../../../../engine/llm/vendor-capabilities.js";
 import { catalogChatModelIds } from "../../../../shared/model-catalog/vendor-models.js";
 import { activeModelCatalog, installModelCatalog } from "../../../../shared/model-catalog/active.js";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { SettingsService } from "../../../../data/settings-store.js";
+import { writeSettingsFile } from "../../../../__tests__/support/settings-file.js";
 import { cleanupTmpDir } from "../../../../__tests__/support/tmp-dir-teardown.js";
 import type { SystemSubagentModelRef } from "../../../../shared/system-subagent-model.js";
 
@@ -692,9 +693,9 @@ describe("LlmTab provider cards", () => {
       },
     };
     try {
-      writeFileSync(join(userDataPath, "ave-settings.json"), JSON.stringify({
+      writeSettingsFile({
         llm: { provider: "openai", vendors: { openai: { model: "gpt-5.4-mini" } } },
-      }));
+      });
       const migrated = new SettingsService(options);
       await migrated.patch({});
       const llm = migrated.get("llm");
@@ -718,11 +719,11 @@ describe("LlmTab provider cards", () => {
     const userDataPath = mkdtempSync(join(tmpdir(), "llm-tab-cleared-market-model-"));
     const gateway = preset("fixture-market-router", "Fixture Router", "https://fixture.example/v1", "static");
     try {
-      writeFileSync(join(userDataPath, "ave-settings.json"), JSON.stringify({
+      writeSettingsFile({
         marketplace: { installedProviderPresets: [gateway] },
         llm: { provider: "openai-compatible", marketplaceProviderPresetId: gateway.providerId,
           vendors: { "openai-compatible": { presetModels: { [gateway.providerId]: gateway.defaultModel } } } },
-      }));
+      });
       const migrated = new SettingsService({ userDataPath, encryption: {
         isAsyncEncryptionAvailable: async () => false,
         getSelectedStorageBackend: () => "gnome_libsecret" as const,

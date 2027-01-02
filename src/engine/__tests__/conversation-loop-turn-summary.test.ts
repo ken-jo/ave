@@ -43,6 +43,7 @@ import {
 import { partialWindowsSandbox } from "../../__tests__/support/host-shell-sandbox-fixtures.js";
 import { setProcessPlatform } from "../../__tests__/support/process-platform.js";
 import * as shellResolver from "../../lib/shell-resolver.js";
+import { storedMetadata } from "../../__tests__/support/stored-metadata.js";
 
 // Real filesystem I/O can schedule lock retries after fake time has advanced.
 const retrySleep = vi.hoisted(() => ({ skip: false }));
@@ -1539,7 +1540,7 @@ describe("ConversationLoop onTurnSummary", () => {
         ...makeTurnJournalStore(),
         saveSession,
         listSessions: () => [],
-        loadSessionMetadata: () => ({}),
+        readSessionMetadataStrict: () => storedMetadata({}),
         saveSessionMetadata: vi.fn(async () => {}),
       },
     };
@@ -1776,7 +1777,7 @@ describe("ConversationLoop onTurnSummary", () => {
         ...makeTurnJournalStore(),
         saveSession,
         listSessions: () => [],
-        loadSessionMetadata: () => ({}),
+        readSessionMetadataStrict: () => storedMetadata({}),
         saveSessionMetadata: vi.fn(async () => {}),
       },
     };

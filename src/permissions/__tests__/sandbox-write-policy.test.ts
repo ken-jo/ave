@@ -1,6 +1,7 @@
 vi.mock("../../shared/windows-path-facts.js", async original => (await import("../../__tests__/support/simulated-win32-drive.js")).simulatedWindowsPathFacts(await original()));
 vi.mock("../../shared/windows-configuration-handles.js", async original => (await import("../../__tests__/support/simulated-win32-drive.js")).simulatedConfigurationHandles(await original()));
 
+import { foldersAbove } from "../closed-file-folders.js";
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import * as filesystem from "node:fs";
@@ -25,8 +26,8 @@ import { userApprovalFilePath } from "../user-approval-store.js";
 import { permissionsFilePath } from "../permissions-store.js";
 import { getAdminPolicyPath, userPolicyPath } from "../policy-store.js";
 import { projectRulesDirectory } from "../rules/project-rule-files.js";
-import { settingsFilePath } from "../../data/settings-store.js";
 import type { FilesystemPathEntry } from "../sandbox-config-types.js";
+import { secretsFilePath, settingsFilePath } from "../../data/settings-file-path.js";
 
 vi.mock("node:fs", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs")>();
@@ -198,7 +199,7 @@ describe("mandatory sandbox control-file writes", () => {
       }).request.seatbelt.profileOverride : composeSeatbeltHolderLaunch({
         command: "/bin/true", args: [], cwd: project, env: {}, readRoots: [], writeRoots: [project], network: "offline",
         labels: { holder: "dev.ave.holder.itest.btest.h1", boot: "dev.ave.holder.itest.btest.all", instance: "dev.ave.holder.itest.any" },
-      }, { floors, lookups, allowWrite: mandatory.allowWrite, routingPins: mandatory.routingPins }).profile;
+      }, { fileDenies: { rules: [], own: [], locked: foldersAbove([], []) }, floors, lookups, allowWrite: mandatory.allowWrite, routingPins: mandatory.routingPins }).profile;
       for (const link of [bridge, nestedLink, entry]) {
         expect(mandatory.routingPins).toContain(link);
         expect(heldInPlace(profile, link)).toBe(true);
@@ -936,7 +937,7 @@ describe("mandatory sandbox control-file writes", () => {
     const userData = join(root, "desktop-data");
     const denies = buildMandatorySandboxWritePolicy([root], userData).denyWrite;
     for (const path of [
-      settingsFilePath(userData), permissionSettingsPath(), permissionsFilePath(),
+      settingsFilePath(), secretsFilePath(userData), permissionSettingsPath(), permissionsFilePath(),
       userPolicyPath(), getAdminPolicyPath(), egressGrantFilePath(), userApprovalFilePath(), dirname(projectRulesDirectory(join(root, "ave"))),
     ]) expectLiteralDenyCovers(denies, path);
   });

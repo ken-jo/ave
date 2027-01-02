@@ -11,7 +11,6 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { answeredApprovalDecision, answeringRequestAndWait } from "../../__tests__/support/answering-approval-gate.js";
-import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { t } from "../../i18n/runtime.js";
 import { PermissionManager } from "../../permissions/permission-manager.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
@@ -44,8 +43,6 @@ import { planApprovalCardRule, saveApprovalCardRule } from "../../permissions/ap
 import { cardGate, defined } from "../../__tests__/support/forced-shell-card.js";
 import * as workingDirectory from "../../permissions/shell-working-directory-identity.js";
 import { publishWindowsExtensionBootLauncher } from "../../permissions/windows-extension-start-integrity.js";
-
-withSourceHostResources();
 
 const sandboxedHost = vi.hoisted(() => ({ active: false }));
 vi.mock("../../permissions/os-sandbox.js", async (original) => ({
@@ -187,6 +184,45 @@ describe("hook command permission admission", () => {
     const result = await p.authorizeCommand({ ...hook, configDir }, payload, configDir, projectDir);
     expect(result.decision).toBe("deny");
     expect(p.requestAndWait).not.toHaveBeenCalled();
+  });
+
+  describe("a hook in the folder of the person's hooks", () => {
+    const hostPlatform = process.platform;
+    afterEach(() => { setProcessPlatform(hostPlatform); vi.unstubAllEnvs(); });
+    function hookFolder(root: string) {
+      const configDir = join(root, "home", ".ave", "hooks");
+      vi.stubEnv("AVE_HOME", join(root, "home", ".ave"));
+      mkdirSync(configDir, { recursive: true });
+      writeFileSync(join(configDir, "check.cjs"), 'process.stdin.resume(); process.stdin.on("end", () => console.log("{}"));');
+      return configDir;
+    }
+
+    it("runs in Allow without a card", async () => {
+      const p = policy();
+      p.permissionManager.setMode("allow");
+      const configDir = hookFolder(p.root);
+      const result = await runOneHookScript({ ...hook, configDir, command: ["node", "./check.cjs"] }, payload, { authorizeCommand: p.authorizeCommand, cwd: p.root });
+      expect(result.decision, result.reason).toBe("allow");
+      expect(result.rawStdout.trim()).toBe("{}");
+    });
+
+    it.each(hostPlatform === "win32" ? ["win32"] as const : ["darwin", "linux"] as const)("asks for its start as for any command on %s, and never opens the folder to a write, to another start or to the rest of the home", async (platform) => {
+      const p = policy("allow-once");
+      const configDir = hookFolder(p.root);
+      const plugin = { pluginId: "a", pluginVersion: "1", generationId: "g", fingerprint: "f", localId: "l" };
+      setProcessPlatform(platform);
+      const answer = async (command: string[], extra: Partial<RunnableHook> = {}, cwd = configDir) => (await p.authorizeCommand({ ...hook, configDir: cwd, command, ...extra }, payload, cwd, p.root));
+      for (const mode of ["strict", "allow"] as const) {
+        p.permissionManager.setMode(mode);
+        expect((await answer(["node", "./check.cjs"])).decision, mode).toBe("allow");
+        expect((await answer(["node", join(configDir, "check.cjs")])).decision, mode).toBe("allow");
+        for (const command of [["touch", "new.json"], ["rm", "check.cjs"], ["mv", "check.cjs", "other"], ["ln", "-s", "/tmp/x", "link"], ["cat", "../secrets/key"]]) {
+          expect(await answer(command), `${mode} ${command.join(" ")}`).toMatchObject({ decision: "deny" });
+        }
+        expect(await answer(["node", "./check.cjs"], { pluginOwner: plugin as never })).toMatchObject({ decision: "deny", reason: "ave-home:hooks" });
+        expect(await answer(["node", join(configDir, "check.cjs")], {}, p.root)).toMatchObject({ decision: "deny", reason: "ave-home:hooks" });
+      }
+    });
   });
 
   it("uses a normal shell card when strict policy asks", async () => {

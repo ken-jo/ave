@@ -2,7 +2,6 @@ import { link, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, vi, type MockInstance } from "vitest";
-import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import * as native from "../../main/windows-folder-capture.js";
 import * as pathKind from "../../main/windows-paths/path-kind-launcher.js";
 import { FakeVolume } from "../../marketplace/__tests__/fixtures/folder-fs.js";
@@ -16,7 +15,6 @@ const ROOT = "C:\\selected";
 const PAYLOAD = `${ROOT}\\README.md`;
 const MANIFEST = JSON.stringify({ $schema: AGENT_PLUGINS_SCHEMA_URL, name: "folder-fixture", version: "1.0.0", description: "Notes" });
 const windows = it.runIf(process.platform === "win32");
-withSourceHostResources();
 
 const folderCaptures = [
   ["preview", readLocalAgentPlugin],

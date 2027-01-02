@@ -1,6 +1,5 @@
 import { testSurface } from "../../../__tests__/support/approval-surface.js";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { withSourceHostResources } from "../../../__tests__/support/source-host-resources.js";
 import { EventEmitter } from "node:events";
 import type { IpcMainInvokeEvent } from "electron";
 import type { ChatStreamEvent } from "../../../lib/chat-stream-state.js";
@@ -71,6 +70,8 @@ import { userContentText } from "../../../engine/llm/types.js";
 import { runWithToolExecutionCwd } from "../../../tools/execution-context.js";
 import { __resetTerminalBlocksForTest } from "../../../main/terminal/terminal-blocks.js";
 import { USER_KEYBOARD_REQUIRED } from "../../../shared/chat-origin.js";
+import { metadataIfReadable, SessionMetadataUnreadableError, type SessionMetadataRead } from "../../../memory/session-metadata-read.js";
+import { storedMetadata } from "../../../__tests__/support/stored-metadata.js";
 
 function rendererContents(senderId = 1) {
   const contents = Object.assign(new EventEmitter(), {
@@ -99,6 +100,7 @@ function makeSideLoop() {
     hasActiveTurn: () => false,
     hasProvider: vi.fn(() => true),
     runTurn: vi.fn(async (_input: string, callbacks: Record<string, (...a: unknown[]) => void>) => {
+      callbacks.onInputAdmitted?.();
       callbacks.onTextDelta?.("hi");
       return { route: "chat" };
     }),
@@ -132,20 +134,20 @@ function makeMainLoop() {
 
 async function updateSessionMetadata(
   this: {
-    loadSessionMetadata(id: string): Record<string, unknown> | null;
+    readSessionMetadataStrict(id: string): SessionMetadataRead<Record<string, unknown>>;
     saveSessionMetadata(id: string, metadata: Record<string, unknown>): Promise<void>;
   },
   id: string,
   update: (current: Record<string, unknown> | null) => Record<string, unknown> | undefined,
 ) {
-  const next = update(this.loadSessionMetadata(id));
+  const next = update(metadataIfReadable(this.readSessionMetadataStrict(id)));
   if (next !== undefined) await this.saveSessionMetadata(id, next);
 }
 
 function makeSideChatStore(existing?: Record<string, unknown>) {
   return {
     sessions: {
-      loadSessionMetadata: vi.fn((_sessionId: string): Record<string, unknown> | null => existing ?? null),
+      readSessionMetadataStrict: vi.fn((_sessionId: string): SessionMetadataRead<Record<string, unknown>> => storedMetadata(existing)),
       saveSessionMetadata: vi.fn(async (_sessionId: string, _metadata: Record<string, unknown>) => {}),
       updateSessionMetadata,
       findPaneSession: vi.fn((_tabId: string): string | undefined => undefined),
@@ -206,7 +208,6 @@ function register(
   return { sideChatMemoryManager };
 }
 
-withSourceHostResources();
 beforeEach(() => {
   handlers.clear();
   sent.length = 0;
@@ -782,7 +783,7 @@ describe("side-chat parentage", () => {
     const completion = deferred<void>();
     let metadata: Record<string, unknown> | null = null;
     const store = makeSideChatStore();
-    store.sessions.loadSessionMetadata.mockImplementation(() => metadata);
+    store.sessions.readSessionMetadataStrict.mockImplementation(() => storedMetadata(metadata));
     store.sessions.saveSessionMetadata.mockImplementation(async (_id, next) => {
       entered.resolve(undefined);
       await completion.promise;
@@ -909,8 +910,9 @@ function makeSessionLoop(files: Record<string, unknown[]>, start = mintSession()
   });
   loop.getHistory.mockImplementation(() => ({ getMessages: vi.fn((): unknown[] => files[current] ?? []) }));
   const sessionOfTurn: string[] = [];
-  loop.runTurn.mockImplementation(async () => {
+  loop.runTurn.mockImplementation(async (_input, callbacks) => {
     sessionOfTurn.push(current);
+    callbacks.onInputAdmitted?.();
     return { route: "chat" };
   });
   return Object.assign(loop, { sessionOfTurn });
@@ -923,7 +925,7 @@ function makePaneStore(files: Record<string, unknown[]>, paneOf: Record<string, 
   return {
     metadata,
     sessions: {
-      loadSessionMetadata: vi.fn((id: string) => metadata.get(id) ?? null),
+      readSessionMetadataStrict: vi.fn((id: string) => storedMetadata(metadata.get(id))),
       saveSessionMetadata: vi.fn(async (id: string, next: Record<string, unknown>) => { metadata.set(id, next); }),
       updateSessionMetadata,
       findPaneSession: vi.fn((tabId: string) => [...metadata.entries()]
@@ -1114,6 +1116,28 @@ describe("pane chats are their own conversations", () => {
     expect(rail.loadSession).not.toHaveBeenCalled();
   });
 
+  it("keeps a conversation out of the rail while its record cannot be read", async () => {
+    const { rail, store } = setup({ [STORED_PANE_SESSION]: [] }, { [STORED_PANE_SESSION]: PANE_A.tabId });
+    store.sessions.readSessionMetadataStrict.mockReturnValue({ failure: "locked" });
+    await expect(handlers.get(CHANNELS.sidechat.load)?.(ev("file:///index.html"), STORED_PANE_SESSION))
+      .resolves.toEqual({ ok: false, error: "session-unreadable", messages: [] });
+    expect(rail.loadSession).not.toHaveBeenCalled();
+  });
+
+  it("opens a conversation with a damaged record in the rail and says where the copy is, but sends nothing to it unopened", async () => {
+    const { rail, store } = setup({ [STORED_PANE_SESSION]: [] });
+    const replaceDamagedMetadata = vi.fn(async () => "C:\\copy.bak");
+    Object.assign(store.sessions, { replaceDamagedMetadata });
+    store.sessions.readSessionMetadataStrict.mockReturnValue({ failure: "damaged" });
+    await expect(sendFrom({ input: "rail", sessionId: STORED_PANE_SESSION, originSessionId: RAIL_SESSION }))
+      .resolves.toEqual({ ok: false, error: "session-damaged" });
+    expect(replaceDamagedMetadata).not.toHaveBeenCalled();
+    rail.loadSession.mockRejectedValueOnce(new SessionMetadataUnreadableError(true));
+    await expect(handlers.get(CHANNELS.sidechat.load)?.(ev("file:///index.html"), STORED_PANE_SESSION))
+      .resolves.toMatchObject({ ok: true, savedDetailsCopy: "C:\\copy.bak" });
+    expect(replaceDamagedMetadata).toHaveBeenCalledWith(STORED_PANE_SESSION);
+  });
+
   it("keeps an unarchived pane conversation out of the rail when no pane holds it", async () => {
     const { rail, store } = setup({ [STORED_PANE_SESSION]: [] }, { [STORED_PANE_SESSION]: PANE_A.tabId });
     // The tab is open in no window: refused, with nothing to navigate to.
@@ -1137,7 +1161,7 @@ describe("pane chats are their own conversations", () => {
 
   it("surfaces a session metadata read failure instead of letting the rail take the conversation", async () => {
     const { rail, store } = setup({ [STORED_PANE_SESSION]: [] }, { [STORED_PANE_SESSION]: PANE_A.tabId });
-    vi.spyOn(store.sessions, "loadSessionMetadata").mockImplementation(() => { throw new Error("metadata unreadable"); });
+    vi.spyOn(store.sessions, "readSessionMetadataStrict").mockImplementation(() => { throw new Error("metadata unreadable"); });
     await expect(Promise.resolve().then(() => handlers.get(CHANNELS.sidechat.load)!(ev("file:///index.html"), STORED_PANE_SESSION)))
       .rejects.toThrow("metadata unreadable");
     expect(rail.loadSession).not.toHaveBeenCalled();
@@ -1511,6 +1535,8 @@ describe("host input queue through the side-chat adapter", () => {
     const first = deferred<{ route: string; stopReason: string }>();
     const queued = deferred<void>();
     loop.runTurn.mockReturnValueOnce(first.promise).mockImplementationOnce(async (_input, callbacks) => {
+      // This turn was admitted and streamed a partial answer before execution failed.
+      callbacks.onInputAdmitted?.();
       callbacks.onTextDelta?.("Partial queued answer");
       await queued.promise;
       throw new Error("Execution failed");
@@ -1750,6 +1776,61 @@ describe("host input queue through the side-chat adapter", () => {
       updateApprovalSurface({ kind: "release", sessionId: loop.getSessionId() });
     }
   });
+  it.each(["rail", "pane"] as const)("sends one typed %s draft after Stop and final persistence without resuming older rows", async kind => {
+    const owner = Object.assign(rendererContents(), { send: vi.fn() });
+    const event = ev("file:///index.html", 1, owner);
+    const rail = makeSideLoop();
+    const pane = makeSideLoop();
+    pane.getSessionId.mockReturnValue("8980a589-6913-4fa4-b0b4-c909ada6504d");
+    const surface = kind === "pane" ? { kind: "terminal", tabId: "terminal:0c3589aa-02" } : undefined;
+    const loop = kind === "rail" ? rail : pane;
+    const running = deferred<{ route: string; stopReason: string }>();
+    loop.runTurn.mockReturnValueOnce(running.promise);
+    const metadata = deferred<void>();
+    const store = makeSideChatStore();
+    store.sessions.saveSessionMetadata.mockReturnValueOnce(metadata.promise);
+    register(rail, makeMainLoop(), true, store, makePanePool(() => pane));
+    const send = handlers.get(CHANNELS.sidechat.send);
+    const abort = handlers.get(CHANNELS.sidechat.abort);
+    const queue = handlers.get(CHANNELS.sidechat.queueInput);
+    if (!send || !abort || !queue) throw new Error("Missing side chat handlers");
+    const command = (input: ConversationInputCommand, verifiedGesture = false) =>
+      queue(event, input, loop.getSessionId(), verifiedGesture) as Promise<ConversationInputReply>;
+    const sendRequestId = "c6053b0b-36df-4912-adf4-d042cbb601e3";
+    try {
+      const first = send(event, { input: "original", sendRequestId, surface, originSessionId: "11111111-2222-3333-4444-555555555555" });
+      await vi.waitFor(() => expect(loop.runTurn).toHaveBeenCalledOnce());
+      const snapshot = await command({ kind: "snapshot" });
+      if (!snapshot.ok) throw new Error(snapshot.error);
+      const { generation } = snapshot.snapshot;
+      expect(await command({ kind: "add", generation, mode: "queue", text: "older" })).toMatchObject({ ok: true });
+      const stopping = abort(event, { sendRequestId });
+      await vi.waitFor(() => expect(loop.abortCurrentTurn).toHaveBeenCalledOnce());
+      expect(await command({ kind: "snapshot" })).toMatchObject({ stopping: true, running: true, snapshot: { paused: true } });
+      const draft: ConversationInputCommand = { kind: "interrupt", generation, afterStop: true, ids: [], draft: { text: "next" } };
+      expect(await command(draft)).toEqual({ ok: false, error: "user-keyboard-required" });
+      expect(await command(draft, true)).toMatchObject({ ok: true, stopping: true, afterStopId: expect.any(String) });
+      expect(await command(draft, true)).toEqual({ ok: false, error: "queue-blocked" });
+      running.resolve({ route: "chat", stopReason: "interrupted" });
+      await vi.waitFor(() => expect(store.sessions.saveSessionMetadata).toHaveBeenCalledOnce());
+      expect(loop.runTurn).toHaveBeenCalledOnce();
+      metadata.resolve();
+      await Promise.all([first, stopping]);
+      await vi.waitFor(async () => expect(await command({ kind: "snapshot" })).toMatchObject({
+        running: false, snapshot: { paused: true, rows: [{ text: "older", delivery: { state: "pending" } }] },
+      }));
+      expect(loop.runTurn.mock.calls.map(([input]) => input)).toEqual(["original", "next"]);
+      expect(loop.runTurn.mock.calls[1]?.at(-1)).toMatchObject({ inputOrigin: "user-keyboard" });
+      expect(loop.abortCurrentTurn).toHaveBeenCalledOnce();
+      expect((kind === "rail" ? pane : rail).runTurn).not.toHaveBeenCalled();
+    } finally {
+      metadata.resolve();
+      running.resolve({ route: "chat", stopReason: "interrupted" });
+      owner.emit("did-navigate");
+      updateApprovalSurface({ kind: "release", sessionId: loop.getSessionId() });
+    }
+  });
+
   it.each(["rail", "pane"] as const)("keeps accepted Send Now first while %s readiness changes", async kind => {
     const owner = Object.assign(rendererContents(), { send: vi.fn() });
     const event = ev("file:///index.html", 1, owner);

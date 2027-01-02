@@ -5,15 +5,17 @@ import { strict as assert } from "node:assert";
 import { spawn, type ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { mkdir } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { dirname, join, relative, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { windowsPeImageDigest } from "./windows-path-kind-image-digest.mjs";
+import { metadataIfReadable } from "../../src/memory/session-metadata-read.js";
 
-const points = ["session-marker-v1", "session-delete-v1", "metadata-prepared", "metadata-committed", "metadata-stream-prepared", "metadata-stream-committed"] as const;
+const deletionPoint = "session-delete-v2";
+const points = ["session-marker-v1", deletionPoint, "metadata-prepared", "metadata-committed", "metadata-stream-prepared", "metadata-stream-committed"] as const;
 const entry = fileURLToPath(import.meta.url);
 const id = "55dbb0d8-97a3-11ed-a8fc-0242ac120002";
 const other = "65dbb0d8-97a3-11ed-a8fc-0242ac120003";
@@ -93,7 +95,7 @@ async function host() {
     }
   }
   const repo = new WindowsSessionRepository({ aveDir: home, getSearchIndexPolicy: () => "enabled" });
-  const deleted = point === "session-delete-v1";
+  const deleted = point === deletionPoint;
   const metadata = point.startsWith("metadata-");
   if (stage === "create") {
     await repo.saveSession(id, [row("original")]);
@@ -150,7 +152,7 @@ async function host() {
   assert.equal(stage, "recover");
   if (metadata) {
     checkMetadata(home, point);
-    assert.equal(repo.loadSessionMetadata(id)?.title, point.endsWith("-committed") ? "after" : "before");
+    assert.equal(metadataIfReadable(repo.readSessionMetadataStrict(id))?.title, point.endsWith("-committed") ? "after" : "before");
     await owner.shutdown();
     process.exit(0);
   }
@@ -201,7 +203,7 @@ export async function checkSessionRecovery(image: string, pids: () => Promise<nu
       };
       await message("ready");
       // Start after the imports, inside the service's idle interval.
-      step = point;
+      step = "await-commit-pause";
       const service = track(spawn(image, ["--session-host"], { stdio: "ignore", windowsHide: true }));
       await once(service.child, "spawn");
       await delay(50);
@@ -219,7 +221,7 @@ export async function checkSessionRecovery(image: string, pids: () => Promise<nu
       await drained();
       const verify = (pending: boolean) => point.startsWith("metadata-")
         ? checkMetadata(home, point)
-        : checkFiles(home, point === "session-delete-v1", pending);
+        : checkFiles(home, point === deletionPoint, pending);
       verify(true);
       step = "restart-and-recover";
       const [code] = await launch("recover").closed;
@@ -229,7 +231,13 @@ export async function checkSessionRecovery(image: string, pids: () => Promise<nu
       verify(false);
       checked.push(point);
     } catch (error) {
-      console.error(JSON.stringify({ point, step, passed: false }));
+      // Only basenames in this synthetic profile. Keep the original failure
+      // even if the host never created the sessions directory.
+      let remaining: string[] | null = null;
+      try {
+        remaining = readdirSync(join(home, "sessions")).sort();
+      } catch { /* No readable fixture. */ }
+      console.error(JSON.stringify({ point, step, passed: false, remaining }));
       throw error;
     } finally {
       clearTimeout(watchdog);

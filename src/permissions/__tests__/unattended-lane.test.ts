@@ -3,7 +3,6 @@ import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { afterAll, describe, expect, it, vi } from "vitest";
 import { buildHostShellExecutionPlan } from "../host-shell-execution-plan.js";
-import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { requiredValue } from "../../__tests__/support/required-value.js";
 import { reviewerJudgeOutcomeForTest } from "../../__tests__/support/reviewer-judge.js";
 import { decidePermission, type PermissionDecisionRequest } from "../decision-pipeline.js";
@@ -13,8 +12,6 @@ import { endRunSession, registerRunSession } from "../run-grants.js";
 import type { ToolEffectEvidence } from "../tool-effect-evidence.js";
 import { endUnattendedStage, onUnattendedDenied, registerUnattendedStage, type UnattendedStageEntry } from "../unattended-lane-registry.js";
 import { decideUnattended, type UnattendedDenyCode, UNATTENDED_DENY_MESSAGE } from "../unattended-lane.js";
-
-withSourceHostResources();
 
 const root = realpathSync.native(mkdtempSync(resolve(tmpdir(), "ave-unattended-")));
 const workspaceRoot = resolve(root, "stage-workspace");
@@ -217,6 +214,7 @@ describe("unattended permission decisions", () => {
     const manager = new PermissionManager();
     const owner = new queryService.WindowsQueryCore("unused", "");
     vi.spyOn(owner, "ownsProfile", "get").mockReturnValue(true);
+    vi.spyOn(owner, "profileEpoch", "get").mockReturnValue(1);
     const selected = vi.spyOn(queryService, "windowsQueryCore").mockReturnValue(owner);
     const decide = vi.spyOn(owner, "decidePolicy").mockImplementation(async () => {
       if (scenario === "lost") throw new Error("lost");

@@ -1,6 +1,8 @@
 // The holder boot sequence through the real chain and the real helper: the three controls, the boot sweep, the
 // watcher, and the gate holder starts wait on.
+import { foldersAbove } from "../closed-file-folders.js";
 import { spawnSync } from "node:child_process";
+import { EventEmitter } from "node:events";
 import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -19,6 +21,20 @@ vi.mock("../../shared/ave-home-configuration-access.js", async (importOriginal) 
   ...await importOriginal<typeof import("../../shared/ave-home-configuration-access.js")>(),
   isAveHomeConfigurationOwner: () => lock.held,
 }));
+// A program named here cannot be started: no pid, then "error" alone, as Node reports EMFILE, EAGAIN or ENOENT.
+const unstartable = vi.hoisted(() => ({ program: undefined as string | undefined, tries: 0 }));
+vi.mock("node:child_process", async (importOriginal) => {
+  const real = await importOriginal<typeof import("node:child_process")>();
+  return { ...real, spawn: (...args: Parameters<typeof real.spawn>) => {
+    if (args[0] !== unstartable.program) return real.spawn(...args);
+    unstartable.tries += 1;
+    const child = Object.assign(new EventEmitter(), {
+      pid: undefined, exitCode: null as number | null, signalCode: null, kill: () => { throw new Error("signalled a child without a pid"); },
+    });
+    process.nextTick(() => { child.exitCode = -24; child.emit("error", new Error("spawn EMFILE")); child.emit("close", -24, null); });
+    return child;
+  } };
+});
 vi.mock("../os-sandbox.js", () => ({
   seatbeltHolderFloorRows: () => [],
   getDefaultSensitiveWriteDenyEntries: () => [],
@@ -141,7 +157,7 @@ describe.runIf(NATIVE)("macOS holder boot sequence", () => {
     const launch = composeSeatbeltHolderLaunch({
       command: "/bin/sh", args: ["-c", "exec /bin/sleep 30"], cwd: root, env: { PATH: "/bin" }, readRoots: [], writeRoots: [root],
       network: "offline", labels: newHolderLabels(home),
-    }, { floors: [], allowWrite: [root], lookups });
+    }, { fileDenies: { rules: [], own: [], locked: foldersAbove([], []) }, floors: [], allowWrite: [root], lookups });
     const started = startSeatbeltHolder(launch, {
       label: "test:gated", helper, launchers: measureSeatbeltHolderLaunchers(), admittedDigest: launch.digest, assertStillValid: () => {},
     }).then((holder) => { order.push("holder started"); return holder; });
@@ -174,6 +190,42 @@ describe.runIf(NATIVE)("macOS holder boot sequence", () => {
     expect(broken.available()).toBe(false);
     await broken.stop();
   }, 15_000);
+
+  it("retries a watcher the system cannot start, and gives up after three tries", async () => {
+    const helper = verifyHolderSweepHelper(RESOURCES);
+    Object.assign(unstartable, { program: helper.path, tries: 0 });
+    try {
+      const onUnavailable = vi.fn();
+      const watcher = startHolderWatcher(helper, { home, respawnMinMs: 20, onUnavailable });
+      await vi.waitFor(() => expect(onUnavailable).toHaveBeenCalledOnce(), { timeout: 2_000, interval: 5 });
+      expect(unstartable.tries).toBe(3);
+      expect(watcher.available()).toBe(false);
+      expect(watcher.pid()).toBeUndefined();
+      // Stopped before the failure is reported, it neither waits for an exit nor tries again.
+      const stopped = startHolderWatcher(helper, { home, respawnMinMs: 20, onUnavailable });
+      await expect(stopped.stop()).resolves.toBe(false);
+      await new Promise((done) => setTimeout(done, 60));
+      expect(unstartable.tries).toBe(4);
+      expect(onUnavailable).toHaveBeenCalledOnce();
+    } finally { unstartable.program = undefined; }
+  });
+
+  it("gives up on a watcher whose helper changed", async () => {
+    const resources = resourcesWith("exit 0");
+    const helper = verifyHolderSweepHelper(resources);
+    writeFileSync(helper.path, "#!/bin/sh\nexit 1\n");
+    const onUnavailable = vi.fn();
+    const watcher = startHolderWatcher(helper, { home, respawnMinMs: 20, onUnavailable });
+    await vi.waitFor(() => expect(onUnavailable).toHaveBeenCalledOnce(), { timeout: 2_000, interval: 5 });
+    expect(watcher.available()).toBe(false);
+  });
+
+  it("is unproven when the unrelated process of C2 cannot be started", async () => {
+    unstartable.program = "/bin/sleep";
+    try {
+      await expect(proveSeatbeltHolderRoute({ resourcePath: RESOURCES, home })).resolves.toMatchObject({ state: "unproven", detail: expect.stringContaining("C2") });
+    } finally { unstartable.program = undefined; }
+  }, 30_000);
 
   it("derives the instance from the canonical Ave home", () => {
     const other = join(root, "other-home");

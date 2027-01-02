@@ -84,7 +84,7 @@ import { ContentSearchContext } from "./components/ProgressiveContent.js";
 import { TranscriptRenderer } from "./components/TranscriptRenderer.js";
 import { ChatTranscript } from "./components/ChatTranscript.js";
 import { ResumeProgressNotice } from "./components/ResumeProgressNotice.js";
-import { ResumeInProgressContext } from "./components/transcript-log-context.js";
+import { AnswerStoppingContext } from "./components/AssistantCard.js";
 import { ChatComposerDock } from "./components/ChatComposerDock.js";
 import { GivenJobCard, WorkerChoice } from "./components/GivenWork.js";
 import { useGivenWork } from "./hooks/use-given-work.js";
@@ -429,7 +429,9 @@ export function ChatView({ transcriptView, api, onOpenRoutine, sessionChangePend
     }, t);
   }, [approvalHead, currentSessionId, currentSessionTitle, entries, t]);
   // On the card the message that caused the request says more than the title of the conversation it stands in; the details name the conversation.
-  const approvalConversationLabel = approvalTrigger ?? approvalConversationTitle;
+  // A conversation without a title is called what its tile calls it, on every card: a label that spells its id is no name.
+  const approvalConversationUntitled = isIdStandInTitle(currentSessionId ?? "", approvalConversationTitle);
+  const approvalConversationLabel = approvalTrigger ?? (approvalConversationUntitled ? t("mainToolbar.newChat") : approvalConversationTitle);
 
   const dockedPanelWidth = revealedPanelOverlay
     ? Math.min(panelLayout.max, Math.max(panelLayout.min, sidePanelWidth)) : columns.panelWidth;
@@ -786,6 +788,7 @@ export function ChatView({ transcriptView, api, onOpenRoutine, sessionChangePend
     sendNow: handleMessageQueueSendNow,
     handleQueueShortcut,
     streaming: composerStreaming,
+    stopping: composerStopping,
     held: queueHeld,
     paused: queuePaused,
     notice: queueNotice,
@@ -798,6 +801,7 @@ export function ChatView({ transcriptView, api, onOpenRoutine, sessionChangePend
   } = useConversationInput({
     command: api.chatQueueInput,
     subscribe: api.onChatQueueUpdated,
+    answerStopping: useContext(AnswerStoppingContext),
     busyEnterMode,
     registerQueueTestSeam: true,
     composerRef,
@@ -1073,12 +1077,11 @@ export function ChatView({ transcriptView, api, onOpenRoutine, sessionChangePend
         hasApiKey={hasApiKey}
         hasAskQuestions={hasAskQuestions}
         suggestedRepliesActive={suggestedRepliesActive}
+        resumeProgress={resumeProgress}
         transcriptEntries={<>
-          <ResumeInProgressContext.Provider value={Boolean(resumeProgress)}>
-            {windowed ? <ContentSearchContext.Provider value={{ query: searchHighlight, sensitive: searchCase }}>
-              {transcriptEntries}
-            </ContentSearchContext.Provider> : transcriptEntries}
-          </ResumeInProgressContext.Provider>
+          {windowed ? <ContentSearchContext.Provider value={{ query: searchHighlight, sensitive: searchCase }}>
+            {transcriptEntries}
+          </ContentSearchContext.Provider> : transcriptEntries}
           {trailingMemoryNotices.length > 0 ? renderMemoryNotices(trailingMemoryNotices) : null}
           {givenJobs.map((job) => {
             // Connected with a new key, the same computer has a new id.
@@ -1176,7 +1179,7 @@ export function ChatView({ transcriptView, api, onOpenRoutine, sessionChangePend
         onQueueResume={resumeQueue}
         onMessageQueueSendNow={handleMessageQueueSendNow}
         onMessageQueueShortcut={handleQueueShortcut}
-        busyEnterMode={busyEnterMode ?? "steer"}
+        busyEnterMode={composerStopping ? "queue" : busyEnterMode ?? "steer"}
         onSendOtherMode={sendOtherMode}
         question={question}
         promptHistory={promptHistory}
@@ -1259,7 +1262,7 @@ export function ChatView({ transcriptView, api, onOpenRoutine, sessionChangePend
       <ApprovalDock
         queue={pendingApprovals}
         conversationLabel={approvalConversationLabel}
-        {...(isIdStandInTitle(currentSessionId ?? "", approvalConversationTitle) ? {} : { conversationTitle: approvalConversationTitle })}
+        {...(approvalConversationUntitled ? {} : { conversationTitle: approvalConversationTitle })}
         proposedChoice={
           approvalHead !== null && approvals.proposal?.requestId === approvalHead.id
             ? approvals.proposal.choice

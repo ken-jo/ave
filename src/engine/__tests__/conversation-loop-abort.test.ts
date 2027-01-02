@@ -1,10 +1,15 @@
 import { describe, expect, it, vi } from "vitest";
+import { hookInfluenceContext } from "../../hooks/hook-influence.js";
+import { SessionOwnerLostError } from "../../shared/host-exit-abort.js";
 import { ConversationLoop } from "../conversation-loop.js";
 import type { LLMProvider, StreamEvent } from "../llm/types.js";
 import { ToolRegistry } from "../../tools/registry.js";
 import { createDynamicTool } from "../../tools/base.js";
 import { NotificationService } from "../../main/notification-service.js";
-import { makeBasicConversationLoopDeps } from "./support/conversation-loop-fixtures.js";
+import { makeBasicConversationLoopDeps, ScriptedTurnProvider, toolCallRound } from "./support/conversation-loop-fixtures.js";
+import { turnExtensionPolicyContext } from "../../shared/turn-extension-policy.js";
+import { ApprovalGate } from "../../permissions/approval-gate.js";
+import { testSurface } from "../../__tests__/support/approval-surface.js";
 import { userKeyboardTurn } from "../../__tests__/support/user-keyboard-turn.js";
 import { deferred } from "../../__tests__/support/deferred.js";
 import { BashTool } from "../../tools/shell-tools.js";
@@ -28,6 +33,60 @@ function makeLoop(): ConversationLoop {
 }
 
 describe("ConversationLoop currentAbortController lifecycle", () => {
+  it("settles a silent provider after Stop and ignores a late delta", async () => {
+    const loop = makeLoop();
+    const waiting = deferred<void>();
+    const late = deferred<void>();
+    const finished = deferred<void>();
+    const text: string[] = [];
+    loop.provider = {
+      vendor: "openai",
+      async *streamTurn(): AsyncIterable<StreamEvent> {
+        try {
+          yield { type: "text_delta", text: "partial" };
+          waiting.resolve();
+          await late.promise;
+          yield { type: "text_delta", text: "late" };
+        } finally { finished.resolve(); }
+      },
+    };
+    const notify = vi.spyOn(loop, "emitTurnSettled");
+    const pending = loop.runTurn("ask", { onTextDelta: part => text.push(part) }, undefined, userKeyboardTurn());
+    try {
+      await waiting.promise;
+      loop.abortCurrentTurn();
+      await vi.waitFor(() => expect(notify).toHaveBeenCalledOnce(), { timeout: 3000 });
+      await expect(pending).resolves.toMatchObject({ text: "partial", stopReason: "interrupted" });
+      expect(loop.currentAbortController).toBeNull();
+    } finally {
+      late.resolve();
+      await finished.promise;
+      await pending;
+    }
+    expect(notify).toHaveBeenCalledOnce();
+    expect(text).toEqual(["partial"]);
+    expect(loop.getHistory().getMessages().at(-1)?.meta?.interrupted).toBe(true);
+  });
+
+  it("never dispatches a cancelled command", async () => {
+    const loop = makeLoop();
+    await loop.whenProviderReady();
+    loop.provider = { vendor: "openai", streamTurn: vi.fn(async function* () {}) };
+    const command = vi.spyOn(loop, "handleCommand");
+    const stop = new AbortController();
+    stop.abort();
+    await expect(loop.runTurn("/new", undefined, stop.signal, userKeyboardTurn())).resolves.toMatchObject({ stopReason: "interrupted" });
+    expect(command).not.toHaveBeenCalled();
+  });
+
+  it("notifies listeners once even when final cleanup fails", async () => {
+    const loop = makeLoop();
+    const notify = vi.spyOn(loop, "emitTurnSettled");
+    vi.spyOn(loop, "dropPendingGuidance").mockRejectedValueOnce(new Error("cleanup failed"));
+    await expect(loop.runTurn("/help", undefined, undefined, userKeyboardTurn())).rejects.toThrow("cleanup failed");
+    expect(notify).toHaveBeenCalledOnce();
+  });
+
   it("keeps a replacement session's controller when revoked admission settles late", async () => {
     const loop = makeLoop();
     loop.initializeConversation("main", { projectRoot: "/workspace/alpha" });
@@ -97,6 +156,179 @@ describe("ConversationLoop currentAbortController lifecycle", () => {
     expect(errors[0]).toContain("모델 응답이 완료 신호 없이 종료");
     expect(loop.getHistory().getMessages().some((message) => message.role === "tool"),
     ).toBe(false);
+  });
+});
+
+describe("turn owner lifetime", () => {
+  function attachOwner(loop: ConversationLoop) {
+    let owner = new AbortController();
+    Object.defineProperty(loop.deps.memoryManager.sessions, "turnOwnerSignal", { get: () => owner.signal });
+    return {
+      lose() { owner.abort(new SessionOwnerLostError()); },
+      restoreOwner() { owner = new AbortController(); },
+    };
+  }
+
+  it.each(["before", "pending", "lost"] as const)("never starts a cancelled command (%s)", async phase => {
+    const loop = makeLoop();
+    const owner = attachOwner(loop);
+    const stop = new AbortController();
+    const release = vi.fn(async () => {});
+    const admitted = deferred<void>();
+    const claim = vi.fn(async () => {
+      await admitted.promise;
+      if (phase === "lost") throw new Error("lost");
+      return release;
+    });
+    Object.defineProperty(loop.deps.memoryManager.sessions, "beginOwnedTurn", { value: claim });
+    if (phase === "before") stop.abort();
+    const onInputAdmitted = vi.fn();
+    const run = loop.runTurn("/clear", { onInputAdmitted }, stop.signal, userKeyboardTurn());
+    expect(claim).toHaveBeenCalledTimes(phase === "before" ? 0 : 1);
+    if (phase === "lost") owner.lose();
+    else stop.abort();
+    if (phase === "pending") {
+      expect(claim).toHaveBeenCalledWith(loop.getSessionId(), expect.objectContaining({ aborted: true }));
+    }
+    admitted.resolve();
+    await expect(run).resolves.toMatchObject({ stopReason: "interrupted", route: "general" });
+    expect(onInputAdmitted).not.toHaveBeenCalled();
+    expect(release).toHaveBeenCalledTimes(phase === "pending" ? 1 : 0);
+    expect(loop.currentAbortController).toBeNull();
+  });
+
+  it("does not let a delayed child turn cross into a replacement profile", async () => {
+    const loop = makeLoop();
+    loop.sessionKind = "subagent";
+    const owner = attachOwner(loop);
+    const parent = loop.deps.memoryManager.sessions.turnOwnerSignal;
+    const claim = vi.fn(async () => async () => {});
+    Object.defineProperty(loop.deps.memoryManager.sessions, "beginOwnedTurn", { value: claim });
+    owner.lose();
+    owner.restoreOwner();
+    const result = await turnExtensionPolicyContext.run({ allowExternalHooks: true, ownerSignal: parent },
+      () => loop.runTurn("ask", undefined, undefined, userKeyboardTurn()));
+    expect(result.stopReason).toBe("interrupted");
+    expect(claim).not.toHaveBeenCalled();
+  });
+
+  it("notifies settlement even when the live writer refuses a release", async () => {
+    const loop = makeLoop();
+    attachOwner(loop);
+    const notify = vi.spyOn(loop, "emitTurnSettled");
+    const stop = new AbortController();
+    Object.defineProperty(loop.deps.memoryManager.sessions, "beginOwnedTurn", { value: async () => {
+      stop.abort();
+      return async () => { throw new Error("release refused"); };
+    } });
+    await expect(loop.runTurn("ask", undefined, stop.signal, userKeyboardTurn())).rejects.toThrow("release refused");
+    expect(notify).toHaveBeenCalledOnce();
+    expect(loop.currentAbortController).toBeNull();
+  });
+
+  it("stops a silent stream without replay, rejects entry during recovery and accepts a new turn after confirmation", async () => {
+    const loop = makeLoop();
+    const owner = attachOwner(loop);
+    const waiting = deferred<void>();
+    const late = deferred<void>();
+    const finished = deferred<void>();
+    const text: string[] = [];
+    const owners: Array<AbortSignal | undefined> = [];
+    const requests: Array<AbortSignal | undefined> = [];
+    loop.provider = {
+      vendor: "openai",
+      async *streamTurn(params): AsyncIterable<StreamEvent> {
+        owners.push(turnExtensionPolicyContext.getStore()?.ownerSignal);
+        requests.push(params.abortSignal);
+        if (requests.length === 1) {
+          try {
+            yield { type: "text_delta", text: "partial" };
+            waiting.resolve();
+            await late.promise;
+            yield { type: "text_delta", text: "late" };
+          } finally { finished.resolve(); }
+        } else yield { type: "text_delta", text: "next" };
+        yield { type: "message_complete", stopReason: "end_turn" };
+      },
+    };
+    const onInputAdmitted = vi.fn();
+    const run = () => loop.runTurn("ask", { onInputAdmitted, onTextDelta: part => text.push(part) }, undefined, userKeyboardTurn());
+    try {
+      const pending = run();
+      await waiting.promise;
+      expect(onInputAdmitted).toHaveBeenCalledOnce();
+      owner.lose();
+      expect(requests[0]?.aborted).toBe(true);
+      expect(await pending).toMatchObject({ text: "partial", stopReason: "interrupted", interruptedBy: "core-lost" });
+      expect(loop.currentAbortController).toBeNull();
+      expect(loop.getHistory().getMessages().at(-1)?.meta).toMatchObject({ interrupted: true, interruptedBy: "core-lost" });
+      expect(await run()).toMatchObject({ stopReason: "interrupted", interruptedBy: "core-lost" });
+      expect(requests).toHaveLength(1);
+      owner.restoreOwner();
+      expect(await run()).toMatchObject({ text: "next", stopReason: "end_turn" });
+      expect(owners[0]?.aborted).toBe(true);
+      expect(owners[1]?.aborted).toBe(false);
+      expect(requests[1]?.aborted).toBe(false);
+      expect(requests[0]?.aborted).toBe(true);
+    } finally { late.resolve(); }
+    await finished.promise;
+    expect(text).toEqual(["partial", "next"]);
+    expect(requests).toHaveLength(2);
+  });
+
+  it("withdraws an outstanding approval without executing the tool", async () => {
+    const gate = new ApprovalGate(testSurface({ isDestroyed: () => false, send: () => {} }));
+    const registry = new ToolRegistry();
+    const execute = vi.fn(async () => ({ output: "unused", isError: false }));
+    registry.register(createDynamicTool({
+      name: "change_note", description: "Change a note", source: "builtin", category: "write",
+      jsonSchema: { type: "object", properties: {} }, execute,
+    }));
+    const loop = new ConversationLoop(makeBasicConversationLoopDeps({ approvalGate: gate, toolRegistry: registry }));
+    loop.deps.permissionManager?.setMode("strict");
+    const owner = attachOwner(loop);
+    loop.provider = new ScriptedTurnProvider([toolCallRound("change_note")]);
+    const pending = loop.runTurn("edit", undefined, undefined, userKeyboardTurn());
+    try {
+      await vi.waitFor(() => expect(gate.pendingCount).toBe(1));
+      owner.lose();
+      expect((await pending).stopReason).toBe("interrupted");
+      expect(gate.pendingCount).toBe(0);
+      expect(execute).not.toHaveBeenCalled();
+    } finally {
+      owner.lose();
+      gate.disposeAll();
+      await pending;
+    }
+  });
+
+  it("aborts a running tool without cancelling the caller or issuing another round", async () => {
+    const { loop, toolRegistry } = makeHarness();
+    const owner = attachOwner(loop);
+    const parent = new AbortController();
+    const entered = deferred<AbortSignal | undefined>();
+    toolRegistry.register(createDynamicTool({
+      name: "read_note", description: "Read a note", source: "builtin", category: "read", isReadOnly: () => true,
+      jsonSchema: { type: "object", properties: {} },
+      execute: async (_input, ctx) => {
+        entered.resolve(ctx.abortSignal);
+        return new Promise<never>(() => {});
+      },
+    }));
+    const provider = new ScriptedTurnProvider([toolCallRound("read_note")]);
+    const requests = vi.spyOn(provider, "streamTurn");
+    loop.provider = provider;
+    const pending = loop.runTurn("read", undefined, parent.signal, userKeyboardTurn());
+    const tool = await entered.promise;
+    owner.lose();
+    expect(await pending).toMatchObject({ stopReason: "interrupted", interruptedBy: "core-lost" });
+    expect(loop.getHistory().getMessages().at(-1)).toMatchObject({
+      role: "assistant", content: "", meta: { interrupted: true, interruptedBy: "core-lost" },
+    });
+    expect(tool?.aborted).toBe(true);
+    expect(parent.signal.aborted).toBe(false);
+    expect(requests).toHaveBeenCalledOnce();
+    expect(loop.currentAbortController).toBeNull();
   });
 });
 
@@ -328,6 +560,52 @@ describe("turn completion notification delivery", () => {
     expect(notificationFactory).toHaveBeenCalledTimes(count);
     expect(show).toHaveBeenCalledTimes(count);
     if (count) expect(notificationFactory).toHaveBeenCalledWith(expect.objectContaining({ silent: true, urgency: "normal" }));
+  });
+});
+
+describe("the first transcript receipt", () => {
+  it.each(["committed", "no-space", "unknown"] as const)("settles input before model work (%s)", async outcome => {
+    const fire = vi.fn();
+    const { loop } = makeHarness({ fire } as unknown as NotificationService);
+    const entered = deferred<void>();
+    const release = deferred<void>();
+    const events: string[] = [];
+    const save = vi.fn(async (_id: string, _rows: unknown[], hint?: string) => {
+      if (hint !== "before-journal") return;
+      events.push("saving");
+      entered.resolve();
+      await release.promise;
+      if (outcome === "unknown") throw new Error("lost receipt");
+      if (outcome === "no-space") throw Object.assign(new Error("disk full"), { code: "ENOSPC" });
+      events.push("committed");
+    });
+    const claim = vi.fn().mockReturnValueOnce(outcome !== "committed").mockReturnValue(false);
+    Object.assign(loop.deps.memoryManager.sessions, { saveSession: save, claimUnsavedNotice: claim });
+    vi.spyOn(loop, "fireUserPromptSubmit").mockImplementation(async () => {
+      hookInfluenceContext.getStore()?.context.push({ text: "hook note", origin: "outside" });
+      return { decision: "allow", reason: "" };
+    });
+    loop.provider = { vendor: "openai", async *streamTurn(): AsyncIterable<StreamEvent> {
+      events.push("model");
+      yield { type: "text_delta", text: "response" };
+      yield { type: "message_complete", stopReason: "end_turn" };
+    } };
+    const pending = loop.runTurn("private prompt", {
+      onInputAdmitted: () => events.push("receipt"),
+      onGuidanceInjected: text => events.push(text),
+    }, undefined, userKeyboardTurn());
+    await entered.promise;
+    expect(events).toEqual(["saving"]);
+    release.resolve();
+    expect((await pending).text).toBe("response");
+    expect(events).toEqual(["saving", ...(outcome === "committed" ? ["committed"] : []), "receipt", "hook note", "model"]);
+    const firstWrites = save.mock.calls.filter(call => call[2] === "before-journal");
+    expect(firstWrites).toHaveLength(1);
+    expect(firstWrites[0][1]).toContainEqual(expect.objectContaining({ content: "hook note" }));
+    expect(loop.getHistory().getMessages().filter(row => row.content === "private prompt")).toHaveLength(1);
+    const notices = fire.mock.calls.filter(([cue]) => cue.kind === "system");
+    expect(notices).toHaveLength(outcome === "committed" ? 0 : 1);
+    expect(JSON.stringify(notices)).not.toContain("private prompt");
   });
 });
 

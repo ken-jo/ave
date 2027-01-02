@@ -58,7 +58,8 @@ describe("approval card default view in plain words", () => {
     }
     // The facts stay available.
     const details = detailsText();
-    expect(details).toContain("builtin:bash");
+    expect(details).toMatch(/도구: ?bash/u);
+    expect(details).not.toContain("builtin");
     expect(details).toContain("이 컴퓨터의 격리된 환경");
     // The conversation is named by its title, on the card and in the details; its id is in the audit rows, not on the card.
     expect(details).not.toContain(SESSION);

@@ -1,5 +1,7 @@
 /** The installed-content IPC (blueprint P3): the `ave-content:` handler is registered with the IPC handlers, before any window loads (a frame binds its scheme loaders when it
  * commits); nothing is loaded until the renderer or an asset request first asks, the load runs once, and a failed load answers "unavailable" (IPC) or 404 (assets) instead of throwing. */
+import { holdUntilSettingsRead, settingsWereRead } from "../../data/settings-read-state.js";
+import { wirePackageGenerations } from "../../__tests__/support/package-generations.js";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { mkdtempSync } from "node:fs";
@@ -35,7 +37,6 @@ import { CHANNELS } from "../../contract/app-contract.js";
 import type { IpcDeps } from "../types.js";
 import { getLocale, setLocale } from "../../i18n/index.js";
 import { unavailableSecretEncryption } from "../../__tests__/support/host-runtime.js";
-import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { SettingsService } from "../../data/settings-store.js";
 import { ScriptHookManager } from "../../hooks/script-hook-manager.js";
 import * as featureNamespace from "../../main/storage/feature-namespace.js";
@@ -57,10 +58,11 @@ import { revocationRegistry, type RevocationRule } from "../../plugins/revocatio
 import * as aveHomeAuthority from "../../shared/ave-home-authority.js";
 import { ToolRegistry } from "../../tools/registry.js";
 import { createContentActivation, loadInstalledContent, registerMarketplaceContentHandlers } from "../domains/marketplace-content.js";
+import { seedableSettingsFile } from "../../__tests__/support/settings-file.js";
 
 const TOKEN = "t0123456789abcdef0123456789abcdef";
-/** No installed package here has an MCP server: the runtime only registers its lease source. */
-const LEASE_ONLY_MCP = { registerGenerationLeaseSource: () => undefined, registerBundledCredentialSource: () => undefined, hasRetainedAgentPluginOAuth: async () => false };
+/** No installed package here has an MCP server: the runtime only registers its credential source. */
+const IDLE_MCP = { registerBundledCredentialSource: () => undefined, hasRetainedAgentPluginOAuth: async () => false };
 function agentPluginStoreFixture() {
   const setInstalledAgentPlugins = vi.fn();
   return {
@@ -138,6 +140,18 @@ describe("registerMarketplaceContentHandlers", () => {
     });
   });
 
+  it("puts no package in doubt and asks for no restart while the settings cannot be read", async () => {
+    registerMarketplaceContentHandlers(installedDeps(), TOKEN, async () => ({
+      ...runtime(port), store: {
+        lifecycle: () => [{ state: "withheld-ambiguous", target: { kind: "provider", name: "fixture-router", canRepair: true } }],
+        hasRecoveryHold: () => true, restartEndsPause: () => false,
+      } as unknown as ContentStore,
+    }));
+    holdUntilSettingsRead("/home/example/.ave/config/ave-settings.json");
+    try { await expect(buildInstalledContentApiSurface().installed()).resolves.toEqual({ ok: true, content }); }
+    finally { settingsWereRead(); }
+  });
+
   it.each([false, true])("projects a namespace hold (beside a named package: %s)", async (named) => {
     registerMarketplaceContentHandlers(installedDeps(), TOKEN, async () => ({
       ...runtime(port), store: {
@@ -179,8 +193,6 @@ function settingsFixture(language = "en"): Pick<SettingsService, "getSavedMarket
   return { get: () => ({ language }), getSavedMarketplaceContentSelection: () => ({ status: "verified", selections: {} }), deleteUnusedProviderKeys: async () => {} };
 }
 
-withSourceHostResources();
-
 describe("loadInstalledContent", () => {
   let root: string;
   beforeEach(() => {
@@ -213,21 +225,21 @@ describe("loadInstalledContent", () => {
   it("does not override the active locale while loading content", async () => {
     setLocale("ko");
     const settingsService = settingsFixture("fr");
-    const { service } = await loadInstalledContent({ settingsService, getAppWindows: () => [], mcpManager: LEASE_ONLY_MCP } as unknown as IpcDeps, TOKEN, root);
+    const { service } = await loadInstalledContent({ settingsService, getAppWindows: () => [], mcpManager: IDLE_MCP, pluginBundleLifecycle: wirePackageGenerations() } as unknown as IpcDeps, TOKEN, root);
     expect(service.installed().broken).toEqual([]);
     expect(getLocale()).toBe("ko");
   });
 
   it.runIf(process.platform === "win32")("requires projection preparation from a present store", async () => {
     const skillStore = { setInstalledPackages: vi.fn(), setInstalledAgentPlugins: vi.fn() };
-    const deps = { settingsService: settingsFixture(), skillStore, getAppWindows: () => [], mcpManager: LEASE_ONLY_MCP } as unknown as IpcDeps;
+    const deps = { settingsService: settingsFixture(), skillStore, getAppWindows: () => [], mcpManager: IDLE_MCP, pluginBundleLifecycle: wirePackageGenerations() } as unknown as IpcDeps;
     await expect(loadInstalledContent(deps, TOKEN, root)).rejects.toThrow(/prepareInstalledAgentPlugins/);
     expect(skillStore.setInstalledPackages).not.toHaveBeenCalled();
     expect(skillStore.setInstalledAgentPlugins).not.toHaveBeenCalled();
   });
 
   it("lists nothing and applies nothing for an empty store", async () => {
-    const { service } = await loadInstalledContent({ settingsService: settingsFixture(), getAppWindows: () => [], mcpManager: LEASE_ONLY_MCP } as unknown as IpcDeps, TOKEN, root);
+    const { service } = await loadInstalledContent({ settingsService: settingsFixture(), getAppWindows: () => [], mcpManager: IDLE_MCP, pluginBundleLifecycle: wirePackageGenerations() } as unknown as IpcDeps, TOKEN, root);
     expect(service.installed()).toEqual({ fonts: [], routineTemplates: [], broken: [] });
   });
 
@@ -240,7 +252,7 @@ describe("loadInstalledContent", () => {
     const { revocationSink } = await import("../domains/git-marketplace.js");
     const rule: RevocationRule = { kind: "skill", name: "review", sourceId: ruleSource, versions: "1.0.0", action: "disable", reason: "Withdrawn", at: "2026-01-01T00:00:00Z" };
     const skillStore = { setInstalledPackages: vi.fn(), ...agentPluginStoreFixture() };
-    const deps = { settingsService: settingsFixture(), skillStore, getAppWindows: () => [], mcpManager: LEASE_ONLY_MCP } as unknown as IpcDeps;
+    const deps = { settingsService: settingsFixture(), skillStore, getAppWindows: () => [], mcpManager: IDLE_MCP, pluginBundleLifecycle: wirePackageGenerations() } as unknown as IpcDeps;
     const { entry } = await install("skill", "review", { "SKILL.md": "---\nname: review\ndescription: Reviews.\n---\nReview the change.\n" }, { kind: "skill", name: "review", description: "Reviews." });
     expect(entry.origin.sourceId).toBe("acme");
 
@@ -268,8 +280,8 @@ describe("loadInstalledContent", () => {
   it.each(["verified", "missing"])("reports ownership from %s agent-plugin inventory", async (inventory) => {
     if (inventory === "verified") await writeFile(join(root, "ledger.json"), JSON.stringify({ version: 1, packages: [] }));
     const sources: Array<{ installedPackages(): Promise<ReadonlySet<string> | undefined> }> = [];
-    const mcpManager = { ...LEASE_ONLY_MCP, registerBundledCredentialSource: (_kind: string, source: { installedPackages(): Promise<ReadonlySet<string> | undefined> }) => { sources.push(source); } };
-    await loadInstalledContent({ settingsService: settingsFixture(), getAppWindows: () => [], mcpManager } as unknown as IpcDeps, TOKEN, root);
+    const mcpManager = { ...IDLE_MCP, registerBundledCredentialSource: (_kind: string, source: { installedPackages(): Promise<ReadonlySet<string> | undefined> }) => { sources.push(source); } };
+    await loadInstalledContent({ settingsService: settingsFixture(), getAppWindows: () => [], mcpManager, pluginBundleLifecycle: wirePackageGenerations() } as unknown as IpcDeps, TOKEN, root);
     expect(sources).toHaveLength(1);
     expect(await sources[0]!.installedPackages()).toEqual(
       inventory === "missing" ? undefined : new Set(),
@@ -292,7 +304,7 @@ describe("loadInstalledContent", () => {
     const register = vi.fn();
     const skillStore = { setInstalledPackages: vi.fn(), ...agentPluginStoreFixture() };
     const { service } = await loadInstalledContent({ settingsService: settingsFixture(), skillStore, getAppWindows: () => [],
-      mcpManager: { ...LEASE_ONLY_MCP, registerBundledCredentialSource: register } } as unknown as IpcDeps, TOKEN, root);
+      mcpManager: { ...IDLE_MCP, registerBundledCredentialSource: register }, pluginBundleLifecycle: wirePackageGenerations() } as unknown as IpcDeps, TOKEN, root);
     expect(service.installed().broken).toEqual([]);
     expect(skillStore.setInstalledAgentPlugins).toHaveBeenLastCalledWith([expect.objectContaining({ name: "writer-plugin" })]);
     expect(register).toHaveBeenCalledTimes(1);
@@ -303,7 +315,7 @@ describe("loadInstalledContent", () => {
   it("hands installed skills and agents to their stores, and reload applies an install made after load", async () => {
     const skillStore = { setInstalledPackages: vi.fn(), ...agentPluginStoreFixture(), userSkillFile: async () => null };
     const agentProfileStore = { setInstalledPackages: vi.fn(), ...agentPluginStoreFixture() };
-    const deps = { settingsService: settingsFixture(), skillStore, agentProfileStore, getAppWindows: () => [], mcpManager: LEASE_ONLY_MCP } as unknown as IpcDeps;
+    const deps = { settingsService: settingsFixture(), skillStore, agentProfileStore, getAppWindows: () => [], mcpManager: IDLE_MCP, pluginBundleLifecycle: wirePackageGenerations() } as unknown as IpcDeps;
     const loaded = await loadInstalledContent(deps, TOKEN, root);
     expect(skillStore.setInstalledPackages).toHaveBeenLastCalledWith([]);
     expect(agentProfileStore.setInstalledPackages).toHaveBeenLastCalledWith([]);
@@ -318,7 +330,7 @@ describe("loadInstalledContent", () => {
 
   it.runIf(process.platform === "win32").each(["replacement", "first install"])("keeps the committed skill projection when the selector refuses a %s", async (scenario) => {
     const skillStore = { setInstalledPackages: vi.fn(), ...agentPluginStoreFixture(), userSkillFile: async () => null };
-    const deps = { settingsService: settingsFixture(), skillStore, getAppWindows: () => [], mcpManager: LEASE_ONLY_MCP } as unknown as IpcDeps;
+    const deps = { settingsService: settingsFixture(), skillStore, getAppWindows: () => [], mcpManager: IDLE_MCP, pluginBundleLifecycle: wirePackageGenerations() } as unknown as IpcDeps;
     const { store, reload } = await loadInstalledContent(deps, TOKEN, root);
     const installSkill = (version: string, description: string) => install("skill", "review", {
       "SKILL.md": `---\nname: review\ndescription: ${description}\n---\nReview the change.\n`,
@@ -363,7 +375,7 @@ describe("loadInstalledContent", () => {
     const fetch = vi.fn(async () => { throw new Error("Unexpected MCP request"); });
     const mcpManager = new McpManager(new McpGovernance(), new ToolRegistry(), fetch, undefined, undefined, undefined, settingsService);
     const scriptHookManager = new ScriptHookManager();
-    const deps = { settingsService, mcpManager, scriptHookManager, getAppWindows: () => [] } as unknown as IpcDeps;
+    const deps = { settingsService, mcpManager, scriptHookManager, pluginBundleLifecycle: wirePackageGenerations(mcpManager, scriptHookManager), getAppWindows: () => [] } as unknown as IpcDeps;
     const name = "review-plugin";
     const ledgerPath = join(root, "ledger.json");
     const installPlugin = (store: ContentStore, version: string) => {
@@ -436,7 +448,7 @@ describe("loadInstalledContent", () => {
     const skillStore = { setInstalledPackages: vi.fn(), ...agentPluginStoreFixture() };
     const agentProfileStore = { setInstalledPackages: vi.fn(), ...agentPluginStoreFixture() };
     const personaPromptStore = agentPluginStoreFixture();
-    const deps = { settingsService: settingsFixture(), skillStore, agentProfileStore, personaPromptStore, getAppWindows: () => [], mcpManager: LEASE_ONLY_MCP } as unknown as IpcDeps;
+    const deps = { settingsService: settingsFixture(), skillStore, agentProfileStore, personaPromptStore, getAppWindows: () => [], mcpManager: IDLE_MCP, pluginBundleLifecycle: wirePackageGenerations() } as unknown as IpcDeps;
     const loaded = await loadInstalledContent(deps, TOKEN, root);
     const files = {
       "plugin.json": JSON.stringify({ $schema: "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json", name: "writer-plugin", version: "1.0.0", description: "Writing tools" }),
@@ -475,7 +487,6 @@ vi.mock("../../shared/windows-path-facts.js", async (original) =>
 const journalRefusalCases = [1, 2].flatMap((version) => (["reinstall", "uninstall"] as const).map((action) => ({ version, action })));
 it.each(journalRefusalCases)("refuses v$version journal $action before selection and preserves retained snapshots and IPC rows", async ({ version, action }) => {
   const root = mkdtempSync(join(tmpdir(), "ave-review-"));
-  const { settingsFilePath } = await import("../../data/settings-store.js");
   const packages = join(root, "packages");
   const profile = join(root, "profile");
   const options = { userDataPath: profile, encryption: unavailableSecretEncryption };
@@ -502,7 +513,8 @@ it.each(journalRefusalCases)("refuses v$version journal $action before selection
   const journal = JSON.stringify({ version, packages: [candidate], pendingInstall: { installId, previous } });
   await writeFile(ledgerPath, journal);
   await mkdir(profile);
-  const path = settingsFilePath(profile);
+  vi.stubEnv("AVE_HOME", root);
+  const path = seedableSettingsFile();
   const original = JSON.stringify({
     appliedMigrations: ["system-app-mode-removed", "built-in-default-models-cleared", "fallback-chain-mid-conversation-marked"],
     marketplace: { installedMessagingConnections: [connection] },
@@ -519,7 +531,6 @@ it.each(journalRefusalCases)("refuses v$version journal $action before selection
   };
   const key = `${kind}:${name}`;
 
-  vi.stubEnv("AVE_HOME", root);
   const platform = vi.spyOn(process, "platform", "get").mockReturnValue("win32");
   try {
     const makeSettings = () => new SettingsService(options);

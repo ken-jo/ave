@@ -217,7 +217,7 @@ describe("independent home anchors", () => {
       for (const root of [home, shellHome, passwd]) {
         // The read floor denies each Ave home as one directory instead of its file rows.
         if (floor === "read") expect(denied).toContain(join(root, ".ave"));
-        for (const entry of SENSITIVE_PATH_ENTRIES.filter((entry) => entry.anchor !== "root"
+        for (const entry of SENSITIVE_PATH_ENTRIES.filter((entry) => entry.anchor !== "root" && !entry.closedByFolder
           && !(floor === "read" && entry.anchor === "ave-home" && entry.kind === "file"))) {
           expect(denied).toContain(join(root, ...(entry.anchor === "ave-home" ? [".ave"] : []), ...entry.segments));
         }

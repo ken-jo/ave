@@ -1,3 +1,4 @@
+import { holdUntilSettingsRead, settingsWereRead } from "../../../data/settings-read-state.js";
 import type { TurnCallbacks } from "../../../engine/turn/types.js";
 import { turnExtensionPolicyContext } from "../../../shared/turn-extension-policy.js";
 import { testSurface } from "../../../__tests__/support/approval-surface.js";
@@ -8,7 +9,6 @@ import type { ConversationLoop } from "../../../engine/conversation-loop.js";
 import { collectPermissionEvents } from "../../../__tests__/support/permission-events.js";
 import { mkdir, mkdtemp, readFile, writeFile, rm, realpath } from "node:fs/promises";
 import { join } from "node:path";
-import { withSourceHostResources } from "../../../__tests__/support/source-host-resources.js";
 import { tmpdir } from "node:os";
 import * as fileMentionContext from "../../handlers/file-mention-context.js";
 import { formatFileMentionReference } from "../../../shared/file-mention-reference.js";
@@ -21,8 +21,10 @@ import { SessionGoalStore } from "../../../main/session-goal-store.js";
 import type { SessionGoal } from "../../../shared/session-goal.js";
 import { approvalSurfaceRegistry } from "../../../permissions/approval-surface-registry.js";
 import { installNativeChatWindow, nativeChatFrameEvent } from "../../../__tests__/support/native-chat-window.js";
-import { isRemoteControllerBoundToSession, type RemoteControllerAuthority } from "../../../shared/chat-origin.js";
+import { isOwnersConnection, isRemoteControllerBoundToSession, type RemoteControllerAuthority } from "../../../shared/chat-origin.js";
 import type { ConversationInputReply } from "../../../shared/conversation-input-command.js";
+import { SessionMetadataUnreadableError } from "../../../memory/session-metadata-read.js";
+import { storedMetadata } from "../../../__tests__/support/stored-metadata.js";
 
 // What preload sends once it consumed the click's gesture token: main runs a replay as the user's turn only with it.
 const KEYBOARD_GESTURE = { inputOrigin: "user-keyboard", userActivation: true } as const;
@@ -55,6 +57,7 @@ vi.mock("electron", () => ({
 
 // Releasing a group must end its stream to the desktop.
 const unsubscribes: ReturnType<typeof vi.fn>[] = [];
+const replaceDamagedMetadata = vi.fn(async () => "/copy.bak");
 vi.mock("../../../boot/desktop-turn-stream.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../../boot/desktop-turn-stream.js")>();
   return {
@@ -224,7 +227,8 @@ async function registerWithGroups(
       markMainActiveResume: vi.fn(async () => undefined),
       saveSessionMetadata: vi.fn(async () => undefined),
       updateSessionMetadata: vi.fn(async () => undefined),
-      loadSessionMetadata: vi.fn((_id: string) => null),
+      readSessionMetadataStrict: vi.fn((_id: string) => storedMetadata(null)),
+      replaceDamagedMetadata,
       saveSession: vi.fn(async () => undefined),
       pruneCheckpointsDiscardedByRewind: vi.fn(async () => undefined),
       listSessions: vi.fn(() => []),
@@ -239,9 +243,10 @@ async function registerWithGroups(
     save: async (sessionId, goal) => { goalDisk.set(sessionId, goal); },
   });
 
-  registerChatHandlers({
+  const surfaceRuntime = createConversationSurfaceRuntime();
+  const deps = {
     conversationLoop: main,
-    conversationSurfaceRuntime: createConversationSurfaceRuntime(),
+    conversationSurfaceRuntime: surfaceRuntime,
     chatGroupLifecycle: lifecycle,
     settingsService: {
       get: vi.fn((key?: string) => (key === "llm" ? fakeLlmSettings() : {})),
@@ -251,9 +256,10 @@ async function registerWithGroups(
     sessionGoalStore,
     getMainWindow: vi.fn(() => window ?? null),
     ...(approvalGate && { approvalGate }),
-  } as unknown as Parameters<typeof registerChatHandlers>[0]);
+  } as unknown as Parameters<typeof registerChatHandlers>[0];
+  registerChatHandlers(deps);
   const invoke = (channel: string, ...args: unknown[]) => handlers.get(channel)!(nativeChatFrameEvent(), ...args);
-  return { main, groups, createGroupLoop, onLoopCleaned, invoke, memoryManager, sessionGoalStore, lifecycle };
+  return { main, groups, createGroupLoop, onLoopCleaned, invoke, memoryManager, sessionGoalStore, lifecycle, deps, surfaceRuntime };
 }
 
 function fakeRenderer(): {
@@ -269,8 +275,6 @@ function fakeRenderer(): {
   return { window: { isDestroyed: () => false, isFocused: () => true, webContents: { on } }, events };
 }
 
-withSourceHostResources();
-
 describe("ave:chat:* with chat groups", () => {
   beforeEach(async () => {
     handlers.clear();
@@ -279,6 +283,18 @@ describe("ave:chat:* with chat groups", () => {
     turnReviewOverride.run = undefined;
     vi.clearAllMocks();
     await installNativeChatWindow();
+  });
+
+  it("refuses a send while the settings cannot be read, so the message stays in the composer", async () => {
+    const { invoke, main } = await registerWithGroups();
+    const runTurn = vi.fn();
+    Object.assign(main, { runTurn });
+    holdUntilSettingsRead("/ave/config/settings.json");
+    try {
+      await expect(invoke(CHANNELS.chat.send, { input: "Hello", ...KEYBOARD_GESTURE }, MAIN_CHAT_GROUP_ID))
+        .resolves.toEqual({ ok: false, error: "settings-not-read" });
+    } finally { settingsWereRead(); }
+    expect(runTurn).not.toHaveBeenCalled();
   });
 
   it.each([false, true])("refuses a send for the previous session without starting or interrupting a turn (%s)", async (interrupt) => {
@@ -336,8 +352,9 @@ describe("ave:chat:* with chat groups", () => {
       removeRoutine: async () => false,
     });
     main.hasProvider.mockReturnValue(true);
-    const runTurn = vi.fn(async () => {
+    const runTurn = vi.fn(async (_input: string, callbacks: TurnCallbacks) => {
       await new Promise<void>((resolve) => setImmediate(resolve));
+      callbacks.onInputAdmitted?.();
       const outcome = await tool.execute({ execution: "llm-session", schedule: { at: futureIso() }, prePrompt: "Check the build" },
         { ...toolExecutionContext(), metadata: { sessionId } });
       expect(outcome.isError).toBe(false);
@@ -374,7 +391,8 @@ describe("ave:chat:* with chat groups", () => {
     Object.assign(memoryManager.sessions, { updateSessionMetadata: update });
     main.hasProvider.mockReturnValue(true);
     const tool = vi.fn(async () => "Done");
-    Object.assign(main, { runTurn: async () => {
+    Object.assign(main, { runTurn: async (_input: string, callbacks: TurnCallbacks) => {
+      callbacks.onInputAdmitted?.();
       const text = await tool();
       await sessions.saveSession(id, [{ role: "assistant", content: text }]);
       return { text, toolCalls: [], route: "llm", stopReason: "end_turn" };
@@ -402,6 +420,79 @@ describe("ave:chat:* with chat groups", () => {
     expect(rows.map((row) => row.typed)).toEqual([true, undefined]);
   });
 
+  describe("a message sent from the paired page while an answer runs", () => {
+    async function answering() {
+      const { createConversationCommandPort, createTailnetControllerActor } = await import("../../../main/conversation-command-port.js");
+      const { invoke, main, deps, surfaceRuntime } = await registerWithGroups();
+      main.hasProvider.mockReturnValue(true);
+      const share = { current: true };
+      const actor = createTailnetControllerActor("a".repeat(64), {
+        pairedShare: { pairingId: crypto.randomUUID(), pairingEpoch: 1, shareId: crypto.randomUUID(), shareEpoch: 1, scope: crypto.randomUUID() },
+        pairedShareGuard: { isCurrent: () => share.current, refreshCurrent: async () => share.current },
+      });
+      const port = createConversationCommandPort(deps, surfaceRuntime);
+      const turns: { input: string; options: Record<string, unknown>; end: () => void }[] = [];
+      Object.assign(main, { runTurn: (input: string, callbacks: TurnCallbacks, _signal: AbortSignal | undefined, options: Record<string, unknown>) => new Promise((resolve) => {
+        callbacks.onInputAdmitted?.();
+        turns.push({ input, options, end: () => { resolve({ text: "", toolCalls: [], route: "default", stopReason: "end_turn" }); } });
+      }) });
+      const queue = async (command: object) => await invoke(CHANNELS.chat.queueInput, command, MAIN_CHAT_GROUP_ID) as Extract<ConversationInputReply, { ok: true }>;
+      const { snapshot: { generation } } = await queue({ kind: "snapshot" });
+      void invoke(CHANNELS.chat.send, { ...KEYBOARD_GESTURE, input: "at the desk" }, MAIN_CHAT_GROUP_ID);
+      await vi.waitFor(() => expect(turns).toHaveLength(1));
+      const fromPage = (input: string, mark: string, attachments?: unknown[]) => port.submit?.(actor, {
+        kind: "message.send", payload: { input, ...(attachments && { attachments }) },
+        publicTurn: { turnId: `tailnet-turn_${mark.repeat(43)}`, abortController: new AbortController() },
+      });
+      return { queue, turns, port, actor, share, fromPage, atDesk: (text: string) => queue({ kind: "add", mode: "queue", generation, text }) };
+    }
+
+    it("waits in the desk's list and runs in its turn with the page's own authority", async () => {
+      const { queue, turns, port, actor, fromPage, atDesk } = await answering();
+      expect(fromPage("from the phone", "A")).toMatchObject({ waiting: true });
+      await atDesk("typed later");
+      fromPage("again from the phone", "B");
+      expect((await queue({ kind: "snapshot" })).snapshot.rows).toMatchObject([
+        { text: "from the phone", mode: "queue", fromPage: true }, { text: "typed later" }, { text: "again from the phone", fromPage: true },
+      ]);
+      expect(port.ownTurn?.(actor)).toBeUndefined();
+      const own = [];
+      for (let index = 0; index < 4; index += 1) {
+        await vi.waitFor(() => expect(turns).toHaveLength(index + 1));
+        own.push(port.ownTurn?.(actor)?.at(-1));
+        turns[index].end();
+      }
+      expect(own).toEqual([undefined, "A", undefined, "B"]);
+      expect(turns.map(({ input, options }) => [input, options.inputOrigin, (options.remoteControllerAuthority as RemoteControllerAuthority | undefined)?.actorId])).toEqual([
+        ["at the desk", "user-keyboard", undefined],
+        ["from the phone", "tailnet-surface", actor.actorId],
+        ["typed later", "queue-auto", undefined],
+        ["again from the phone", "tailnet-surface", actor.actorId],
+      ]);
+      // The same origin and connection as a message that goes out at once: an address written in it opens as in typed-own-address.test.ts.
+      expect(turns.map(({ options }) => isOwnersConnection(options.remoteControllerAuthority as RemoteControllerAuthority | undefined))).toEqual([false, true, false, true]);
+      await vi.waitFor(async () => expect((await queue({ kind: "snapshot" })).snapshot.rows).toEqual([]));
+    });
+
+    it("does not run once the share has ended, and holds up nothing else", async () => {
+      const { queue, turns, share, fromPage, atDesk } = await answering();
+      fromPage("from the phone", "A");
+      await atDesk("typed later");
+      share.current = false;
+      turns[0].end();
+      await vi.waitFor(() => expect(turns.map(({ input }) => input)).toEqual(["at the desk", "typed later"]));
+      expect((await queue({ kind: "snapshot" })).snapshot.rows).toMatchObject([{ text: "from the phone", delivery: { state: "paused", reason: "remote-controller-revoked" } }]);
+      turns[1].end();
+    });
+
+    it("says why a message with an image cannot wait", async () => {
+      const { queue, turns, fromPage } = await answering();
+      expect(fromPage("look", "A", [{ type: "image" }])).toMatchObject({ refused: "attachment-while-running" });
+      expect((await queue({ kind: "snapshot" })).snapshot.rows).toEqual([]);
+      turns[0].end();
+    });
+  });
+
   it("names its group or is refused — there is no default tile", async () => {
     const { invoke, createGroupLoop } = await registerWithGroups();
     await expect(invoke(CHANNELS.chat.listCustomCommands)).rejects.toThrow("chat-group-required");
@@ -417,8 +508,9 @@ describe("ave:chat:* with chat groups", () => {
     securitySettingsGestures.observe(nativeChatFrameEvent().sender);
     const verified: boolean[] = [];
     main.hasProvider.mockReturnValue(true);
-    Object.assign(main, { runTurn: async (input: string) => {
+    Object.assign(main, { runTurn: async (input: string, callbacks: TurnCallbacks) => {
       await new Promise<void>(resolve => setImmediate(resolve));
+      callbacks.onInputAdmitted?.();
       verified.push(isDirectSkillMemoryOwnerInput(input));
       return { text: "Done", toolCalls: [], route: "llm", stopReason: "end_turn" };
     } });
@@ -446,7 +538,7 @@ describe("ave:chat:* with chat groups", () => {
     Object.assign(main, { deps: { skillMemory: { queueArchive } } });
     Object.assign(memoryManager.sessions, {
       hasSessionMetadataFile: (sessionId: string) => sessionId === id,
-      loadSessionMetadata: (sessionId: string) => sessionId === id ? { archivedAt, projectRoot } : null,
+      readSessionMetadataStrict: (sessionId: string) => storedMetadata(sessionId === id ? { archivedAt, projectRoot } : null),
       updateSessionRowFields: async (_id: string, fields: { archivedAt: string | null }) => { archivedAt = fields.archivedAt; },
     });
     const archive = (archived: boolean) => invoke(CHANNELS.chat.sessionUpdate, { sessionId: id, archived });
@@ -494,9 +586,10 @@ describe("ave:chat:* with chat groups", () => {
     const fixture = await registerWithGroups();
     const sessionId = fixture.main.getSessionId();
     const inputs: string[] = [];
-    Object.assign(fixture.main, { runTurn: async (input: string, _callbacks: TurnCallbacks, direct: AbortSignal | undefined, options?: { abortSignal?: AbortSignal }) => {
+    Object.assign(fixture.main, { runTurn: async (input: string, callbacks: TurnCallbacks, direct: AbortSignal | undefined, options?: { abortSignal?: AbortSignal }) => {
       const signal = direct ?? options?.abortSignal;
       if (!signal) throw new Error("the turn has no signal");
+      callbacks.onInputAdmitted?.();
       inputs.push(input === "look at this first" ? "person" : "goal");
       if (inputs.at(-1) === "goal") await new Promise<void>((resolve) => { signal.addEventListener("abort", () => { resolve(); }, { once: true }); });
       return { text: "", toolCalls: [], route: "default", stopReason: signal.aborted ? "interrupted" : "end_turn" };
@@ -1001,7 +1094,13 @@ describe("ave:chat:* with chat groups", () => {
     expect(refusedBack).toMatchObject({ ok: false, error: "session-open-in-other-group", holderChatGroupId: "group-2" });
     expect(main.resetAndResume).not.toHaveBeenCalled();
 
+    second.resetAndResume.mockRejectedValueOnce(new SessionMetadataUnreadableError());
+    expect(await invoke(CHANNELS.chat.sessionResume, sessionUuid("session-archived"), "group-2"))
+      .toMatchObject({ ok: false, error: "session-unreadable" });
+    expect(replaceDamagedMetadata).not.toHaveBeenCalled();
+    second.resetAndResume.mockRejectedValueOnce(new SessionMetadataUnreadableError(true));
     const loaded = await invoke(CHANNELS.chat.sessionResume, sessionUuid("session-archived"), "group-2");
+    expect(loaded).toMatchObject({ savedDetailsCopy: "/copy.bak" });
     expect(loaded).toMatchObject({ ok: true });
     expect(second.resetAndResume).toHaveBeenCalledWith(sessionUuid("session-archived"));
   });
@@ -1607,7 +1706,10 @@ describe("ave:chat:* across several main windows", () => {
       await call(CHANNELS.chat.getHistory, MAIN_CHAT_GROUP_ID);
       const loop = setup.groups.get("window-20:main");
       if (!loop) throw new Error("Missing remote group");
-      const runTurn = vi.fn(async (..._args: unknown[]) => ({ text: "", toolCalls: [], route: "default", stopReason: "end" }));
+      const runTurn = vi.fn(async (_input: string, callbacks: TurnCallbacks, ..._args: unknown[]) => {
+        callbacks.onInputAdmitted?.();
+        return { text: "", toolCalls: [], route: "default", stopReason: "end" };
+      });
       Object.assign(loop, { runTurn });
       const turnOptions = () => runTurn.mock.calls[0]?.find((arg) => typeof arg === "object" && arg !== null && "inputOrigin" in arg);
       const deskSender = desk.window.webContents;
@@ -1636,6 +1738,45 @@ describe("ave:chat:* across several main windows", () => {
       await call(CHANNELS.chat.queueInput, { kind: "add", mode: "queue", generation: snapshot.generation, text: "next" }, MAIN_CHAT_GROUP_ID, true);
       await vi.waitFor(() => expect(runTurn).toHaveBeenCalledTimes(2));
       expect(typedText()).toEqual(own ? ["next"] : []);
+    });
+
+    it.each(["owner", "guest", "revoked", "disconnected"] as const)("reserves fresh input during the final save only for a live owner window (%s)", async scenario => {
+      const { call, runTurn, loop, pairing, cut } = await pairedComputer(undefined, scenario === "guest" ? undefined : true);
+      const save = deferred<void>();
+      runTurn.mockImplementationOnce(async (_input, callbacks) => {
+        callbacks.onInputAdmitted?.();
+        await save.promise;
+        return { text: "", toolCalls: [], route: "default", stopReason: "interrupted" };
+      });
+      const queue = (command: unknown, keyboard = false) => call(CHANNELS.chat.queueInput, command, MAIN_CHAT_GROUP_ID, keyboard);
+      const { snapshot } = await queue({ kind: "snapshot" }) as { snapshot: { generation: string } };
+      const original = call(CHANNELS.chat.send, { ...KEYBOARD_GESTURE, input: "first" }, MAIN_CHAT_GROUP_ID);
+      await vi.waitFor(() => expect(runTurn).toHaveBeenCalledOnce());
+      const stop = call(CHANNELS.chat.abort, MAIN_CHAT_GROUP_ID);
+      try {
+        await vi.waitFor(async () => expect(await queue({ kind: "snapshot" })).toMatchObject({ stopping: true }));
+        const draft = { kind: "interrupt", ids: [], generation: snapshot.generation, draft: { text: "next" } };
+        const refused = { ok: false, error: "user-keyboard-required" };
+        expect(await queue(draft, true)).toEqual(refused);
+        const reserve = { ...draft, afterStop: true };
+        expect(await queue(reserve)).toEqual(refused);
+        expect(await queue(reserve, true)).toMatchObject(scenario === "guest" ? refused : { ok: true });
+        expect(runTurn).toHaveBeenCalledOnce();
+        if (scenario === "revoked") pairing.current = false;
+        if (scenario === "disconnected") cut.abort();
+      } finally {
+        save.resolve();
+        await Promise.all([stop, original]);
+      }
+      if (scenario === "owner") {
+        await vi.waitFor(() => expect(runTurn).toHaveBeenCalledTimes(2));
+        const options = runTurn.mock.lastCall?.find(arg => typeof arg === "object" && arg !== null && "inputOrigin" in arg) as { remoteControllerAuthority?: RemoteControllerAuthority };
+        expect(options).toMatchObject({ inputOrigin: "tailnet-surface", typedText: ["next"] });
+        expect(isRemoteControllerBoundToSession(options.remoteControllerAuthority, loop.sessionId)).toBe(true);
+      } else {
+        await new Promise(resolve => setImmediate(resolve));
+        expect(runTurn).toHaveBeenCalledOnce();
+      }
     });
 
     it("runs a queued message as the remote user too", async () => {
@@ -1821,7 +1962,10 @@ describe("ave:chat:* across several main windows", () => {
     it("stops a turn it started when the pairing is cut, also after the office took the conversation", async () => {
       const { call, atDesk, cut, loop, runTurn } = await pairedComputer();
       const answer = deferred<{ text: string; toolCalls: never[]; route: string; stopReason: string }>();
-      runTurn.mockImplementation(() => answer.promise);
+      runTurn.mockImplementation((_input, callbacks) => {
+        callbacks.onInputAdmitted?.();
+        return answer.promise;
+      });
       const sent = call(CHANNELS.chat.send, { ...KEYBOARD_GESTURE, input: "hello" }, MAIN_CHAT_GROUP_ID);
       await vi.waitFor(() => expect(runTurn).toHaveBeenCalledOnce());
       await expect(atDesk(CHANNELS.chat.sessionResume, loop.sessionId, MAIN_CHAT_GROUP_ID, { take: true })).resolves.toMatchObject({ moved: true });

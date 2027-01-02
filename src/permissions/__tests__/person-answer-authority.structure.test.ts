@@ -1,4 +1,3 @@
-import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 // A person's answer becomes authority only as a `StandingAnswer`, and only the owner (pending-answer-policy.ts) makes one. The
 // `@ts-expect-error` lines are compile-time probes: `bun run check:typecheck-tests` fails when one of them compiles.
 import { readdirSync, readFileSync, statSync } from "node:fs";
@@ -20,8 +19,6 @@ import * as owner from "../pending-answer-policy.js";
 import { openPendingAnswerCard, personAnswerStands, spendStandingAnswer, standingAnswerFor, toolUseAction, type StandingAnswer } from "../pending-answer-policy.js";
 import type { PermissionCheckResult, PermissionManager } from "../permission-manager.js";
 import { captureShellWorkingDirectoryIdentity } from "../shell-working-directory-identity.js";
-
-withSourceHostResources();
 
 const SRC = fileURLToPath(new URL("../..", import.meta.url));
 const OWNER = "permissions/pending-answer-policy.ts";
@@ -362,7 +359,7 @@ describe("authority from a person's answer", () => {
     const sites = (name: string) => calls(name).map(({ where }) => where).sort();
     expect(sites("commitStagedAllowSaves")).toEqual([`${OWNER}#saveStandingAnswerRule`]);
     expect(sites("pendingAnswerDefersAllowSaves")).toEqual(["permissions/approval-gate.ts#requestAndWait"]);
-    expect(sites("stageAllowSave")).toEqual(["ipc/domains/permissions.ts#registerPermissionsHandlers", "ipc/domains/permissions.ts#registerPermissionsHandlers"]);
+    expect(sites("stageAllowSave")).toEqual(["permissions/approval-record.ts#createCardAnswerRecorder", "permissions/approval-record.ts#createCardAnswerRecorder"]);
     const cards = calls("openPendingAnswerCard");
     const asks = calls("bindPendingAnswerRequest");
     const saves = calls("saveStandingAnswerRule");
@@ -541,7 +538,7 @@ describe("authority from a person's answer", () => {
         const page = "main/tailnet-work-decisions.ts#applyDecision";
         expected.push(page);
         const call = requireNode(asks.find(({ where }) => where === page), page).node;
-        expect(call.arguments.map(arg => arg.getText())).toEqual(["request.input.handle", "request.input.choice", "page"]);
+        expect(call.arguments.map(arg => arg.getText())).toEqual(["request.input.handle", "request.input.choice", "page", "request.input.starts"]);
       }
       expect(asks.map(({ where }) => where).sort()).toEqual(expected.sort());
       for (const site of matching) {

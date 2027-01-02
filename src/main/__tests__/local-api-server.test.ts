@@ -5,6 +5,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { answeringRequestAndWait } from "../../__tests__/support/answering-approval-gate.js";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { Server } from "node:net";
+import { createHash } from "node:crypto";
+import * as windows from "../windows-paths/query-core.js";
+import { setAveHomeConfigurationOwner } from "../../shared/ave-home-configuration-access.js";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import {
@@ -461,6 +464,122 @@ describe("local-api-server", () => {
       expect(permissionEvents()).toContainEqual(expect.objectContaining({
         event: "local_agent_request_refused", reasonCode: "no-routable-handler",
       }));
+    });
+  });
+
+  describe("profile-bound discovery", () => {
+    function listener() {
+      process.env.AVE_LOCAL_API = "1";
+      setAveHomeConfigurationOwner({ hasSingleInstanceLock: () => true, hasProfileReader: () => true });
+      const first = new AbortController();
+      const next = new AbortController();
+      let active = first;
+      let registered: string | undefined;
+      const core = new windows.WindowsQueryCore("unused", "", home);
+      vi.spyOn(core, "profileSignal", "get").mockImplementation(() => active.signal);
+      const restored = vi.spyOn(core, "profileRestored").mockImplementation(async () => {
+        active = next;
+        registered = undefined;
+        return true;
+      });
+      const auth = vi.spyOn(core, "localApi").mockImplementation(async (operation, digest, signal) => {
+        if (signal !== active.signal || signal.aborted) return false;
+        if (operation === "open") registered = digest;
+        if (registered !== digest) return false;
+        if (operation === "close") registered = undefined;
+        return true;
+      });
+      vi.spyOn(windows, "windowsQueryCore").mockReturnValue(core);
+      return { first, next, core, restored, auth, start: () => maybeStartLocalApiServer({ services: makeServices({}), ...START_ARGS }) };
+    }
+    afterEach(async () => {
+      try { await stopLocalApiServer(); } finally { vi.restoreAllMocks(); }
+    });
+
+    it.each([false, true])("replaces the bearer only after the retained profile returns (paused %s)", async paused => {
+      const { first, next, auth, start, core } = listener();
+      await start();
+      const before = readInfo(home);
+      let resume!: () => void;
+      const gate = new Promise<void>(resolve => { resume = resolve; });
+      const wait = vi.spyOn(core, "listenerRestored");
+      if (paused) wait.mockImplementationOnce(async reader => {
+        await gate;
+        return !reader.aborted && core.profileRestored();
+      });
+      first.abort();
+      const pending = start();
+      if (paused) {
+        await vi.waitFor(() => expect(wait).toHaveBeenCalledOnce());
+        expect(readInfo(home).port).toBe(0);
+        expect(auth).toHaveBeenCalledTimes(1);
+        resume();
+      }
+      const result = await pending;
+      const after = readInfo(home);
+      expect(result?.port).toBeGreaterThan(0);
+      expect(after.port).toBe(result?.port);
+      expect(after.secret === before.secret).toBe(false);
+      for (const [key, expected] of [[before.secret, 401], [after.secret, 200]] as const) {
+        const response = await fetch(`http://127.0.0.1:${after.port}/v1/health`, {
+          headers: { authorization: `Bearer ${key}` },
+        });
+        await response.text();
+        expect(response.status).toBe(expected);
+      }
+      await stopLocalApiServer();
+      expect(auth.mock.calls.map(([op]) => op)).toEqual(["open", "open", "check", "check", "close"]);
+      expect(auth).toHaveBeenLastCalledWith("close", createHash("sha256").update(after.secret).digest("hex"), next.signal);
+    });
+
+    it("waits for a third owner if the second is lost before publication", async () => {
+      const { first, next, auth, start, restored } = listener();
+      const last = new AbortController();
+      await start();
+      const before = readInfo(home);
+      const core = windows.windowsQueryCore();
+      if (!core) throw new Error("Missing profile");
+      const resume = restored.getMockImplementation();
+      if (!resume) throw new Error("Missing profile recovery");
+      restored.mockImplementationOnce(resume).mockImplementationOnce(async () => {
+        vi.spyOn(core, "profileSignal", "get").mockReturnValue(last.signal);
+        return true;
+      });
+      auth.mockImplementationOnce(async () => {
+        next.abort();
+        throw new Error("Owner lost during registration");
+      }).mockResolvedValue(true);
+      first.abort();
+      const after = await start();
+      expect(after?.port).toBeGreaterThan(0);
+      expect(readInfo(home).secret === before.secret).toBe(false);
+      expect(restored).toHaveBeenCalledTimes(2);
+      expect(auth.mock.calls.map(([op]) => op)).toEqual(["open", "open", "open"]);
+      expect(auth.mock.calls.at(-1)?.[2]).toBe(last.signal);
+    });
+
+    it("cannot restart a listener after shutdown overtakes recovery", async () => {
+      const { first, auth, start, restored } = listener();
+      const restore = Promise.withResolvers<boolean>();
+      restored.mockReturnValue(restore.promise);
+      await start();
+      first.abort();
+      const pending = start();
+      await vi.waitFor(() => expect(restored).toHaveBeenCalledOnce());
+      await stopLocalApiServer();
+      restore.resolve(true);
+      expect(await pending).toBeNull();
+      expect(readInfo(home).port).toBe(0);
+      expect(auth).toHaveBeenCalledTimes(1);
+    });
+
+    it("does not reopen after losing the original profile reader", async () => {
+      const { auth, start, restored } = listener();
+      await start();
+      setAveHomeConfigurationOwner({ hasSingleInstanceLock: () => true, hasProfileReader: () => true });
+      expect(await start()).toBeNull();
+      expect(restored).not.toHaveBeenCalled();
+      expect(auth.mock.calls.map(([op]) => op)).toEqual(["open", "close"]);
     });
   });
 

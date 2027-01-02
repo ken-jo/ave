@@ -11,6 +11,7 @@ import { llmSettingsForRoute } from "../../engine/conversation-route.js";
 import { onSubscriptionRuntimeStatusChanged } from "../../main/subscription-runtime-service.js";
 import type { QueueDelivery } from "../../shared/chat-origin.js";
 import type { IpcDeps } from "../types.js";
+import type { SendFromPage } from "../../engine/conversation-surface-runtime.js";
 import { type ConversationInputClaim, ConversationInputQueue } from "../../engine/conversation-input-queue.js";
 import { ConversationInputCommandSchema, type ConversationInputState } from "../../shared/conversation-input-command.js";
 
@@ -100,6 +101,7 @@ export interface ConversationInputAdmission {
 
 interface ConversationInputOwner {
   terminal?: TerminalPaneInput;
+  allowDraftAfterStop?: true;
   getSessionId(): string;
   isCurrent(): boolean;
   isHeld(): boolean;
@@ -107,7 +109,7 @@ interface ConversationInputOwner {
   isResetting?(): boolean;
   isBusy(): boolean;
   isTurnRunning(): boolean;
-  send(claim: ConversationInputClaim, admission: ConversationInputAdmission, finish: (result: unknown) => void, keyboardIntent?: VerifiedUserKeyboardIntent): boolean;
+  send(claim: ConversationInputClaim, admission: ConversationInputAdmission, finish: (result: unknown) => void, keyboardIntent?: VerifiedUserKeyboardIntent, sendFromPage?: SendFromPage): boolean;
   stop?(): void;
   steer?(queue: ConversationInputQueue): void;
   publish(state: ConversationInputState): void;
@@ -147,7 +149,17 @@ export function observeQueueReadiness(loop: ConversationLoop, deps: IpcDeps, cha
 }
 
 function queueRefusal(result: unknown): string | undefined {
-  if (result instanceof Error) return "send-failed";
+  if (result instanceof Error) {
+    switch (result.message) {
+      case "session-owner-paused":
+      case "session-owner-retry":
+      case "session-owner-unavailable":
+      case "turn-cancelled-before-start":
+        return result.message;
+      default:
+        return "send-failed";
+    }
+  }
   if (typeof result === "object" && result !== null && "error" in result && typeof result.error === "string") return result.error;
   return undefined;
 }
@@ -156,13 +168,15 @@ function queueRefusal(result: unknown): string | undefined {
 export class ConversationInputBinding {
   private queue = new ConversationInputQueue();
   private epoch: number;
-  private intent: { ids: ReadonlySet<string>; keyboardIntent?: VerifiedUserKeyboardIntent; interrupting: boolean } | undefined;
+  private intent: { ids: ReadonlySet<string>; keyboardIntent?: VerifiedUserKeyboardIntent; interrupting: boolean; afterStopId?: string; ownWindow?: () => boolean } | undefined;
   private stopRequested = false;
   private settlementStopRequested = false;
+  private releaseRequested = false;
   private cleanup: (() => void)[] = [];
   private revision = 0;
   private lastState: ConversationInputState | undefined;
   private disposed = false;
+  private readonly pageSenders = new Map<string, SendFromPage>();
 
   constructor(private readonly sessionEpoch: () => number, private readonly owner: ConversationInputOwner) {
     this.epoch = sessionEpoch();
@@ -177,6 +191,7 @@ export class ConversationInputBinding {
       this.intent = undefined;
       this.stopRequested = false;
       this.settlementStopRequested = false;
+      this.releaseRequested = false;
       this.epoch = epoch;
     }
     return this.queue;
@@ -189,11 +204,12 @@ export class ConversationInputBinding {
   retire(): void {
     if (this.disposed) return;
     this.disposed = true;
+    this.pageSenders.clear();
     this.queue.retire();
     this.owner.terminal?.prune();
     this.intent = undefined;
     if (this.lastState && this.owner.isCurrent()) {
-      this.owner.publish({ ...this.lastState, snapshot: this.queue.snapshot(), running: false, held: false, revision: ++this.revision });
+      this.owner.publish({ ...this.lastState, snapshot: this.queue.snapshot(), running: false, stopping: undefined, afterStopId: undefined, held: false, revision: ++this.revision });
     }
     for (const unsubscribe of this.cleanup.splice(0)) unsubscribe();
   }
@@ -201,7 +217,9 @@ export class ConversationInputBinding {
   observeOutcome(result: unknown): void {
     const queue = this.current();
     const stopped = this.stopRequested;
+    const release = this.releaseRequested;
     this.stopRequested = false;
+    this.releaseRequested = false;
     if (result && typeof result === "object" && "projectWorkRevoked" in result && result.projectWorkRevoked === true) {
       queue.retire();
       this.intent = undefined;
@@ -215,7 +233,29 @@ export class ConversationInputBinding {
       && (result instanceof Error || (stopReason !== undefined && stopReason !== "end_turn"))) {
       this.intent = undefined;
       queue.pause();
-    }
+    } else if (release && !stopped && stopReason === "end_turn") queue.resume();
+  }
+
+  waiting() {
+    const { rows, paused } = this.current().snapshot();
+    return { count: rows.length, held: paused };
+  }
+
+  /** A message sent from a paired page while an answer runs waits here like one typed in the window. */
+  holdFromPage(text: string, send: SendFromPage): "held" | "queue-full" | undefined {
+    const queue = this.current();
+    if (this.disposed || !this.owner.isCurrent() || this.owner.isResetting?.()) return undefined;
+    if (queue.isFull(text)) return "queue-full";
+    const id = queue.add(text, "queue", undefined, false, false, [], true);
+    if (!id) return undefined;
+    this.pageSenders.set(id, send);
+    this.reconcile();
+    return "held";
+  }
+
+  releaseAfterAnswer(): void {
+    this.current();
+    this.releaseRequested = true;
   }
 
   settleDeferredStop(): void {
@@ -226,18 +266,25 @@ export class ConversationInputBinding {
   }
 
   pauseForStop(phase: "active" | "settling" = "active"): void {
-    if (this.disposed || !this.owner.isTurnRunning()) return;
+    if (this.disposed) return;
     const queue = this.current();
-    if (phase === "active") this.stopRequested = true;
-    else this.settlementStopRequested = true;
+    // A second Stop cancels a reservation even if the turn ended under an approval or goal hold.
+    if (this.owner.isTurnRunning()) {
+      if (phase === "active") this.stopRequested = true;
+      else this.settlementStopRequested = true;
+    } else if (!this.intent?.afterStopId) return;
     this.intent = undefined;
     queue.pause();
     this.publish();
   }
 
-  private canDispatch(queue: ConversationInputQueue): boolean {
-    return !this.disposed && this.current() === queue && !this.stopRequested && !this.settlementStopRequested && this.owner.isCurrent()
+  private canReserve(queue: ConversationInputQueue): boolean {
+    return !this.disposed && this.current() === queue && !this.settlementStopRequested && this.owner.isCurrent()
       && !this.owner.isHeld() && this.owner.isReady();
+  }
+
+  private canDispatch(queue: ConversationInputQueue): boolean {
+    return this.canReserve(queue) && !this.stopRequested;
   }
 
   reconcile = (): void => {
@@ -251,15 +298,22 @@ export class ConversationInputBinding {
     if (busy) {
       if (!this.intent) this.owner.steer?.(queue);
     } else {
+      // Do not transfer a pending remote reservation to a different window or a revoked pairing.
+      if (this.intent?.ownWindow && !this.intent.ownWindow()) {
+        this.intent = undefined;
+        queue.pause();
+      }
       const intent = this.intent;
       const claimNext = (selected?: typeof intent) => queue.tryClaim(claim => {
+        const sendFromPage = this.pageSenders.get(claim.rows[0].id);
+        if (claim.rows[0].fromPage && !sendFromPage) throw new Error("A message from a paired page lost its sender");
         const displayText = formatQueueDisplay(claim.rows);
         const result = this.owner.send(claim, {
           delivery: selected ? "interrupt" : "queue",
           ...(displayText === undefined ? {} : { displayText }),
           typedText: queueTypedText(claim.rows),
           typedAddresses: queueTypedAddresses(claim.rows),
-          canEnter: () => this.canDispatch(queue),
+          canEnter: () => this.canDispatch(queue) && (selected?.ownWindow?.() ?? true),
           enter: () => {
             if (!queue.admit(claim.requestId)) return;
             if (selected && this.intent === selected) {
@@ -278,8 +332,9 @@ export class ConversationInputBinding {
             queue.pause();
           }
           this.publish();
-          if (refusal === "queue-blocked") this.reconcile();
-        }, selected?.keyboardIntent);
+          // A page whose access ended is refused before its turn takes the lease, so no end of a turn sends the next message.
+          if (refusal === "queue-blocked" || (sendFromPage && !recoverable)) this.reconcile();
+        }, selected?.keyboardIntent, sendFromPage);
         return result;
       }, selected ?? {});
       if (!intent) claimNext();
@@ -294,22 +349,29 @@ export class ConversationInputBinding {
   publish = (): ConversationInputState => {
     const snapshot = this.current().snapshot();
     this.owner.terminal?.prune(this.queue);
+    for (const id of this.pageSenders.keys()) if (!snapshot.rows.some(row => row.id === id)) this.pageSenders.delete(id);
     const terminalCommand = this.owner.isCurrent() ? this.owner.terminal?.active()?.id : undefined;
     const sessionId = this.owner.getSessionId();
     const held = this.owner.isCurrent() && this.owner.isHeld();
     const running = this.owner.isCurrent() && this.owner.isTurnRunning();
+    const stopping = running && this.stopRequested ? this.owner.allowDraftAfterStop : undefined;
+    const afterStopId = this.intent?.afterStopId;
     const previous = this.lastState;
-    if (previous && previous.terminalCommand === terminalCommand && previous.sessionId === sessionId && previous.held === held && previous.running === running && previous.snapshot.rows === snapshot.rows
+    if (previous && previous.stopping === stopping && previous.afterStopId === afterStopId && previous.terminalCommand === terminalCommand
+      && previous.sessionId === sessionId && previous.held === held && previous.running === running && previous.snapshot.rows === snapshot.rows
       && previous.snapshot.generation === snapshot.generation && previous.snapshot.paused === snapshot.paused
       && previous.snapshot.retired === snapshot.retired) return previous;
-    const state = { sessionId, snapshot, held, running, revision: ++this.revision, ...(terminalCommand ? { terminalCommand } : {}) };
+    const state: ConversationInputState = {
+      sessionId, snapshot, held, running, revision: ++this.revision,
+      ...(stopping && { stopping }), ...(afterStopId && { afterStopId }), ...(terminalCommand && { terminalCommand }),
+    };
     this.lastState = state;
     if (!this.disposed && this.owner.isCurrent()) this.owner.publish(state);
     return state;
   };
 
   /** `typed`: the person typed the command's words. A proof says so too, but it alone also lets a command stop a turn. */
-  command(raw: unknown, allowAppSource: boolean, keyboardIntent?: VerifiedUserKeyboardIntent, typed = keyboardIntent !== undefined) {
+  command(raw: unknown, allowAppSource: boolean, keyboardIntent?: VerifiedUserKeyboardIntent, typed = keyboardIntent !== undefined, ownWindow?: () => boolean) {
     const parsed = ConversationInputCommandSchema.safeParse(raw);
     if (!parsed.success) return { ok: false as const, error: "invalid-input" };
     const command = parsed.data;
@@ -345,22 +407,37 @@ export class ConversationInputBinding {
       case "resume": queue.resume(); break;
       case "clear": queue.clear(); break;
       case "interrupt": {
-        if (!keyboardIntent || !this.owner.stop) return { ok: false as const, error: "user-keyboard-required" };
-        if (this.intent || !this.canDispatch(queue)) return { ok: false as const, error: "queue-blocked" };
+        // An owner on a paired desktop may reserve fresh text, never interrupt with a remote gesture.
+        if (!this.owner.stop || (!keyboardIntent && !(command.afterStop && ownWindow?.()))) {
+          return { ok: false as const, error: "user-keyboard-required" };
+        }
+        if (this.intent || !this.canReserve(queue)) return { ok: false as const, error: "queue-blocked" };
+        // Stop owns the old lease until persistence settles. Only a fresh, explicitly typed draft
+        // may reserve the next turn. If Stop just settled, never interrupt a replacement turn.
+        if (command.afterStop) {
+          if (!this.owner.allowDraftAfterStop || !typed || command.ids.length !== 0 || !command.draft
+            || command.draft.appSource !== undefined || command.draft.text.trimStart().startsWith("/")
+            || !queue.snapshot().paused || (!this.stopRequested && this.owner.isTurnRunning())) {
+            return { ok: false as const, error: "queue-blocked" };
+          }
+        } else if (this.stopRequested) return { ok: false as const, error: "queue-blocked" };
         const ids = new Set(command.ids);
+        let afterStopId: string | undefined;
         if (command.draft !== undefined) {
           if (queue.isFull(command.draft.text)) return { ok: false as const, error: "queue-full" };
           if (!allowAppSource && command.draft.appSource !== undefined) return { ok: false as const, error: "invalid-input" };
           const id = queue.add(command.draft.text, "queue", command.draft.appSource, false, typed, command.draft.typedAddresses);
           if (!id) return { ok: false as const, error: "invalid-input" };
           ids.add(id);
+          if (command.afterStop) afterStopId = id;
         }
         if (ids.size === 0 || !queue.snapshot().rows.some(row => ids.has(row.id)
           && (row.delivery.state === "pending" || row.delivery.state === "paused"))) {
           return { ok: false as const, error: "invalid-input" };
         }
-        this.intent = { ids, keyboardIntent, interrupting: this.owner.isBusy() };
-        if (this.owner.isBusy()) this.owner.stop();
+        const interrupting = !command.afterStop && this.owner.isBusy();
+        this.intent = { ids, keyboardIntent, interrupting, afterStopId, ownWindow };
+        if (interrupting) this.owner.stop();
         break;
       }
     }

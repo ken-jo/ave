@@ -2,7 +2,8 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, statSync, utimesSync, wr
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, win32 } from "node:path";
-import { describe, it, expect, vi } from "vitest";
+import { describe, it, expect, onTestFinished, vi } from "vitest";
+import * as hostResources from "../../main/host-resources.js";
 import { ConversationLoop } from "../conversation-loop.js";
 import type { ConversationLoopDeps } from "../conversation-loop.js";
 import type { GenericMessage } from "../llm/types.js";
@@ -27,6 +28,8 @@ import * as windowsPathFacts from "../../shared/windows-path-facts.js";
 import { resolveWindowsPathKindHelper } from "../../main/windows-paths/path-kind-launcher.js";
 import { readWindowsAdminPolicy } from "../../shared/windows-admin-policy.js";
 import { setProcessPlatform } from "../../__tests__/support/process-platform.js";
+import { unregisterHostResources } from "../../__tests__/support/source-host-resources.js";
+import { storedMetadata } from "../../__tests__/support/stored-metadata.js";
 
 const RESUME_SESSION_ID = "08001f8f-a6f5-4bb9-820d-df1e8366af93";
 const resumeMemory = (storedMessages: GenericMessage[] | null = null) =>
@@ -314,14 +317,14 @@ describe("ConversationLoop.resetAndResume", () => {
           if (id === "a1bdc27a-c758-4a74-8955-5e9188412366") return parentHistory;
           return null;
         }),
-        loadSessionMetadata: vi.fn((id: string) => {
+        readSessionMetadataStrict: vi.fn((id: string) => {
           if (id === "3e323a73-28d0-4dce-8229-3b0eca68d32a") {
-            return {
+            return storedMetadata({
               parentSessionId: "a1bdc27a-c758-4a74-8955-5e9188412366",
               summaryPreamble: "요약된 부모 맥락",
-            };
+            });
           }
-          return null;
+          return storedMetadata(null);
         }),
       },
     } as unknown as ConversationLoopDeps["memoryManager"];
@@ -352,7 +355,7 @@ describe("ConversationLoop.resetAndResume", () => {
       ...sessionMemory,
       sessions: {
         ...sessionMemory.sessions,
-        loadSessionMetadata: vi.fn(() => ({
+        readSessionMetadataStrict: vi.fn(() => storedMetadata({
           summaryPreamble: "FORK-SUMMARY",
           branchedFromCompactNum: 3,
           branchedAt: "2026-10-01T00:00:00.000Z",
@@ -383,7 +386,7 @@ describe("ConversationLoop.resetAndResume", () => {
     const sessionMemory = resumeMemory(history);
     const mem = {
       ...sessionMemory,
-      sessions: { ...sessionMemory.sessions, loadSessionMetadata: vi.fn(() => ({ summaryPreamble: "SUMMARY-OF-REMOVED-TURNS" })) },
+      sessions: { ...sessionMemory.sessions, readSessionMetadataStrict: vi.fn(() => storedMetadata({ summaryPreamble: "SUMMARY-OF-REMOVED-TURNS" })) },
     } as unknown as ConversationLoopDeps["memoryManager"];
     const loop = new ConversationLoop(resumeDeps({ memoryManager: mem }));
 
@@ -753,7 +756,8 @@ describe("ConversationLoop command routing", () => {
       if (policyState === "unavailable Windows snapshot") {
         const platform = process.platform;
         const policyPath = win32.join(process.env.ProgramData ?? "C:\\test-policy", "Ave", "policy.json");
-        // The unit fixture has no composed host resources. Exercise its native lookup without requiring a foreign kernel.
+        // Exercise the native lookup without composed resources or a foreign kernel.
+        const restoreResources = await unregisterHostResources();
         const snapshot = vi.spyOn(windowsPathFacts, "readWindowsDaclSnapshot").mockImplementation(async () => {
           resolveWindowsPathKindHelper();
           throw new Error("Unexpected native helper access");
@@ -769,7 +773,15 @@ describe("ConversationLoop command routing", () => {
         } finally {
           setProcessPlatform(platform);
           snapshot.mockRestore();
+          restoreResources();
         }
+      }
+      // Only after the pre-boot policy probe can the hook store use the real Windows path helper.
+      if (process.platform === "win32") {
+        const resources = vi.spyOn(hostResources, "getHostResources").mockReturnValue({
+          resourcePath: join(process.cwd(), "resources"), isPackaged: false,
+        });
+        onTestFinished(() => { resources.mockRestore(); });
       }
       mkdirSync(hooksDir, { recursive: true });
       const hookPath = join(hooksDir, "pre-demo.sh");
@@ -777,7 +789,7 @@ describe("ConversationLoop command routing", () => {
       chmodSync(hookPath, 0o700);
       const boot = await wireHookSystem({ hooksDir, disabledDir, lockfilePath, policy,
       });
-      expect(boot.manager.size()).toBe(0);
+      expect(boot.manager.size()).toBe(policy.managedHooks.length);
       expect(existsSync(join(disabledDir, "pre-demo.sh"))).toBe(true);
       const loop = new ConversationLoop(resumeDeps({
         scriptHookManager: boot.manager,
@@ -797,7 +809,7 @@ describe("ConversationLoop command routing", () => {
       expect(listHookTrustState({ hooksDir, disabledDir, lockfilePath }).active).toContainEqual(expect.objectContaining({
         fileName: "pre-demo.sh", state: "trusted",
       }));
-      expect(boot.manager.size()).toBe(activeHooks);
+      expect(boot.manager.size()).toBe(activeHooks + policy.managedHooks.length);
       expect(existsSync(join(hooksDir, "pre-demo.sh"))).toBe(true);
     } finally {
       await cleanupTmpDir(tmpDir);

@@ -1,3 +1,4 @@
+import { isInterruptionSource } from "../../../shared/host-exit-abort.js";
 import {
   applyToolEnd,
   applyToolStart,
@@ -191,8 +192,8 @@ export function historyToEntries(
           ? { systemNotice: m.systemNotice }
           : {}),
         ...(m.interrupted === true ? { interrupted: true } : {}),
-        ...(m.interrupted === true && m.interruptedBy === "host-exit"
-          ? { interruptedBy: "host-exit" as const }
+        ...(m.interrupted === true && isInterruptionSource(m.interruptedBy)
+          ? { interruptedBy: m.interruptedBy }
           : {}),
       }));
 

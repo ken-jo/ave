@@ -113,11 +113,10 @@ async function paths() {
   const root = mkdtempSync(join(tmpdir(), "ave-claude-runtime-"));
   roots.push(root);
   normalizeFixtureAncestorPermissions(root);
-  return {
-    runtimeHome: await executableLocation.createPrivateDirectory(join(root, "home")),
-    workspaceDir: await executableLocation.createPrivateDirectory(join(root, "workspace")),
-    runtimeTempDir: await executableLocation.createPrivateDirectory(join(root, "tmp")),
-  };
+  const made = { runtimeHome: join(root, "home"), workspaceDir: join(root, "workspace"), runtimeTempDir: join(root, "tmp") };
+  // One request for all three: on Windows each request goes to another process.
+  await executableLocation.createPrivateDirectories(Object.values(made));
+  return made;
 }
 
 const QUALIFYING_AUTH_HELP = "Commands:\n  login [options]   Sign in\n  logout            Log out\n  status [options]  Show status\n";
@@ -593,16 +592,23 @@ describe("CLI conversation boundary", () => {
       { type: "text", text: ",round two", cache_control: { type: "ephemeral", ttl } }, { type: "text", text: "] tail" },
     ] } })}\n`;
 
-    it.each([["5m", 9, 0], ["1h", 0, 9]] as const)("follows the CLI's own %s lifetime once an answer showed it", async (ttl, short, long) => {
+    it.each([["5m", 9, 0], ["1h", 0, 9]] as const)("starts with one hour and follows the CLI's own %s lifetime once an answer showed it", async (ttl, short, long) => {
       const { h, notes, turn } = await setup();
-      expect((await turn((child) => child.send(written(short, long)))).sent).toEqual([text]);
-      expect(requiredFixture(h.calls[0]).args).not.toContain("--input-format");
-      expect(notes).toEqual(["lifetime-unknown"]);
+      expect((await turn((child) => child.send(written(short, long)))).sent).toEqual([marked("1h")]);
       // An answer that wrote nothing says nothing new.
       expect((await turn((child) => child.send(written(0, 0)))).sent).toEqual([marked(ttl)]);
       expect(requiredFixture(h.calls[1]).args.join(" ")).toContain("--input-format stream-json");
       expect((await turn((child) => child.send(written(short, long)))).sent).toEqual([marked(ttl)]);
-      expect(notes).toEqual(["lifetime-unknown"]);
+      expect(notes).toEqual([]);
+    });
+
+    it("pays one refusal where the CLI uses five minutes, then marks with those", async () => {
+      const { h, notes, turn } = await setup();
+      const answer = (child: FakeChild) => child.send(written(9, 0));
+      expect((await turn(answer, { error: "unknown", api_error_status: 400 })).sent).toEqual([marked("1h"), text]);
+      expect(requiredFixture(h.calls[1]).args).not.toContain("--input-format");
+      expect((await turn(answer)).sent).toEqual([marked("5m")]);
+      expect(notes).toEqual(["refused"]);
     });
 
     it("stays out when the CLI mixes lifetimes", async () => {
@@ -625,7 +631,7 @@ describe("CLI conversation boundary", () => {
       expect(first.events.at(-1)).toMatchObject({ type: "message_complete", stopReason: "end_turn" });
       expect((await turn(answer, refusal)).sent).toEqual([marked("5m"), text]);
       expect((await turn(answer)).sent).toEqual([text]);
-      expect(notes).toEqual(["lifetime-unknown", "refused", "refused", "refused-twice"]);
+      expect(notes).toEqual(["refused", "refused", "refused-twice"]);
     });
 
     it("does not hold a refusal against the marker when the plain chat fails too", async () => {

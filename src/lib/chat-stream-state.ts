@@ -1,3 +1,4 @@
+import type { InterruptionSource } from "../shared/host-exit-abort.js";
 import type { TurnFailureCategory } from "../shared/turn-failure-categories.js";
 import type {
   ApprovalPurposeSuggestion,
@@ -64,6 +65,7 @@ export type ChatStreamEvent = {
   /** A project removal revokes the queued work as well as the current reply. */
   projectWorkRevoked?: true;
   interrupted?: true;
+  interruptedBy?: InterruptionSource;
   input?: Record<string, unknown>;
   groupId?: string;
   toolUseId?: string;
@@ -219,8 +221,8 @@ export type ChatEntry =
       createdAt?: number;
       /** Use durable row ids for rewind, edit, and fork; compaction invalidates positions. Only non-history entries lack ids. */
       messageId?: string;
-      /** Only explicitly pending optimistic echoes may claim announced row ids; guidance and restored rows must never absorb them. This renderer-local marker is never persisted. */
-      awaitingHostId?: true;
+      /** Renderer-only request id for keyboard echoes. Continue has no request id and uses true. */
+      awaitingHostId?: true | string;
       /** Restored unanswered questions belong to interrupted prior runs; this marker is display-only. */
       restored?: true;
       /** The host's "Continue" row that resumes an interrupted turn; it is not the user's own words. */
@@ -255,7 +257,7 @@ export type ChatEntry =
       failedAt?: number;
       terminalError?: true;
       interrupted?: boolean;
-      interruptedBy?: "host-exit";
+      interruptedBy?: InterruptionSource;
       /** Only disk replay marks restored entries so old system notices do not appear as fresh errors; never persist this display state. */
       restored?: boolean;
     }
@@ -412,6 +414,7 @@ export function appendUserEntry(
   text: string,
   injectHint?: "queue" | "interrupt",
   resumesInterruptedTurn?: true,
+  sendRequestId?: string,
 ): ChatEntry[] {
   // Stamp optimistic entries immediately so live timestamps and day indexing match later history replay.
   return [
@@ -420,14 +423,14 @@ export function appendUserEntry(
       kind: "user",
       text,
       createdAt: Date.now(),
-      awaitingHostId: true,
+      awaitingHostId: sendRequestId ?? true,
       ...(injectHint ? { injectHint } : {}),
       ...(resumesInterruptedTurn ? { resumesInterruptedTurn } : {}),
     },
   ];
 }
 
-/** Append external inputs and reconcile local optimistic echoes in arrival order, binding the host's durable row id. */
+/** Append external inputs and reconcile local optimistic echoes by request, binding the host's durable row id. */
 export function applyUserMessageFrame(
   entries: ChatEntry[],
   frame: Pick<ChatStreamEvent, "text" | "origin" | "messageId" | "hostSubmitted" | "queueDelivery" | "replayState" | "replacesMessageId" | "sendRequestId">,
@@ -462,8 +465,10 @@ export function applyUserMessageFrame(
   }
   // Host-submitted turns have no local echo; text origin alone cannot identify who initiated a turn. A remote user in a tile of
   // their own has one: only a tile names its send.
-  const echoed = frame.sendRequestId !== undefined && entries.some((e) => e.kind === "user" && e.awaitingHostId === true);
-  if (frame.hostSubmitted === true || (isExternalSurfaceInputOrigin(frame.origin) && !echoed)) {
+  const external = isExternalSurfaceInputOrigin(frame.origin);
+  const pending = frame.hostSubmitted || (external && frame.sendRequestId === undefined)
+    ? -1 : entries.findIndex(e => e.kind === "user" && e.awaitingHostId === (frame.sendRequestId ?? true));
+  if (frame.hostSubmitted === true || (external && pending < 0)) {
     const text = typeof frame.text === "string" ? frame.text : "";
     if (text.length === 0) return entries;
     return [
@@ -478,10 +483,7 @@ export function applyUserMessageFrame(
       },
     ];
   }
-  if (frame.messageId === undefined) return entries;
-  // Claim each explicitly pending echo once; missing ids on guidance, imported, or legacy rows do not qualify.
-  const pending = entries.findIndex((e) => e.kind === "user" && e.awaitingHostId === true);
-  if (pending < 0) return entries;
+  if (frame.messageId === undefined || pending < 0) return entries;
   const next = [...entries];
   const { awaitingHostId: _claimed, ...claimedEntry } = next[pending] as UserEntry;
   next[pending] = { ...claimedEntry, messageId: frame.messageId };
@@ -489,9 +491,13 @@ export function applyUserMessageFrame(
 }
 
 /** Remove only the rejected send's optimistic bubble; delayed prior-turn frames must not cause another entry to be deleted. */
-export function dropOptimisticUserEntry(entries: ChatEntry[], text: string): ChatEntry[] {
+export function dropOptimisticUserEntry(entries: ChatEntry[], text: string, sendRequestId?: string): ChatEntry[] {
+  if (sendRequestId !== undefined) {
+    const pending = entries.findIndex(e => e.kind === "user" && e.awaitingHostId === sendRequestId);
+    return pending < 0 ? entries : [...entries.slice(0, pending), ...entries.slice(pending + 1)];
+  }
   const last = entries[entries.length - 1];
-  if (!last || last.kind !== "user" || last.text !== text) return entries;
+  if (!last || last.kind !== "user" || last.text !== text || last.messageId !== undefined || typeof last.awaitingHostId === "string") return entries;
   return entries.slice(0, -1);
 }
 
@@ -700,7 +706,7 @@ export function finalizeStreamingAssistant(
     systemNotice?: "context-error" | "stream-error";
     /** A committed round clears an optimistic interruption marker. */
     interrupted?: boolean;
-    interruptedBy?: "host-exit";
+    interruptedBy?: InterruptionSource;
     /** Only replay marks restored entries so live and historical system notices remain distinguishable. */
     restored?: boolean;
   },
@@ -753,9 +759,10 @@ export function finalizeStreamingAssistant(
     return next;
   }
 
-  // Textless host-exit markers still need cards for interruption badges and Continue actions.
-  const isRestoredExitMarker = opts?.restored === true && opts.interruptedBy === "host-exit";
-  if (!fallbackText && !isRestoredExitMarker) {
+  // A lost session owner can interrupt before the first token or during a tool.
+  const showInterruption = opts?.interrupted === true && (opts.interruptedBy === "core-lost"
+    || (opts.restored === true && opts.interruptedBy === "host-exit"));
+  if (!fallbackText && !showInterruption) {
     return next;
   }
 
@@ -1325,7 +1332,7 @@ export function applyAssistantStatus(entries: ChatEntry[], message: string, roun
 
 type AssistantRoundSettlement =
   | { type: "error"; message: string; systemNotice?: AssistantEntry["systemNotice"]; noticePaneTabId?: string; failureCategory?: TurnFailureCategory }
-  | { type: "done"; route?: "command"; interrupted?: boolean };
+  | { type: "done"; route?: "command"; interrupted?: boolean; interruptedBy?: InterruptionSource };
 
 function visibleRoundText(rawText: string): string {
   const { cleanedText } = detectFromStream(rawText);
@@ -1360,6 +1367,7 @@ export function settleAssistantRound(
     route: outcome.route,
     phase: text || !outcome.interrupted ? "final" : undefined,
     interrupted: outcome.interrupted,
+    interruptedBy: outcome.interruptedBy,
   });
 }
 

@@ -85,6 +85,35 @@ describe("ConversationActivityCoordinator", () => {
     expect(coordinator.allocateStreamId()).toBe(2);
   });
 
+  it.each([["answered", "end_turn", ["second"]], ["cut short", "interrupted", []], ["refused", undefined, []]] as const)(
+    "sends what waited after a Stop once the next message from the phone page is %s", async (_name, stopReason, sent) => {
+      const activity = createConversationActivityCoordinator();
+      const deliveries: string[] = [];
+      const binding = new ConversationInputBinding(() => 1, {
+        getSessionId: () => "session", isCurrent: () => true, isReady: () => true, isHeld: () => false,
+        isBusy: activity.isBusy, isTurnRunning: () => activity.activeTurn() !== null, publish: () => {},
+        send: (claim, admission) => { admission.enter(); deliveries.push(...claim.rows.map(row => row.text)); return true; },
+      });
+      binding.observe(activity.onTurnOutcome(result => binding.observeOutcome(result)), activity.onAdmissionOpen(binding.reconcile));
+      const stopped = deferred<void>();
+      const running = activity.trackTurn(async () => { await stopped.promise; return { stopReason: "interrupted" }; });
+      binding.command({ kind: "add", generation: binding.current().generation, mode: "queue", text: "second" }, false);
+      binding.pauseForStop();
+      stopped.resolve();
+      await running;
+      expect(deliveries).toEqual([]);
+
+      const answer = deferred<void>();
+      const next = activity.trackTurn(async () => { await answer.promise; return stopReason === undefined ? { ok: false, error: "no-provider" } : { ok: true, stopReason }; });
+      binding.releaseAfterAnswer();
+      binding.reconcile();
+      expect([deliveries, binding.waiting()]).toEqual([[], { count: 1, held: true }]);
+      answer.resolve();
+      await next;
+      expect(deliveries).toEqual(sent);
+      binding.retire();
+    });
+
   it("waits for the stopped lease to settle before resuming its steers", async () => {
     const activity = createConversationActivityCoordinator();
     const release = deferred<void>();

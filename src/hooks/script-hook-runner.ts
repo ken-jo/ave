@@ -8,7 +8,7 @@ import { logPermissionEvent, permissionLogId } from "../lib/permission-log.js";
 import { bindAveHomeAuthority } from "../shared/ave-home-authority.js";
 import type { ChildProcess } from "node:child_process";
 import { buildSafeChildEnv } from "../tools/safe-env.js";
-import { resolveHostProgram } from "../shared/host-program-path.js";
+import { isHostProgramNotFound, resolveHostProgram } from "../shared/host-program-path.js";
 import { t } from "../i18n/index.js";
 import { raceWithAbort } from "../shared/abortable-deadline.js";
 import { turnExtensionPolicyContext } from "../shared/turn-extension-policy.js";
@@ -20,6 +20,7 @@ import {
   ShellMismatchError,
 } from "../lib/shell-resolver.js";
 import { createLogger } from "../lib/logger.js";
+import { programSearchPathPending } from "../main/program-search-path.js";
 import {
   abandonManagedLaunch,
   assertManagedChildProcessAdmissionOpen,
@@ -33,17 +34,20 @@ import {
 } from "../main/managed-child-processes.js";
 import {
   DEFAULT_HOOK_TIMEOUT_MS,
+  BLOCKING_HOOK_EVENTS,
+  hookShellName,
+  isLoneShellScript,
   MAX_HOOK_STDOUT_BYTES,
   type HookEvent,
   type HookFailureReason, type ScriptHookInvocationResult,
   type ScriptHookStdin,
   type ScriptHookStdout,
 } from "./script-hook-types.js";
-import { defaultHooksDir, type DiscoveredHook } from "./hook-discovery.js";
+import { defaultHooksDir, isSameHooksDir, type DiscoveredHook } from "./hook-discovery.js";
 import type { PluginHookOwner } from "./hook-registry.js";
 import type { HookSourceKind } from "./hook-source-policy.js";
 import { sha256Hex } from "../lib/hex-digest-equal.js";
-import { expandLeadingTilde } from "../shared/home-tilde.js";
+import { expandLeadingTilde, homeAsTilde } from "../shared/home-tilde.js";
 import { hookEventName, hookJsonInput } from "./hook-contract.js";
 import { isRecord } from "../shared/is-record.js";
 import { MAX_HOOK_CONTEXT_CHARS } from "./script-hook-types.js";
@@ -138,11 +142,6 @@ export function runnableFromDiscovered(hook: DiscoveredHook): RunnableHook {
   };
 }
 
-// Only a lone .sh path uses interpreter resolution; generic argv, including sh ./x.sh, spawns directly.
-function isLegacyShellScript(command: string[]): boolean {
-  return command.length === 1 && command[0].toLowerCase().endsWith(".sh");
-}
-
 // Inject only hook metadata; buildSafeChildEnv supplies the secret-stripped environment.
 function buildHookEnv(payload: ScriptHookStdin, matcher: string | undefined, projectDir: string, cwd: string): Record<string, string> {
   // `event` is the closed-set surface (lifecycle events carry it explicitly; tool-use shapes leave it undefined → fall back to `hookType`).
@@ -170,6 +169,8 @@ export async function runOneHookScript(
   payload: ScriptHookStdin,
   options: RunOneHookOptions = {},
 ): Promise<ScriptHookInvocationResult> {
+  const searchPath = programSearchPathPending();
+  if (searchPath) await searchPath;
   const normalized = normalizeRunnable(hook);
   // Seal the same expanded argv across asynchronous approval and actual spawn.
   const runnable = { ...normalized, command: normalized.command.map(expandLeadingTilde),
@@ -226,6 +227,10 @@ export async function runOneHookScript(
     durationMs: Date.now() - start,
     ...extra,
   });
+  // The same sentence as on the hook's row.
+  const programMissing = (program: string): string => t((BLOCKING_HOOK_EVENTS as readonly HookEvent[]).includes(runnable.hookType)
+    ? "be_hooks.programMissingBlocks" : "be_hooks.programMissing", { program });
+  const startFault = (error: unknown, otherwise: string): string => isHostProgramNotFound(error) ? programMissing(homeAsTilde(runnable.command[0])) : otherwise;
   if (abortSignal?.aborted) return deny("Hook execution cancelled", "cancelled");
   if (local && !local.isCurrent(options.cwd)) return deny("Local hook source is unavailable in this workspace", "host-error");
   if (directoryError) return deny(directoryError, "host-error");
@@ -277,6 +282,7 @@ export async function runOneHookScript(
     try {
       const admission = await raceWithAbort(turnExtensionPolicyContext.run({
         ...inherited, allowExternalHooks: inherited?.allowExternalHooks !== false, abortSignal,
+        get approvalSurface() { return inherited?.approvalSurface; },
       }, () => options.authorizeCommand!(runnable, payload, cwd, projectDir, (physicalCwd, dispose) => {
         if (abortSignal?.aborted) { dispose(); return; }
         cwd = physicalCwd;
@@ -309,13 +315,13 @@ export async function runOneHookScript(
   let spawnArgs: string[];
   let spawnEnv: NodeJS.ProcessEnv;
   let shellFlavor: string | undefined;
-  if (!confinement && isLegacyShellScript(runnable.command)) {
+  if (!confinement && isLoneShellScript(runnable.command)) {
     let shell;
     try {
       shell = resolveShell();
     } catch (err) {
       if (err instanceof ShellMismatchError) {
-        return deny(`shell unavailable: ${err.message}`, "spawn-error");
+        return deny(programMissing(hookShellName()), "spawn-error");
       }
       throw err;
     }
@@ -377,7 +383,9 @@ export async function runOneHookScript(
   // Only host-recorded, reviewed file dependencies inside this hook directory can pierce its read floor.
   const userScriptReads = withLocalityDecision(() => (runnable.fileDependencies ?? [])
     .map((file) => resolve(canonicalizePathForMatch(resolve(cwd, file))))
-    .filter((file) => isPathWithin(caseFoldForMatch(resolve(defaultHooksDir())), caseFoldForMatch(file))));
+    .filter((file) => isPathWithin(caseFoldForMatch(resolve(canonicalizePathForMatch(defaultHooksDir()))), caseFoldForMatch(file))));
+  // A hook of the person's own folder reads that folder, which is closed to everything else; it stays closed for writes.
+  const ownFolder = userHook && isSameHooksDir(cwd) ? [cwd] : undefined;
   // A user hook has no plugin, so its egress gets no extension allowlist.
   const hookEgressOwner: WorkerEgressOwner = confinement
     ? { kind: "worker", role: "hook", pluginId: confinement.pluginId }
@@ -446,7 +454,8 @@ export async function runOneHookScript(
             const holder = await spawnMxcBundledHolder({
               label: `hook:${confinement?.pluginId ?? "user"}`,
               command: spawnCmd, args: spawnArgs, baseEnv: spawnEnv, holderEnv: hookHostEnv, cwd,
-              allowRead: confinement ? [confinement.generationRoot] : userScriptReads,
+              allowRead: confinement ? [confinement.generationRoot] : ownFolder ?? userScriptReads,
+              ...(ownFolder ? { floorPierces: ownFolder } : {}),
               allowWrite: confinement ? [confinement.dataDir] : [projectDir],
               ownedReadRoots: confinement ? [confinement.generationRoot] : [],
               egressOwner: hookEgressOwner,
@@ -493,7 +502,7 @@ export async function runOneHookScript(
     if (ordinaryResult) return ordinaryResult;
   } catch (error) {
     if (abortSignal?.aborted) return deny("Hook execution cancelled", "cancelled");
-    return deny(`sandbox unavailable${errorCode(error)}: ${(error as Error).message}`, "spawn-error");
+    return deny(startFault(error, `sandbox unavailable${errorCode(error)}: ${(error as Error).message}`), "spawn-error");
   }
   if (!contained && sandboxEnabled) {
     if (hookResources) await abandonManagedLaunch(hookResources).catch(logReleaseFailure(runnable.id));
@@ -564,7 +573,7 @@ export async function runOneHookScript(
     return child;
   };
   if (hookResources) {
-    return await runPosixHook({ start: startHook, stdinJson, timeoutMs, abortSignal, hookId: runnable.id, deny,
+    return await runPosixHook({ start: startHook, stdinJson, timeoutMs, abortSignal, hookId: runnable.id, deny, startFault,
       resources: hookResources,
       outcome: (observed) => hookOutcome(forensics, deny, { ...observed, timeoutMs, hookId: runnable.id,
         hookType: runnable.hookType, durationMs: Date.now() - start }) });
@@ -592,7 +601,7 @@ export async function runOneHookScript(
     } catch (error) {
       abortSignal?.removeEventListener("abort", onAbort);
       settlePreparedResources();
-      resolve(deny(`hook spawn error: ${(error as Error).message}`, "spawn-error"));
+      resolve(deny(startFault(error, `hook spawn error: ${(error as Error).message}`), "spawn-error"));
       return;
     }
     const stdoutChunks: Buffer[] = [];
@@ -799,6 +808,7 @@ async function runPosixHook(input: {
   readonly abortSignal?: AbortSignal;
   readonly hookId: string;
   readonly deny: HookDeny;
+  readonly startFault: (error: unknown, otherwise: string) => string;
   readonly resources: ManagedResources;
   readonly outcome: (observed: ObservedHookRun) => ScriptHookInvocationResult;
 }): Promise<ScriptHookInvocationResult> {
@@ -836,7 +846,7 @@ async function runPosixHook(input: {
         });
       });
     } catch (error) {
-      fault = `hook spawn error: ${(error as Error).message}`;
+      fault = input.startFault(error, `hook spawn error: ${(error as Error).message}`);
       requestStop("hook spawn error");
     }
     if (input.abortSignal?.aborted) onAbort();

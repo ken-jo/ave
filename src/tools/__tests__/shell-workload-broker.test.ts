@@ -1,5 +1,4 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { posix } from "node:path";
 import { runWithAgentObservationInvocation, runWithAgentObservationTurn } from "../agent-observation-context.js";
 import { setAgentTerminalObservationSink } from "../agent-terminal-observation.js";
@@ -214,9 +213,6 @@ afterEach(() => {
 const itPosixGuest = it.skipIf(process.platform === "win32");
 // Broker grants bind the guest path independently of the host's filesystem.
 const guestResolvedCwd = (guestPath: string) => posix.resolve(guestPath);
-
-// Windows path admission pins through the shipped path-kind helper; boot configures its resources first.
-withSourceHostResources();
 
 describe("brokered workload shell execution", () => {
   it("observes foreground output on completion without introducing a second transport request", async () => {
@@ -787,6 +783,31 @@ describe("brokered workload shell execution", () => {
       }],
     });
     expect(backgroundShellManager.getBrokerCleanupReport(SESSION_ID)).toEqual(report);
+    expect(spawnSpy).not.toHaveBeenCalled();
+  });
+
+  it("reclaims only the lost owner's executions, including late starts, without reissuing a command", async () => {
+    const previous = new AbortController();
+    const next = new AbortController();
+    const start = (executionId: string, ownerSignal: AbortSignal) => backgroundShellManager.registerBroker({
+      sessionId: SESSION_ID, ownerSignal, command: "serve", executionId,
+      capability: broker.capability as never, parent: {} as never, offset: 0,
+    });
+    broker.execute.mockImplementation(async (_capability, operation, payload) => {
+      expect(operation).toBe("shell.kill");
+      return cancelledBrokerShell((payload as { executionId: string }).executionId, "", 0);
+    });
+    const oldId = start("exec_old", previous.signal);
+    const newId = start("exec_new", next.signal);
+    previous.abort();
+    const lateId = start("exec_late", previous.signal);
+    expect(backgroundShellManager.isBrokerShell(SESSION_ID, oldId)).toBe(false);
+    expect(backgroundShellManager.isBrokerShell(SESSION_ID, lateId)).toBe(false);
+    expect(backgroundShellManager.isBrokerShell(SESSION_ID, newId)).toBe(true);
+    const report = await backgroundShellManager.waitForBrokerCleanup(SESSION_ID);
+    expect(report).toMatchObject({ state: "complete", requested: 2, settled: 2 });
+    expect(report?.outcomes.map(item => item.executionId).sort()).toEqual(["exec_late", "exec_old"]);
+    expect(broker.execute).toHaveBeenCalledTimes(2);
     expect(spawnSpy).not.toHaveBeenCalled();
   });
 

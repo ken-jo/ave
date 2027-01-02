@@ -97,6 +97,16 @@ describe("containsGlobMetacharacter", () => {
     expect(globMatch("pre/other/post", pattern, { caseInsensitive: false })).toBe(false);
   });
 
+  it("gives repeated wildcards the meaning of one, without trying them one by one", () => {
+    for (const path of ["x", "a/x", "a/b/x", "ax", "a/bx", "x/a", "a\nb/x"]) {
+      for (const [repeated, single] of [["**/**/**/x", "**/x"], ["****x", "**x"], ["****/x", "**x"], ["**/**", "**"], ["a/**/**/x", "a/**/x"]] as const) {
+        expect(globMatch(path, repeated, { caseInsensitive: false }), `${repeated} ${path}`).toBe(globMatch(path, single, { caseInsensitive: false }));
+      }
+    }
+    expect(globToRegExp(`${"**/".repeat(200)}x`).source).toBe(globToRegExp("**/x").source);
+    expect(globToRegExp(`${"**".repeat(200)}x`).source).toBe(globToRegExp("**x").source);
+  });
+
   it("flags exactly the characters this matcher gives meaning to", () => {
     expect(containsGlobMetacharacter("Reports*2024")).toBe(true);
     expect(containsGlobMetacharacter("Reports?2024")).toBe(true);

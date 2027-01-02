@@ -25,7 +25,8 @@ describe("ModelCatalogRefreshSection", () => {
     expect((control as HTMLButtonElement).disabled).toBe(false);
     const inForce = await findByTestId("llm-model-catalog-in-force");
     expect(inForce.textContent).toContain(catalog.provenance.fetchedAt.slice(0, 10));
-    expect(inForce.textContent).toContain(catalog.sha256.slice(0, 12));
+    // The date says which catalog it is; its hash is of no use to a person.
+    expect(inForce.textContent).not.toContain(catalog.sha256.slice(0, 12));
     expect(queryByTestId("llm-model-catalog-policy")).toBeNull();
     expect((await findByTestId("llm-model-catalog-help")).textContent).toContain("https://models.dev/api.json");
   });

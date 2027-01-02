@@ -3,6 +3,7 @@ import { useConfigurationOwner } from "../../__tests__/support/configuration-own
 useConfigurationOwner();
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { seedableSettingsFile } from "../../__tests__/support/settings-file.js";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -79,7 +80,7 @@ describe("stored built-in default model migration", () => {
 
   beforeEach(() => {
     userDataPath = mkdtempSync(join(tmpdir(), "settings-model-defaults-"));
-    path = join(userDataPath, "ave-settings.json");
+    path = seedableSettingsFile();
     createProvider.mockReset().mockImplementation((config) => ({ vendor: config.vendor, streamTurn }));
     streamTurn.mockReset().mockImplementation(async function* () { throw new Error("503 unavailable"); });
   });

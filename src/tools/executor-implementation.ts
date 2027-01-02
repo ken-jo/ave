@@ -3,6 +3,7 @@ import { admitToolInvocationWhileOpen, claimAtToolInvocationSeal, toolInvocation
 import { AsyncLocalStorage } from "node:async_hooks";
 import { t } from "../i18n/index.js";
 import { isExtensionSwitchedOffAbort } from "../shared/extension-switched-off-abort.js";
+import { sessionTurnOwnerSignal } from "../shared/ave-home-configuration-access.js";
 import { randomUUID } from "node:crypto";
 import type { Tool } from "./base.js";
 import type { ToolRegistry } from "./registry.js";
@@ -12,6 +13,7 @@ import type { ApprovalGate } from "../permissions/approval-gate.js";
 import type { HostShellExecutionPlan } from "../permissions/host-shell-execution-plan.js";
 import { HookRunner } from "../hooks/hook-runner.js";
 import type { ScriptHookManager } from "../hooks/script-hook-manager.js";
+import { programSearchPathPending } from "../main/program-search-path.js";
 import type { BashAstValidator } from "../main/bash-ast-validator.js";
 import type { PermissionDirectoryLifecycle } from "../permissions/permission-slash.js";
 import { RateLimiter } from "./pipeline/rate-limiter.js";
@@ -360,6 +362,9 @@ export class ToolExecutor {
     toolUses: ToolUseBlock[],
     opts: ExecuteOptions = {},
   ): Promise<ToolResult[]> {
+    // Before the permission check, which reads the same PATH as the command.
+    const searchPath = programSearchPathPending();
+    if (searchPath) await searchPath;
     const groupId = randomUUID();
     const results: ToolResult[] = new Array(toolUses.length);
     const startAt = (index: number) => this.invokeOne(toolUses[index], groupId, index, opts);
@@ -742,7 +747,9 @@ export class ToolExecutor {
   ): Promise<InvocationResult<ToolResult | RationaleRequiredExecuteOneOutcome>> {
     // Sealed-but-open work is admitted and writes its host-shutdown row; only a closed audit refuses without one.
     // A sealed start takes back the attempt its rationale card held.
-    const signals = [opts.abortSignal, turnExtensionPolicyContext.getStore()?.abortSignal];
+    // Background invocations can outlive their card without an enclosing turn.
+    // Keep the admitting profile bound through the last handler admission check.
+    const signals = [opts.abortSignal, turnExtensionPolicyContext.getStore()?.abortSignal, sessionTurnOwnerSignal()];
     const admission = admitToolInvocationWhileOpen(toolUse.name, AbortSignal.any(signals.filter((signal) => signal !== undefined)),
       rationaleResumeContext ? toolUse.id : undefined);
     if (!admission) {

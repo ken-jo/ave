@@ -3,6 +3,7 @@ import { useConfigurationOwner as configureTestOwner } from "../../__tests__/sup
 configureTestOwner();
 
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { seedableSettingsFile } from "../../__tests__/support/settings-file.js";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -17,7 +18,7 @@ describe("retired web search provider migration", () => {
   it("rewrites the unsupported legacy provider to the implemented keyless provider", async () => {
     const original = createSettingsService(directory);
     await original.patch({});
-    const file = join(directory, "ave-settings.json");
+    const file = seedableSettingsFile();
     writeFileSync(file, JSON.stringify({ ...original.getAll(), webSearch: { provider: "google" } }));
     const migrated = createSettingsService(directory);
     expect(migrated.get("webSearch").provider).toBe("duckduckgo");

@@ -3,7 +3,6 @@ import { existsSync, mkdirSync, mkdtempSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { clearShellSessionCwd, readShellSessionCwd } from "../shell-session-cwd.js";
 import type { ToolExecutionContext } from "../base.js";
 import { runAdmittedAgentWork } from "../../__tests__/support/agent-observation-admission.js";
@@ -63,8 +62,6 @@ function execute(command: string, background = false, signal?: AbortSignal, time
 function agent<T>(run: () => Promise<T>) {
   return runAdmittedAgentWork({ ...identity, commandRoute: { kind: "host", reason: "sandbox-off" } }, run);
 }
-
-withSourceHostResources();
 
 describe("shell command observation provenance and lifetime", () => {
   it("B1 rejects an unissued plan and an issued plan for a different request", async () => {

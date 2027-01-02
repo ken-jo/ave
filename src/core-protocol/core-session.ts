@@ -2,12 +2,26 @@ import { CoreProtocolError } from "./errors.js";
 import { coreNotification, coreRequest, type CoreOutboundFrame, type DecodedCoreFrame } from "./framing.js";
 import { acceptInitializeReply } from "./handshake.js";
 import type { JsonObject, JsonValue } from "./json.js";
-import type { CoreWindowsConfigurationParams, CoreWindowsConfigurationResult, CoreWindowsQueryParams, InitializeParams } from "./messages.js";
+import type { CoreWindowsConfigurationParams, CoreWindowsConfigurationResult, CoreWindowsLocalApiOperation, CoreWindowsQueryParams, CoreWindowsRemoteTurnOperation, InitializeParams } from "./messages.js";
 import { CoreFrameChannel, type CoreCloseReason, type CoreTransport } from "./transport.js";
 import { CORE_PROTOCOL_VERSION } from "./version.js";
 
 function record(value: JsonValue | undefined): value is JsonObject {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function validDigest(value: string): boolean {
+  return typeof value === "string" && /^[0-9a-f]{64}$/u.test(value);
+}
+
+function turnReceipt(reply: DecodedCoreFrame, ticket: number): number | null {
+  const result = reply.kind === "result" ? reply.frame.result : undefined;
+  if (record(result) && Object.keys(result).length === 1) {
+    const value = result.ticket;
+    if (value === null || (typeof value === "number" && Number.isInteger(value) && value > 0 &&
+        value <= 0xffff_ffff && (ticket === 0 || value === ticket))) return value;
+  }
+  throw new CoreProtocolError("frame-malformed", "Invalid turn receipt");
 }
 
 type WindowsOperation = CoreWindowsQueryParams["operation"];
@@ -90,12 +104,18 @@ interface Pending {
 export class CoreSession {
   readonly #channel: CoreFrameChannel;
   readonly #pending = new Map<number, Pending>();
+  #pendingChanged?: () => void;
   #state: "new" | "starting" | "ready" | "stopping" | "closed" = "new";
   #nextId = 1;
   #waitingReady?: number;
   #windowsQuery = false;
   #windowsConfiguration = false;
   #windowsProfile = false;
+  #windowsLocalApi = false;
+  #windowsRemoteTurn = false;
+  #windowsTurn = false;
+  #sessionControl = false;
+  #sessionPolicy = false;
 
   constructor(transport: CoreTransport, onClosed?: (reason: CoreCloseReason) => void) {
     this.#channel = new CoreFrameChannel(transport, "main");
@@ -129,10 +149,11 @@ export class CoreSession {
       if (!Number.isSafeInteger(deadlineMs) || deadlineMs <= 0 || deadlineMs > 0x7fff_ffff) {
         throw new CoreProtocolError("timeout", "Invalid core deadline");
       }
-      const timer = setTimeout(() => this.close({ code: "timeout", message: "Core control timeout" }), deadlineMs);
+      const expire = () => this.close({ code: "timeout", message: "Core control timeout" });
+      const timer = setTimeout(expire, deadlineMs);
       const done = () => {
         clearTimeout(timer);
-        this.#pending.delete(id);
+        if (this.#pending.delete(id) && !this.#pending.size) this.#pendingChanged?.();
       };
       this.#pending.set(id, {
         receive: reply => {
@@ -145,6 +166,7 @@ export class CoreSession {
           reject(error);
         },
       });
+      if (this.#pending.size === 1) this.#pendingChanged?.();
       try {
         this.#channel.send(frame);
       } catch (error) {
@@ -159,6 +181,10 @@ export class CoreSession {
   async start(params: Omit<InitializeParams, "protocolVersion">): Promise<string> {
     if (this.#state !== "new" || params.host.singleInstanceLock || params.latchedBootVerdict !== null) {
       throw new CoreProtocolError("core-internal", "Control session cannot take ownership");
+    }
+    const control = params.sessionControl;
+    if (control !== undefined && control !== true) {
+      throw new CoreProtocolError("frame-malformed", "Invalid session control request");
     }
     const root = params.windowsConfigurationRoot;
     if (root !== undefined && (typeof root !== "string" || !root || root.length > 32767 * 4 || root.length % 4 !== 0 ||
@@ -180,12 +206,25 @@ export class CoreSession {
         if (configuration !== undefined && typeof configuration !== "boolean" || (configuration === true) !== (root !== undefined)) {
           throw new CoreProtocolError("frame-malformed", "Unexpected Windows configuration capability");
         }
+        const offered = result.capabilities.sessionControl;
+        if (offered !== undefined && typeof offered !== "boolean" || (offered === true) !== (control === true)) {
+          throw new CoreProtocolError("frame-malformed", "Unexpected session control capability");
+        }
+        const policy = result.capabilities.sessionPolicy;
+        if (policy !== undefined && (policy !== true || offered !== true)) {
+          throw new CoreProtocolError("frame-malformed", "Unexpected session policy capability");
+        }
+        this.#sessionControl = offered === true;
+        this.#sessionPolicy = policy === true;
         this.#windowsQuery = result.capabilities.windowsQuery === true;
         this.#windowsConfiguration = configuration === true;
         this.#windowsProfile = this.#windowsConfiguration && result.capabilities.windowsProfile === true;
+        this.#windowsLocalApi = this.#windowsProfile && result.capabilities.windowsLocalApi === true;
+        this.#windowsRemoteTurn = this.#windowsProfile && result.capabilities.windowsRemoteTurn === true;
+        this.#windowsTurn = this.#windowsProfile && result.capabilities.windowsTurn === true;
         return result.coreVersion;
       });
-      const lifecycleOnly = !this.#windowsQuery && !this.#windowsConfiguration;
+      const lifecycleOnly = !this.#windowsQuery && !this.#windowsConfiguration && !this.#sessionControl;
       this.#waitingReady = this.#nextId++;
       await this.#exchange(this.#waitingReady, coreNotification("main", "initialized", { epoch }), deadlineMs, reply => {
         if (reply.kind !== "notification" || reply.frame.method !== "core/ready" || reply.frame.params.services !== "ready" ||
@@ -240,6 +279,73 @@ export class CoreSession {
     if (status === "refused") throw new CoreProtocolError("core-internal", "Profile lock refused");
   }
 
+  windowsTurn(sessionId: string, ticket: number, deadlineMs: number): Promise<number> {
+    return this.#turn("core/windowsTurn", sessionId, ticket, deadlineMs);
+  }
+
+  sessionTurn(sessionId: string, ticket: number, deadlineMs: number): Promise<number> {
+    return this.#turn("core/sessionTurn", sessionId, ticket, deadlineMs);
+  }
+
+  async #turn(method: "core/windowsTurn" | "core/sessionTurn", sessionId: string, ticket: number, deadlineMs: number): Promise<number> {
+    const enabled = method === "core/sessionTurn" ? this.#sessionControl : this.#windowsTurn;
+    if (!enabled || this.#state !== "ready") throw new CoreProtocolError("channel-closed", "Turn owner unavailable");
+    if (typeof sessionId !== "string" || !sessionId || sessionId.length > 249 ||
+        !Number.isInteger(ticket) || ticket < 0 || ticket > 0xffff_ffff) {
+      throw new CoreProtocolError("frame-malformed", "Invalid turn request");
+    }
+    const id = this.#nextId++;
+    const issued = await this.#exchange(id, coreRequest("main", id, method, { sessionId, ticket, deadlineMs }),
+      deadlineMs, reply => turnReceipt(reply, ticket));
+    if (issued === null) throw new CoreProtocolError("core-internal", "Turn ownership refused");
+    return issued;
+  }
+
+  windowsLocalApi(operation: CoreWindowsLocalApiOperation, digest: string, deadlineMs: number): Promise<boolean> {
+    return this.#localApi("core/windowsLocalApi", operation, digest, deadlineMs);
+  }
+
+  sessionLocalApi(operation: CoreWindowsLocalApiOperation, digest: string, deadlineMs: number): Promise<boolean> {
+    return this.#localApi("core/sessionLocalApi", operation, digest, deadlineMs);
+  }
+
+  async #localApi(method: "core/windowsLocalApi" | "core/sessionLocalApi", operation: CoreWindowsLocalApiOperation, digest: string, deadlineMs: number): Promise<boolean> {
+    const enabled = method === "core/sessionLocalApi" ? this.#sessionControl : this.#windowsLocalApi;
+    if (!enabled || this.#state !== "ready") throw new CoreProtocolError("channel-closed", "Local API owner unavailable");
+    if ((operation !== "open" && operation !== "check" && operation !== "close") ||
+        !validDigest(digest)) {
+      throw new CoreProtocolError("frame-malformed", "Invalid local API request");
+    }
+    const id = this.#nextId++;
+    return this.#exchange(id, coreRequest("main", id, method, { operation, digest, deadlineMs }), deadlineMs, reply => {
+      const result = reply.kind === "result" ? reply.frame.result : undefined;
+      if (record(result) && Object.keys(result).length === 1 && typeof result.accepted === "boolean") return result.accepted;
+      throw new CoreProtocolError("frame-malformed", "Invalid local API receipt");
+    });
+  }
+
+  windowsRemoteTurn(operation: CoreWindowsRemoteTurnOperation, binding: string, ticket: number, deadlineMs: number): Promise<number | null> {
+    return this.#remoteTurn("core/windowsRemoteTurn", operation, binding, ticket, deadlineMs);
+  }
+
+  sessionRemoteTurn(operation: CoreWindowsRemoteTurnOperation, binding: string, ticket: number, deadlineMs: number): Promise<number | null> {
+    return this.#remoteTurn("core/sessionRemoteTurn", operation, binding, ticket, deadlineMs);
+  }
+
+  async #remoteTurn(method: "core/windowsRemoteTurn" | "core/sessionRemoteTurn", operation: CoreWindowsRemoteTurnOperation,
+    binding: string, ticket: number, deadlineMs: number): Promise<number | null> {
+    const enabled = method === "core/sessionRemoteTurn" ? this.#sessionControl : this.#windowsRemoteTurn;
+    if (!enabled || this.#state !== "ready") throw new CoreProtocolError("channel-closed", "Remote turn owner unavailable");
+    if ((operation !== "register" && operation !== "cancel" && operation !== "finish") ||
+        !validDigest(binding) || !Number.isInteger(ticket) || ticket > 0xffff_ffff ||
+        (operation === "register" ? ticket !== 0 : ticket <= 0)) {
+      throw new CoreProtocolError("frame-malformed", "Invalid remote turn request");
+    }
+    const id = this.#nextId++;
+    return this.#exchange(id, coreRequest("main", id, method, { operation, binding, ticket, deadlineMs }),
+      deadlineMs, reply => turnReceipt(reply, ticket));
+  }
+
   windowsSessionSearch(request: string, deadlineMs: number): Promise<string> {
     return this.#indexRequest("core/windowsSessionSearch", request, deadlineMs);
   }
@@ -265,8 +371,17 @@ export class CoreSession {
     });
   }
 
-  async windowsPolicy(evidence: string, deadlineMs: number): Promise<string> {
-    if (!this.#windowsProfile || this.#state !== "ready") throw new CoreProtocolError("channel-closed", "Policy owner unavailable");
+  windowsPolicy(evidence: string, deadlineMs: number): Promise<string> {
+    return this.#policy("core/windowsPolicy", evidence, deadlineMs);
+  }
+
+  sessionPolicy(evidence: string, deadlineMs: number): Promise<string> {
+    return this.#policy("core/sessionPolicy", evidence, deadlineMs);
+  }
+
+  async #policy(method: "core/windowsPolicy" | "core/sessionPolicy", evidence: string, deadlineMs: number): Promise<string> {
+    const enabled = method === "core/sessionPolicy" ? this.#sessionControl && this.#sessionPolicy : this.#windowsProfile;
+    if (!enabled || this.#state !== "ready") throw new CoreProtocolError("channel-closed", "Policy owner unavailable");
     if (typeof evidence !== "string" || !evidence || evidence.length > 2048 || new TextEncoder().encode(evidence).length > 2048) {
       throw new CoreProtocolError("frame-malformed", "Invalid policy evidence");
     }
@@ -277,7 +392,7 @@ export class CoreSession {
     }
     const expected = facts.projections ? 5 : 1;
     const id = this.#nextId++;
-    return this.#exchange(id, coreRequest("main", id, "core/windowsPolicy", { evidence, deadlineMs }), deadlineMs, reply => {
+    return this.#exchange(id, coreRequest("main", id, method, { evidence, deadlineMs }), deadlineMs, reply => {
       const result = reply.kind === "result" ? reply.frame.result : undefined;
       if (record(result) && Object.keys(result).length === 1 && typeof result.decision === "string" && result.decision.length <= 324) {
         if (result.decision === "invalid-evidence") return result.decision;
@@ -297,6 +412,39 @@ export class CoreSession {
     const frame = coreRequest("main", id, "core/windowsConfiguration", params);
     // The grant must reach the transport before the caller can release its authorization scope.
     return this.#exchange(id, frame, deadlineMs, reply => configurationResult(reply, operation, transaction));
+  }
+
+  /** Only the host owns storage in this negotiated mode. An empty request
+   * queue alone would not exclude a staged upload or pending cleanup. */
+  get sessionControlOnly(): boolean {
+    return this.#state === "ready" && this.#sessionControl && !this.#windowsConfiguration && !this.#windowsQuery;
+  }
+
+  /** Charge overlapping calls once, including those outstanding at quit.
+   * Do not charge host-only work (e.g. saving a checkpoint) between calls.
+   * The caller spends the remainder on the final receipt and process exit. */
+  limitControlWait(deadlineMs: number): () => number {
+    if (!this.sessionControlOnly || this.#pendingChanged) throw new Error("Cannot limit this session");
+    let remaining = deadlineMs;
+    let started = 0;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const pause = () => {
+      if (timer === undefined) return;
+      clearTimeout(timer);
+      timer = undefined;
+      remaining -= performance.now() - started;
+    };
+    this.#pendingChanged = () => {
+      if (!this.#pending.size) return pause();
+      started = performance.now();
+      timer = setTimeout(() => this.close({ code: "timeout", message: "Core shutdown timeout" }), remaining);
+    };
+    this.#pendingChanged();
+    return () => {
+      this.#pendingChanged = undefined;
+      pause();
+      return Math.max(1, Math.ceil(remaining));
+    };
   }
 
   async shutdown(deadlineMs: number): Promise<void> {

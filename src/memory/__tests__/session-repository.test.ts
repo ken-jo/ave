@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { appendFileSync, closeSync, existsSync, fsyncSync, linkSync, mkdirSync, mkdtempSync, openSync, readFileSync, statSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { promises as disk, appendFileSync, closeSync, existsSync, fsyncSync, linkSync, mkdirSync, mkdtempSync, openSync, readFileSync, statSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
+import type { FileHandle } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { getUsageRange, getUsageSummary } from "../../engine/usage-stats.js";
@@ -8,8 +9,12 @@ import type { GenericMessage } from "../../engine/llm/types.js";
 import { scheduleRunKey } from "../../shared/routines-types.js";
 import { normalizeSessionMetadata, SessionRepository } from "../session-repository.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
+import { createCodeCheckpointEdit, createCodeCheckpointTurn } from "../../__tests__/support/code-checkpoint-turn.js";
+import * as undo from "../code-checkpoints.js";
 import { syncExistingFile, writeFileAtomic, type syncExistingFileSync, writeUtf8FileAtomic, writeUtf8FileAtomicSync } from "../../lib/atomic-file.js";
+import { preserveRecoveryCopy } from "../../lib/recovery-copy.js";
 import { turnInflightPath, writeTurnInflightRecord } from "../session-turn-journal.js";
+import { metadataIfReadable } from "../session-metadata-read.js";
 
 const appendFault = vi.hoisted(() => ({ datasync: false }));
 vi.mock("node:fs/promises", async (importOriginal) => {
@@ -104,6 +109,100 @@ describe("SessionRepository", () => {
     await cleanupTmpDir(dir);
   });
 
+  describe("input publication before opening a journal", () => {
+    const id = "aaaaaaaa-1111-2222-3333-444444444444";
+    const row = { role: "user", content: "hello", meta: { messageId: "first" } };
+    const save = () => repository.saveSession(id, [row], "before-journal");
+
+    it("does not reread or resync an acknowledged publication", async () => {
+      await save();
+      expect(writeUtf8FileAtomic).toHaveBeenCalledTimes(1);
+      expect(syncExistingFile).not.toHaveBeenCalled();
+    });
+
+    it.each(["ENOSPC", "EACCES"])("retains a definite %s failure", async code => {
+      const error = Object.assign(new Error("staging failed"), { code });
+      vi.mocked(writeUtf8FileAtomic).mockRejectedValueOnce(error);
+      await expect(save()).rejects.toBe(error);
+      expect(syncExistingFile).not.toHaveBeenCalled();
+    });
+
+    it.each(["empty", "existing", "changed"])("retries a transient refusal only with an intact original (%s)", async state => {
+      const path = join(dir, "sessions", `${id}.jsonl`);
+      const previous = { role: "user", content: "old", meta: { messageId: "prior" } };
+      const rows = state === "empty" ? [row] : [previous, row];
+      const body = `${JSON.stringify(previous)}\n`;
+      if (state !== "empty") writeFileSync(path, body);
+      vi.mocked(writeUtf8FileAtomic).mockImplementationOnce(async () => {
+        if (state === "changed") writeFileSync(path, body.replace("old", "new"));
+        throw Object.assign(new Error("interrupted before publication"), { code: "EINTR" });
+      });
+      const pending = repository.saveSession(id, rows, "before-journal");
+      if (state === "changed") {
+        await expect(pending).rejects.toThrow("Unable to save session input");
+        expect(readFileSync(path, "utf8")).toBe(body.replace("old", "new"));
+      } else {
+        await pending;
+        expect(repository.loadSession(id)).toEqual(rows);
+      }
+      expect(repository.claimUnsavedNotice(id)).toBe(state === "changed");
+    });
+
+    it("warns once per failed stretch, including across unchanged progress", async () => {
+      await save();
+      const full = Object.assign(new Error("disk full"), { code: "ENOSPC" });
+      const fail = async () => {
+        vi.mocked(writeUtf8FileAtomic).mockRejectedValueOnce(full);
+        await expect(repository.saveSession(id, [row, { role: "assistant", content: "reply" }])).rejects.toBe(full);
+      };
+      await fail();
+      expect(repository.claimUnsavedNotice(id)).toBe(true);
+      expect(repository.claimUnsavedNotice(id)).toBe(false);
+      expect(await repository.appendSessionProgress(id, [row])).toBe("unchanged");
+      await fail();
+      expect(repository.claimUnsavedNotice(id)).toBe(false);
+      await repository.saveSession(id, [row]);
+      await fail();
+      expect(repository.claimUnsavedNotice(id)).toBe(true);
+    });
+
+    it.each(["confirmed", "different bytes", "sync failed", "missing"] as const)(
+      "requires a durable byte-for-byte match after a lost receipt (%s)", async outcome => {
+        vi.mocked(writeUtf8FileAtomic).mockImplementationOnce(async (path, body) => {
+          if (outcome !== "missing") writeFileSync(path, outcome === "different bytes" ? body.replace("hello", "other") : body);
+          throw Object.assign(new Error("unconfirmed grant"), { code: "AVE_RENAME_UNCONFIRMED" });
+        });
+        if (outcome === "sync failed") vi.mocked(syncExistingFile).mockRejectedValueOnce(new Error("not durable"));
+        if (outcome === "confirmed") {
+          await save();
+          expect(repository.loadSession(id)).toEqual([row]);
+        } else await expect(save()).rejects.toThrow("Unable to save session input");
+        expect(repository.claimUnsavedNotice(id)).toBe(outcome !== "confirmed");
+        expect(writeUtf8FileAtomic).toHaveBeenCalledTimes(1);
+      },
+    );
+
+    it("never republishes an identical input when its durability cannot be confirmed", async () => {
+      const path = join(dir, "sessions", `${id}.jsonl`);
+      const body = `${JSON.stringify(row)}\n`;
+      writeFileSync(path, body);
+      vi.mocked(syncExistingFile).mockRejectedValue(new Error("not durable"));
+      await expect(save()).rejects.toThrow("Unable to save session input");
+      expect(writeUtf8FileAtomic).not.toHaveBeenCalled();
+      expect(readFileSync(path, "utf8")).toBe(body);
+    });
+
+    it("requires a fresh sync after a committed rename with a failed directory sync", async () => {
+      vi.mocked(writeUtf8FileAtomic).mockImplementationOnce(async (path, body) => {
+        writeFileSync(path, body);
+        throw Object.assign(new Error("directory sync failed"), { committed: true });
+      });
+      await save();
+      expect(syncExistingFile).toHaveBeenCalledTimes(1);
+      expect(repository.loadSession(id)).toEqual([row]);
+    });
+  });
+
   it.each([
     "{}", "bad JSON\n{}", 'null\n{"role":"user"}\n{"role":"unexpected","content":"unknown"}',
     '{"role":"assistant","content":"","toolCalls":[null]}\n{"role":"tool_result","content":"orphan"}',
@@ -190,6 +289,49 @@ describe("SessionRepository", () => {
     expect(existsSync(copy)).toBe(false);
     expect(existsSync(`${copy}.3`)).toBe(false);
   });
+
+  it.each(["identical", "different tail", "changed prefix", "changed tail"])(
+    "compares large recovery copies through one bounded buffer and rejects concurrent writes (%s)", async mode => {
+      const copy = join(dir, "original.damaged-jsonl");
+      const original = Buffer.alloc(3 * 64 * 1024 + 19, 0xff);
+      const existing = Buffer.from(original);
+      if (mode === "different tail") existing[existing.length - 1] = 0;
+      writeFileSync(copy, existing);
+      const open = disk.open;
+      let buffer: unknown;
+      let total = 0;
+      const observed = vi.spyOn(disk, "open").mockImplementation(async (...args) => {
+        const handle = await open(...args);
+        if (args[0] !== copy) return handle;
+        const read = handle.read.bind(handle);
+        vi.spyOn(handle, "read").mockImplementation((async (...params: Parameters<FileHandle["read"]>) => {
+          const result = await read(...params);
+          buffer ??= result.buffer;
+          expect(result.buffer).toBe(buffer);
+          expect(result.buffer.byteLength).toBeLessThanOrEqual(64 * 1024);
+          if (!total && mode.startsWith("changed")) {
+            // Change a byte either already compared or still ahead of the cursor.
+            existing[mode === "changed prefix" ? 0 : existing.length - 1] = 0;
+            writeFileSync(copy, existing);
+            utimesSync(copy, 946684800, 946684800);
+          }
+          total += result.bytesRead;
+          return result;
+        }) as FileHandle["read"]);
+        return handle;
+      });
+      try {
+        const save = preserveRecoveryCopy(copy, original, async () => {});
+        if (mode.startsWith("changed")) await expect(save).rejects.toThrow("Recovery slot changed");
+        else expect(await save).toBe(mode === "identical" ? undefined : `${copy}.2`);
+        expect(total).toBe(original.length);
+        expect(readFileSync(copy).equals(existing)).toBe(true);
+        if (mode === "different tail") expect(readFileSync(`${copy}.2`).equals(original)).toBe(true);
+        else expect(existsSync(`${copy}.2`)).toBe(false);
+      } finally {
+        observed.mockRestore();
+      }
+    });
 
   it("skips occupied recovery and staging names without modifying other files", async () => {
     const id = "aaaaaaaa-1111-2222-3333-444444444444";
@@ -284,7 +426,7 @@ describe("SessionRepository", () => {
       repository.saveSessionTasks(id, tasks),
     ]);
     await repository.keepTranscriptTitle(id, [{ role: "user", content: "Later request" }]);
-    expect(repository.loadSessionMetadata(id)).toMatchObject({ title: "First request", tasks });
+    expect(metadataIfReadable(repository.readSessionMetadataStrict(id))).toMatchObject({ title: "First request", tasks });
   });
 
   it("validates the final tool choice and session kind when metadata keys repeat", () => {
@@ -292,10 +434,10 @@ describe("SessionRepository", () => {
     const file = join(dir, "sessions", `${id}.meta.json`);
     const prefix = '{"sessionKind":"main","toolHelp":"compact-reference-catalog",';
     writeFileSync(file, `${prefix}"toolHelp":"compact-result-read"}`);
-    expect(repository.loadSessionMetadata(id)?.toolHelp).toBe("compact-result-read");
+    expect(metadataIfReadable(repository.readSessionMetadataStrict(id))?.toolHelp).toBe("compact-result-read");
     writeFileSync(file, `${prefix}"sessionKind":"routine"}`);
-    expect(repository.loadSessionMetadata(id)).toMatchObject({ sessionKind: "routine" });
-    expect(repository.loadSessionMetadata(id)).not.toHaveProperty("toolHelp");
+    expect(metadataIfReadable(repository.readSessionMetadataStrict(id))).toMatchObject({ sessionKind: "routine" });
+    expect(metadataIfReadable(repository.readSessionMetadataStrict(id))).not.toHaveProperty("toolHelp");
   });
 
   it("discards unrecognized tool help when loading a main conversation", () => {
@@ -305,14 +447,14 @@ describe("SessionRepository", () => {
   it.each(["compact", "standard"] as const)("keeps the implicit main kind when saving %s help", async (toolHelp) => {
     const id = "aaaaaaaa-1111-2222-3333-444444444444";
     await repository.saveSessionMetadata(id, { toolHelp });
-    expect(repository.loadSessionMetadata(id)).toMatchObject({ sessionKind: "main", toolHelp });
+    expect(metadataIfReadable(repository.readSessionMetadataStrict(id))).toMatchObject({ sessionKind: "main", toolHelp });
   });
 
   it("verifies read access before resolving metadata for a ranked candidate", () => {
     for (const prefix of ["aaaaaaaa", "bbbbbbbb", "cccccccc"]) {
       writeFileSync(join(dir, "sessions", `${prefix}-1111-4222-8333-444444444444.jsonl`), "");
     }
-    const load = vi.spyOn(repository, "loadSessionMetadata");
+    const load = vi.spyOn(repository, "readSessionMetadataStrict");
     const denied = Object.assign(new Error("access denied"), { code: "EACCES" });
     recoveryProbe.beforeOpen = path => {
       if (typeof path === "string" && path.endsWith(".jsonl")) throw denied;
@@ -756,6 +898,59 @@ describe("SessionRepository", () => {
     expect(readFileSync(path)).toEqual(expected);
   });
 
+  describe("conversation deletion with undo history", () => {
+    beforeEach(() => { vi.stubEnv("AVE_HOME", dir); });
+    afterEach(() => { vi.unstubAllEnvs(); });
+
+    it.each(["metadata removal", "marker sync", "ledger cleanup"])("retains originals when %s fails and finishes on retry", async phase => {
+      const id = "aaaaaaaa-1111-2222-3333-444444444444";
+      const source = join(dir, "edited.txt");
+      writeFileSync(source, "original");
+      await createCodeCheckpointTurn(() => id)("turn", createCodeCheckpointEdit(() => source));
+      const ledger = join(dir, "code-checkpoints", "turns.json");
+      const before = readFileSync(ledger, "utf8");
+      const image = join(dir, "code-checkpoints", JSON.parse(before).turns[0].changes[0].before);
+      const original = readFileSync(image);
+      const transcript = join(dir, "sessions", `${id}.jsonl`);
+      const marker = join(dir, "sessions", `.${id}.deleted`);
+      const metadata = join(dir, "sessions", `${id}.meta.json`);
+      const body = `${JSON.stringify({ role: "user", content: "preserve" })}\n`;
+      writeFileSync(transcript, body);
+      const cleanup = vi.spyOn(undo, "deleteCodeCheckpoints");
+      try {
+        if (phase === "metadata removal") mkdirSync(metadata);
+        if (phase === "marker sync") {
+          recoveryProbe.beforeOpen = path => {
+            if (path === marker && !existsSync(transcript)) {
+              delete recoveryProbe.beforeOpen;
+              throw new Error("marker sync");
+            }
+            return undefined;
+          };
+        }
+        if (phase === "ledger cleanup") cleanup.mockRejectedValueOnce(new Error("ledger cleanup"));
+        await expect(repository.deleteSession(id)).rejects.toThrow(phase === "metadata removal" ? undefined : phase);
+        expect.soft(readFileSync(ledger, "utf8")).toBe(before);
+        expect(readFileSync(image)).toEqual(original);
+        expect(cleanup).toHaveBeenCalledTimes(phase === "ledger cleanup" ? 1 : 0);
+        if (phase === "metadata removal") {
+          expect(readFileSync(transcript, "utf8")).toBe(body);
+          expect(existsSync(marker)).toBe(false);
+          await cleanupTmpDir(metadata);
+          await repository.deleteSession(id);
+        } else {
+          expect(repository.wasSessionDeleted(id)).toBe(true);
+          const restarted = new SessionRepository({ aveDir: dir });
+          try { await expect(restarted.recoverSessionDeletion(id)).resolves.toBe(true); }
+          finally { restarted.closeSearchIndex(); }
+        }
+        expect(existsSync(transcript)).toBe(false);
+        expect(existsSync(image)).toBe(false);
+        expect(JSON.parse(readFileSync(ledger, "utf8")).turns).toEqual([]);
+      } finally { cleanup.mockRestore(); }
+    });
+  });
+
   it("round trips transcript progress and metadata through disk, lists and deletes the session", async () => {
     const sessionId = "aaaaaaaa-1111-2222-3333-444444444444";
     const first = { role: "user", content: "Remember this conversation", meta: { messageId: "row-first" } };
@@ -768,12 +963,12 @@ describe("SessionRepository", () => {
       .toBe(`${JSON.stringify(first)}\n${JSON.stringify(second)}\n`);
     const reopened = new SessionRepository({ aveDir: dir });
     expect(reopened.loadSession(sessionId)).toEqual([first, second]);
-    expect(reopened.loadSessionMetadata(sessionId)).toMatchObject({ sessionKind: "main", title: "Saved conversation" });
+    expect(metadataIfReadable(reopened.readSessionMetadataStrict(sessionId))).toMatchObject({ sessionKind: "main", title: "Saved conversation" });
     expect(reopened.listSessions()).toMatchObject([{ id: sessionId, title: "Saved conversation" }]);
 
     await reopened.deleteSession(sessionId);
     expect(repository.loadSession(sessionId)).toBeNull();
-    expect(repository.loadSessionMetadata(sessionId)).toBeNull();
+    expect(metadataIfReadable(repository.readSessionMetadataStrict(sessionId))).toBeNull();
     expect(repository.listSessions()).toEqual([]);
     reopened.closeSearchIndex();
   });

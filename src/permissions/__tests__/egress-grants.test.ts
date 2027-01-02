@@ -1,9 +1,12 @@
 vi.mock("../../shared/windows-path-facts.js", async original => (await import("../../__tests__/support/simulated-win32-drive.js")).simulatedWindowsPathFacts(await original()));
 vi.mock("../../shared/windows-configuration-handles.js", async original => (await import("../../__tests__/support/simulated-win32-drive.js")).simulatedConfigurationHandles(await original()));
-vi.mock("node:fs", async original => (await import("../../__tests__/support/simulated-win32-drive.js")).simulatedConfigurationFs(await original()));
+vi.mock("node:fs", async original => {
+  const fs = (await import("../../__tests__/support/simulated-win32-drive.js")).simulatedConfigurationFs(await original<typeof import("node:fs")>());
+  return { ...fs, renameSync: vi.fn(fs.renameSync) };
+});
 
 // The shell egress grant store (egress-grants.ts), the per-extension worker lists (egress-runtime.ts) and the identity strength that caps the scopes (egress-identity.ts).
-import { mkdirSync, mkdtempSync, promises as fs, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, promises as fs, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { connect, createServer, type AddressInfo } from "node:net";
@@ -31,7 +34,6 @@ import { EGRESS_GRANT_SCOPES } from "../../shared/egress-grant-scopes.js";
 import { _resetAveHomePrivacyForTest, AveHomeConfigurationRefusedWriteError, ensureAveHomePrivate, setAveHomeConfigurationRefusedAtBoot } from "../../shared/ave-home.js";
 import { migrateAveHomeConfiguration } from "../../shared/ave-home-configuration.js";
 import { setAveHomeConfigurationOwner } from "../../shared/ave-home-configuration-access.js";
-import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { setFixtureOwner } from "../../__tests__/support/fixture-owner.js";
 import * as homeTrust from "../../shared/ave-home-trust.js";
 import { deferred } from "../../__tests__/support/deferred.js";
@@ -47,8 +49,6 @@ let dir: string;
 let file: string;
 let projectRoot: string;
 
-withSourceHostResources();
-
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), "ave-egress-grants-"));
   file = join(dir, "shell-egress-hosts.json");
@@ -60,6 +60,16 @@ beforeEach(() => {
 afterEach(() => {
   rmSync(dir, { recursive: true, force: true });
 });
+
+/** The file is replaced, and then the call reports a failure. */
+function failAfterRenameLands(path: string): { mockRestore(): void } {
+  const rename = vi.mocked(renameSync).getMockImplementation();
+  vi.mocked(renameSync).mockImplementation((from, to) => {
+    rename?.(from, to);
+    if (to === path) throw new Error("rename reported a failure after landing");
+  });
+  return { mockRestore: () => { vi.mocked(renameSync).mockImplementation(rename ?? (() => {})); } };
+}
 
 describe("EgressGrantStore", () => {
   it("refuses a persistent grant when the owner changes during parent directory preparation", async () => {
@@ -431,7 +441,6 @@ describe("EgressGrantStore", () => {
     setAveHomeConfigurationOwner({ hasSingleInstanceLock: () => true });
     setFixtureOwner(dir);
     vi.stubEnv("AVE_HOME", home);
-    const rename = fs.rename;
     const open = fs.open;
     let syncFailure: { mockRestore(): void } | undefined;
     try {
@@ -448,10 +457,7 @@ describe("EgressGrantStore", () => {
       store.noteUse("always", subject, github);
       // POSIX fails the parent-directory sync after the rename. Windows syncs no directory, so its rename reports a failure after landing.
       syncFailure = process.platform === "win32"
-        ? vi.spyOn(fs, "rename").mockImplementation(async (from, to) => {
-          await rename(from, to);
-          if (to === path) throw new Error("rename reported a failure after landing");
-        })
+        ? failAfterRenameLands(path)
         : vi.spyOn(fs, "open").mockImplementation(async (...args: Parameters<typeof open>) => {
           if (args[0] === dirname(path) && args[1] === "r") throw new Error("directory sync failed");
           return open(...args);
@@ -643,12 +649,8 @@ describe("shell domain grants in the running process", () => {
       expect(await callback(destination, { attributionKey: invocation.token, identity: "listener", phase: "resolved",
         addresses: ["93.184.215.14"], resolution: "pinned" })).toBe(true);
       // POSIX fails the parent-directory sync after the rename. Windows syncs no directory, so its rename reports a failure after landing.
-      const rename = fs.rename;
       const syncFailure = process.platform === "win32"
-        ? vi.spyOn(fs, "rename").mockImplementation(async (from, to) => {
-          await rename(from, to);
-          if (to === path) throw new Error("rename reported a failure after landing");
-        })
+        ? failAfterRenameLands(path)
         : vi.spyOn(fs, "open").mockImplementation(async (...args: Parameters<typeof open>) => {
           if (args[0] === dirname(path) && args[1] === "r") throw new Error("directory sync failed");
           return open(...args);

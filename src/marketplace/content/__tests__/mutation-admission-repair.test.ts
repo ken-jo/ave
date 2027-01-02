@@ -5,14 +5,14 @@ import * as fsPromises from "node:fs/promises";
 import { existsSync, promises as fs, readFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import * as homeTrust from "../../../shared/ave-home-trust.js";
-import { basename, join } from "node:path";
+import { dirname, basename, join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { setAppRelaunchRequested } from "../../../main/app-relaunch-state.js";
 import { hasMarketplaceInstallInFlight } from "../../app/install-lifecycle.js";
 import * as storeModule from "../store.js";
 import * as ledgerModule from "../ledger.js";
 import { EMPTY_MARKETPLACE_POLICY } from "../../sources/policy.js";
-import { SettingsService, settingsFilePath, type AppSettings } from "../../../data/settings-store.js";
+import { SettingsService, type AppSettings } from "../../../data/settings-store.js";
 import { unavailableSecretEncryption } from "../../../__tests__/support/host-runtime.js";
 import { marketplaceProviderPresetSecretKey } from "../../../shared/marketplace-package-assets.js";
 import { deferred } from "../../../__tests__/support/deferred.js";
@@ -21,15 +21,14 @@ import type { IpcDeps } from "../../../ipc/types.js";
 import { writeAuthorityFileAtomicAtPath } from "../../../main/storage/feature-namespace.js";
 import { AuthRedirectCatchers } from "../../../main/auth-redirect-catcher.js";
 import { McpGovernance } from "../../../mcp/mcp-governance.js";
+import { wirePackageGenerations } from "../../../__tests__/support/package-generations.js";
 import { McpManager } from "../../../mcp/mcp-manager.js";
 import { ToolRegistry } from "../../../tools/registry.js";
 import { bundledConfigId } from "../../../mcp/bundled-credential.js";
-import { withSourceHostResources } from "../../../__tests__/support/source-host-resources.js";
+import { seedableSettingsFile } from "../../../__tests__/support/settings-file.js";
 
 const { ContentStore, stageLocalAgentPlugin } = storeModule;
 const { ContentLedger } = ledgerModule;
-
-withSourceHostResources();
 
 describe("installed content mutation admission", () => {
   const fixture = registerSupplementalMutationAdmissionFixture();
@@ -76,7 +75,7 @@ describe("installed content mutation admission", () => {
       }
       const name = PROVIDER_PRESET.providerId;
       const selectionKey = `provider:${name}`;
-      await fs.writeFile(settingsFilePath(fixture.root), JSON.stringify({ marketplace: { contentSelections: { [selectionKey]: null } } }));
+      await fs.writeFile(seedableSettingsFile(), JSON.stringify({ marketplace: { contentSelections: { [selectionKey]: null } } }));
 
       const id = bundledConfigId({ kind: "agent-plugin", name: "team-kit" }, "notes");
       const grantKey = "mcp.oauth.fixture-grant";
@@ -98,7 +97,7 @@ describe("installed content mutation admission", () => {
             },
           });
         const { store: content } = await loadInstalledContent({ settingsService: settings, mcpManager: manager,
-          getMainWindow: () => null } as IpcDeps, "token", packageRoot);
+          pluginBundleLifecycle: wirePackageGenerations(manager), getMainWindow: () => null } as unknown as IpcDeps, "token", packageRoot);
         await manager.reconcileBundledCredentials("agent-plugin");
         return { settings, content };
       };
@@ -183,7 +182,7 @@ describe("installed content mutation admission", () => {
     async (scenario, action) => {
       await bootFixture();
       const packageRoot = join(fixture.root, "packages");
-      const path = settingsFilePath(fixture.root);
+      const path = seedableSettingsFile();
       const ledgerPath = join(packageRoot, "ledger.json");
       const makeSettings = (sealLegacyMarketplace = true) => new SettingsService({
         userDataPath: fixture.root, encryption: unavailableSecretEncryption, secretPolicy: "development", sealLegacyMarketplace,
@@ -333,7 +332,7 @@ describe("installed content mutation admission", () => {
         }
       }
       if (action === "fence") return;
-      const backups = (await readdir(fixture.root)).filter((file) => file.endsWith(".bak"));
+      const backups = (await readdir(dirname(seedableSettingsFile()))).filter((file) => file.endsWith(".bak"));
       expect(backups.map((file) => readFileSync(join(fixture.root, file)))).toEqual([original]);
       expect(readFileSync(payload)).toEqual(payloadBytes);
       const repaired = makeSettings();
@@ -354,7 +353,7 @@ describe("installed content mutation admission", () => {
       settingsSelections: () => settings.getSavedMarketplaceContentSelection(),
     });
     await active.install(stagedMessaging());
-    const path = settingsFilePath(fixture.root);
+    const path = seedableSettingsFile();
     const original = readFileSync(path, "utf8");
     const changed = JSON.parse(original) as AppSettings;
     changed.marketplace.installedMessagingConnections[0].summary = "Different declaration";
@@ -385,7 +384,7 @@ describe("installed content mutation admission", () => {
     const mcpKey = "mcp.server.apiKey.fixture-mcp";
     await legacy.setSecret(mcpKey, "legacy-mcp-fixture", { requireEncrypted: true });
     await writeAuthorityFileAtomicAtPath(configPath, JSON.stringify({ servers: [server] }));
-    const settingsPath = settingsFilePath(fixture.root);
+    const settingsPath = seedableSettingsFile();
     const original = readFileSync(settingsPath, "utf8");
     expect(JSON.parse(original).marketplace).not.toHaveProperty("contentSelections");
     expect(JSON.parse(original).marketplace).not.toHaveProperty("contentProviderKeyRevisions");
@@ -422,7 +421,7 @@ describe("installed content mutation admission", () => {
     const options = { userDataPath: fixture.root, encryption: unavailableSecretEncryption, secretPolicy: "development", sealLegacyMarketplace: true } as const;
     new SettingsService(options);
     expect(JSON.parse(readFileSync(join(fixture.root, "packages", "ledger.json"), "utf8")).legacySettings).toEqual({});
-    await fs.writeFile(settingsFilePath(fixture.root), JSON.stringify({ marketplace: { installedProviderPresets: [PROVIDER_PRESET] } }));
+    await fs.writeFile(seedableSettingsFile(), JSON.stringify({ marketplace: { installedProviderPresets: [PROVIDER_PRESET] } }));
     expect(new SettingsService(options).get("marketplace").installedProviderPresets).toEqual([]);
   });
 
@@ -433,11 +432,11 @@ describe("installed content mutation admission", () => {
     await fs.mkdir(profile);
     await fs.symlink(profile, alias, "junction");
     const corrupt = "{broken";
-    await fs.writeFile(settingsFilePath(profile), corrupt);
+    await fs.writeFile(seedableSettingsFile(), corrupt);
     const settings = new SettingsService({ userDataPath: alias, encryption: unavailableSecretEncryption, secretPolicy: "development" });
     await expect(settings.patch({ marketplace: { updateCheckIntervalMs: 0 } })).rejects.toThrow("directory could not be verified");
     expect(await fs.readdir(profile)).toEqual(["ave-settings.json"]);
-    expect(readFileSync(settingsFilePath(profile), "utf8")).toBe(corrupt);
+    expect(readFileSync(seedableSettingsFile(), "utf8")).toBe(corrupt);
   });
 
   it.runIf(process.platform === "win32")("refuses recovery after the profile directory is replaced with the same corrupt bytes", async () => {
@@ -446,11 +445,11 @@ describe("installed content mutation admission", () => {
     const prior = join(fixture.fixtureRoot, "prior-profile");
     await fs.mkdir(profile);
     const corrupt = "{broken";
-    await fs.writeFile(settingsFilePath(profile), corrupt);
+    await fs.writeFile(seedableSettingsFile(), corrupt);
     const settings = new SettingsService({ userDataPath: profile, encryption: unavailableSecretEncryption, secretPolicy: "development" });
     await fs.rename(profile, prior);
     await fs.mkdir(profile);
-    await fs.writeFile(settingsFilePath(profile), corrupt);
+    await fs.writeFile(seedableSettingsFile(), corrupt);
     await expect(settings.patch({ marketplace: { updateCheckIntervalMs: 0 } })).rejects.toThrow("directory could not be verified");
     expect(await fs.readdir(profile)).toEqual(["ave-settings.json"]);
     expect(await fs.readdir(prior)).toEqual(["ave-settings.json"]);
@@ -493,7 +492,7 @@ describe("installed content mutation admission", () => {
     await service.installMarketplaceProviderPreset(PROVIDER_PRESET);
     const key = marketplaceProviderPresetSecretKey(PROVIDER_PRESET.providerId);
     await service.setSecret(key, "fixture-prior-key");
-    const before = readFileSync(settingsFilePath(fixture.root), "utf8");
+    const before = readFileSync(seedableSettingsFile(), "utf8");
     const snapshot = service.getAll();
     const presets = snapshot.marketplace.installedProviderPresets;
     expect(presets).toMatchObject([PROVIDER_PRESET]);
@@ -519,12 +518,12 @@ describe("installed content mutation admission", () => {
       // Managed readers see the committed removal until rollback commits.
       if (process.platform === "win32") expect(service.get("marketplace").installedProviderPresets).toEqual([]);
       else expect(service.getAll()).toEqual(snapshot);
-      expect(readFileSync(settingsFilePath(fixture.root), "utf8")).not.toBe(before);
+      expect(readFileSync(seedableSettingsFile(), "utf8")).not.toBe(before);
     } finally {
       held.resolve();
       await failed;
     }
-    expect(readFileSync(settingsFilePath(fixture.root), "utf8")).toBe(before);
+    expect(readFileSync(seedableSettingsFile(), "utf8")).toBe(before);
     expect(service.get("marketplace").installedProviderPresets).toEqual(presets);
     expect(cleanup).toHaveBeenCalledExactlyOnceWith([key]);
     expect(await service.getSecret(key)).toBe("fixture-prior-key");

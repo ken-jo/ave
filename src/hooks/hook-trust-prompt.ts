@@ -1,4 +1,5 @@
 // Boot quarantines every new or changed hook without prompting or silently allowing it; production enrollment requires a user-keyboard accept command (docs/architecture/permission-policy-design.md).
+import { acceptedTextKeeper } from "./hook-accepted-text.js";
 import { existsSync } from "node:fs";
 import {
   changeHookList,
@@ -67,7 +68,7 @@ export async function runHookTrustWorkflow(
       return await changeHookList(lockfilePath, options.sourceId, (current) => {
         const now = lookAtHooks(where, { lockfile: current });
         return { gone: now.gone, accept: accept.filter((hook) => now.found.hooks.some((item) => item.fileName === hook.fileName && item.sha256 === hook.sha256)) };
-      }) ?? lockfile;
+      }, acceptedTextKeeper(lockfilePath, options.sourceId, where.hooksDir)) ?? lockfile;
     } catch (error) {
       // A list that cannot be written now is written by a later start or answer; it never keeps the app from starting.
       log.warn("hook-trust: %s; the list stays as it is", (error as Error).message);
@@ -82,6 +83,9 @@ export async function runHookTrustWorkflow(
   const trusted = diff.filter((d) => d.state === "trusted"
     && (d.hook.fileName !== HOOKS_CONFIG_FILENAME || configValid)).map((d) => d.hook);
 
+  // Lists from before this was written down do not say what an accepted hook judges.
+  const unrecorded = trusted.filter((hook) => lockfile?.hooks.some((entry) => entry.sourceId === options.sourceId && entry.fileName === hook.fileName && entry.judges === undefined));
+
   const configTrusted = (trustedSet: DiscoveredHook[]): HookConfigEntry[] =>
     trustedSet.some((h) => h.fileName === HOOKS_CONFIG_FILENAME)
       ? loadedConfig.entries
@@ -92,7 +96,7 @@ export async function runHookTrustWorkflow(
       trustedHooks: trusted,
       disabledHooks: [],
       // Refresh deleted entries out of the lockfile so removed hooks stop appearing in later diffs.
-      lockfile: gone.size > 0 ? await change([]) : lockfile,
+      lockfile: gone.size > 0 || unrecorded.length > 0 ? await change(unrecorded) : lockfile,
       diff,
       trustedConfigEntries: configTrusted(trusted),
     };
@@ -144,7 +148,7 @@ export async function runHookTrustWorkflow(
   }
 
   const allTrusted = [...trusted, ...newlyTrusted];
-  const next = await change(newlyTrusted);
+  const next = await change([...newlyTrusted, ...unrecorded]);
   return {
     trustedHooks: allTrusted,
     disabledHooks: disabled,
