@@ -5,7 +5,7 @@ import { type ExtensionStartApprovalRow, extensionStartApprovalRows, resolveUser
 import type { ApprovalCardContent, RequestedOutputCardChoice } from "../shared/requested-output-card.js";
 import { approvalAction } from "./approval-action.js";
 import { approvalAskReason, approvalSandboxSummary } from "./approval-card-wording.js";
-import { EXTENSION_START_KIND_KEYS, extensionStartCauseKey } from "./extension-start-wording.js";
+import { EXTENSION_START_KIND_KEYS, extensionStartCauseKey, mayTrustDefinition } from "./extension-start-wording.js";
 import {
   conversationAskDecisionModel, folderScopesOf, networkAnswer, networkDecisionModel, requestDecisionModel, shellRuleSaveFor,
 } from "./approval-decision-model.js";
@@ -114,7 +114,7 @@ function conversationAnswer(request: ApprovalRequest): PageCardAnswer | undefine
 
 const CHOICES = ["allow-session", "deny-once", "allow-once"] as const satisfies readonly RequestedOutputCardChoice[];
 
-/** One start as the window's card shows it. Trusting a definition is kept for later starts, so only the computer offers it. */
+/** One start as the window's card shows it, in words of the same keys. */
 function pageStart(row: ExtensionStartApprovalRow, translate: TranslateFn): NonNullable<ApprovalCardContent["starts"]>[number] {
   const { trustedWindows: trusted } = row;
   const own = trusted === undefined ? [] : [
@@ -126,6 +126,7 @@ function pageStart(row: ExtensionStartApprovalRow, translate: TranslateFn): NonN
     detail: [`${translate(EXTENSION_START_KIND_KEYS[row.kind])} · ${translate(extensionStartCauseKey(row))}`, ...own],
     choices: [
       { choice: "yes", label: translate(trusted === undefined ? "extensionStartCard.allow" : "extensionStartCard.windowsRunOnce") },
+      ...(mayTrustDefinition(row) ? [{ choice: "trust-definition" as const, label: translate("extensionStartCard.windowsTrustDefinition") }] : []),
       { choice: "no", label: translate("extensionStartCard.deny") },
     ],
   };

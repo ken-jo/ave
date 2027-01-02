@@ -206,8 +206,8 @@ are listed there too and answered as in the window (owner decision 2027-01-02).
 There is one gate and one pending card: the page gets a second drawing of it,
 and its answer passes the same saving and the same checks. The choices reach at
 most to the end of the conversation. A start or a command without isolation is
-answered there as in the window and says so; lasting trust in a Windows program
-is given at the computer. What changes the mode or the rules, installs an
+answered there as in the window, trust in a Windows program's definition
+included, and says so. What changes the mode or the rules, installs an
 extension or pairs a device is allowed at the computer only, also when a file
 tool or a command would do it by writing Ave's own folder, `.mcp.json` or
 `.agents`; the page can refuse it, so that the agent goes on another way. The same

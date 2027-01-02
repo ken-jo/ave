@@ -21,3 +21,7 @@ const WINDOWS_CAUSE_KEYS = {
 
 export const extensionStartCauseKey = ({ cause, trustedWindows }: ExtensionStartApprovalRow): string =>
   trustedWindows === undefined ? CAUSE_KEYS[cause] : WINDOWS_CAUSE_KEYS[trustedWindows.reason];
+
+/** A program whose image cannot be verified may run once; its definition is not offered for trust. */
+export const mayTrustDefinition = ({ trustedWindows }: ExtensionStartApprovalRow): boolean =>
+  trustedWindows !== undefined && trustedWindows.reason !== "image-path-unverified";

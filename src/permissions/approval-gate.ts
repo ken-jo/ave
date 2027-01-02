@@ -1892,7 +1892,7 @@ export class ApprovalGate implements ApprovalPort {
   /** The card as at this computer, but for changes of rules: from a paired one it saves only a rule it offers, and none that lets a command run without isolation. */
   private cardFor(surface: SurfaceRef, request: ApprovalRequest): ApprovalRequest {
     if (!isRemoteSurface(surface)) return request;
-    return { ...request, offeredRulesOnly: true, ...((runsWithoutIsolation(request) || request.kind === "extension-start") && { noSavedAllow: true }) };
+    return { ...request, offeredRulesOnly: true, ...(runsWithoutIsolation(request) && { noSavedAllow: true }) };
   }
 
   /** A sending error is thrown at once: the caller then refuses the request. */
@@ -3204,9 +3204,7 @@ export class ApprovalGate implements ApprovalPort {
     // Each start on an extension-start card has its own answer. A yes is never inferred for a start the answer does not name.
     if (entry.kind === "extension-start" || decision.extensionStartChoices !== undefined) {
       const problem = entry.kind === "extension-start"
-        ? extensionStartAnswerProblem(entry.extensionStartIds ?? [], decision, nativeRenderer, entry.extensionStartRowAnswers?.size ?? 0,
-          // Trusting a definition is kept for later starts, so it is said at this computer.
-          isRemoteSurface(responder) ? undefined : entry.trustedWindowsStartIds)
+        ? extensionStartAnswerProblem(entry.extensionStartIds ?? [], decision, nativeRenderer, entry.extensionStartRowAnswers?.size ?? 0, entry.trustedWindowsStartIds)
         : "extension start answers on another request";
       if (problem === "desktop-only") {
         logPermissionEvent("approval_native_desktop_required", {

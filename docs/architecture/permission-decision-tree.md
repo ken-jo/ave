@@ -236,7 +236,7 @@ Template stages that a schedule started have [their own rules](#templates-and-sc
 - **MCP servers from the marketplace** (2026-12-25): 조직 정책이 없거나 사용자 승인 서버를 허용하면, 마켓플레이스에서 MCP 서버를 설치하는 것이 그 서버를 쓰겠다는 승인이다. 조직 정책이 금지하면 지금처럼 거부한다. The page also says when the server will run without isolation here; its starts then do not ask (owner answer 2027-01-01).
 - **Their data** (2026-12-25): "격리한 MCP 서버는 자기 데이터 폴더에 쓸 수 있다. 다른 서버의 데이터 폴더와 자기 프로그램이 있는 폴더에는 쓸 수 없다."
 - **Isolation per server** (2026-12-18): "on" waits for the proof and is refused without it; "off" needs the owner's choice for exactly this definition and the owner at this computer at each start. An isolated server reaches only the addresses and the one folder approved for it in Settings; anything else is refused, never asked.
-- **Starts without isolation**: each card is for one start. On Windows, where the container itself cannot hold a program, the person at this computer may also trust its exact definition (2026-12-03). Required isolation without a proof never starts.
+- **Starts without isolation**: each card is for one start. On Windows, where the container itself cannot hold a program, the person may also trust its exact definition, here or on a paired device or computer of their own (2027-01-02). Required isolation without a proof never starts.
 - **An approved folder** (2026-12-17, "승인한 폴더만 허용 (권장)") gives one extension reading in that one folder, until withdrawn.
 - **Ave's own background features on Windows** (2026-11-25) run without isolation; a switch, on at first, ends that.
 - **Document engine** (2026-11-28): installed like any app, it runs without isolation, Windows included, and gets only copies.

@@ -123,7 +123,7 @@ export const TAILNET_WORK_REVIEW_STYLE = `
   #approval-cards header span { color: hsl(var(--muted-foreground)); font-size: 12px; white-space: nowrap; }
   .approval-body { padding: 12px 14px 14px; }
   .approval-body p { margin: 10px 0 0; }
-  .approval-body p:first-child, .approval-body p:empty { margin: 0; }
+  .approval-body > :first-child, .approval-body p:empty { margin: 0; }
   .approval-body pre { margin: 0; padding: 10px; border-radius: 8px; background: hsl(var(--muted)); font: 13px/1.5 ui-monospace, Menlo, monospace; white-space: pre-wrap; overflow-wrap: anywhere; max-block-size: min(45vh, 25rem); overflow: auto; }
   .approval-body dl { display: grid; grid-template-columns: minmax(60px, max-content) minmax(0, 1fr); gap: 5px 10px; margin: 12px 0 0; }
   .approval-body dt { color: hsl(var(--muted-foreground)); }

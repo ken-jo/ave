@@ -174,7 +174,7 @@ describe("approval cards of the conversation a paired page shows", () => {
     await expect(decided).resolves.toMatchObject({ choice: "deny-once" });
   });
 
-  it("offers no lasting trust in a Windows program on the page and takes none from it", async () => {
+  it("offers trust in a Windows program's definition as the window does, and takes it only where it is offered", async () => {
     const { gate } = desk();
     const { page } = phone();
     const decided = gate.requestAndWait(ask({ ...START, args: { isolation: "none", starts: [{
@@ -182,10 +182,13 @@ describe("approval cards of the conversation a paired page shows", () => {
       trustedWindows: { source: "a.json", command: "a.exe", argv: ["--all"], cwd: "C:\\work", reason: "mxc-base-container-unavailable" },
     }] } }));
     const card = shown(gate, page);
-    expect(card.content.starts?.[0].choices.map(({ choice }) => choice)).toEqual(["yes", "no"]);
+    expect(card.content.starts?.[0].choices.map(({ choice }) => choice)).toEqual(["yes", "trust-definition", "no"]);
     expect(card.content.starts?.[0].detail.join("\n")).toContain('a.exe "--all"');
-    await expect(gate.resolveWithFreshIdentity(card.handle, "allow-once", page, { "start-1": "trust-definition" })).resolves.not.toBe("accepted");
-    await expect(decided).resolves.toMatchObject({ choice: "deny-once" });
+    await expect(gate.resolveWithFreshIdentity(card.handle, "allow-once", page, { "start-1": "trust-definition" })).resolves.toBe("accepted");
+    await expect(decided).resolves.toMatchObject({ choice: "allow-once", extensionStartChoices: { "start-1": "trust-definition" } });
+    const ordinary = gate.requestAndWait(ask(START));
+    await expect(gate.resolveWithFreshIdentity(shown(gate, page).handle, "allow-once", page, { "start-1": "trust-definition" })).resolves.not.toBe("accepted");
+    await expect(ordinary).resolves.toMatchObject({ choice: "deny-once" });
   });
 
   it("lets the page refuse what a server asks for during a turn, and allow it only at the computer", async () => {

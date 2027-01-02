@@ -2423,7 +2423,7 @@ describe("a conversation shown on a paired computer", () => {
       allowedChoices: ["allow-once", "deny-once"], durableApprovalRecordAllowed: false, forceExplicit: true,
     }));
     const [card] = sentApprovalCards<ApprovalRequest>(laptop);
-    expect(card).toMatchObject({ id: "extension", noSavedAllow: true });
+    expect(card?.id).toBe("extension");
     expect(sentApprovalCards(desk)).toEqual([]);
     expect(gate.waitsAtThisComputer((id) => id === sessionId)).toBe(false);
     await expect(answer(away, card)).resolves.toBeTruthy();

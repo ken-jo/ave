@@ -3,7 +3,7 @@
 import { useRef, useState } from "react";
 import { Button } from "../../../../components/ui/button.js";
 import { useTranslation } from "../../../../i18n/react.js";
-import { EXTENSION_START_KIND_KEYS, extensionStartCauseKey } from "../../../../permissions/extension-start-wording.js";
+import { EXTENSION_START_KIND_KEYS, extensionStartCauseKey, mayTrustDefinition } from "../../../../permissions/extension-start-wording.js";
 import { revealHiddenCharacters } from "../../../../shared/display-safe-text.js";
 import {
   extensionStartApprovalRows, type ExtensionStartChoice,
@@ -109,7 +109,7 @@ export function ExtensionStartApprovalCard({ request, conversationLabel, interac
                         data-testid="extension-start-allow" onClick={() => setPicked((current) => ({ ...current, [row.id]: "yes" }))}>
                         {t(trusted === undefined ? "extensionStartCard.allow" : "extensionStartCard.windowsRunOnce")}
                       </Button>
-                      {trusted === undefined || trusted.reason === "image-path-unverified" || request.noSavedAllow ? null : (
+                      {!mayTrustDefinition(row) ? null : (
                         <Button size="sm" variant={choices[row.id] === "trust-definition" ? "default" : "outline"}
                           aria-pressed={choices[row.id] === "trust-definition"} disabled={locked}
                           data-testid="extension-start-trust-definition" onClick={() => setPicked((current) => ({ ...current, [row.id]: "trust-definition" }))}>
