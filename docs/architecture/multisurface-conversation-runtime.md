@@ -327,9 +327,13 @@ mechanism.
 The P2 store can retain more than one durable pairing/share grant, but the host
 still owns one `ConversationLoop` and one global active-turn lease. Multiple
 grants therefore do **not** create parallel remote sessions, independent model
-loops, or a remote session-selection API. A competing accepted command receives
-the established `streaming-active` result. This is an explicit current-runtime
-limit rather than a claim that durable shares are independent actors.
+loops, or a remote session-selection API. A message from a paired page that
+arrives while a turn runs waits in the conversation's list with the messages
+typed at the computer. It starts a turn of its own, with the authority of the
+share that sent it, and is refused if that share has ended by then. Where no
+window holds such a list, and for a message with an image, the command is
+refused. This is an explicit current-runtime limit rather than a claim that
+durable shares are independent actors.
 
 Native observer/controller/pairing, Web document loads, and Web commands share
 a bounded in-memory mutation budget (120 requests per 60 seconds by default),

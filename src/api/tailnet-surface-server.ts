@@ -212,6 +212,8 @@ interface TailnetObserverSnapshot extends TailnetWorkReviewSnapshot {
   readonly busy: boolean;
   readonly awaitingLocalApproval: boolean;
   readonly assistantText: string;
+  /** The running turn that this page started; only the page may stop it. */
+  readonly ownTurn?: string;
 }
 
 interface TailnetObserverScope {
@@ -241,7 +243,10 @@ type ControllerSubmitResult =
   | "accepted"
   | "duplicate"
   | "idempotency-conflict"
+  | "waiting"
   | "streaming-active"
+  | "attachment-while-running"
+  | "queue-full"
   | "command-outcome-unknown"
   | "receipt-unavailable"
   | "idempotency-capacity-reached"
@@ -256,6 +261,7 @@ interface TailnetControllerBroker {
     current: () => boolean,
   ): Promise<ControllerSubmitResult>;
   revalidatePairedTurns(): void;
+  ownTurn(pairedShare: TailnetPairedShareAuthorization): string | undefined;
 }
 
 interface TailnetRequestLimiter {
@@ -865,7 +871,7 @@ async function routeTailnetWeb(
     return;
   }
   if (path === "/tailnet/v2/web/snapshot") {
-    await routeTailnetWebSnapshot(req, res, options, web, currentScope, webReadRequestLimiter);
+    await routeTailnetWebSnapshot(req, res, options, web, currentScope, webReadRequestLimiter, controllerBroker);
     return;
   }
   if (path === "/tailnet/v2/web/events") {
@@ -1116,6 +1122,7 @@ async function routeTailnetWebSnapshot(
   web: TailnetWebRuntime,
   currentScope: TailnetObserverScopeReader,
   requestLimiter: TailnetRequestLimiter,
+  broker: TailnetControllerBroker | undefined,
 ): Promise<void> {
   if ((req.method ?? "GET") !== "GET") {
     req.resume();
@@ -1167,6 +1174,7 @@ async function routeTailnetWebSnapshot(
   }
   const output = outputSnapshot?.();
   const waitingMessages = options.waitingMessages?.(scope.conversationId);
+  const ownTurn = pairedShare.permission === "control" ? broker?.ownTurn(pairedShare) : undefined;
   const snapshot: TailnetObserverSnapshot = {
     ...toTailnetObserverSnapshot(options.projectionStore.snapshot(scope.conversationId, { busy: options.isConversationBusy() }), scope.value),
     ...(workReviews === undefined ? {} : { workReviews }),
@@ -1174,6 +1182,7 @@ async function routeTailnetWebSnapshot(
     ...(output?.outputCards === undefined ? {} : { outputCards: nameOutputCardFiles(output.outputCards) }),
     ...(output?.questionCards === undefined ? {} : { questionCards: output.questionCards }),
     ...(waitingMessages !== undefined && waitingMessages.count > 0 && { waitingMessages }),
+    ...(ownTurn !== undefined && { ownTurn }),
   };
   sendTailnetWebJson(res, web, 200, {
     ok: true,
@@ -1459,8 +1468,18 @@ async function routeTailnetWebCommand(
     case "idempotency-conflict":
       sendTailnetWebJson(res, web, 409, { ok: false, error: "idempotency-conflict" });
       return;
+    case "waiting":
+      sendTailnetWebJson(res, web, 202, {
+        ok: true,
+        accepted: true,
+        waiting: true,
+        command: { id: decoded.command.id, scope: reauthorized.scope.value },
+      });
+      return;
     case "streaming-active":
-      sendTailnetWebJson(res, web, 409, { ok: false, error: "streaming-active" });
+    case "attachment-while-running":
+    case "queue-full":
+      sendTailnetWebJson(res, web, 409, { ok: false, error: submitted });
       return;
     case "command-outcome-unknown":
       sendTailnetWebJson(res, web, 409, { ok: false, error: "command-outcome-unknown" });
@@ -1902,8 +1921,10 @@ function renderTailnetWebDocument(nonce: string, state: TailnetWebPageState): st
     "#compose-more :is(button, label) { display: inline-flex; align-items: center; min-height: 44px; padding: 0; border: 0; background: none; font-size: 12px; font-weight: 400; cursor: pointer; color: inherit; }",
     "#compose-more label:focus-within { outline: 2px solid hsl(var(--primary)); outline-offset: 2px; }",
     "#logout { margin-inline-start: auto; }",
-    "#waiting, #isolation-effect { margin: 0; font-size: 12px; word-break: keep-all; overflow-wrap: anywhere; }",
+    "#waiting, #isolation-effect, #command-status { margin: 0; font-size: 12px; word-break: keep-all; overflow-wrap: anywhere; }",
     "#waiting { margin-block-end: 8px; }",
+    // Two lines stay free, so that a sentence here moves nothing.
+    "#command-status { line-height: 18px; min-block-size: 36px; }",
     "#compose-more #isolation { gap: 8px; }",
     "#compose-more.broken #isolation { order: 1; flex-basis: 100%; }",
     "#isolation input { inline-size: 16px; block-size: 16px; margin: 0; flex: none; accent-color: hsl(var(--primary)); }",
@@ -1943,10 +1964,10 @@ function renderTailnetWebDocument(nonce: string, state: TailnetWebPageState): st
     "<label id=\"attach\" hidden><span id=\"attach-text\" data-web-message=\"attachImages\"></span><input id=\"attachments\" class=\"visually-hidden\" type=\"file\" accept=\"image/png,image/jpeg,image/gif,image/webp,image/bmp\" multiple></label>",
     "<label id=\"isolation\" hidden><input id=\"isolation-off\" type=\"checkbox\" aria-describedby=\"isolation-effect\"><span id=\"isolation-text\"></span></label>",
     "<button id=\"cancel-turn\" type=\"button\" data-web-message=\"cancelTurn\" hidden></button>",
-    "<span id=\"command-status\" aria-live=\"polite\"></span>",
     "<button id=\"logout\" type=\"button\" data-web-message=\"logout\"></button>",
     "</div>",
     "<p id=\"isolation-effect\" class=\"muted\" hidden></p>",
+    "<p id=\"command-status\" class=\"muted\" aria-live=\"polite\"></p>",
     "</div>",
     "</div>",
     "</main>",
@@ -2012,10 +2033,10 @@ function renderTailnetWebDocument(nonce: string, state: TailnetWebPageState): st
     "  assistant.setAttribute(\"aria-label\", workText(\"assistant\"));",
     "  async function stageSelectedImages(scope) {",
     "    const files = Array.from(attachments.files || []);",
-    "    if (files.length > 5) throw new Error(\"too many images\");",
+    "    if (files.length > 5) throw refused(\"too-many-images\");",
     "    const ids = [];",
     "    for (const file of files) {",
-    "      if (!(file instanceof File) || !ACCEPTED_IMAGE_TYPES.has(file.type) || file.size <= 0) throw new Error(\"unsupported image\");",
+    "      if (!(file instanceof File) || !ACCEPTED_IMAGE_TYPES.has(file.type) || file.size <= 0) throw refused(\"image-content-type-required\");",
     "      const response = await request(\"/tailnet/v3/web/attachments\", {",
     "        method: \"POST\",",
     "        headers: { \"content-type\": file.type, \"x-ave-tailnet-scope\": scope },",
@@ -2023,7 +2044,7 @@ function renderTailnetWebDocument(nonce: string, state: TailnetWebPageState): st
     "      });",
     "      const body = await response.json();",
     "      if (!response.ok || !body.ok || !body.attachment || typeof body.attachment.id !== \"string\" || body.attachment.scope !== scope) {",
-    "        throw new Error(body.error || \"image upload failed\");",
+    "        throw refused(body.error);",
     "      }",
     "      ids.push(body.attachment.id);",
     "    }",
@@ -2086,13 +2107,13 @@ function renderTailnetWebDocument(nonce: string, state: TailnetWebPageState): st
     "      const response = await request(endpoint + \"/snapshot\");",
     "      const body = await response.json();",
     "      if (pageEnded) return;",
-    "      if (!response.ok || !body.ok) throw new Error(body.error || \"snapshot failed\");",
+    "      if (!response.ok || !body.ok) throw refused(body.error);",
     "      snapshot = body.snapshot;",
     "      workReviews.update(snapshot);",
     "      showAssistant(snapshot.assistantText);",
     "      setStatus(snapshot.busy ? workText(\"connected\") + \" · \" + workText(\"busy\") : workText(\"connected\"));",
-    "      if (!snapshot.busy) activeTurnId = null;",
-    "      cancelTurn.hidden = activeTurnId === null || !snapshot.busy;",
+    "      activeTurnId = snapshot.busy && snapshot.ownTurn || null;",
+    "      cancelTurn.hidden = activeTurnId === null;",
     "      if (boot.canControl) command.hidden = attach.hidden = false;",
     "      showCompose();",
     "      if (restart || activeScope !== snapshot.scope) startEvents(snapshot.scope, snapshot.cursor);",
@@ -2102,8 +2123,8 @@ function renderTailnetWebDocument(nonce: string, state: TailnetWebPageState): st
     "      command.hidden = attach.hidden = true;",
     "      showCompose();",
     "      stopStream();",
-    "      const code = error instanceof Error ? error.message : \"snapshot failed\";",
-    "      const text = workText(\"snapshotFailed\", { code });",
+    "      const code = error?.code;",
+    "      const text = refusalText(code, \"snapshotFailed\");",
     "      if ([\"web-session-revoked\", \"web-session-required\", \"tailnet-owner-identity-unavailable\", \"tailnet-owner-identity-mismatch\", \"tailnet-role-required\"].includes(code)) { requireReauthorization(); return; }",
     "      else workReviews.clear(text);",
     "      setStatus(text);",
@@ -2210,8 +2231,8 @@ function renderTailnetWebDocument(nonce: string, state: TailnetWebPageState): st
     "        }),",
     "      });",
     "      const body = await response.json();",
-    "      if (!response.ok || !body.ok) throw new Error(body.error || \"command failed\");",
-    "      activeTurnId = body.turn && typeof body.turn.id === \"string\" ? body.turn.id : null;",
+    "      if (!response.ok || !body.ok) throw refused(body.error);",
+    "      if (!body.waiting) activeTurnId = body.turn && typeof body.turn.id === \"string\" ? body.turn.id : null;",
     "      cancelTurn.hidden = activeTurnId === null;",
     "      input.value = \"\";",
     "      attachments.value = \"\";",
@@ -2219,7 +2240,7 @@ function renderTailnetWebDocument(nonce: string, state: TailnetWebPageState): st
     "      commandStatus.textContent = workText(body.duplicate ? \"alreadyReceived\" : \"received\");",
     "      scheduleRefresh(false, 0);",
     "    } catch (error) {",
-    "      commandStatus.textContent = error instanceof Error ? error.message : workText(\"sendFailed\");",
+    "      commandStatus.textContent = refusalText(error?.code, \"sendFailed\");",
     "    }",
     "  });",
     "  cancelTurn.addEventListener(\"click\", async () => {",
@@ -2235,13 +2256,13 @@ function renderTailnetWebDocument(nonce: string, state: TailnetWebPageState): st
     "        body: JSON.stringify({ id, type: \"turn.cancel-own\", turnId: activeTurnId, scope: snapshot.scope }),",
     "      });",
     "      const body = await response.json();",
-    "      if (!response.ok || !body.ok) throw new Error(body.error || \"cancel failed\");",
+    "      if (!response.ok || !body.ok) throw refused(body.error);",
     "      activeTurnId = null;",
     "      cancelTurn.hidden = true;",
     "      commandStatus.textContent = workText(\"cancelled\");",
     "      scheduleRefresh(false, 0);",
     "    } catch (error) {",
-    "      commandStatus.textContent = error instanceof Error ? error.message : workText(\"cancelFailed\");",
+    "      commandStatus.textContent = refusalText(error?.code, \"cancelFailed\");",
     "    }",
     "  });",
     "  logout.addEventListener(\"click\", async () => {",
@@ -2352,8 +2373,18 @@ async function routeControllerCommand(
     case "idempotency-conflict":
       sendJson(res, 409, { ok: false, error: "idempotency-conflict" });
       return;
+    case "waiting":
+      sendJson(res, 202, {
+        ok: true,
+        accepted: true,
+        waiting: true,
+        command: { id: decoded.command.id, scope: scope.value },
+      });
+      return;
     case "streaming-active":
-      sendJson(res, 409, { ok: false, error: "streaming-active" });
+    case "attachment-while-running":
+    case "queue-full":
+      sendJson(res, 409, { ok: false, error: submitted });
       return;
     case "command-outcome-unknown":
       sendJson(res, 409, { ok: false, error: "command-outcome-unknown" });
@@ -2951,17 +2982,20 @@ function createTailnetControllerBroker(
       return false;
     }
   };
+  const actorOf = (pairedShare: TailnetPairedShareAuthorization) => createTailnetControllerActor(
+    pairedShare.actorId.slice("tailnet:".length),
+    {
+      pairedShare: pairedShare.pairedShare,
+      pairedShareGuard: pairedShare.pairedShareGuard,
+    },
+  );
 
   return {
+    ownTurn: (pairedShare) => commandPort.ownTurn?.(actorOf(pairedShare)),
+
     async submit(command, privateConversationId, pairedShare, current): Promise<ControllerSubmitResult> {
       // Startup refuses a controller without owner pairing, so every submitted command carries a paired share.
-      const actor = createTailnetControllerActor(
-        pairedShare.actorId.slice("tailnet:".length),
-        {
-          pairedShare: pairedShare.pairedShare,
-          pairedShareGuard: pairedShare.pairedShareGuard,
-        },
-      );
+      const actor = actorOf(pairedShare);
       const keyDigest = controllerReceiptKeyDigest(actor.actorId, command.id);
       let reservation;
       try {
@@ -3055,9 +3089,10 @@ function createTailnetControllerBroker(
         log?.("controller command admission threw; replay is blocked");
         return "command-outcome-unknown";
       }
-      if (submission === null) {
+      if (submission === null || submission.refused) {
         if (claim !== undefined) attachmentStore.release(claim);
-        return await releaseReceipt(keyDigest) ? "streaming-active" : "command-outcome-unknown";
+        if (!await releaseReceipt(keyDigest)) return "command-outcome-unknown";
+        return submission?.refused ?? "streaming-active";
       }
 
       try {
@@ -3071,7 +3106,7 @@ function createTailnetControllerBroker(
         () => settle(keyDigest),
         () => settle(keyDigest),
       );
-      return "accepted";
+      return submission.waiting ? "waiting" : "accepted";
     },
 
     revalidatePairedTurns(): void {
