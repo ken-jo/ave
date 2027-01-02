@@ -3112,14 +3112,14 @@ export class SubAgentRunner {
     callbacks: SubAgentSpawnCallbacks | undefined;
     unregister: () => void;
     options: Pick<RunTurnOptions,
-      "maxRounds" | "claimRound" | "delegatedTask" | "initialGuidance"
+      "maxRounds" | "claimRound" | "delegatedTask" | "initialGuidance" | "resumeGuidanceReceipts"
       | "a2aCausalContext" | "approvalReasonPrefix" | "inputOrigin">;
     spawn?: {
       input: SubAgentSpawnInput;
       stageScope?: StageSubAgentScope;
       stageChild: boolean;
     };
-  }): Promise<SubAgentSpawnResult> {
+  }): Promise<SubAgentSpawnResult & { initialProviderUnavailable?: true }> {
     const { child, trackedRun, instructions, signal, callbacks, spawn } = args;
     const { childSessionId } = trackedRun;
     const stageScope = spawn?.stageScope;
@@ -3221,6 +3221,8 @@ export class SubAgentRunner {
       ok,
       ...(ok ? {} : { error: failureReason ?? summary }),
       ...(stopReason ? { stopReason } : {}),
+      ...(!spawn && stopReason === "stream-error" && output?.initialProviderUnavailable && !output.projectWorkRevoked
+        && toolCallCount === 0 && turnCount === 0 ? { initialProviderUnavailable: true } : {}),
       ...(spawn && output?.endTrustOrigin ? { endTrustOrigin: output.endTrustOrigin } : {}),
       ...(spawn && output?.onlyFileReads ? { onlyFileReads: true as const } : {}),
       ...(spawn && output?.allToolCallsRefused ? { allToolCallsRefused: true as const } : {}),
@@ -4114,12 +4116,17 @@ export class SubAgentRunner {
       }
     }
 
-    const meta = this.deps.subAgentMemoryManager.sessions.loadSessionMetadata(resumeId);
-    if (meta === null) {
-      return refuseStructurally(
-        'sub-agent resume: no session metadata for "' + resumeId + '"',
-      );
+    const read = this.deps.subAgentMemoryManager.sessions.readChildResumeMetadata(resumeId);
+    if ("failure" in read) {
+      log.warn({ sessionId: resumeId, reason: read.failure }, "Sub-agent resume metadata read failed");
+      if (read.failure === "locked" || read.failure === "unreadable") {
+        return finishAttemptFailure(`sub-agent resume: session metadata ${read.failure}; retry later`);
+      }
+      return refuseStructurally(read.failure === "missing"
+        ? 'sub-agent resume: no session metadata for "' + resumeId + '"'
+        : `sub-agent resume: session metadata ${read.failure}`);
     }
+    const meta = read.metadata;
     if (meta.sessionKind !== "subagent") {
       return refuseStructurally(
         'sub-agent resume: session "' + resumeId
@@ -4225,6 +4232,12 @@ export class SubAgentRunner {
       return result;
     };
 
+    const restoreWaitingAlias = () => {
+      if (this.trackedRuns.get(resumeId) !== trackedRun) return;
+      if (priorTrackedRun) this.attachTrackedRunChildAlias(priorTrackedRun);
+      else this.trackedRuns.delete(resumeId);
+    };
+
     // A failed read before a local turn consumes neither the suspension nor its
     // pending guidance. Only the attempt ends. Cancellation and a committed
     // wire task still go through their existing terminal transition.
@@ -4233,10 +4246,7 @@ export class SubAgentRunner {
       const extra = resumeRefusal ? { resumeRefusal } : undefined;
       if (executionPolicy) return finishAuthorizedFailure(message, { ...extra, continuationNotStarted: true });
       unregisterResumeChild();
-      if (this.trackedRuns.get(resumeId) === trackedRun) {
-        if (priorTrackedRun) this.attachTrackedRunChildAlias(priorTrackedRun);
-        else this.trackedRuns.delete(resumeId);
-      }
+      restoreWaitingAlias();
       return finishAttemptFailure(message, extra);
     };
 
@@ -4322,7 +4332,7 @@ export class SubAgentRunner {
     }
     let loaded: boolean;
     try {
-      loaded = await child.loadSession(resumeId);
+      loaded = await child.loadSession(resumeId, undefined, meta);
     } catch (error) {
       if (!(error instanceof SessionTranscriptCorruptError)) throw error;
       return finishReadFailure("sub-agent resume: damaged session history; original preserved", "invalid");
@@ -4357,7 +4367,6 @@ export class SubAgentRunner {
       background,
     });
     let agentMailboxEntries: A2AAgentMailboxEntry[] = [];
-    let agentMailboxGuidance: string | undefined;
     let agentMailboxApprovalPrefix = persistedResumeReason === "question"
       ? "[Sub-Agent: parent]"
       : undefined;
@@ -4399,7 +4408,6 @@ export class SubAgentRunner {
           ...agentMailboxEntries.map((entry) => entry.approvalLabel),
         ],
         );
-        agentMailboxGuidance = joined;
         agentMailboxApprovalPrefix = approvalLabels.size === 1
           ? approvalLabels.values().next().value
           : "[Sub-Agent: multiple sources]";
@@ -4423,16 +4431,28 @@ export class SubAgentRunner {
         return finishReadFailure("sub-agent resume: parent directive read failed");
       }
     }
-    const initialGuidance = [
-      agentMailboxGuidance,
-      ...parentDirectiveEntries.map((entry) => entry.text),
-    ].filter((part): part is string => part !== undefined && part.length > 0)
-      .join("\n\n");
-    if (initialGuidance.length > GUIDE_JOINED_MAX_CHARS) {
+    // Already-sent text stays in the prefix. Retain pending sibling envelopes
+    // for approval labels and causal checks until the segment actually succeeds.
+    const delivered = new Set<string>();
+    if (!executionPolicy && (agentMailboxEntries.length || parentDirectiveEntries.length)) {
+      for (const { role, meta: row } of child.getHistory().getMessages()) {
+        if (role === "user" && row?.failedTurn && row.hostInputKind === "guidance" && Array.isArray(row.resumeGuidanceReceipts)) {
+          for (const receipt of row.resumeGuidanceReceipts) delivered.add(receipt);
+        }
+      }
+    }
+    const queued = [
+      ...agentMailboxEntries.map(entry => ({ source: "peer", id: entry.id, text: entry.formattedText })),
+      ...parentDirectiveEntries.map(entry => ({ source: "parent", id: entry.id, text: entry.text })),
+    ];
+    if (queued.map(entry => entry.text).join("\n\n").length > GUIDE_JOINED_MAX_CHARS) {
       return await finishAuthorizedFailure(
         "sub-agent resume: injected guidance exceeds host limit",
       );
     }
+    const pending = queued.map(({ source, id, text }) => ({ receipt: sha256Hex(JSON.stringify([source, id, text])), text }))
+      .filter(entry => entry.text && !delivered.has(entry.receipt));
+    const initialGuidance = pending.map(entry => entry.text).join("\n\n");
     if (cancellation.signal.aborted) {
       return await finishAuthorizedFailure("sub-agent run interrupted");
     }
@@ -4484,7 +4504,7 @@ export class SubAgentRunner {
     }
     callbacks?.onReady?.({ childSessionId: resumeId });
 
-    let result = await this.runChildTurn({
+    const { initialProviderUnavailable, ...attemptResult } = await this.runChildTurn({
       child,
       trackedRun,
       instructions: canonicalContinuationInstructions,
@@ -4495,6 +4515,7 @@ export class SubAgentRunner {
         maxRounds: cappedRounds,
         claimRound,
         ...(initialGuidance.length > 0 ? { initialGuidance } : {}),
+        ...(!executionPolicy && pending.length ? { resumeGuidanceReceipts: pending.map(entry => entry.receipt) } : {}),
         ...(agentMailboxCausalContext
           ? { a2aCausalContext: agentMailboxCausalContext }
           : {}),
@@ -4509,6 +4530,27 @@ export class SubAgentRunner {
             : "llm-tool-arg"),
       },
     });
+    // The attempt failed; the waiting child did not run. Reopen only after the same
+    // binding is still authoritative under the metadata lock. Never replay a request.
+    if (initialProviderUnavailable && !executionPolicy && !cancellation.signal.aborted) {
+      try {
+        await persistChildTransition(this.deps.subAgentMemoryManager.sessions, resumeId, expected, {
+          subAgentTaskState: A2ATaskState.INPUT_REQUIRED,
+          subAgentSuspensionReason: meta.subAgentSuspensionReason,
+          subAgentSuspensionPrompt: meta.subAgentSuspensionPrompt,
+        });
+      } catch (err) {
+        if (err instanceof ChildAlreadyCanceled) cancellation.abort();
+        const failed = await finishAuthorizedFailure(childMetadataFailure(err, "sub-agent resume metadata update failed"));
+        // Even if the terminal write failed, WORKING is not a resumable state.
+        terminalResumeFailures.add(failed);
+        return failed;
+      }
+      restoreWaitingAlias();
+      this.finalizeRun(trackedRun, attemptResult);
+      return attemptResult;
+    }
+    let result: SubAgentSpawnResult = attemptResult;
     const segmentRounds = result.turnCount;
     result = await this.prepareQuestionStageForPersistence(
       completedQuestionWait,

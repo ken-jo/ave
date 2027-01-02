@@ -4,6 +4,8 @@ import type { LLMProvider, StreamEvent } from "../../types.js";
 import { FallbackProvider, streamWithFallback } from "../fallback-chain.js";
 import type { FallbackChainEntry, ProviderFactory } from "../fallback-chain.js";
 import { noRetirementEvidence } from "../../model-wire-gate.js";
+import { confirmedUnavailable, RetryableStreamEventError } from "../../provider-error-diagnostics.js";
+import { RetiredModelError } from "../../retired-model-error.js";
 
 function makeProvider(vendor: string, events: StreamEvent[]): LLMProvider {
   return {
@@ -338,6 +340,41 @@ describe("(d) AbortError → no fallback, re-throws (user cancel sacred)", () =>
 });
 
 describe("(e) all chain exhausted → throws last error", () => {
+  it.each([
+    { scenario: "no fallback", expectedAttempts: 0, confirmed: true },
+    { scenario: "another 503", expectedAttempts: 5, confirmed: true },
+    { scenario: "429 then retired", expectedAttempts: 2, confirmed: false },
+  ])("checks the whole chain before confirming a 503 ($scenario)", async ({ scenario, expectedAttempts, confirmed }) => {
+    vi.useFakeTimers();
+    const unavailable = {
+      type: "error", error: "overloaded",
+      providerError: { origin: "provider", statusCode: 503, isRetryable: true, messagePreview: "overloaded" },
+    } as const;
+    let attempts = 0;
+    const fallback: LLMProvider = {
+      vendor: "openai",
+      async *streamTurn(): AsyncIterable<StreamEvent> {
+        attempts++;
+        if (scenario === "another 503") yield unavailable;
+        else if (attempts === 1) yield {
+          type: "error", error: "rate limit", classification: "rate-limit",
+          providerError: { origin: "provider", statusCode: 429, isRetryable: true, messagePreview: "rate limit" },
+        };
+        else throw new RetiredModelError("fallback-model");
+      },
+    };
+    const pending = collect(streamWithFallback(
+      makeProvider("claude", [unavailable]), BASE_PARAMS, scenario === "no fallback" ? [] : CHAIN, getApiKey, () => fallback,
+    )).catch((err: unknown) => err);
+    await vi.advanceTimersByTimeAsync(10_000);
+    const failure = await pending;
+    if (!(failure instanceof RetryableStreamEventError)) throw new Error("Expected a retryable failure", { cause: failure });
+    expect(failure.event).toMatchObject(unavailable);
+    expect(attempts).toBe(expectedAttempts);
+    expect(confirmedUnavailable(failure.event)).toBe(confirmed);
+    expect(unavailable).not.toHaveProperty("uncertainPriorAttempt");
+  });
+
   it("throws when every entry in the chain fails", async () => {
     vi.useFakeTimers();
     const primary: LLMProvider = {
