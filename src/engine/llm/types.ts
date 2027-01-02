@@ -184,6 +184,8 @@ export interface MessageMeta {
    * (stored schedule runs); it is never appended to history.
    */
   requestOnly?: true;
+  /** A user-role row that holds only text the host adds to a request, so it is never the message to answer. */
+  hostText?: true;
   /** Identity of a stored schedule run projected into a provider request. */
   scheduleRunId?: string;
   /** On a compaction boundary from a session that used the former rolling window: the last run that window left out. */
@@ -368,7 +370,44 @@ export type GenericMessage =
 /** Wire-only context and the host's stored re-prompt use a user-role envelope without becoming the latest prompt. */
 export function latestUserPromptIndex(messages: readonly GenericMessage[]): number {
   return messages.findLastIndex((message) =>
-    message.role === "user" && message.meta?.requestOnly !== true && message.meta?.reasoningNudge !== true);
+    message.role === "user" && message.meta?.requestOnly !== true && message.meta?.hostText !== true && message.meta?.reasoningNudge !== true);
+}
+
+/** What `messageToAnswerIndex` and `latestUserPromptIndex` read, for a projection that drops the rest of the metadata. */
+export function answerMeta(meta: MessageMeta | undefined): MessageMeta | undefined {
+  if (!meta) return undefined;
+  const kept: MessageMeta = {
+    ...(meta.requestOnly ? { requestOnly: true } : {}),
+    ...(meta.hostText ? { hostText: true } : {}),
+    ...(meta.reasoningNudge ? { reasoningNudge: true } : {}),
+    ...(meta.resumesInterruptedTurn ? { resumesInterruptedTurn: true } : {}),
+    ...(meta.compactBoundary ? { compactBoundary: true } : {}),
+    ...(meta.withinTurn ? { withinTurn: true } : {}),
+    ...(meta.hostInputKind ? { hostInputKind: meta.hostInputKind } : {}),
+    ...(meta.ownHook ? { ownHook: true } : {}),
+    ...(meta.subAgentReport ? { subAgentReport: meta.subAgentReport } : {}),
+    ...(meta.userGuidance ? { userGuidance: true } : {}),
+    ...(meta.steering ? { steering: true } : {}),
+    ...(meta.typedText ? { typedText: meta.typedText } : {}),
+  };
+  return Object.keys(kept).length > 0 ? kept : undefined;
+}
+
+/**
+ * The row a request asks the model to answer, whoever sent it, or -1 when the newest candidate cannot be told apart from
+ * host text. Rows the host added are passed over; a compaction summary ends the search.
+ */
+export function messageToAnswerIndex(messages: readonly GenericMessage[]): number {
+  for (let index = messages.length - 1; index >= 0; index--) {
+    const { role, meta } = messages[index];
+    if (role !== "user") continue;
+    if (meta?.compactBoundary) return -1;
+    if (meta?.requestOnly || meta?.hostText || meta?.reasoningNudge || meta?.resumesInterruptedTurn
+      || meta?.ownHook || meta?.hostInputKind === "stop-hook-feedback") continue;
+    if (!meta?.withinTurn || meta.userGuidance || meta.steering || meta.typedText?.length) return index;
+    if (!meta.subAgentReport) return -1;
+  }
+  return -1;
 }
 
 /** The row that starts a turn, whoever sent it (the user, an agent message): a user-role row that is not a compaction

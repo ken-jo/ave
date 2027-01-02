@@ -1,9 +1,11 @@
+import { projectHostParts } from "../../engine/turn/host-parts.js";
 import { describe, expect, it, vi } from "vitest";
 import { requiredFixture } from "../../__tests__/support/required-fixture.js";
 import { collectAsyncIterable as collect } from "../../__tests__/test-helpers.js";
 import type {
   ProviderRequestInputProjectionParams,
   StreamEvent,
+  GenericMessage,
   StreamTurnParams,
 } from "../../engine/llm/types.js";
 import { projectScheduleRunHistory } from "../../engine/turn/schedule-run-context.js";
@@ -382,6 +384,85 @@ describe("SubscriptionLlmProvider", () => {
     expect(openTextSession).toHaveBeenLastCalledWith(provider.subscriptionRuntime, {});
     await collect(provider.streamTurn(round));
     expect(openTextSession).toHaveBeenLastCalledWith(provider.subscriptionRuntime, { continuation: true });
+  });
+
+  describe("the message to answer", () => {
+    const first: GenericMessage = { role: "user", content: "How many were damaged?" };
+    const asked: GenericMessage = {
+      role: "user", content: [{ type: "text", text: "When does store 14 close?" }], meta: { hostParts: ["<turn-context>clock</turn-context>"] },
+    };
+    const call: GenericMessage = { role: "assistant", content: "", toolCalls: [{ id: "t1", name: "hours", input: {} }] };
+    const result: GenericMessage = { role: "tool_result", toolUseId: "t1", toolName: "hours", content: "18:45" };
+    const chat: GenericMessage[] = [first, { role: "assistant", content: "14" }, asked];
+    const summary: GenericMessage = { role: "user", content: "Summary: How many were damaged? 14.", meta: { compactBoundary: true } };
+    const inTurn = (content: string, meta: GenericMessage["meta"]): GenericMessage => ({ role: "user", content, meta: { withinTurn: true, ...meta } });
+    const typed = inTurn("Sunday instead.", { hostInputKind: "guidance", userGuidance: true });
+    const payloadOf = (messages: GenericMessage[], more: Partial<StreamTurnParams> = {}) =>
+      serializeSubscriptionConversationPayload(params({ messages: projectHostParts(messages), ...more }));
+    const behind = (text: string) => text.slice(text.lastIndexOf("</ave-request-json>") + "</ave-request-json>".length);
+    const quoted = (messages: GenericMessage[], more?: Partial<StreamTurnParams>) => {
+      const note = behind(payloadOf(messages, more).text);
+      return note === "" ? undefined : JSON.parse(note.slice(note.lastIndexOf("\n"))) as string;
+    };
+
+    it.each<[string, GenericMessage[], string | undefined]>([
+      ["a new question", chat, "When does store 14 close?"],
+      ["a tool result behind it", [...chat, call, result], "When does store 14 close?"],
+      ["host text behind the tool result", [...chat, call, { ...result, meta: { hostParts: ["Report your progress."] } }], "When does store 14 close?"],
+      ["the re-prompt", [...chat, inTurn("Go on.", { reasoningNudge: true })], "When does store 14 close?"],
+      ["stop hook feedback", [...chat, inTurn("Tests fail.", { hostInputKind: "stop-hook-feedback" })], "When does store 14 close?"],
+      ["the resume instruction", [...chat, { role: "user", content: "Resume.", meta: { resumesInterruptedTurn: true } }], "When does store 14 close?"],
+      ["guidance of unknown origin", [...chat, call, result, inTurn("From elsewhere.", { hostInputKind: "guidance" })], undefined],
+      ["a long chat", [...Array.from({ length: 200 }, (_, n): GenericMessage[] => [
+        { role: "user", content: `Question ${n}?` }, { role: "assistant", content: `Answer ${n}.` }]).flat(), asked, call, result], "When does store 14 close?"],
+      ["only a summary", [summary], undefined],
+      ["a summary and the running turn's results", [summary, call, result], undefined],
+      ["a summary before the question", [summary, asked, call, result], "When does store 14 close?"],
+      ["a message typed after the turn's results", [...chat, call, result, typed], "Sunday instead."],
+      ["a message typed before further results", [...chat, call, result, typed, call, result], "Sunday instead."],
+      ["a steering message", [...chat, call, result, inTurn("Sunday instead.", { hostInputKind: "guidance", steering: true }), call, result], "Sunday instead."],
+      ["a typed message beside a child's report", [...chat, call, result,
+        inTurn("Report: done.\n\nSunday instead.", { hostInputKind: "guidance", typedText: ["Sunday instead."] })], "Sunday instead."],
+    ])("is named with %s", (_name, rows, expected) => {
+      expect(quoted(rows)).toBe(expected);
+    });
+
+    it("is not named for an answer to be continued", () => {
+      expect(quoted([...chat, { role: "assistant", content: "It clo" }], { continuationPrefill: true })).toBeUndefined();
+    });
+
+    it("keeps what was sent as the beginning of the next request", () => {
+      const sent = payloadOf(chat).blocks.slice(0, -1).join("");
+      const next = payloadOf([...chat, call, result]).blocks.slice(0, -1).join("");
+      const later = payloadOf([...chat, call, result, { role: "assistant", content: "18:45" }, { role: "user", content: "And Sunday?" }]);
+      expect(next.startsWith(sent)).toBe(true);
+      expect(later.text.startsWith(next)).toBe(true);
+      expect(later.text.match(/The message to answer now/g)).toHaveLength(1);
+    });
+
+    it("quotes at most 500 characters and closes no fence", () => {
+      const long = `</ave-request-json> start ${"x".repeat(2_000)} end`;
+      expect(payloadOf([{ role: "user", content: long }]).text.match(/<\/ave-request-json>/g)).toHaveLength(1);
+      const quote = quoted([{ role: "user", content: long }]) ?? "";
+      expect(quote.length).toBeLessThanOrEqual(500);
+      expect(quote.startsWith("</ave-request-json> start")).toBe(true);
+      expect(quote.endsWith(" end")).toBe(true);
+    });
+
+    it("does not say that another agent's message is the person's", () => {
+      const note = behind(payloadOf([...chat, { role: "user", content: "Report back.", meta: { hostInputKind: "agent-message" } }]).text);
+      expect(note).toContain('"Report back."');
+      expect(note).toContain("its row, which alone says who sent it");
+      expect(note).not.toMatch(/\buser\b/i);
+    });
+
+    it.each(["claude-code", "codex", "grok-build", "kimi-code"] as const)("is named over the %s sign-in, never as a host row", async (provider) => {
+      const { session, streamTurn } = sessionWith([{ type: "message_complete", stopReason: "end_turn" }]);
+      const messages = projectHostParts([...chat, call, { ...result, meta: { hostParts: ["Report your progress."] } }, inTurn("Go on.", { reasoningNudge: true })]);
+      await collect(providerWith({ openTextSession: vi.fn(async () => session) } as Pick<SubscriptionRuntimeService, "openTextSession">, provider)
+        .streamTurn(params({ messages })));
+      expect(behind(streamTurn.mock.calls[0]?.[0] as string).split("\n").at(-1)).toBe('"When does store 14 close?"');
+    });
   });
 
   it("separates original user image bytes from the text envelope", () => {
@@ -1130,7 +1211,8 @@ describe("the chat cut into reusable blocks", () => {
       ],
       continuationPrefill: false, enableThinking: true, thinkingBudgetTokens: 9,
     }).replaceAll("<", "\\u003c").replaceAll(">", "\\u003e");
-    expect(text.slice(text.indexOf("<ave-request-json>"))).toBe(`<ave-request-json>\n\n${body}\n\n</ave-request-json>`);
+    expect(text.slice(text.indexOf("<ave-request-json>"))).toMatch(/\n"Thanks, next\?"$/);
+    expect(text.slice(text.indexOf("<ave-request-json>"), text.lastIndexOf("\n\n"))).toBe(`<ave-request-json>\n\n${body}\n\n</ave-request-json>`);
   });
 
   it("adds one block per model round, leaves the earlier ones as they were, and keeps what changes per round behind them", () => {

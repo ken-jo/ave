@@ -30,12 +30,12 @@ export function projectHostParts(rows: readonly GenericMessage[], turnContext?: 
         out.push({ ...row, meta });
         toolParts.push(...parts);
       } else {
-        out.push({ ...row, meta }, { role: "user", content: parts.join("\n\n") });
+        out.push({ ...row, meta }, { role: "user", content: parts.join("\n\n"), meta: { hostText: true } });
       }
     }
     // Keep siblings together even when the last tool result carries no host text itself.
     if (toolParts.length > 0 && rows[index + 1]?.role !== "tool_result") {
-      out.push({ role: "user", content: toolParts.join("\n\n") });
+      out.push({ role: "user", content: toolParts.join("\n\n"), meta: { hostText: true } });
       toolParts.length = 0;
     }
   }

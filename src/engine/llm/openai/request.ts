@@ -1,16 +1,14 @@
 import { prepareMarkedToolResultsForWire } from "../../wire-serialize.js";
-import { projectToolCallForWire, type GenericMessage, type ToolSchema } from "../types.js";
+import { answerMeta, projectToolCallForWire, type GenericMessage, type ToolSchema } from "../types.js";
 
 /** Model-visible history shared by the API and isolated subscription connections. */
 export function projectOpenAiMessages(messages: GenericMessage[]): GenericMessage[] {
   return prepareMarkedToolResultsForWire(messages).map((message) => {
     switch (message.role) {
-      case "user":
-        return {
-          role: message.role,
-          content: message.content,
-          ...(message.meta?.requestOnly === true ? { meta: { requestOnly: true as const } } : {}),
-        };
+      case "user": {
+        const meta = answerMeta(message.meta);
+        return { role: message.role, content: message.content, ...(meta ? { meta } : {}) };
+      }
       case "assistant":
         // Display reasoning and foreign signed blocks cannot replay; registry provenance stays local.
         return {

@@ -19,7 +19,7 @@ it("leaves unrelated metadata unread and flushes host text after the last siblin
     { role: "tool_result", toolUseId: "a", content: "A", meta: {} },
     { role: "tool_result", toolUseId: "b", content: "B", meta: {} },
   ]);
-  expect(result.slice(4)).toEqual([{ role: "user", content: "first\n\nsecond\n\nthird" }]);
+  expect(result.slice(4)).toEqual([{ role: "user", content: "first\n\nsecond\n\nthird", meta: { hostText: true } }]);
 });
 
 it("preserves serialized request prefixes across projection, estimation and history reload", () => {
@@ -43,7 +43,7 @@ it("preserves serialized request prefixes across projection, estimation and hist
     { role: "user", content: [{ type: "text", text: "question" }, { type: "text", text: "context" }],
       meta: { displayText: "visible", systemPromptSha256: "stamp" } },
     { role: "assistant", content: "answer", meta: {} },
-    { role: "user", content: "progress" },
+    { role: "user", content: "progress", meta: { hostText: true } },
   ];
   expect(JSON.stringify(projected)).toBe(JSON.stringify(expected));
   expect(projectHostParts(projected)).toEqual(projected);
