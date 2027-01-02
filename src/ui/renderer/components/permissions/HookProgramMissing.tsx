@@ -8,7 +8,7 @@ export function HookProgramMissing({ missing, inUse }: { missing: MissingHookPro
   if (!missing) return null;
   return (
     <dd className="col-start-2 ave-mark-destructive" data-testid="hook-program-missing">
-      {t(inUse && missing.guard ? "permissionsTab.hookProgramMissingBlocks" : "permissionsTab.hookProgramMissing",
+      {t(inUse && missing.guard ? "be_hooks.programMissingBlocks" : "be_hooks.programMissing",
         { program: revealHiddenCharacters(missing.program, { lineBreaks: true }) })}
     </dd>
   );

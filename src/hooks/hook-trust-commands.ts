@@ -172,7 +172,7 @@ export function hookEntrySummary(entry: HookConfigEntry): NonNullable<HookTrustR
   };
 }
 
-export function hookDefinitionSummary(entry: HookConfigEntry): string {
+function hookDefinitionSummary(entry: HookConfigEntry): string {
   // The bound command holds whole paths; a path in the person's home reads from `~/`.
   if (!entry.http) return entry.command.map(homeAsTilde).join(" ");
   // Where it goes; the rest of the address can be a credential and is not shown, as a value or as a hash of it.

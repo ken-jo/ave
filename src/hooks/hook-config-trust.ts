@@ -9,7 +9,7 @@ import {
   type HookConfigEntry,
 } from "./hook-config.js";
 import { defaultHooksDir, diffAgainstLockfile, discoverHooks, readHooksFolder, type DiscoveredHook, type HookDiff, type HookList, type UnusableHooks } from "./hook-discovery.js";
-import { BLOCKING_HOOK_EVENTS, isLoneShellScript, judgedCalls, type HookEvent, type MissingHookProgram } from "./script-hook-types.js";
+import { BLOCKING_HOOK_EVENTS, hookShellName, isLoneShellScript, judgedCalls, type HookEvent, type MissingHookProgram } from "./script-hook-types.js";
 import { isRecord } from "../shared/is-record.js";
 import { sha256Hex } from "../lib/hex-digest-equal.js";
 import { withLocalityDecision } from "../shared/local-path-io.js";
@@ -171,7 +171,7 @@ export function missingHookProgram(hook: { event: HookEvent; command: readonly s
       return undefined;
     } catch (error) {
       if (!(error instanceof ShellMismatchError)) throw error;
-      return missing(process.platform === "win32" ? "Git Bash" : "sh");
+      return missing(hookShellName());
     }
   });
 }

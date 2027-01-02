@@ -35,6 +35,11 @@ export function isLoneShellScript(command: readonly string[]): boolean {
   return command.length === 1 && command[0].toLowerCase().endsWith(".sh");
 }
 
+/** What a person installs to get the shell that a lone script needs. */
+export function hookShellName(): string {
+  return process.platform === "win32" ? "Git Bash" : "sh";
+}
+
 /** A hook whose program is not on this computer. `guard`: what it checks is refused while the hook is in use. */
 export interface MissingHookProgram {
   program: string;

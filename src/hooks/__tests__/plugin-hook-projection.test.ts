@@ -195,6 +195,20 @@ describe("plugin-owned Hook projections", () => {
     expect(run.runs).not.toMatch(/[a-f0-9]{64}/u);
   });
 
+  it("says which program of an extension's hook is not on this computer", () => {
+    const [projection] = preparePluginHookGeneration(generation("1.0.0", "r1"), payloadRoot, join(payloadRoot, "data"));
+    const programs = join(payloadRoot, "programs");
+    mkdirSync(programs);
+    vi.stubEnv("PATH", programs);
+    try {
+      expect(pluginHookRuns(projection)[0].missing).toEqual({ program: "node", guard: true });
+      writeFileSync(join(programs, process.platform === "win32" ? "node.exe" : "node"), "", { mode: 0o755 });
+      expect(pluginHookRuns(projection)[0].missing).toBeUndefined();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("tells the person once when an update brings changed hooks, and not after they turned the hook off", async () => {
     const told: HookTrustEvent[] = [];
     setHookTrustListener((event) => told.push(event));

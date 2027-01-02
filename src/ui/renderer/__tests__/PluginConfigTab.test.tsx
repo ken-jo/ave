@@ -256,6 +256,17 @@ describe("PluginConfigTab", () => {
     await waitFor(() => expect(listPluginContributionTrust).toHaveBeenCalledTimes(2));
   });
 
+  it("says on the row of a hook in use that its program is missing and what it refuses", async () => {
+    const row = {
+      kind: "hook" as const, pluginId: "meeting", pluginVersion: "2.0.0", generationId: "a".repeat(64),
+      localId: "check-commands", fingerprint: "b".repeat(64), approvalDigest: "c".repeat(64), status: "approved" as const,
+      runs: [{ event: "pre", runs: "node hooks/check.mjs", missing: { program: "node", guard: true } }],
+    };
+    setRendererApi({ listPluginContributionTrust: vi.fn(async () => ({ ok: true as const, rows: [row] })) });
+    render(<PluginConfigTab />);
+    expect(await screen.findByTestId("hook-program-missing")).toHaveTextContent("node 실행 파일을 사용할 수 없어 이 훅이 검사하는 요청을 막습니다.");
+  });
+
   it("names a changed hook, says which version changed it and what it runs, and lets the person use it or not", async () => {
     const row = {
       kind: "hook" as const, pluginId: "meeting", pluginVersion: "2.0.0", generationId: "a".repeat(64),

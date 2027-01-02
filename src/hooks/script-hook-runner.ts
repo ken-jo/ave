@@ -8,7 +8,7 @@ import { logPermissionEvent, permissionLogId } from "../lib/permission-log.js";
 import { bindAveHomeAuthority } from "../shared/ave-home-authority.js";
 import type { ChildProcess } from "node:child_process";
 import { buildSafeChildEnv } from "../tools/safe-env.js";
-import { resolveHostProgram } from "../shared/host-program-path.js";
+import { isHostProgramNotFound, resolveHostProgram } from "../shared/host-program-path.js";
 import { t } from "../i18n/index.js";
 import { raceWithAbort } from "../shared/abortable-deadline.js";
 import { turnExtensionPolicyContext } from "../shared/turn-extension-policy.js";
@@ -33,6 +33,8 @@ import {
 } from "../main/managed-child-processes.js";
 import {
   DEFAULT_HOOK_TIMEOUT_MS,
+  BLOCKING_HOOK_EVENTS,
+  hookShellName,
   isLoneShellScript,
   MAX_HOOK_STDOUT_BYTES,
   type HookEvent,
@@ -44,7 +46,7 @@ import { defaultHooksDir, type DiscoveredHook } from "./hook-discovery.js";
 import type { PluginHookOwner } from "./hook-registry.js";
 import type { HookSourceKind } from "./hook-source-policy.js";
 import { sha256Hex } from "../lib/hex-digest-equal.js";
-import { expandLeadingTilde } from "../shared/home-tilde.js";
+import { expandLeadingTilde, homeAsTilde } from "../shared/home-tilde.js";
 import { hookEventName, hookJsonInput } from "./hook-contract.js";
 import { isRecord } from "../shared/is-record.js";
 import { MAX_HOOK_CONTEXT_CHARS } from "./script-hook-types.js";
@@ -222,6 +224,10 @@ export async function runOneHookScript(
     durationMs: Date.now() - start,
     ...extra,
   });
+  // The same sentence as on the hook's row.
+  const programMissing = (program: string): string => t((BLOCKING_HOOK_EVENTS as readonly HookEvent[]).includes(runnable.hookType)
+    ? "be_hooks.programMissingBlocks" : "be_hooks.programMissing", { program });
+  const startFault = (error: unknown, otherwise: string): string => isHostProgramNotFound(error) ? programMissing(homeAsTilde(runnable.command[0])) : otherwise;
   if (abortSignal?.aborted) return deny("Hook execution cancelled", "cancelled");
   if (local && !local.isCurrent(options.cwd)) return deny("Local hook source is unavailable in this workspace", "host-error");
   if (directoryError) return deny(directoryError, "host-error");
@@ -312,7 +318,7 @@ export async function runOneHookScript(
       shell = resolveShell();
     } catch (err) {
       if (err instanceof ShellMismatchError) {
-        return deny(`shell unavailable: ${err.message}`, "spawn-error");
+        return deny(programMissing(hookShellName()), "spawn-error");
       }
       throw err;
     }
@@ -490,7 +496,7 @@ export async function runOneHookScript(
     if (ordinaryResult) return ordinaryResult;
   } catch (error) {
     if (abortSignal?.aborted) return deny("Hook execution cancelled", "cancelled");
-    return deny(`sandbox unavailable${errorCode(error)}: ${(error as Error).message}`, "spawn-error");
+    return deny(startFault(error, `sandbox unavailable${errorCode(error)}: ${(error as Error).message}`), "spawn-error");
   }
   if (!contained && sandboxEnabled) {
     if (hookResources) await abandonManagedLaunch(hookResources).catch(logReleaseFailure(runnable.id));
@@ -561,7 +567,7 @@ export async function runOneHookScript(
     return child;
   };
   if (hookResources) {
-    return await runPosixHook({ start: startHook, stdinJson, timeoutMs, abortSignal, hookId: runnable.id, deny,
+    return await runPosixHook({ start: startHook, stdinJson, timeoutMs, abortSignal, hookId: runnable.id, deny, startFault,
       resources: hookResources,
       outcome: (observed) => hookOutcome(forensics, deny, { ...observed, timeoutMs, hookId: runnable.id,
         hookType: runnable.hookType, durationMs: Date.now() - start }) });
@@ -589,7 +595,7 @@ export async function runOneHookScript(
     } catch (error) {
       abortSignal?.removeEventListener("abort", onAbort);
       settlePreparedResources();
-      resolve(deny(`hook spawn error: ${(error as Error).message}`, "spawn-error"));
+      resolve(deny(startFault(error, `hook spawn error: ${(error as Error).message}`), "spawn-error"));
       return;
     }
     const stdoutChunks: Buffer[] = [];
@@ -796,6 +802,7 @@ async function runPosixHook(input: {
   readonly abortSignal?: AbortSignal;
   readonly hookId: string;
   readonly deny: HookDeny;
+  readonly startFault: (error: unknown, otherwise: string) => string;
   readonly resources: ManagedResources;
   readonly outcome: (observed: ObservedHookRun) => ScriptHookInvocationResult;
 }): Promise<ScriptHookInvocationResult> {
@@ -833,7 +840,7 @@ async function runPosixHook(input: {
         });
       });
     } catch (error) {
-      fault = `hook spawn error: ${(error as Error).message}`;
+      fault = input.startFault(error, `hook spawn error: ${(error as Error).message}`);
       requestStop("hook spawn error");
     }
     if (input.abortSignal?.aborted) onAbort();
