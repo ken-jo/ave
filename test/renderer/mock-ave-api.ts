@@ -1479,6 +1479,7 @@ function mockGitMarketplace(sources: unknown[]) {
       applyCheckAt: null,
       running: false,
       historyReset: false,
+      historyUnreadable: false,
       packages: [],
     }),
     checkUpdates: ok({
@@ -1486,6 +1487,7 @@ function mockGitMarketplace(sources: unknown[]) {
       applyCheckAt: null,
       running: false,
       historyReset: false,
+      historyUnreadable: false,
       packages: [],
     }),
     onUpdateStatus: subscribe(),

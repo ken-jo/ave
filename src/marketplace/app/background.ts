@@ -389,6 +389,7 @@ export function startMarketplaceBackground(input: MarketplaceBackgroundInput): M
       applyCheckAt: history.applyCheckAt,
       running: discovering !== null || applying !== null,
       historyReset,
+      historyUnreadable: unread,
       waitingSince: queued.waitingSince === null ? null : iso(queued.waitingSince),
       escalated: queued.escalated,
       autoUpdate: autoUpdateView(settings),
@@ -464,7 +465,11 @@ export function startMarketplaceBackground(input: MarketplaceBackgroundInput): M
   let reading: Promise<void> | null = null;
   const readAgain = (): Promise<void> => {
     reading ??= input.history.load().then(
-      (read) => { if (!gate.closed) adopt(read); },
+      (read) => {
+        if (gate.closed) return;
+        adopt(read);
+        publish();
+      },
       (error: unknown) => { log.warn(`marketplace updates.json could not be read again: ${errorMessage(error)}`); },
     ).finally(() => { reading = null; });
     return reading;

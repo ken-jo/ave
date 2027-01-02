@@ -3636,6 +3636,7 @@ export const en = {
   "gitMarketplace.updates.showSources": "Show sources",
   "gitMarketplace.updates.error": "The last check could not finish, so the list may be out of date. Ave tries again within the hour; if this keeps happening, restart Ave.",
   "gitMarketplace.updates.historyReset": "Ave could not read its update history (marketplaces/updates.json in the Ave data folder) and started a new one. Only the check times were lost; your installed packages are unchanged.",
+  "gitMarketplace.updates.historyUnreadable": "Ave cannot read its update history (marketplaces/updates.json in the Ave data folder) right now. Automatic updates wait until it can.",
   "gitMarketplace.updates.review": "Review",
   "gitMarketplace.updates.unavailable": "Update checks are not available right now. Restart Ave; if it persists, use Copy details to report it.",
   "gitMarketplace.updates.stale": "Source not reached in the last check — shown as an earlier check left it.",

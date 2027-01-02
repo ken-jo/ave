@@ -931,7 +931,7 @@ describe("updates.json", () => {
     h.published.offers = [offer("calendar", "2.0.0")];
     const background = startMarketplaceBackground(h.input);
     await background.started;
-    expect((await background.status()).historyReset).toBe(false);
+    expect(await background.status()).toMatchObject({ historyReset: false, historyUnreadable: true });
     expect(h.service.applyBootInstalls).toHaveBeenCalledTimes(1);
     expect(h.discoverCount()).toBe(1);
     expect(h.service.applyUpdate).not.toHaveBeenCalled();
@@ -944,7 +944,7 @@ describe("updates.json", () => {
     expect(h.service.applyUpdate).not.toHaveBeenCalled();
     const after = JSON.parse(readFileSync(path, "utf8"));
     expect(after).toMatchObject({ discovery: { result: "ok" }, applyCheckAt: new Date(T0).toISOString(), packages: { "ave:plugin:calendar": { attempts: 3 } } });
-    expect((await background.status()).historyReset).toBe(false);
+    expect(await background.status()).toMatchObject({ historyReset: false, historyUnreadable: false });
     background.stop();
   });
 

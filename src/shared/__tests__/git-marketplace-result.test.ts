@@ -46,6 +46,7 @@ describe("the update status across the bridge (design §13.1)", () => {
     applyCheckAt: null,
     running: false,
     historyReset: false,
+    historyUnreadable: false,
     waitingSince: null,
     escalated: false,
     autoUpdate: {

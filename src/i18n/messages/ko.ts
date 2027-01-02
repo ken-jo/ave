@@ -3638,6 +3638,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "gitMarketplace.updates.showSources": "소스 보기",
   "gitMarketplace.updates.error": "마지막 확인을 끝내지 못해 목록이 최신이 아닐 수 있습니다. 한 시간 안에 다시 시도하며, 계속되면 Ave를 다시 시작하세요.",
   "gitMarketplace.updates.historyReset": "업데이트 기록(Ave 데이터 폴더의 marketplaces/updates.json)을 읽을 수 없어 새로 시작했습니다. 확인 시각만 사라졌고 설치된 패키지는 그대로입니다.",
+  "gitMarketplace.updates.historyUnreadable": "업데이트 기록(Ave 데이터 폴더의 marketplaces/updates.json)을 지금 읽을 수 없습니다. 읽을 수 있을 때까지 자동 업데이트를 멈춥니다.",
   "gitMarketplace.updates.review": "검토",
   "gitMarketplace.updates.unavailable": "지금은 업데이트를 확인할 수 없습니다. Ave를 다시 시작하고, 계속되면 세부 정보를 복사해 알려 주세요.",
   "gitMarketplace.updates.stale": "마지막 확인에서 소스에 연결하지 못해 이전 확인의 상태로 표시합니다.",

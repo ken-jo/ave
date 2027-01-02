@@ -649,6 +649,11 @@ export function UpdatesCard({ api, onReview, onShowSources, onSwitch, onOpenPlug
               {t("gitMarketplace.updates.historyReset")}
             </p>
           )}
+          {status.historyUnreadable && (
+            <p className="rounded-md border border-warning-fill bg-warning-wash px-3 py-2 text-micro" data-testid="git-marketplace:updates:history-unreadable">
+              {t("gitMarketplace.updates.historyUnreadable")}
+            </p>
+          )}
           {!running && discovery?.result === "offline" && (
             <p className="rounded-md border border-warning-fill bg-warning-wash px-3 py-2 text-micro" data-testid="git-marketplace:updates:offline">
               {lastChecked === null ? t("gitMarketplace.updates.offlineNever") : t("gitMarketplace.updates.offline", { time: lastChecked })}
