@@ -86,8 +86,8 @@ function hasOwnPathEntry(deps: CliCommandDeps, store: UserPathStore): boolean {
   }
 }
 
-// Windows only: the registry user PATH is what new terminals get. On macOS the app's own PATH is launchd's for a Finder or Dock
-// launch and says nothing about the user's shells, so there is no probe; the line to copy is shown with every installed state.
+// Windows only: the registry user PATH is what new terminals get. On macOS the app's own PATH is the login shell's at the
+// start, or a fallback (program-search-path.ts), and says nothing certain about the next shell, so there is no probe; the line to copy is shown with every installed state.
 function onUserPath(deps: CliCommandDeps, store: UserPathStore): boolean {
   try {
     return planUserPathAdd(store.read(), deps.expand).kind === "unchanged";

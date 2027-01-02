@@ -1,6 +1,6 @@
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, delimiter, dirname, join, resolve } from "node:path";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { configureHostResources } from "../../main/host-resources.js";
@@ -116,6 +116,51 @@ describe("source-bound hook review", () => {
     expect(row.previousSha256).toBeTruthy();
     const restarted = await wireHookSystem({ ...layout, policy: openPolicy() });
     expect(listRuntimeHookTrustState(restarted.manager).active[0].hashState).toBe("changed");
+  });
+
+  it("names a program that is not on this computer on its row and in the refusal, until it is there", async () => {
+    const layout = hookDirLayout(root);
+    const programs = join(root, "programs");
+    mkdirSync(programs);
+    vi.stubEnv("PATH", `${programs}${delimiter}${process.env.PATH ?? ""}`);
+    try {
+      mkdirSync(layout.hooksDir, { recursive: true, mode: 0o700 });
+      writeFileSync(join(layout.hooksDir, "rules.txt"), "rules\n");
+      const command = { type: "command", command: ["ave-absent-guard", "./rules.txt"] };
+      writeFileSync(join(layout.hooksDir, "hooks.json"), JSON.stringify({ hooks: { PreToolUse: [{ hooks: [command] }], Stop: [{ hooks: [command] }] } }));
+      const { manager } = await wireHookSystem({ ...layout, policy: openPolicy(), authorizeCommand: async () => ({ decision: "allow", reason: "approved" }) });
+      const row = listRuntimeHookTrustState(manager).disabled[0];
+      await reviewRuntimeHookTrust(manager, { sourceId: "user", fileName: row.fileName, expectedSha256: row.sha256, action: "accept" });
+      const missing = () => listRuntimeHookTrustState(manager).active[0].entries?.map((entry) => entry.missing);
+      expect(missing()).toEqual([{ program: "ave-absent-guard", guard: true }, { program: "ave-absent-guard", guard: false }]);
+      const refused = await manager.runPreToolUse({ toolName: "read_file", source: "builtin", category: "read", input: {},
+        sessionId: "absent", trustOrigin: "user-keyboard" }, { cwd: root });
+      expect(refused.decision).toBe("deny");
+      expect(refused.reason).toContain(t("be_hooks.programMissingBlocks", { program: "ave-absent-guard" }));
+      writeFileSync(join(programs, process.platform === "win32" ? "ave-absent-guard.exe" : "ave-absent-guard"), "", { mode: 0o755 });
+      expect(missing()).toEqual([undefined, undefined]);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("shows what a hooks.json says when a program it names by its path is gone", async () => {
+    const layout = hookDirLayout(root);
+    mkdirSync(layout.hooksDir, { recursive: true, mode: 0o700 });
+    const program = join(layout.hooksDir, "guard.exe");
+    writeFileSync(program, "x", { mode: 0o755 });
+    writeFileSync(join(layout.hooksDir, "hooks.json"), JSON.stringify({ hooks: { PreToolUse: [{ hooks: [{ type: "command", command: ["./guard.exe"] }] }] } }));
+    const { manager } = await wireHookSystem({ ...layout, policy: openPolicy() });
+    const row = listRuntimeHookTrustState(manager).disabled[0];
+    await reviewRuntimeHookTrust(manager, { sourceId: "user", fileName: row.fileName, expectedSha256: row.sha256, action: "accept" });
+    const present = listRuntimeHookTrustState(manager).active[0].entries?.[0];
+    if (!present) throw new Error("Missing hook entry fixture");
+    expect(present.missing).toBeUndefined();
+    rmSync(program);
+    const [gone] = listRuntimeHookTrustState(manager).active;
+    expect(gone).toMatchObject({ state: "changed", refusesCalls: true, entryCount: 0 });
+    // The program is named as the line above it writes it.
+    expect(gone.entries).toEqual([{ ...present, missing: { program: present.command, guard: true } }]);
   });
 
   it("keeps same-named system and user trust separate in one lockfile", async () => {

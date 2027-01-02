@@ -23,8 +23,11 @@ import {
   defaultHooksConfigPath,
   loadHookConfig,
   lookAtHooks,
+  missingHookProgram,
+  type LoadedHookConfig,
 } from "./hook-config-trust.js";
 import type { HookConfigEntry } from "./hook-config.js";
+import type { MissingHookProgram } from "./script-hook-types.js";
 import type { ScriptHookManager } from "./script-hook-manager.js";
 import { collectHookMatcherDiagnostics } from "./hook-matcher-diagnostics.js";
 import { clearHookDisableCause, disabledHookOriginalName, LEGACY_HOOK_DISABLE_NOTICE, readHookDisableCause, writeHookDisableCause } from "./hook-disable-state.js";
@@ -62,7 +65,9 @@ export interface HookTrustRow {
   // Config trust rows expose command/event/matcher summaries; script rows omit them.
   source?: "sh" | "config";
   entryCount?: number;
-  entries?: Array<{ id?: string; event: HookConfigEntry["event"]; matcher?: string; command: string }>;
+  entries?: Array<{ id?: string; event: HookConfigEntry["event"]; matcher?: string; command: string; missing?: MissingHookProgram }>;
+  // A script hook has no entries; its program is the shell.
+  missing?: MissingHookProgram;
   // Its file, or the folder that holds it, cannot be used: it can be disabled but not accepted.
   unusable?: true;
   // Not a hook: the list, or the folder of this source, which can only be set aside.
@@ -139,23 +144,35 @@ function rowFromHook(hook: DiscoveredHook, state: HookTrustRow["state"]): HookTr
   };
 }
 
-function withConfigSummary(row: HookTrustRow, entries: HookConfigEntry[], errors: string[]): HookTrustRow {
+function withConfigSummary(row: HookTrustRow, { entries, unanchored = [], errors }: LoadedHookConfig): HookTrustRow {
   const runnable = entries.filter((entry) => entry.matcherError === undefined);
   return {
     ...row,
     source: "config",
     entryCount: runnable.length,
     ...(errors.length ? { errors } : {}),
-    entries: runnable.map((e) => ({
-      id: e.id,
-      event: e.event,
-      ...(e.matcher !== undefined ? { matcher: e.matcher } : {}),
-      command: hookDefinitionSummary(e),
-    })),
+    entries: [...runnable, ...unanchored].map(hookEntrySummary),
   };
 }
 
-export function hookDefinitionSummary(entry: HookConfigEntry): string {
+/** A script that is gone is no missing program: its row says that it is removed. */
+function withScriptProgram(row: HookTrustRow, hook: DiscoveredHook): HookTrustRow {
+  const missing = row.state === "removed" ? undefined : missingHookProgram({ event: hook.hookType, command: [hook.path] });
+  return missing ? { ...row, missing } : row;
+}
+
+export function hookEntrySummary(entry: HookConfigEntry): NonNullable<HookTrustRow["entries"]>[number] {
+  const missing = missingHookProgram(entry);
+  return {
+    id: entry.id,
+    event: entry.event,
+    ...(entry.matcher !== undefined ? { matcher: entry.matcher } : {}),
+    command: hookDefinitionSummary(entry),
+    ...(missing ? { missing: { ...missing, program: homeAsTilde(missing.program) } } : {}),
+  };
+}
+
+function hookDefinitionSummary(entry: HookConfigEntry): string {
   // The bound command holds whole paths; a path in the person's home reads from `~/`.
   if (!entry.http) return entry.command.map(homeAsTilde).join(" ");
   // Where it goes; the rest of the address can be a credential and is not shown, as a value or as a hash of it.
@@ -229,8 +246,8 @@ export function listHookTrustState(
     verb: "list",
     active: diff.filter((entry) => entry.state !== "removed" || !disabled.some((hook) => disabledHookOriginalName(hook.fileName) === entry.hook.fileName)).map((d) => {
       const row = d.hook.fileName === HOOKS_CONFIG_FILENAME
-        ? withConfigSummary(rowFromDiff(d), activeConfig.entries, activeConfig.errors)
-        : rowFromDiff(d);
+        ? withConfigSummary(rowFromDiff(d), activeConfig)
+        : withScriptProgram(rowFromDiff(d), d.hook);
       // The text of hook files is for the settings list alone; the chat command's rows carry none of it.
       if (!opts.showText) return row;
       const change = (d.state === "changed" || d.judged !== undefined) && d.previousSha256 && !d.unusable
@@ -243,8 +260,8 @@ export function listHookTrustState(
     disabled: disabled.map((hook) => {
       const config = disabledHookOriginalName(hook.fileName) === HOOKS_CONFIG_FILENAME ? loadHookConfig(hook.path, hooksDir(opts)) : undefined;
       const row = config
-        ? withConfigSummary(rowFromHook(hook, "disabled"), config.entries, config.errors)
-        : rowFromHook(hook, "disabled");
+        ? withConfigSummary(rowFromHook(hook, "disabled"), config)
+        : withScriptProgram(rowFromHook(hook, "disabled"), hook);
       if (readHookDisableCause(hook.path) === "legacy") row.errors = [...(row.errors ?? []), LEGACY_HOOK_DISABLE_NOTICE];
       const previous = lockfile?.hooks.find((entry) => entry.sourceId === opts.sourceId && entry.fileName === disabledHookOriginalName(hook.fileName));
       row.hashState = previous ? previous.sha256 === hook.sha256 ? "trusted" : "changed" : "new";
