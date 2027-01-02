@@ -2692,6 +2692,85 @@ describe("SubAgentRunner — resume metadata + subagent SessionKind (PR-B)", () 
     };
   }
 
+  it.each([
+    ["spawn", "end_turn", "corrupt"], ["resume", "end_turn", "corrupt"],
+    ["spawn", "round-cap", "corrupt"], ["resume", "round-cap", "corrupt"],
+    ["spawn", "interrupted", "corrupt"],
+    ["spawn", "end_turn", "reassigned"], ["resume", "end_turn", "reassigned"],
+  ] as const)("handles local %s ending in %s with %s metadata", async (entry, stopReason, change) => {
+    const home = join(tmpHome, "subagent");
+    const memory = new MemoryManager({ aveDir: home });
+    const toolRegistry = new ToolRegistry();
+    toolRegistry.register(createDynamicTool({
+      name: "noop", description: "no-op", source: "builtin", category: "read",
+      jsonSchema: { type: "object", properties: {} }, execute: async () => ({ output: "ok", isError: false }),
+    }));
+    const runner = new SubAgentRunner({
+      parentDeps: buildLoopDeps(toolRegistry), toolRegistry, subAgentMemoryManager: memory,
+    });
+    const input = {
+      title: "child", instructions: "work", toolScope: exactToolScope(["noop"]),
+      originSessionId: "a1bdc27a-c758-4a74-8955-5e9188412366",
+    };
+    const replacementParent = "2eb454b8-ed84-4261-8f58-4f486ee05f13";
+    let replacement = "private-metadata-fragment {";
+    const onError = vi.fn();
+    const onTerminal = vi.fn();
+    const callbacks = { onError, onTerminal };
+    vi.spyOn(ConversationLoop.prototype, "hasProvider").mockReturnValue(true);
+    vi.spyOn(ConversationLoop.prototype, "refreshProvider").mockImplementation(async () => {});
+    const turn = vi.spyOn(ConversationLoop.prototype, "runTurn");
+    try {
+      let childId: string | undefined;
+      if (entry === "resume") {
+        turn.mockResolvedValueOnce({ text: "paused", toolCalls: [], route: "default", stopReason: "round-cap" });
+        const waiting = await runner.spawn(input);
+        expect(waiting.incomplete).toBe(true);
+        childId = waiting.childSessionId;
+        await memory.sessions.saveSession(childId, [{ role: "user", content: "work" }]);
+      }
+      turn.mockImplementationOnce(async (_prompt, _callbacks, _signal, options) => {
+        const id = options?.sessionIdOverride;
+        if (!id) throw new Error("missing child session");
+        const path = join(home, "sessions", `${id}.meta.json`);
+        if (change === "reassigned") {
+          replacement = JSON.stringify({ ...JSON.parse(await readFile(path, "utf8")), originSessionId: replacementParent });
+        }
+        await writeFile(path, replacement);
+        return { text: "answer", toolCalls: [], route: "default", stopReason };
+      });
+      const result = childId
+        ? await runner.resume(childId, "continue", input.title, callbacks, input.originSessionId)
+        : await runner.spawn(input, callbacks);
+      const status = runner.getRunStatus(result.childSessionId, input.originSessionId);
+      expect(onTerminal).toHaveBeenCalledTimes(1);
+      expect(JSON.stringify([result, status, onTerminal.mock.calls, onError.mock.calls])).not.toContain("private-metadata");
+      if (change === "reassigned") {
+        expect(result).toMatchObject({ ok: false, error: "sub-agent binding changed before persistence" });
+        expect(status?.status).toBe("error");
+      } else if (stopReason === "end_turn") {
+        expect(result).toMatchObject({ ok: true, summary: "answer", stopReason });
+        expect(status).toMatchObject({ status: "done", summary: "answer" });
+        expect(onTerminal).toHaveBeenCalledWith(expect.objectContaining({ ok: true, summary: "answer" }));
+        expect(onError).not.toHaveBeenCalled();
+      } else {
+        expect(result.ok).toBe(false);
+        expect(result.suspension).toBeUndefined();
+        expect(result.error).toBe(stopReason === "interrupted"
+          ? "sub-agent run interrupted"
+          : "sub-agent session metadata is damaged; the run state could not be saved");
+      }
+      expect(runner.getRunStatus(result.childSessionId, replacementParent)).toBeNull();
+      if (change === "corrupt") {
+        await expect(runner.resolveSubAgentAddress(input.originSessionId, result.childSessionId, "report")).resolves.toBeNull();
+      }
+      expect(await readFile(join(home, "sessions", `${result.childSessionId}.meta.json`), "utf8")).toBe(replacement);
+    } finally {
+      memory.sessions.closeSearchIndex();
+      vi.restoreAllMocks();
+    }
+  });
+
   it("persists routing metadata before provider validation so failed runs remain addressable", async () => {
     const subAgentMemoryManager = new MemoryManager({
       aveDir: openFeatureNamespace("subagent", undefined, { role: "ordinary" }).dir,
