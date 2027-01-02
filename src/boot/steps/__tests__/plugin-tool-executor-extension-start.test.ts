@@ -50,19 +50,17 @@ describe("the extension start card, notice and audit rows at boot", () => {
     expect(requestAndWait).not.toHaveBeenCalled();
   });
 
-  it("says a declined start was declined, and an unanswered one that nobody approved it", async () => {
+  it("names the extension that did not start and says what to do, whether the start was declined or unanswered", async () => {
     const { asker, deliver } = subject();
     asker.notify(START, "declined");
     asker.notify(START, "unattended");
     asker.notify({ ...START, cause: "home-privacy-unverified" }, "declined");
     asker.notify({ ...START, cause: "home-privacy-unverified" }, "unattended");
     await vi.waitFor(() => expect(deliver).toHaveBeenCalledTimes(4));
-    const bodies = deliver.mock.calls.map(([notice]) => notice.body);
-    expect(bodies[0]).toContain("you declined");
-    expect(bodies[1]).toContain("nobody approved it");
-    expect(bodies[2]).toMatch(/you declined.*folder permissions/);
-    expect(bodies[3]).toMatch(/nobody approved it.*folder permissions/);
-    expect(bodies.every((body) => body.startsWith("Notes (notes) was not started"))).toBe(true);
+    const missing = "Isolation is not available here. See why in Settings > Permissions.";
+    const folder = "To isolate it, fix the Ave folder in Settings > Permissions, then restart Ave.";
+    expect(deliver.mock.calls.map(([notice]) => [notice.title, notice.body])).toEqual(
+      [missing, missing, folder, folder].map((body) => ["Not started: Notes (notes)", body]));
   });
 
   it("says on the card and the notice that the container check did not finish in time, and still that nothing isolates the start", async () => {
@@ -74,16 +72,16 @@ describe("the extension start card, notice and audit rows at boot", () => {
     asker.notify(late, "declined");
     asker.notify(late, "unattended");
     await vi.waitFor(() => expect(deliver).toHaveBeenCalledTimes(2));
-    const bodies = deliver.mock.calls.map(([notice]) => notice.body);
-    expect(bodies[0]).toMatch(/^Notes \(notes\) was not started: the container check did not finish in time and you declined to run it without OS isolation\. Restart Ave to run the check again\.$/);
-    expect(bodies[1]).toMatch(/^Notes \(notes\) was not started: the container check did not finish in time, it would run without OS isolation and nobody approved it\./);
+    expect(deliver.mock.calls.map(([notice]) => notice.body)).toEqual(Array(2).fill("Isolation was not ready in time. Restart Ave to try again."));
     setLocale("ko");
     await asker.ask([late], { sessionId: "s1" });
     asker.notify(late, "unattended");
     await vi.waitFor(() => expect(deliver).toHaveBeenCalledTimes(3));
-    const korean = [requestAndWait.mock.calls.map(([request]) => request.reason)[1], deliver.mock.calls.map(([notice]) => notice.body)[2]];
-    expect(korean.every((text) => typeof text === "string")).toBe(true);
-    expect(korean.every((text) => text?.includes("컨테이너 확인이 제한 시간 안에 끝나지") && text.includes("OS 격리 없이") && !text.includes("extensionStart."))).toBe(true);
+    const reason = requestAndWait.mock.calls.map(([request]) => request.reason)[1];
+    expect(reason).toContain("컨테이너 확인이 제한 시간 안에 끝나지");
+    expect(reason).toContain("OS 격리 없이");
+    expect(reason).not.toContain("extensionStart.");
+    expect(deliver.mock.calls[2]?.[0]).toMatchObject({ title: "시작되지 않음: Notes (notes)", body: "격리 준비가 제때 끝나지 않았습니다. Ave를 다시 시작하세요." });
   });
 
   it("carries the expired container check on its own row when the card lists several starts", async () => {

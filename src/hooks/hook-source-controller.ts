@@ -130,7 +130,7 @@ function asideRows(source: HookSourceLocation, controller: SourceController): Ho
 }
 
 export function registerHookSourceController(manager: ScriptHookManager, policy: HookRuntimePolicy,
-  sources: HookSourceLocation[], lockfilePath = defaultLockfilePath()): void {
+  sources: HookSourceLocation[], lockfilePath = defaultLockfilePath()): { userHooksOff: boolean } {
   const controller: SourceController = { sources: new Map(sources.map((source) => [source.id, source])), policy, lockfilePath, signatures: new Map() };
   controllers.set(manager, controller);
   const { signatures } = controller;
@@ -168,6 +168,7 @@ export function registerHookSourceController(manager: ScriptHookManager, policy:
   });
   // The person hears at the start, and not first with a refused call, that hooks wait for an answer.
   try { refresh(); } catch (error) { log.warn("hook sources not loaded at the start, the next call loads them: %s", (error as Error).message); }
+  return { userHooksOff: policy.allowManagedHooksOnly || userHooksDisabled(controller) };
 }
 
 export function listRuntimeHookTrustState(manager: ScriptHookManager, projectRoot?: string): Extract<HookTrustCommandResult, { verb: "list" }> {
