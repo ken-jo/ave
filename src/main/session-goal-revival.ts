@@ -19,9 +19,9 @@ export interface SessionGoalRevivalDeps {
   // The conversation loop's own in-flight turn, independent of the lease.
   hasActiveTurn: () => boolean;
   // Acquire this group's turn lease and run `body` under it, or answer `null` when the lease is already held.
-  tryTakeTurn: (body: () => Promise<void>) => Promise<void> | null;
-  // Send one revival turn to the provider.
-  runTurn: (turn: { input: string; displayText: string }) => Promise<void>;
+  tryTakeTurn: (body: (signal: AbortSignal) => Promise<void>) => Promise<void> | null;
+  // Send one revival turn to the provider. The signal is that of the lease, so Stop also ends a turn that is still being prepared.
+  runTurn: (turn: { input: string; displayText: string }, signal: AbortSignal) => Promise<void>;
 }
 
 // The text the model receives. The goal is restated every round because the conversation it is restated into may have been compacted since the round
@@ -74,7 +74,7 @@ export function createSessionGoalRevival(deps: SessionGoalRevivalDeps): SessionG
     return goal;
   };
 
-  const revive = async (sessionId: string): Promise<void> => {
+  const revive = async (sessionId: string, signal: AbortSignal): Promise<void> => {
     // Re-checked INSIDE the lease. Between the settle and the lease being granted, the user may have sent a turn, switched the tile to another conversation,
     // closed it, or told the goal to stop — and each of those has to win over a revival that was decided a moment earlier.
     if (deps.currentSessionId() !== sessionId) return;
@@ -90,7 +90,7 @@ export function createSessionGoalRevival(deps: SessionGoalRevivalDeps): SessionG
       await turnExtensionPolicyContext.exit(() => deps.runTurn({
         input: sessionGoalRevivalInput(spent),
         displayText: sessionGoalRevivalNote(spent),
-      }));
+      }, signal));
     } catch (error) {
       own.failed ??= "internal";
       throw error;
@@ -118,7 +118,7 @@ export function createSessionGoalRevival(deps: SessionGoalRevivalDeps): SessionG
         }).finally(() => { pausing = false; });
         return;
       }
-      const lease = deps.tryTakeTurn(() => revive(sessionId));
+      const lease = deps.tryTakeTurn((signal) => revive(sessionId, signal));
       // A rejected revival must not take the process down with it: the goal keeps its spent round, and the lease's own settle pauses it.
       lease?.catch((err: unknown) => {
         log.warn("session-goal revival turn failed: %s", (err as Error).message);

@@ -1045,9 +1045,9 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
         isBusy: () => surfaceRuntime.activity.isBusy(),
         hasActiveTurn: () => loop.hasActiveTurn(),
         tryTakeTurn: (body) => surfaceRuntime.activity.tryTrackTurn(body),
-        runTurn: async ({ input, displayText }) => {
+        runTurn: async ({ input, displayText }, signal) => {
           // A continuation is a message of this chat like any other (owner answer 2027-01-02). The revival holds the lease of the turn already.
-          const result = await sendInChat(context, { input }, { continuesGoal: { displayText }, trackStreamTurn: (factory) => factory() });
+          const result = await sendInChat(context, { input }, { continuesGoal: { displayText }, trackStreamTurn: (factory) => factory(signal) });
           if (result && "ok" in result) throw new Error(result.error);
         },
       });

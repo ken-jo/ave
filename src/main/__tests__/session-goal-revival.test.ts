@@ -27,7 +27,7 @@ function harness(overrides: {
     tryTakeTurn: (body) => {
       if (leaseHeld) return null;
       leaseHeld = true;
-      return body().finally(() => {
+      return body(new AbortController().signal).finally(() => {
         leaseHeld = false;
       });
     },

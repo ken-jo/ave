@@ -483,6 +483,61 @@ describe("ave:chat:* with chat groups", () => {
     expect(runTurn).toHaveBeenCalledTimes(1);
   });
 
+  // Each turn runs until it is aborted, except the person's message, which ends by itself.
+  async function goalTurnRunning() {
+    const fixture = await registerWithGroups();
+    const sessionId = fixture.main.getSessionId();
+    const inputs: string[] = [];
+    Object.assign(fixture.main, { runTurn: async (input: string, _callbacks: TurnCallbacks, direct: AbortSignal | undefined, options?: { abortSignal?: AbortSignal }) => {
+      const signal = direct ?? options?.abortSignal;
+      if (!signal) throw new Error("the turn has no signal");
+      inputs.push(input === "look at this first" ? "person" : "goal");
+      if (inputs.at(-1) === "goal") await new Promise<void>((resolve) => { signal.addEventListener("abort", () => { resolve(); }, { once: true }); });
+      return { text: "", toolCalls: [], route: "default", stopReason: signal.aborted ? "interrupted" : "end_turn" };
+    } });
+    await fixture.sessionGoalStore.set(sessionId, "finish the goal");
+    await vi.waitFor(() => expect(inputs).toEqual(["goal"]));
+    return { ...fixture, inputs, goal: () => fixture.sessionGoalStore.get(sessionId) };
+  }
+
+  it("waits after the person stops a turn of the goal, paused without a reason", async () => {
+    const { invoke, inputs, goal } = await goalTurnRunning();
+    await expect(Promise.resolve(invoke(CHANNELS.chat.abort, MAIN_CHAT_GROUP_ID))).resolves.toEqual({ ok: true });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(inputs).toEqual(["goal"]);
+    expect(goal()).toMatchObject({ status: "paused", round: 1 });
+    expect(goal()).not.toHaveProperty("pausedBecause");
+  });
+
+  it("starts no turn of the goal that the person stopped while it was prepared", async () => {
+    const { invoke, main, sessionGoalStore } = await registerWithGroups();
+    const runTurn = vi.fn(async () => ({ text: "", toolCalls: [], route: "default", stopReason: "end_turn" }));
+    Object.assign(main, { runTurn });
+    let goOn = () => {};
+    const held = new Promise<void>((resolve) => { goOn = resolve; });
+    const expansion = vi.spyOn(fileMentionContext, "expandFileMentionContext").mockImplementationOnce(async (_loop, input) => { await held; return { input }; });
+    try {
+      await sessionGoalStore.set(main.getSessionId(), "finish the goal");
+      await vi.waitFor(() => expect(expansion).toHaveBeenCalledOnce());
+      const stopping = Promise.resolve(invoke(CHANNELS.chat.abort, MAIN_CHAT_GROUP_ID));
+      await new Promise((resolve) => setImmediate(resolve));
+      goOn();
+      await stopping;
+      expect(runTurn).not.toHaveBeenCalled();
+      const goal = sessionGoalStore.get(main.getSessionId());
+      expect(goal).toMatchObject({ status: "paused" });
+      expect(goal).not.toHaveProperty("pausedBecause");
+    } finally { goOn(); expansion.mockRestore(); }
+  });
+
+  it("goes on with the goal after a message of the person that replaces its turn", async () => {
+    const { invoke, inputs, goal } = await goalTurnRunning();
+    await invoke(CHANNELS.chat.send, { input: "look at this first", ...KEYBOARD_GESTURE, interrupt: true }, MAIN_CHAT_GROUP_ID);
+    await vi.waitFor(() => expect(inputs).toEqual(["goal", "person", "goal"]));
+    expect(goal()).toMatchObject({ status: "running", round: 2 });
+    await invoke(CHANNELS.chat.abort, MAIN_CHAT_GROUP_ID);
+  });
+
   it.each([{ operation: "send", pausingGoal: false }, { operation: "send", pausingGoal: true },
     { operation: "edit", pausingGoal: false }, { operation: "edit", pausingGoal: true }])("honors desktop Stop while reference expansion is paused, mode: $operation, pending goal: $pausingGoal", async ({ operation, pausingGoal }) => {
     const { invoke, main, sessionGoalStore } = await registerWithGroups();
