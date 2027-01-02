@@ -3,9 +3,9 @@ import { preserveRecoveryCopy } from "../lib/recovery-copy.js";
 import { isValidStoredRun } from "../routines/run-shape.js";
 import { mergeScheduleRunRecords, scheduleRunKey, type RoutineRun, type ScheduleRunRecord } from "../shared/routines-types.js";
 import { hash } from "node:crypto";
-import { type BigIntStats, watch, closeSync, constants, fchmodSync, fstatSync, lstatSync, openSync, readFileSync, readdirSync, realpathSync, statSync, utimesSync, writeFileSync, unlinkSync, rmSync } from "node:fs";
+import { type BigIntStats, type Stats, stat as statFile, watch, closeSync, constants, fchmodSync, fstatSync, lstatSync, openSync, readFileSync, readdirSync, realpathSync, statSync, utimesSync, writeFileSync, unlinkSync, rmSync } from "node:fs";
 import { open, readFile, readdir, rm, stat } from "node:fs/promises";
-import { basename, join, resolve } from "node:path";
+import { basename, join, resolve, sep } from "node:path";
 import { resolveConversationTitle, transcriptConversationTitle, unwrapStagedText } from "../shared/conversation-title.js";
 import { stripStagedEnvelopeTags } from "../shared/staged-origins.js";
 import { readBoundedTextWindow } from "../shared/bounded-tool-output.js";
@@ -3123,19 +3123,31 @@ export class SessionRepository {
     watcher.on("error", invalidate);
     try {
       const files: SessionFile[] = [];
-      // Leave the libuv pool available between batches even with a very large profile.
-      for (let offset = 0; offset < names.length; offset += 64) {
-        await Promise.all(names.slice(offset, offset + 64).map(async name => {
-          try {
-            const file = await stat(join(this.sessionsDir, name));
-            files.push({ id: name.slice(0, -6), size: file.size, modifiedAt: file.mtime });
-          } catch (error) {
-            if (!isMissingPathError(error)) throw error;
+      // Each lane reuses one callback and owns one outstanding stat. The
+      // directory supplies the leaf names, not caller-controlled paths.
+      const prefix = this.sessionsDir + sep;
+      let next = 0;
+      const lane = () => new Promise<void>((done, reject) => {
+        let name: string;
+        const request = () => {
+          if (changed || next >= names.length) return done();
+          name = names[next++];
+          try { statFile(prefix + name, received); }
+          catch (error) { invalidate(); reject(error); }
+        };
+        const received = (error: NodeJS.ErrnoException | null, file: Stats) => {
+          if (error) {
             invalidate();
+            if (isMissingPathError(error)) done();
+            else reject(error);
+            return;
           }
-        }));
-        if (changed) break;
-      }
+          files.push({ id: name.slice(0, -6), size: file.size, modifiedAt: file.mtime });
+          request();
+        };
+        request();
+      });
+      await Promise.all(Array.from({ length: Math.min(32, names.length) }, lane));
       if (!changed && this.listDirectoryVersion() === directory) {
         return { directory, files: files.sort(compareSessionFiles) };
       }

@@ -1,5 +1,5 @@
 import { appendFileSync, mkdtempSync, renameSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
-import * as fsPromises from "node:fs/promises";
+import * as fs from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, assert, expect, it, vi } from "vitest";
@@ -10,7 +10,7 @@ import * as jsonl from "../../lib/jsonl-record-file.js";
 import { type Checkpoint, SessionRepository } from "../session-repository.js";
 import * as journal from "../session-turn-journal.js";
 
-vi.mock("node:fs/promises", async original => ({ ...await original<typeof import("node:fs/promises")>() }));
+vi.mock("node:fs", async original => ({ ...await original<typeof import("node:fs")>() }));
 
 const ID = "aaaaaaaa-1111-4222-8333-444444444444";
 const OTHER = "bbbbbbbb-1111-4222-8333-444444444444";
@@ -93,7 +93,7 @@ it("shares only in-flight file ranking and rechecks scope, ties and cursors per 
   const beta = join(home, "beta");
   await sessions.saveSessionMetadata(ids[4], { projectRoot: alpha });
   await sessions.saveSessionMetadata(ids[3], { projectRoot: beta });
-  const probes = vi.spyOn(fsPromises, "stat");
+  const probes = vi.spyOn(fs, "stat");
   const [first, second] = await Promise.all([sessions.prepareSessionListPage(2), sessions.prepareSessionListPage(2)]);
   expect(probes.mock.calls.filter(([name]) => String(name).endsWith(".jsonl"))).toHaveLength(ids.length);
   assert(first);
@@ -132,10 +132,10 @@ it("reranks after a concurrent rename and reads the replacement's current metada
   await sessions.saveSessionMetadata(incoming, { title: "Current" });
   const stamp = new Date("2030-01-01T00:00:00Z");
   utimesSync(path(older), stamp, stamp);
-  const probe = fsPromises.stat;
-  vi.spyOn(fsPromises, "stat").mockImplementationOnce(file => {
+  const probe = fs.stat;
+  vi.spyOn(fs, "stat").mockImplementationOnce((...args) => {
     renameSync(path(older), path(incoming));
-    return probe(file);
+    return probe(...args);
   });
   const deps = {
     memoryManager: { sessions },
@@ -148,7 +148,10 @@ it("reranks after a concurrent rename and reads the replacement's current metada
 it("does not accept an inventory failure as an empty list", async () => {
   for (const id of [OTHER, ID.replace("aaaaaaaa", "cccccccc")]) writeFileSync(path(id), line(id));
   const refused = Object.assign(new Error("denied"), { code: "EACCES" });
-  vi.spyOn(fsPromises, "stat").mockRejectedValueOnce(refused);
+  vi.spyOn(fs, "stat").mockImplementationOnce((...args) => {
+    const done = args.at(-1) as (error: NodeJS.ErrnoException) => void;
+    queueMicrotask(() => done(refused));
+  });
   await expect(sessions.prepareSessionListPage(1)).rejects.toBe(refused);
   const fresh = await sessions.prepareSessionListPage(1);
   assert(fresh);
