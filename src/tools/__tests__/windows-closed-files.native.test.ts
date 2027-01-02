@@ -87,10 +87,15 @@ describe.runIf(process.platform === "win32")("closed files in the Windows contai
   // The temporary folder is a write folder of every command, so only a project beside it shows what an ordinary project allows.
   it("keeps the name of the project folder", { timeout: 5 * MINUTE }, async ({ skip }) => {
     const { base, project, run } = await projectIn(dirname(resolve(".")), skip);
-    const { output } = await run(`${read("open.txt")}; Set-Location $env:SystemRoot; `
-      + `try { Rename-Item -LiteralPath '${project}' -NewName renamed -ErrorAction Stop; 'renamed it' } catch { 'refused: ' + $_.Exception.GetType().Name }`);
+    mkdirSync(join(project, "sub"));
+    // A process keeps its own working directory in place, whatever the isolation allows. The code tells that (80070020) from no access (80070005).
+    const rename = (from: string, to: string) => `try { [IO.Directory]::Move('${from}', '${to}'); 'renamed it' } catch { $e = $_.Exception.GetBaseException(); `
+      + "'refused: {0} {1:X8}' -f $e.GetType().Name, $e.HResult }";
+    const { output } = await run([read("open.txt"), "Set-Location $env:SystemRoot", "[Environment]::CurrentDirectory = $env:SystemRoot",
+      rename(join(project, "sub"), join(project, "sub2")), rename(project, join(base, "renamed"))].join("\n"));
     console.log(output);
     expect(output).toContain(OPEN);
+    expect(existsSync(join(project, "sub2")), "an open folder inside the project can be renamed the same way").toBe(true);
     expect(existsSync(project)).toBe(true);
     expect(existsSync(join(base, "renamed"))).toBe(false);
   });
