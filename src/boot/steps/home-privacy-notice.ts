@@ -1,4 +1,4 @@
-import { deliverNotice } from "../desktop-loopback.js";
+import { deliverNotice, postNotice } from "../desktop-loopback.js";
 import { t } from "../../i18n/index.js";
 import { basename } from "node:path";
 import { createLogger } from "../../lib/logger.js";
@@ -27,6 +27,19 @@ export async function notifyHomeConfigurationPreserved(
       bypassFocusGate: true,
     });
   }
+}
+
+export async function notifyPermissionSettingsUnreadable(
+  path: string,
+  ctx: Pick<BootContext, "host" | "notificationService">,
+): Promise<void> {
+  if (!ctx.host.desktop) return;
+  await postNotice(ctx.notificationService, {
+    kind: "system",
+    title: t("homePrivacy.settingsUnreadableTitle"),
+    body: t("homePrivacy.settingsUnreadable", { path }),
+    bypassFocusGate: true,
+  });
 }
 
 export async function notifyHomeBoundaryRepairs(

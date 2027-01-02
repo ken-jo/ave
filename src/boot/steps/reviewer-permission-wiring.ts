@@ -12,9 +12,10 @@ import {
   llmRouteModel,
 } from "../../shared/llm-vendor-defaults.js";
 import { wireReviewerAgent } from "./reviewer-wiring.js";
-import { inspectReviewerSettings } from "../../permissions/permission-settings-store.js";
+import { inspectReviewerSettings, permissionSettingsPath } from "../../permissions/permission-settings-store.js";
 import { formatJudgeModel, type JudgeModelRef } from "../../permissions/judge/judge-settings.js";
 import { judgeModelCatalogFrom } from "../../permissions/judge/judge-model-catalog.js";
+import { notifyPermissionSettingsUnreadable } from "./home-privacy-notice.js";
 import { wireJudgeAgent } from "./judge-wiring.js";
 import {
   bindManifestIntegrityLogging,
@@ -26,6 +27,7 @@ import { createRecentlyDeniedReplayResolver } from "../../permissions/reviewer/r
 import { errorMessage } from "../../shared/error-message.js";
 
 const log = createLogger("ave");
+const SETTINGS_RETRY_MS = 30_000;
 
 export async function wireReviewerAndPermissions(ctx: BootContext): Promise<void> {
   const {
@@ -140,6 +142,34 @@ export async function wireReviewerAndPermissions(ctx: BootContext): Promise<void
       } : {}),
     };
   };
+  // As last read. Nothing known yet counts as limited.
+  let knownBlockReads = true;
+  let settingsUnreadable = false;
+  let retry: ReturnType<typeof setTimeout> | undefined;
+  /** Wire again only once the file can be read: each rewire withdraws decisions in flight. */
+  const retryWhenReadable = () => {
+    clearTimeout(retry);
+    retry = setTimeout(async () => {
+      try {
+        if ((await inspectReviewerSettings()).unreadable) retryWhenReadable();
+        else await rewireReviewerAgent();
+      } catch (err) {
+        log.warn({ err: errorMessage(err) }, "Permission settings could not be read again");
+        retryWhenReadable();
+      }
+    }, SETTINGS_RETRY_MS);
+    retry.unref?.();
+  };
+  const applyBlockReads = (read: boolean | undefined) => {
+    knownBlockReads = read ?? knownBlockReads;
+    permissionManager.setBlockReadsOutsideWorkingDirectories(knownBlockReads);
+    clearTimeout(retry);
+    if (read === undefined) {
+      if (!settingsUnreadable) void notifyPermissionSettingsUnreadable(permissionSettingsPath(), ctx);
+      retryWhenReadable();
+    }
+    settingsUnreadable = read === undefined;
+  };
   const rewireReviewerAgentNow = async (): Promise<void> => {
     const reconfiguration = permissionManager.beginReviewerReconfiguration();
     // Do not expose the previous permissive policy while the new revision is in flight.
@@ -150,8 +180,12 @@ export async function wireReviewerAndPermissions(ctx: BootContext): Promise<void
         ...settingsService.get("llm"),
         installedProviderPresets: settingsService.get("marketplace").installedProviderPresets ?? [],
       }),
-    );
-    permissionManager.setBlockReadsOutsideWorkingDirectories(judgeSettings.blockReads);
+    ).catch((err: unknown) => {
+      // The place of the file could not be trusted just now.
+      applyBlockReads(undefined);
+      throw err;
+    });
+    applyBlockReads(judgeSettings.blockReads);
     for (const issue of judgeSettings.issues) {
       log.warn({ issue }, "Permission judge configuration warning");
     }

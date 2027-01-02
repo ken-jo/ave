@@ -4021,6 +4021,8 @@ export const ko: Record<MessageCatalogKey, string> = {
   "extensionStart.notStartedHomePrivacy": "{name}은(는) 시작되지 않았습니다. OS 격리 없이 실행되는데 승인한 사람이 없습니다. 격리된 상태로 실행하려면 설정 > 권한에 표시된 Ave 폴더 권한을 고친 뒤 Ave를 다시 시작하세요.",
   "homePrivacy.configurationPreservedTitle": "설정 복사본 보존됨",
   "homePrivacy.configurationPreserved": "{file}: 마이그레이션 후 루트 설정 파일이 변경되었습니다. 보존된 복사본: {path}",
+  "homePrivacy.settingsUnreadableTitle": "권한 설정을 읽을 수 없음",
+  "homePrivacy.settingsUnreadable": "{path} 파일을 읽을 수 없습니다. 읽을 수 있을 때까지 프로젝트 밖 읽기 제한은 마지막으로 확인된 상태를 유지하며, 확인된 적이 없으면 프로젝트 밖 파일은 읽지 않습니다. 설정 화면은 열립니다. 파일을 고치거나 복원하세요. Ave가 계속 다시 읽습니다.",
   "homePrivacy.configurationUntrustedTitle": "Ave 설정을 신뢰할 수 없습니다",
   "homePrivacy.configurationUntrusted": "설정 경계의 보호 상태를 확인할 수 없어 Ave를 중지했습니다.\n\n경로: {path}\n원인: {reason}\n\nhome 및 config 디렉터리의 소유권을 이 계정으로 복원하세요. home에서 다른 계정의 쓰기 및 삭제 권한을 제거하고 config에서는 다른 계정의 모든 접근 권한을 제거하세요. 이전 완료 마커가 없거나 손상되었다면 신뢰할 수 있는 백업에서 복원한 뒤 Ave를 다시 시작하세요.",
   "storageRecovery.deviceTitle": "기기 승인 기록 읽기 실패",
