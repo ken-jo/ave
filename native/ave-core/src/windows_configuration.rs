@@ -533,7 +533,7 @@ fn valid_transcript(message: &str, fields: usize) -> bool {
                 .all(|row| super::protocol::object::<&serde_json::value::RawValue>(row).is_ok()))
 }
 
-fn lower_hex(text: &str) -> bool {
+pub(crate) fn lower_hex(text: &str) -> bool {
     text.bytes()
         .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }

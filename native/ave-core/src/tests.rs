@@ -79,6 +79,116 @@ fn configuration_requires_an_explicit_windows_root() {
 }
 
 #[test]
+fn local_api_requires_a_profile_and_a_strict_digest_request() {
+    let mut frames = session();
+    let digest = "04".repeat(32);
+    frames[2] = json!({"jsonrpc":"2.0","id":2,"method":"core/windowsLocalApi",
+        "params":{"operation":"open", "digest": digest, "deadlineMs": 100}});
+    let replies = exchange(lines(&frames).as_bytes(), cfg!(windows));
+    assert!(
+        replies[0]["result"]["capabilities"]
+            .get("windowsLocalApi")
+            .is_none()
+    );
+    if cfg!(windows) {
+        assert_eq!(replies[2]["result"], json!({"accepted":false}));
+    }
+    frames[0]["params"]["windowsConfigurationRoot"] = json!("43003a005c006100");
+    let replies = exchange(lines(&frames).as_bytes(), cfg!(windows));
+    if cfg!(windows) {
+        assert_eq!(
+            replies[0]["result"]["capabilities"]["windowsLocalApi"],
+            true
+        );
+        assert_eq!(replies[2]["result"], json!({"accepted":false}));
+        for params in [
+            json!({"operation":"open","digest":"A".repeat(64),"deadlineMs":1}),
+            json!({"operation":"open","digest":"g".repeat(64),"deadlineMs":1}),
+            json!({"operation":"open","digest":"0".repeat(63),"deadlineMs":1}),
+            json!({"operation":"open","digest":"0".repeat(65),"deadlineMs":1}),
+            json!({"operation":"open","digest":digest,"deadlineMs":0}),
+            json!({"operation":"close","digest":digest,"deadlineMs":2147483648u64}),
+            json!({"operation":"replace","digest":digest,"deadlineMs":1}),
+            json!({"operation":"check","digest":digest,"extra":1,"deadlineMs":1}),
+            json!({"operation":{"open":null},"digest":digest,"deadlineMs":1}),
+            json!(["open", digest, 1]),
+        ] {
+            frames[2]["params"] = params;
+            assert_eq!(exchange(lines(&frames).as_bytes(), false).len(), 2);
+        }
+    } else {
+        assert!(replies.is_empty());
+    }
+}
+
+#[cfg(windows)]
+#[test]
+#[ignore = "requires AVE_TEST_TMP_ROOT with user-owned subdirectories and a private inherited ACL"]
+fn local_api_registration_never_survives_a_broken_profile_connection() {
+    use std::{fs, os::windows::ffi::OsStrExt};
+    let scratch = std::env::var_os("AVE_TEST_TMP_ROOT").expect("requires a private test root");
+    let home =
+        std::path::PathBuf::from(scratch).join(format!("ave-local-api-{}", std::process::id()));
+    assert!(home.is_absolute());
+    fs::create_dir(&home).unwrap();
+    let root = home
+        .as_os_str()
+        .encode_wide()
+        .flat_map(u16::to_le_bytes)
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<String>();
+    let digest = "93".repeat(32);
+    let api = |id: usize, operation: &str| {
+        json!({"jsonrpc":"2.0","id":id,"method":"core/windowsLocalApi",
+        "params":{"operation":operation,"digest":digest,"deadlineMs":100}})
+    };
+    let profile = |id: usize, operation: &str| {
+        json!({"jsonrpc":"2.0","id":id,"method":"core/windowsProfile",
+        "params":{"operation":operation,"deadlineMs":100}})
+    };
+    for (epoch, claim) in [(4, "reserve"), (5, "resume")] {
+        let mut frames = session();
+        frames[0]["params"]["windowsConfigurationRoot"] = json!(root);
+        frames[0]["params"]["epoch"] = json!(epoch);
+        frames[1]["params"]["epoch"] = json!(epoch);
+        frames.truncate(2);
+        frames.extend([
+            profile(2, claim),
+            api(3, "open"),
+            profile(4, "confirm"),
+            api(5, "check"),
+            api(6, "open"),
+            api(7, "check"),
+            api(8, "open"),
+            api(9, "close"),
+            api(10, "check"),
+            api(11, "open"),
+        ]);
+        // EOF with a live registration drops the owner without a close or a receipt.
+        let replies = exchange(lines(&frames).as_bytes(), false);
+        assert_eq!(replies[2]["result"]["status"], "reserved");
+        assert_eq!(replies[4]["result"]["status"], "held");
+        for (id, accepted) in [
+            (3, false),
+            (5, false),
+            (6, true),
+            (7, true),
+            (8, false),
+            (9, true),
+            (10, false),
+            (11, true),
+        ] {
+            assert_eq!(replies[id]["result"], json!({"accepted":accepted}));
+        }
+        assert!(!lines(&replies).contains(&digest));
+    }
+    let runtime = home.join("host-runtime");
+    fs::remove_file(runtime.join("instance.sqlite")).unwrap();
+    fs::remove_dir(runtime).unwrap();
+    fs::remove_dir(home).unwrap();
+}
+
+#[test]
 fn ready_and_stop_in_order_with_platform_capabilities() {
     let input = lines(&session()).replace("한글", "한글\\u2028\\u2029");
     let replies = exchange(input.as_bytes(), true);

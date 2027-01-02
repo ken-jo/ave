@@ -247,6 +247,7 @@ fn initialize(frame: Frame<'_>, key: [u8; 32], out: &mut impl Write) -> io::Resu
         capabilities["windowsConfiguration"] = json!(true);
         capabilities["windowsProfile"] = json!(true);
         capabilities["windowsTurn"] = json!(true);
+        capabilities["windowsLocalApi"] = json!(true);
     }
     send(
         out,
@@ -268,6 +269,15 @@ struct TurnRequest {
     session_id: String,
     // Zero asks for admission. Only the returned ticket can settle it.
     ticket: u32,
+    deadline_ms: u64,
+}
+
+#[cfg(windows)]
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct LocalApiRequest<'a> {
+    operation: &'a str,
+    digest: &'a str,
     deadline_ms: u64,
 }
 
@@ -501,6 +511,37 @@ pub(crate) fn dispatch<R: BufRead>(
             send(
                 &mut out,
                 json!({"jsonrpc":"2.0","id":frame.id,"result":{"ticket":ticket}}),
+            )?;
+            continue;
+        }
+        #[cfg(windows)]
+        if frame.method == "core/windowsLocalApi" {
+            use crate::windows_profile::LocalApiOperation;
+            let request: LocalApiRequest<'_> =
+                object(frame.params.get()).map_err(|_| InvalidData)?;
+            let operation = match request.operation {
+                "open" => LocalApiOperation::Open,
+                "check" => LocalApiOperation::Check,
+                "close" => LocalApiOperation::Close,
+                _ => return Err(InvalidData.into()),
+            };
+            let digest: &[u8; 64] = request
+                .digest
+                .as_bytes()
+                .try_into()
+                .map_err(|_| InvalidData)?;
+            if !(1..=0x7fff_ffff).contains(&request.deadline_ms)
+                || !crate::windows_configuration::lower_hex(request.digest)
+            {
+                return Err(InvalidData.into());
+            }
+            let accepted = attached
+                && profile
+                    .as_mut()
+                    .is_some_and(|owner| owner.local_api(operation, digest));
+            send(
+                &mut out,
+                json!({"jsonrpc":"2.0","id":frame.id,"result":{"accepted":accepted}}),
             )?;
             continue;
         }

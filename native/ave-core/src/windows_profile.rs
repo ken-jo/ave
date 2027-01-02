@@ -37,6 +37,7 @@ impl Drop for Connection {
 
 pub(crate) struct Owner<'a> {
     turns: Turns,
+    local_api: LocalApi,
     connection: Connection,
     pin: ProfilePin<'a>,
 }
@@ -54,6 +55,7 @@ impl<'a> Owner<'a> {
             connection,
             pin,
             turns: Turns::default(),
+            local_api: LocalApi::default(),
         };
         owner.valid().then_some(owner)
     }
@@ -65,9 +67,87 @@ impl<'a> Owner<'a> {
         self.turns.change(session, ticket)
     }
 
+    pub(crate) fn local_api(&mut self, operation: LocalApiOperation, digest: &[u8; 64]) -> bool {
+        if !self.valid() {
+            self.local_api = LocalApi::default();
+            return false;
+        }
+        self.local_api.apply(operation, digest)
+    }
+
     pub(crate) fn valid(&self) -> bool {
         self.pin.valid() && unsafe { sqlite3_get_autocommit(self.connection.0) } == 0
     }
+}
+
+pub(crate) enum LocalApiOperation {
+    Open,
+    Check,
+    Close,
+}
+
+// The registration belongs to this connection's profile reservation. Never
+// restore it on resume, even for the same home. Only the digest reaches us.
+#[derive(Default)]
+struct LocalApi(Option<[u8; 64]>);
+
+impl LocalApi {
+    fn apply(&mut self, operation: LocalApiOperation, digest: &[u8; 64]) -> bool {
+        if matches!(operation, LocalApiOperation::Open) {
+            if self.0.is_some() {
+                return false;
+            }
+            self.0 = Some(*digest);
+            return true;
+        }
+        let Some(expected) = &self.0 else {
+            return false;
+        };
+        // Compare the entire fixed-size digest without an early mismatch exit.
+        let mut difference = 0u8;
+        for (a, b) in expected.iter().zip(digest) {
+            difference |= std::hint::black_box(a ^ b);
+        }
+        if difference != 0 {
+            return false;
+        }
+        if matches!(operation, LocalApiOperation::Close) {
+            self.0 = None;
+        }
+        true
+    }
+}
+
+#[test]
+fn local_api_registration_is_exclusive_and_dies_with_its_owner() {
+    use LocalApiOperation::*;
+    let digest = [b'a'; 64];
+    let other = [b'b'; 64];
+    let mut next = LocalApi::default();
+    {
+        let mut active = LocalApi::default();
+        assert!(!active.apply(Check, &digest));
+        assert!(!active.apply(Close, &digest));
+        assert!(active.apply(Open, &digest));
+        assert!(!active.apply(Open, &digest));
+        assert!(!active.apply(Open, &other));
+        for position in 0..digest.len() {
+            let mut wrong = digest;
+            wrong[position] = b'b';
+            assert!(!active.apply(Check, &wrong));
+            assert!(!active.apply(Close, &wrong));
+        }
+        assert!(active.apply(Check, &digest));
+        assert!(!next.apply(Check, &digest));
+        assert!(next.apply(Open, &other));
+        assert!(active.apply(Close, &digest));
+        assert!(!active.apply(Close, &digest));
+        assert!(!active.apply(Check, &digest));
+        assert!(active.apply(Open, &digest));
+    }
+    let mut resumed = LocalApi::default();
+    assert!(!resumed.apply(Check, &digest));
+    assert!(next.apply(Check, &other));
 }
 
 // Only the confirmed profile writer admits a turn. Its table dies with
