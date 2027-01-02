@@ -2741,6 +2741,8 @@ function findShellPathPolicyViolationInDecision(
         started = next;
       }
       if (runner === "find") started = started.flatMap((word) => word.includes("{}") ? roots.map((root) => word.replaceAll("{}", root)) : [word]);
+      // What `xargs` reads goes into the words that the transfer sends.
+      if (targetProof && runner === "xargs" && ["curl", "wget"].includes(commandName(started[0] ?? ""))) targetProof.unreadTransfer = true;
       const adds = runner === "xargs" && !known.slice(1, known.length - started.length).some((word) => /^(?:-[IJi]|--replace)/u.test(word));
       texts.push([...started.map((word) => shown.has(word) ? word : shellQuote(word)), ...adds ? ["{}"] : []].join(" "));
     }
@@ -3088,7 +3090,7 @@ function findShellPathPolicyViolationInDecision(
         && (verb === "curl" || projectedSlots.programIndices?.has(index) || !projectedSlots.nonPathIndices.has(index) || projectedSlots.extraCandidates.some((path) => path.index === index)) ? [index] : []);
       if (targetProof && words.some((word, index) => argv[index] === undefined && (isTransferData(word, projectedSlots.transferValues?.get(index))
         || ["curl", "wget"].includes(verb) && isQuotedRemoteUrl(word) && word.parts.some((part) => part.kind === "substitution")))) targetProof.composedTransfer = true;
-      if (targetProof && ["curl", "wget"].includes(verb) && argv.includes(undefined)) targetProof.unreadTransfer = true;
+      if (targetProof && ["curl", "wget"].includes(verb) && (argv.includes(undefined) || event.original.words.some((word) => staticShellWord(word) === undefined))) targetProof.unreadTransfer = true;
       for (const unknown of unknowns) {
         if (isUnknownWriteTarget(verb, unknown, argv, knownArgv, projectedSlots, words[unknown])) onUnknownWrite?.(`${POSSIBLY_PROTECTED_WRITE}${words[unknown]?.source.raw ?? "unresolved operand"}`);
         else if (evidence && words[unknown]?.source.raw.startsWith("~/")) {

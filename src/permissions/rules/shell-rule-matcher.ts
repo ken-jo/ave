@@ -10,6 +10,7 @@ import { MAX_SHELL_ANALYSIS_TOKENS } from "../../shared/shell-analysis-limits.js
 import { isShellFloorLiteralData } from "./shell-floor-policy.js";
 import { literalShellBodies } from "../../shared/shell-literal-bodies.js";
 import { isDestructiveShellArgv, noReusableRuleReason, MAX_LITERAL_COMMAND_LENGTH, SHELLS } from "./shell-prefix-values.js";
+import { inspectShellExecution, ShellExecutionError } from "../../shared/shell-execution.js";
 import { errorMessage } from "../../shared/error-message.js";
 import { readCommandLineText } from "./project-work.js";
 import { literalRuleWord, type RuleSpecifier } from "./rule-specifier.js";
@@ -345,6 +346,26 @@ function handedOnCommands(program: ShellStatement): readonly ShellRuleCommand[] 
   return readCommandLineText(program).carried.map((argv) => ({ argv, rawWords: argv, raw: argv.join(" "), allowBlockers: [] }));
 }
 
+/** The commands with the values that the line itself gives its variables: `X=rm; $X a`. A value from elsewhere stays unknown. For deny rules only. */
+function withLineValues({ command, facts }: ParsedShellCommand): readonly ShellRuleCommand[] {
+  const known = facts.get("line-values") as readonly ShellRuleCommand[] | undefined;
+  if (known) return known;
+  if (!/\$/u.test(command) || !/\w\+?=|\bfor\b|\bprintf\b/u.test(command)) return [];
+  const found: ShellRuleCommand[] = [];
+  const goOn = () => true;
+  try {
+    inspectShellExecution(command, "/", { dialect: "bash", environment: {} }, {
+      path() {}, observeDirectory: () => "directory", unresolvedWord: goOn, unresolvedState: goOn, unresolvedPath: goOn,
+      command: ({ argv }) => { found.push({ argv, rawWords: argv.map((word) => word ?? ""), raw: argv.join(" "), allowBlockers: [] }); },
+    });
+  } catch (error) {
+    // What the walk cannot follow is refused or asked elsewhere; the commands before it count.
+    if (!(error instanceof ShellExecutionError)) throw error;
+  }
+  facts.set("line-values", found);
+  return found;
+}
+
 /** These commands and those in the fixed text they give a nested shell. For deny rules only (owner decision 2026-12-25); ask and allow rules judge the command as written. */
 function withNestedShellText(commands: readonly ShellRuleCommand[]): readonly ShellRuleCommand[] {
   return commands.flatMap((command) => {
@@ -393,7 +414,7 @@ export function evaluateShellRules(input: ShellCommandInput, rules: ShellRuleSet
       });
     });
     const analysisComplete = shape.ok && shape.hidden.length === 0;
-    const deny = rules.deny.length > 0 ? matching(rules.deny, [...withNestedShellText(visible), ...(parsed.analysis.ok ? handedOnCommands(parsed.analysis.program) : [])]) : undefined;
+    const deny = rules.deny.length > 0 ? matching(rules.deny, [...withNestedShellText([...visible, ...withLineValues(parsed)]), ...(parsed.analysis.ok ? handedOnCommands(parsed.analysis.program) : [])]) : undefined;
     if (deny) return { decision: "deny", analysisComplete, pattern: deny.pattern, reason: `deny rule ${deny.pattern}` };
     const ask = matching(rules.ask, visible);
     if (ask) return { decision: "ask", analysisComplete, askMatch: ask.pattern, reason: `ask rule ${ask.pattern}` };
