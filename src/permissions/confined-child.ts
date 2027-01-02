@@ -578,7 +578,7 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
     let grants: Pick<MxcFilesystemGrants, "readwrite" | "readonly" | "denied" | "watched"> & { readonly pins?: readonly string[] };
     let rankedPolicy: { paths: readonly MxcRankedPath[]; configuredWriteDenies: readonly string[] } | undefined;
     let assertWindowsPolicy: (() => void) | undefined;
-    let heldNames: readonly MxcRankedPath[] = [];
+    let heldNames: readonly MxcRankedPath[] | undefined;
     if (seatbeltFloors !== undefined && labels !== undefined) {
       // The same rows the launch renders; the proxy port does not change them.
       const composed = composeSeatbeltHolderLaunch(seatbeltInput("offline", labels), seatbeltFloors).grants;
@@ -679,8 +679,8 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
       paths: forms([...grants.readwrite, ...grants.readonly, ...grants.denied, spec.cwd, spec.home, spec.temp]),
       fixed: forms(posixHolder ? [...grants.readonly, ...grants.denied, ...grants.pins ?? []]
         : [...grants.denied.filter((path) => grants.readwrite.some((root) => winPath.relative(winPath.dirname(path), root) === "")),
-          ...heldNames.map(({ path }) => path)]),
-      fixedObjects: new Map(heldNames.flatMap(({ path, obligation: { identity } }) =>
+          ...(heldNames ?? []).map(({ path }) => path)]),
+      fixedObjects: new Map((heldNames ?? []).flatMap(({ path, obligation: { identity } }) =>
         forms([path]).map(form => [form.toLowerCase(), `${identity?.volumeSerial}:${identity?.fileId}`]))),
       privateDirectories: forms([spec.home, spec.temp]),
       command: forms(bootstrap === undefined ? [spec.command] : [bootstrap.path, spec.command]),
