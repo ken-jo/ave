@@ -1,4 +1,5 @@
 import { keepsIsolatedCommands, onlyFileReads, onlyReadContent, readInPersonsTurn, type TurnContent } from "../shared/turn-content.js";
+import { projectRootEquals } from "../shared/project-identity.js";
 import { beganUnseen, nobodyToAsk, startedOnCommandLine, type TurnStart } from "../shared/turn-start.js";
 import { hostFolderHoldsNoRepository, hostPathIsAbsent } from "./new-repository.js";
 import { recordPolicyExplanation } from "./decision-pipeline.js";
@@ -1763,8 +1764,9 @@ export class PermissionManager {
     if (this.rulesLoadError !== undefined) throw this.rulesLoadError;
     const stored = await listStoredProjectRules(dirname(this.permissionsFilePath));
     if (stored.errors[0] !== undefined) throw new Error(`Permission rules could not be read: ${stored.errors[0].filePath}`);
-    const roots = new Set([...known, ...stored.files.map(file => file.projectRoot), ...this.projectRuleScopes.loaded().map(each => each.projectRoot)]);
-    const projects = await Promise.all([...roots].map(root => this.savedFileDenies(root)));
+    const roots = [...known, ...stored.files.map(file => file.projectRoot), ...this.projectRuleScopes.loaded().map(each => each.projectRoot)]
+      .filter((root, index, all) => all.findIndex(other => projectRootEquals(other, root)) === index);
+    const projects = await Promise.all(roots.map(root => this.savedFileDenies(root)));
     // Without a project there is nothing a relative rule could mean.
     const anywhere = this.rules.filter(rule => /^(?:Read|Edit)\((?:\/|[A-Za-z]:\/)/u.test(rule.pattern));
     return [savedFileDenies("/", anywhere), ...projects].filter(denies => denies !== undefined);

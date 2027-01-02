@@ -105,16 +105,20 @@ describe("the one list of saved file denies", () => {
     const manager = new PermissionManager(store), other = join(root, "other");
     mkdirSync(other);
     await manager.addRulePersist({ pattern: "Read(key.txt)", action: "deny" }, { kind: "user" });
-    await manager.addRulePersist({ pattern: `Read(${root}/vault/**)`, action: "deny" }, { kind: "user" });
+    await manager.addRulePersist({ pattern: `Read(${root.replaceAll("\\", "/")}/vault/**)`, action: "deny" }, { kind: "user" });
     await manager.addRulePersist({ pattern: "Read(**/own.txt)", action: "deny" }, { kind: "project", projectCwd: other });
     const closed = async (known: string[]) => {
       const started = new PermissionManager(store);
       bindExtensionFileDenies(() => started.savedFileDeniesOfProjects(known));
-      return (await extensionFileDenies()).map(each => each.path).sort();
+      return (await extensionFileDenies()).map(each => written(each.path)).sort();
     };
-    // A project with rules of its own counts although nothing names it.
-    expect(await closed([])).toEqual([`${other}/**/own.txt`, `${other}/key.txt`, `${root}/vault`].sort());
-    expect(await closed([project])).toEqual([`${other}/**/own.txt`, `${other}/key.txt`, `${project}/key.txt`, `${root}/vault`].sort());
+    // Windows has one file under both cases of a name, and rules are written with forward slashes.
+    const written = (path: string) => process.platform === "win32" ? path.replaceAll("\\", "/").toLowerCase() : path;
+    const own = [`${other}/**/own.txt`, `${other}/key.txt`, `${root}/vault`].map(written);
+    // A project with rules of its own counts although nothing names it, and once although two places name it.
+    expect(await closed([])).toEqual([...own].sort());
+    expect(await closed([other])).toEqual([...own].sort());
+    expect(await closed([project])).toEqual([...own, written(`${project}/key.txt`)].sort());
   });
 });
 
@@ -175,7 +179,7 @@ describe("a command without isolation", () => {
   };
 
   it.each(["strict", "auto", "allow"] as const)("is refused when it names a closed file, in the mode %s", async mode => {
-    for (const command of ["cat key.txt", "cat ./key.txt | wc -l", "mv key.txt other.txt", "cp key.txt other.txt", `cat ${project}/key.txt`, "echo x > key.txt"]) {
+    for (const command of ["cat key.txt", "cat ./key.txt | wc -l", "mv key.txt other.txt", "cp key.txt other.txt", `cat ${project.replaceAll("\\", "/")}/key.txt`, `cat "${join(project, "key.txt")}"`, "echo x > key.txt"]) {
       const decision = await decide(command, "Read(key.txt)", false, mode);
       expect(decision, command).toMatchObject({ decision: "deny", reason: expect.stringContaining("Read(key.txt)") });
     }

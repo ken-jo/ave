@@ -203,7 +203,9 @@ export function bindExtensionFileDenies(source: () => Promise<readonly SavedFile
 }
 
 export async function extensionFileDenies(): Promise<readonly IsolatedFileDeny[]> {
-  return [...new Map((await knownFileDenies()).flatMap(isolatedFileDenies).map(deny => [JSON.stringify([deny.access, deny.path]), deny])).values()];
+  // Windows has one file under both cases of a name; elsewhere a volume may have two.
+  const key = ({ access, path }: IsolatedFileDeny) => JSON.stringify([access, process.platform === "win32" ? caseFoldForMatch(path) : path]);
+  return [...new Map((await knownFileDenies()).flatMap(isolatedFileDenies).map(deny => [key(deny), deny])).values()];
 }
 
 /** Such a process starts with the closed files closed. It cannot start when a rule closes its program or its whole folder. */
