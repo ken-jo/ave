@@ -116,7 +116,7 @@ describe.runIf(process.platform === "win32")("closed files of an isolated comman
   }, 60_000);
 
   it.each([
-    ["a network drive", "readlink", () => "\\\\made-up\\share"],
+    ["a network drive", "readlink", (): string => "\\\\made-up\\share"],
     ["a folder without access", "lstat", () => { throw Object.assign(new Error("made up"), { code: "EACCES" }); }],
   ] as const)("stops no command for a named place on %s that lies in none of its folders, and names the rule for one in them", async (_, lookUp, answer) => {
     write("in/open.txt", "out/open.txt", "real/open.txt");
