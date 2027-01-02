@@ -85,7 +85,107 @@ describe("idle search reconciliation", () => {
     reconcile() { return this.reconcileMissingSearchRows(new AbortController().signal); }
   }
 
-  afterEach(() => { vi.restoreAllMocks(); });
+  class Scheduled extends Local {
+    readonly attempts: Promise<boolean>[] = [];
+    protected override reconcileMissingSearchRows(signal: AbortSignal) {
+      const pass = super.reconcileMissingSearchRows(signal);
+      this.attempts.push(pass);
+      return pass;
+    }
+    countRows() { return this.withOpenIndex(index => index.rowCount()); }
+  }
+
+  afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); });
+
+  it("continues on later idle turns until all 300 missing conversations are searchable", async () => {
+    const aveDir = makeDir();
+    const store = new Scheduled({ aveDir });
+    try {
+      await store.saveSession(ID, [ROW]);
+      const text = JSON.stringify({ ...ROW, content: "a".repeat(12 * 1024) });
+      for (let i = 0; i < 300; i++) {
+        const id = `${OTHER.slice(0, -4)}${String(i).padStart(4, "0")}`;
+        writeFileSync(join(aveDir, "sessions", `${id}.jsonl`), text);
+      }
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      await store.verifyOrRebuildSearchIndex();
+      const insert = vi.spyOn(SessionSearchIndex.prototype, "insertMissingSessions");
+      for (let i = 0; i < 3; i++) {
+        vi.advanceTimersByTime(15_000);
+        expect(store.attempts).toHaveLength(i + 1);
+        expect(await store.attempts[i]).toBe(i < 2);
+      }
+      vi.advanceTimersByTime(600_000);
+      expect(store.attempts).toHaveLength(3);
+      const ids = insert.mock.calls.flatMap(([rows]) => rows.map(row => row.sessionId));
+      expect(ids).toHaveLength(300);
+      expect(new Set(ids).size).toBe(300);
+      expect(ids).not.toContain(ID);
+      expect(store.countRows()).toBe(301);
+    } finally { store.closeSearchIndex(); }
+  }, 30_000);
+
+  it.each(["save", "close"])("does not overlap idle passes and honors a foreground %s", async action => {
+    const aveDir = makeDir();
+    const store = new Scheduled({ aveDir });
+    const entered = deferred<void>();
+    const resume = deferred<void>();
+    try {
+      await store.saveSession(ID, [ROW]);
+      writeFileSync(join(aveDir, "sessions", `${OTHER}.jsonl`), JSON.stringify(NEXT));
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      await store.verifyOrRebuildSearchIndex();
+      const read = SessionSearchIndex.prototype.sessionIdsAfter;
+      vi.spyOn(SessionSearchIndex.prototype, "sessionIdsAfter").mockImplementationOnce(function(this: SessionSearchIndex, cursor) {
+        const rows = read.call(this, cursor);
+        entered.resolve();
+        return resume.promise.then(() => rows);
+      });
+      const insert = vi.spyOn(SessionSearchIndex.prototype, "insertMissingSessions");
+      vi.advanceTimersByTime(15_000);
+      await entered.promise;
+      vi.advanceTimersByTime(120_000);
+      expect(store.attempts).toHaveLength(1);
+      if (action === "save") await store.saveSession(ID, [{ ...ROW, content: "foreground message" }]);
+      else store.closeSearchIndex();
+      resume.resolve();
+      await expect(store.attempts[0]).rejects.toThrow();
+      expect(insert).not.toHaveBeenCalled();
+      vi.advanceTimersByTime(15_000);
+      if (action === "save") {
+        expect(store.attempts).toHaveLength(2);
+        await store.attempts[1];
+        expect(insert).toHaveBeenCalledTimes(1);
+        expect(store.searchSessions("foreground")).toHaveLength(1);
+        expect(store.searchSessions("written")).toHaveLength(1);
+      }
+      vi.advanceTimersByTime(600_000);
+      expect(store.attempts).toHaveLength(action === "save" ? 2 : 1);
+    } finally { resume.resolve(); store.closeSearchIndex(); }
+  });
+
+  it("backs off and stops on persistent contention without clearing another writer's repair marker", async () => {
+    const aveDir = makeDir();
+    const store = new Scheduled({ aveDir });
+    const marker = join(aveDir, "sessions", ".search-repair.json");
+    try {
+      await store.saveSession(ID, [ROW]);
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      await store.verifyOrRebuildSearchIndex();
+      writeFileSync(marker, "true");
+      for (const seconds of [15, 15, 30, 60, 120, 240]) {
+        const n = store.attempts.length;
+        vi.advanceTimersByTime(seconds * 1000 - 1);
+        expect(store.attempts).toHaveLength(n);
+        vi.advanceTimersByTime(1);
+        expect(store.attempts).toHaveLength(n + 1);
+        await expect(store.attempts[n]).rejects.toThrow("Session source changed");
+      }
+      vi.advanceTimersByTime(600_000);
+      expect(store.attempts).toHaveLength(6);
+      expect(readFileSync(marker, "utf8")).toBe("true");
+    } finally { store.closeSearchIndex(); }
+  });
 
   it.each([{ name: "local", Store: Local }, { name: "Windows", Store: Windows }])(
     "adds only an absent conversation after boot without rebuilding the $name database", async ({ Store }) => {

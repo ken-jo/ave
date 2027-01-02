@@ -584,6 +584,35 @@ describe("SessionRepository", () => {
       expect(commands[7].rows).toMatchObject([{ sessionId: busy, content: expect.stringContaining("during") }]);
     });
 
+    it.runIf(process.platform === "win32")("still schedules idle inventory when boot has a pending native row", async () => {
+      class Store extends WindowsSessionRepository {
+        scheduled = 0;
+        protected override scheduleSearchReconciliation() {
+          this.scheduled++;
+          super.scheduleSearchReconciliation();
+        }
+      }
+      const store = new Store({ aveDir: dir, refreshSearchIndexPolicy: async () => () => "enabled" });
+      repository = store;
+      const pending = "aaaaaaaa-1111-2222-3333-444444444444";
+      mockSessionWrites().mockImplementation(async (message, grant) => {
+        grant();
+        writeFileSync(join(dir, "sessions", `${pending}.jsonl`), message.split("\n").slice(8).join("\n"));
+        return "C";
+      });
+      const commands: string[] = [];
+      vi.spyOn(core, "updateSessionIndex").mockImplementation(async request => {
+        const { op } = JSON.parse(request);
+        commands.push(op);
+        return op === "check" ? "present" : op === "matches" ? "same" : "ok";
+      });
+      await store.saveSession(pending, [first], "before-journal");
+      expect(commands).toEqual([]);
+      await store.verifyOrRebuildSearchIndex();
+      expect(commands).toEqual(["check", "matches", "clear"]);
+      expect(store.scheduled).toBe(1);
+    });
+
     it.runIf(process.platform === "win32")("uses only the attached owner to inventory and restore missing rows", async () => {
       class Store extends WindowsSessionRepository {
         reconcile() { return this.reconcileMissingSearchRows(new AbortController().signal); }

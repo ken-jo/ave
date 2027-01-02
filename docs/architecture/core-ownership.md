@@ -86,7 +86,10 @@ read without losing the connection. Each page carries the pinned file
 identity and change clock. Before copying the source for a repair, the
 owner compares that generation with the handle pinned through commit.
 Each successful batch invalidates the inventory. A pass can publish up
-to three batches of at most 128 rows each. Refused writes are never
+to three batches of at most 128 rows each. If work remains, a new pass
+starts after an idle delay with fresh admission. Foreground contention
+defers the pass up to five times with increasing delays. Closing the
+store cancels both running and scheduled work. Refused writes are never
 retried. This does not retire a crash marker or replace startup corruption
 recovery.
 The host projects admitted session rows. The profile owner validates and

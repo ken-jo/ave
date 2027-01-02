@@ -50,7 +50,7 @@ import {
 import { countLines } from "../shared/tool-result-trim.js";
 import { budgetTokens } from "../shared/token-estimate.js";
 import { SessionSearchIndex, type IndexedSessionInput, type SessionSearchIndexHit } from "./session-search-index.js";
-import { hasExcessiveSearchRows, missingSessionIds, readSearchSource } from "./session-search-reconcile.js";
+import { hasExcessiveSearchRows, missingSessionIds, readSearchSource, SearchReconciliationInterrupted } from "./session-search-reconcile.js";
 import { setImmediate as yieldToHost } from "node:timers/promises";
 import { ArchivedSearchSources, searchLargeHistory } from "./large-session-search.js";
 import type { SessionSearchUnanswered } from "../shared/session-search.js";
@@ -1995,26 +1995,43 @@ export class SessionRepository {
   protected scheduleSearchReconciliation(): void {
     this.cancelSearchReconciliation();
     const controller = new AbortController();
-    const timer = setTimeout(() => {
-      void this.reconcileMissingSearchRows(controller.signal).catch(() => {
-        if (!controller.signal.aborted) log.debug("Deferred session index reconciliation stopped");
-      });
-    }, 15_000);
-    timer.unref();
+    const idleMs = 15_000;
+    let interruptions = 0;
+    // Arm only after the previous pass settled, and always reacquire admission
+    // and inventory. Keep neither transcript bytes nor a write grant between runs.
+    const run = async () => {
+      let delay = 0;
+      try {
+        if (await this.reconcileMissingSearchRows(controller.signal)) {
+          interruptions = 0;
+          delay = idleMs;
+        }
+      } catch (error) {
+        if (controller.signal.aborted) return;
+        if (error instanceof SearchReconciliationInterrupted && interruptions < 5) {
+          delay = idleMs * 2 ** interruptions;
+          interruptions++;
+        } else log.debug("Deferred session index reconciliation stopped");
+      }
+      if (controller.signal.aborted) return;
+      if (delay) timer = setTimeout(run, delay).unref();
+      else this.cancelReconciliation = undefined;
+    };
+    let timer = setTimeout(run, idleMs).unref();
     this.cancelReconciliation = () => {
       clearTimeout(timer);
       controller.abort();
     };
   }
 
-  protected reconcileMissingSearchRows(signal: AbortSignal): Promise<void> {
+  protected reconcileMissingSearchRows(signal: AbortSignal): Promise<boolean> {
     return this.reconcileAdmittedRows(() => signal.throwIfAborted());
   }
 
   protected async reconcileAdmittedRows(assertLive: () => void, owner?: {
     page(afterRowId: string): Promise<unknown>;
     publish(rows: IndexedSessionInput[], validate: () => void): Promise<void>;
-  }): Promise<void> {
+  }): Promise<boolean> {
     // The host never opens the index alongside an attached owner. Locally,
     // check both database and WAL across yields, including under the final
     // write lock. Opening a read connection can create an empty WAL.
@@ -2037,9 +2054,11 @@ export class SessionRepository {
         const local = owner ? undefined : generation();
         const current = () => {
           assertLive();
-          if (local !== undefined && local !== generation()) throw new Error("Session index changed");
-          if (this.hasSearchRepairIntent() || this.savingSearchRows.size || this.owedSearchRows.size
-            || realpathSync(this.sessionsDir) !== this.sessionDirectoryIdentity) throw new Error("Session source changed");
+          if (local !== undefined && local !== generation()) throw new SearchReconciliationInterrupted("Session index changed");
+          if (this.hasSearchRepairIntent() || this.savingSearchRows.size || this.owedSearchRows.size) {
+            throw new SearchReconciliationInterrupted("Session source changed");
+          }
+          if (realpathSync(this.sessionsDir) !== this.sessionDirectoryIdentity) throw new Error("Session source changed");
         };
         const ids = await missingSessionIds(this.sessionsDir, current, after => owner
           ? owner.page(after) : this.withOpenIndex(index => index.sessionIdsAfter(after)));
@@ -2058,7 +2077,7 @@ export class SessionRepository {
           size += candidate.row.content.length;
           if (pending.length === 128 || size >= 512 * 1024) break;
         }
-        if (!pending.length) return;
+        if (!pending.length) return false;
         const rows = pending.map(item => item.row);
         const validate = () => {
           current();
@@ -2070,8 +2089,9 @@ export class SessionRepository {
           index.insertMissingSessions(rows, validate);
           return true;
         })) throw new Error("Session index unavailable");
-        if (inspected === ids.size) return;
+        if (inspected === ids.size) return false;
       }
+      return true;
     } catch (error) {
       if (!owner && this.reuseIndex) this.searchIndex.close();
       throw error;

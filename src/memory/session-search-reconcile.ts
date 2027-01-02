@@ -4,6 +4,10 @@ import { openNonblockingReadOnlyFileSync, openReadOnlyDirectory } from "../share
 import { checkVersion, readExactly } from "./session-jsonl.js";
 import { isValidSessionId } from "../shared/session-id.js";
 
+// Only foreground contention can schedule a fresh attempt. A refused command,
+// malformed page or unverified source must never replay a publication.
+export class SearchReconciliationInterrupted extends Error {}
+
 // Limit temporary memory and keep an untrusted or changing index from making
 // the background pass run forever. A partial read never authorizes a repair.
 const MAX_IDS = 100_000;

@@ -1,3 +1,4 @@
+import { SearchReconciliationInterrupted } from "./session-search-reconcile.js";
 import { WindowsSearchAdmission, type SearchIndexWork } from "./session-search-admission-win32.js";
 import { lstatSync, readFileSync, statSync } from "node:fs";
 import { bindWindowsActiveSession, bindWindowsCheckpointRetirement, bindWindowsDeletionMarker, bindWindowsJournal, bindWindowsMetadataOwner, bindWindowsMetadataWrite, bindWindowsSessionAppend, bindWindowsSessionDeletion, bindWindowsSessionTouch, bindWindowsSessionSearch, bindWindowsSearchRepair, bindWindowsSessionWrite, bindWindowsToolResult, hasWindowsSessionOwner, windowsJournalIdentity, withRestoredSessionOwner } from "../shared/ave-home-configuration-access.js";
@@ -489,7 +490,7 @@ export class WindowsSessionRepository extends SessionRepository {
       const state = await owner.update('{"op":"check"}');
       current();
       if (state !== "present" && state !== "empty" && state !== "repair") throw new Error("Session index check refused");
-      if (reason === "boot" && state === "present" && !this.pendingSearchWrites.size) this.scheduleSearchReconciliation();
+      if (reason === "boot" && state === "present") this.scheduleSearchReconciliation();
       rebuild = state === "repair" || (state === "empty" && (policy === "enabled-with-recovery"
         || (reason === "boot" && this.listSessionJsonlFiles().length > 0)));
     }
@@ -710,19 +711,25 @@ export class WindowsSessionRepository extends SessionRepository {
     });
   }
 
-  protected override reconcileMissingSearchRows(signal: AbortSignal): Promise<void> {
-    return this.answerFromSearchIndex(admit => {
+  protected override reconcileMissingSearchRows(signal: AbortSignal): Promise<boolean> {
+    return this.answerFromSearchIndex<boolean>((admit, readPolicy) => {
       const policy = admit();
-      if (signal.aborted || policy === "inactive" || policy === "paused") return;
+      if (signal.aborted || policy === "paused") return false;
+      if (policy === "inactive") {
+        if (readPolicy() !== "inactive") throw new SearchReconciliationInterrupted("Session source changed");
+        return false;
+      }
       const revision = this.searchSourceRevision;
       const owner = bindWindowsSessionSearch(this.aveDir);
       const current = () => {
         signal.throwIfAborted();
         owner?.current();
-        if (admit() !== policy || this.searchSourceWrites || revision !== this.searchSourceRevision
-          || this.searchIndexState !== "current" || this.pendingSearchWrites.size || this.livePartialWrites
-          || this.liveSearchRecovery.size || (!owner && (hasWindowsSessionOwner(this.aveDir)
-            || this.localIndexIdentity !== this.indexIdentity()))) {
+        if (this.searchSourceWrites || revision !== this.searchSourceRevision || this.pendingSearchWrites.size
+          || this.livePartialWrites || this.liveSearchRecovery.size || this.searchIndexState === "publishing") {
+          throw new SearchReconciliationInterrupted("Session source changed");
+        }
+        if (admit() !== policy || this.searchIndexState !== "current"
+          || (!owner && (hasWindowsSessionOwner(this.aveDir) || this.localIndexIdentity !== this.indexIdentity()))) {
           throw new Error("Session search authorization changed");
         }
       };
