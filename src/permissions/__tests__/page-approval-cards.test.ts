@@ -166,7 +166,7 @@ describe("approval cards of the conversation a paired page shows", () => {
   it("does not list a change of the mode, nor what another program or a pairing asks for", async () => {
     const { gate } = desk();
     const { page } = phone();
-    void applyPermissionModeCommand({ mode: "auto", durable: true }, {
+    void applyPermissionModeCommand({ verb: "mode", mode: "auto", durable: true }, {
       permissionManager: { getMode: () => "default", setModePersist: vi.fn() }, approvalGate: gate,
     } as never);
     void buildSingleFlightAgentActionApprover(gate)?.({ toolName: "a2a-remote-pair", args: { peer: "another computer" }, reason: "Pair", trustOrigin: "user-keyboard" });
