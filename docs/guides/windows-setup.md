@@ -200,7 +200,7 @@ The matrix lists the longest estimated shards first. Runner availability determi
 
 For pull requests into main, changes confined to CI timing data, collection of that data and scheduling can use one affected suite plan. It retains the mandatory checks and the scheduler, runner and selection tests. The planner still builds and validates the Windows inventory. The sequencer module owns execution order. Changes to the shared Vitest configuration, test setup, collection, dependencies or the workflow retain normal verification. Main pushes and scheduled runs still run the full suite.
 
-Changes to hook discovery or boot wiring run the conversation resume and hook listing checks on Windows even when the test names and bodies contain no Windows marker.
+When a pull request triggers the full Linux suite, Windows also selects tests that directly import a changed Windows-sensitive file, such as a permissions module. Changes to hook discovery or boot wiring run the conversation resume and hook listing checks on Windows even when the test names and bodies contain no Windows marker.
 
 The build job provides the test plan. The preparation job verifies launcher process ownership and folder classification, fetches the container runtime for native permission tests, and uploads the checked native helpers and interpreter mirror. It keys the helper cache on tracked inputs, the toolchain, and the runner image. It verifies cached digests and binary identities before use and rebuilds if verification fails.
 

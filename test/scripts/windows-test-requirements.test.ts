@@ -99,6 +99,24 @@ describe("Windows pull request selection", () => {
     expect(select("src/engine/auto-compact.ts")).toEqual(defaultSuites.filter(file => tests.includes(file)));
   });
 
+  it("adds only direct consumers of Windows-sensitive changes in full plans", () => {
+    const base = join(tmp, "direct");
+    const suite = "src/a/__tests__/direct.test.ts";
+    const other = "src/a/__tests__/other.test.ts";
+    const sensitive = "src/permissions/feature.ts";
+    write(base, {
+      [suite]: 'import "../../permissions/feature.js";',
+      [other]: 'import "../portable.js";',
+      [sensitive]: 'import "./inner.js";',
+      "src/permissions/inner.ts": "export {};",
+      "src/a/portable.ts": "export {};",
+    });
+    const select = (path: string) => windowsDefaultSelection(base, [suite, other], "pull_request", { mode: "full", reason: "many suites", tests: [], changedPaths: [path] });
+    expect(select(sensitive)).toEqual([suite]);
+    expect(select("src/a/portable.ts")).toEqual([]);
+    expect(select("src/permissions/inner.ts")).toEqual([]);
+  });
+
   it("runs the Windows-required and the changed suites when the reach of a change is unknown", () => {
     const plan: CiSuitePlan = { mode: "full", reason: "too many", tests: [], changedPaths: ["src/shared/ids.ts", PORTABLE] };
     expect(windowsDefaultSelection(root, defaultSuites, "pull_request", plan)).toEqual(defaultSuites.filter(file => required.includes(file) || file === PORTABLE));
@@ -160,6 +178,14 @@ describe("Windows pull request selection", () => {
       const suitePlan = plan([path]);
       expect(suitePlan.mode).toBe("full");
       expect(windowsDefaultSelection(root, defaultSuites, "pull_request", suitePlan)).toEqual(defaultSuites);
+    });
+
+    it("keeps direct importers on Windows when a global input prevents tracing", () => {
+      const mixed = plan(["config/ci-must-run-tests.json", "src/permissions/sensitive-paths.ts"]);
+      expect(mixed.mode).toBe("full");
+      const selected = windowsDefaultSelection(root, defaultSuites, "pull_request", mixed);
+      expect(selected).toContain("src/main/__tests__/editor-command.test.ts");
+      expect(selected).not.toContain(PORTABLE);
     });
 
     it.each(["src/__tests__/support/fixture-owner.ts", "test/renderer/setup.ts", "scripts/lib/packaged-boot-timeout.d.mts"])("keeps to the Windows-required suites when %s changes, which Linux runs in full", (path) => {
