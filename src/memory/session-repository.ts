@@ -3358,11 +3358,15 @@ export class SessionRepository {
     watcher.on("error", invalidate);
     try {
       const catalog = this.sessionCatalog(names);
-      const files = await catalog?.read() ?? await this.statSessionFiles(names, () => changed, invalidate);
+      const ranked = await catalog?.read();
+      // Only valid transcript names participate in a local fallback. A sync
+      // copy can cause a native decline even when the profile is unchanged.
+      const candidates = catalog && !ranked ? names.filter(name => isValidSessionId(name.slice(0, -6))) : names;
+      const files = ranked ?? await this.statSessionFiles(candidates, () => changed, invalidate);
       catalog?.current();
       if (!changed && this.listDirectoryVersion() === directory) {
         // Resolve ties with the same locale for both native and local pages.
-        return { directory, files: files.sort(compareSessionFiles), partial: files.length < names.length, current: catalog?.current };
+        return { directory, files: files.sort(compareSessionFiles), partial: files.length < candidates.length, current: catalog?.current };
       }
     } finally {
       watcher.close();

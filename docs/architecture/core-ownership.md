@@ -83,8 +83,9 @@ The owner returns the newest 128 rows and any ties at the cutoff. The
 host checks the count and returned names, breaks timestamp ties, and
 rechecks ownership, project scope and the displayed files by descriptor.
 If a filter exhausts that prefix, the host reads a complete page.
-Only simultaneous requests share work. Older cores can decline this
-optional ranking. A lost owner or invalid response fails the request.
+Only simultaneous requests share work. If the hint is unavailable or inconsistent,
+the host ranks valid names locally while retaining the owner checks. A lost
+owner fails the request.
 
 The confirmed profile service also answers bounded read-only search queries
 against the existing Windows session index. It accepts structured filters

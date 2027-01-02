@@ -68,12 +68,21 @@ export async function publishWindowsIndex(owner: SearchOwner, current: (phase?: 
   }
 }
 
-/** Same admitted channel as index reads. Only the legacy null response permits a local ranking. */
+/** Ranking is a hint. A lost owner still invalidates the entire read. */
 export async function readWindowsSessionCatalog(owner: SearchOwner, names: string[]) {
   owner.current();
-  const raw = await owner.read('{"catalog":"sessions-v1"}');
-  owner.current();
-  if (raw === "null") return;
+  try {
+    const raw = await owner.read('{"catalog":"sessions-v1"}');
+    if (raw === "null" || raw === "false") return;
+    return decodeSessionCatalog(raw, names);
+  } catch {
+    return undefined;
+  } finally {
+    owner.current();
+  }
+}
+
+function decodeSessionCatalog(raw: string, names: string[]) {
   if (Buffer.byteLength(raw) > 6 * 1024 * 1024) invalid();
   const result = parseStrictJsonText(raw, {
     maxDepth: 4, maxArrayItems: 20_000, maxNodes: 80_003, maxObjectMembers: 0, forbiddenKeys: new Set(),
