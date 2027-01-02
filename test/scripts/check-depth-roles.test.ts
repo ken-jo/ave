@@ -27,7 +27,7 @@ const MAPPED_FILES = [
   "src/ui/renderer/components/project-home/HomeAwayCard.tsx", "src/ui/renderer/components/project-home/HomeNextDayCard.tsx",
   "src/ui/renderer/components/schedule/BoardScheduleCards.tsx", "src/ui/renderer/components/schedule/ScheduleChatChip.tsx",
   "src/ui/renderer/components/schedule/ScheduleRecentRuns.tsx", "src/ui/renderer/components/schedule/SchedulePanel.tsx",
-  "src/styles.css",
+  "src/styles.css", "src/api/tailnet-web-work-reviews.ts", "src/api/tailnet-page-colours.ts",
 ];
 
 function createRoot(files: Record<string, string>, design: string | null = DESIGN, scaffold = MAPPED_FILES): string {

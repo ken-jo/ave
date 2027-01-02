@@ -31,7 +31,7 @@ import { saveApprovalCardRule } from "../../permissions/approval-rule-save.js";
 import { RULE_PROVENANCE } from "../../permissions/decision-provenance.js";
 import { HEADLESS_HOST_RULE_REQUIRED_CODE, HEADLESS_HOST_RULE_REQUIRED_MESSAGE, NO_APPROVER_MESSAGE } from "../../permissions/decision-pipeline.js";
 import { SHELL_RULE_CANONICAL_VERSION } from "../../shared/shell-rule-version.js";
-import { reviewerJudgeOutcomeForTest, setReviewerForTest } from "../../__tests__/support/reviewer-judge.js";
+import { reviewerJudgeOutcomeForTest, setReviewerForTest, wireJudgeForTest } from "../../__tests__/support/reviewer-judge.js";
 import { afterEach, beforeEach, describe, expect, it, vi, onTestFinished } from "vitest";
 import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
@@ -95,6 +95,7 @@ import {
   __resetActiveSandboxCapabilityForTest,
   __resetSandboxRequestedAtBootForTest,
   __resetWindowsSandboxSubstrateForTest,
+  detectMxcShellCapability,
   setActiveSandboxCapability,
   setContainerShellSubstrate,
   setShellSandboxRequestedAtBoot,
@@ -821,6 +822,9 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
             for (const [length, runs] of [[limit, true], [limit + 1, false]] as const) {
               const manager = new PermissionManager(join(testRoot, "permissions.json"));
               manager.setMode(mode);
+              // The longest that fits is read and judged like any other command.
+              wireJudgeForTest(manager);
+              parse.mockClear();
               const tool = new PowerShellTool();
               const execute = vi.spyOn(tool, "execute").mockResolvedValue({ output: "executed", isError: false });
               const registry = new ToolRegistry();
@@ -845,6 +849,53 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
           }
         }
       } finally { parse.mockRestore(); }
+    });
+
+    it.each([
+      { ending: "the person denies it", choice: "deny-once" as const, runs: 0 },
+      { ending: "the person stops it at the card", choice: "stop" as const, runs: 0 },
+      { ending: "the tool refuses it", choice: "allow-once" as const, runs: 1 },
+    ])("ends a parse that outlasted the wait before the card when $ending", async ({ choice, runs }) => {
+      const command = "Get-Content $n.Name";
+      partialWindowsSandbox();
+      setWindowsSandboxSubstrate(windowsSubstrateFor({ shellRequested: true, workerRequested: false, mxc: { state: "available" }, windowsBuild: null }, "proxy-only"),
+        mxcShellCapability());
+      const stop = vi.fn();
+      const parse = vi.spyOn(shellTools, "parsePowerShellAstBeforeCard").mockImplementation(async (text, cwd, plan, sessionId, _signal, outlasting) => {
+        const capability = detectMxcShellCapability();
+        if (capability === undefined) throw new Error("Expected the container capability");
+        outlasting?.keep({ command: text, cwd, plan, capability, sessionId, answer: new Promise(() => {}), stop });
+        return undefined;
+      });
+      const manager = new PermissionManager(join(testRoot, "permissions.json"));
+      manager.setMode("strict");
+      const tool = new PowerShellTool();
+      const execute = vi.spyOn(tool, "execute").mockImplementation(async (_input, ctx) => {
+        expect(ctx.runningPowerShellParse).toMatchObject({ command, sessionId: "outlasting" });
+        expect(stop).not.toHaveBeenCalled();
+        return { output: "refused after consent", isError: true };
+      });
+      const registry = new ToolRegistry();
+      registry.register(tool);
+      const abort = new AbortController();
+      const { gate, send } = gateResolving(choice === "stop" ? "deny-once" : choice);
+      const answer = send.getMockImplementation();
+      if (choice === "stop") send.mockImplementation(() => { abort.abort(new Error("stopped")); });
+      else send.mockImplementation((channel, request) => {
+        expect(stop).not.toHaveBeenCalled();
+        answer?.(channel, request);
+      });
+      try {
+        const [result] = await new ToolExecutor(registry, undefined, manager, undefined, gate).executeAll(
+          [{ id: "outlasting", name: tool.name, input: { command } }],
+          { sessionId: "outlasting", executionCwd: testRoot, permissionContext: permissionContext(), abortSignal: abort.signal });
+        expect(result?.is_error).toBe(true);
+        expect(execute).toHaveBeenCalledTimes(runs);
+        expect(stop).toHaveBeenCalledOnce();
+      } finally {
+        gate.disposeAll();
+        parse.mockRestore();
+      }
     });
 
     it("hands the run it admits the parse made before its card, so the parser launches once", async () => {

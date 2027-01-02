@@ -9,6 +9,7 @@ import { MemoryManager } from "../../../memory/memory-manager.js";
 import { serializeHistoryMessage } from "../../../shared/chat-history.js";
 import { historyToEntries } from "../../../ui/renderer/utils/history.js";
 import type { GenericMessage } from "../../../engine/llm/types.js";
+import { storedMetadata } from "../../../__tests__/support/stored-metadata.js";
 
 const REWIND = "ave:chat:rewind-to";
 const FORK = "ave:chat:fork";
@@ -70,7 +71,7 @@ function makeDeps(seed: GenericMessage[]) {
       sessions: {
         saveSession: vi.fn(async () => undefined),
         saveSessionMetadata: vi.fn(async () => undefined),
-        loadSessionMetadata: vi.fn(() => null),
+        readSessionMetadataStrict: vi.fn(() => storedMetadata(null)),
         rehydrateToolResultArtifacts: vi.fn((_id: string, msgs: GenericMessage[]) => msgs),
         markMainActiveResume: vi.fn(async () => undefined),
         pruneCheckpointsDiscardedByRewind: vi.fn(async () => undefined),

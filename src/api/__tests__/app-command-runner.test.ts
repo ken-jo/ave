@@ -21,6 +21,7 @@ import { selectedReviewerRouteState } from "../../permissions/judge/reviewer-rou
 import { permissionSettingsPath, readJudgeStoredModels, setJudgeSettingsPersist } from "../../permissions/permission-settings-store.js";
 import { canonicalStringify } from "../../shared/canonical-json.js";
 import { getLlmVendorSettings } from "../../shared/llm-vendor-defaults.js";
+import { storedMetadata } from "../../__tests__/support/stored-metadata.js";
 
 const broadcastSettingsSnapshot = vi.fn(async () => undefined);
 const applySettingsPatchFromMain = vi.fn(async (_partial: unknown): Promise<unknown> => ({}));
@@ -95,7 +96,7 @@ describe("app command runner — reads", () => {
       { role: "tool_result", content: "secret file body", toolUseId: "t1" },
     ]);
     const api = createLocalApi({
-      ipc: makeIpc({ memoryManager: { sessions: { loadSession, loadSessionMetadata: () => ({ title: "Greeting" }) } } }),
+      ipc: makeIpc({ memoryManager: { sessions: { loadSession, readSessionMetadataStrict: () => storedMetadata({ title: "Greeting" }) } } }),
       conversationCommandPort,
     });
     const result = await api.run({ command: "conversation.show", args: { id: "0f2c1a3e-1b2c-4d5e-8f90-a1b2c3d4e5f6" }, origin: "cli" });
@@ -172,7 +173,7 @@ function conversationIpc(meta: Record<string, { sessionKind?: string; title?: st
       sessions: {
         hasSessionMetadataFile: (id: string) => id in meta,
         loadSession: () => null,
-        loadSessionMetadata: (id: string) => meta[id] ?? null,
+        readSessionMetadataStrict: (id: string) => storedMetadata(meta[id]),
         updateSessionRowFields,
       },
     },
@@ -192,6 +193,15 @@ describe("app command runner — conversation writes", () => {
     expect(send).toHaveBeenCalledWith(CHANNELS.chat.sessionsChanged, undefined);
     expect(await api.run({ command: "conversation.rename", args: { id: CONVERSATION, title: " \u2028 " }, origin: "cli" }))
       .toEqual({ ok: false, error: "empty-title" });
+  });
+
+  it("does not take a conversation whose record cannot be read for one of the sidebar's", async () => {
+    const { ipc, updateSessionRowFields } = conversationIpc();
+    ipc.memoryManager.sessions.readSessionMetadataStrict = () => ({ failure: "locked" });
+    const api = createLocalApi({ ipc, conversationCommandPort });
+    expect(await api.run({ command: "conversation.rename", args: { id: CONVERSATION, title: "New" }, origin: "cli" }))
+      .toEqual({ ok: false, error: "session-unreadable" });
+    expect(updateSessionRowFields).not.toHaveBeenCalled();
   });
 
   it("marks read and unread, and restores from the archive", async () => {

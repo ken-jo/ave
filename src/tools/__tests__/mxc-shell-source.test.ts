@@ -57,8 +57,8 @@ describe("stage workspace session contract", () => {
     expect(bashSection.match(/boundarySessionOf\(ctx\)/gu)).toHaveLength(2);
     // The parser and the workload each capture the session once and use it for both policies.
     expect(powershellSection.match(/const sessionId = boundarySessionOf\(ctx\);/gu)).toHaveLength(2);
-    // The workload also checks that its prepared read belongs to the calling session, and whether that session is held to its folder.
-    expect(powershellSection.match(/boundarySessionOf\(ctx\)/gu)).toHaveLength(4);
+    // The workload also checks that its prepared read and its running parse belong to the calling session, and whether that session is held to its folder.
+    expect(powershellSection.match(/boundarySessionOf\(ctx\)/gu)).toHaveLength(5);
     expect(shellTools.match(/deriveSandboxWritePaths\(\{[\s\S]*?\}, sessionId\)/gu)).toHaveLength(3);
     const windowsRunner = powershellSection.slice(powershellSection.indexOf("async function spawnPowerShellInMxc("), powershellSection.indexOf("async function spawnPowerShell("));
     expect(windowsRunner.match(/createAveHomeBoundarySnapshot\(/gu)).toEqual(["createAveHomeBoundarySnapshot("]);

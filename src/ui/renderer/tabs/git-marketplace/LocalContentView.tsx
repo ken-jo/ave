@@ -85,6 +85,7 @@ export function LocalContentView({ api, setContributionTrust, subscribe }: {
     </div>
     <p className="text-body-sm text-muted-foreground">{t("pluginStudio.windowsLocalFolderHelp")}</p>
     {failed && <p role="alert">{t("pluginStudio.localContentFailed")}</p>}
+    {sources.length > 0 && <p className="text-body-sm text-muted-foreground">{t("pluginStudio.reloadToReview", { action: t("pluginStudio.reloadLocalContent") })}</p>}
     <ul className="space-y-2">
       {sources.map((source) => <li key={source.id} className="space-y-1 rounded border p-2 text-body-sm">
         <div className="flex items-center justify-between gap-2">

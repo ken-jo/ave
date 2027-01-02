@@ -2574,6 +2574,31 @@ describe("Windows drive session", () => {
     }
   });
 
+  it("waits for a drive worker that never leaves only as long as for a drive answer", async () => {
+    const facts = await setup();
+    const { TOOL_TIMEOUT_POLICY } = await import("../tool-timeout-policy.js");
+    const first = workers.length;
+    const child = driveChild();
+    const limit = new AbortController();
+    const reason = new Error("Drive limit reached");
+    try {
+      expect(await facts.inspectLocalWindowsDrive("C:")).toBe(true);
+      workers[first].deferExit = true;
+      const timeout = vi.spyOn(AbortSignal, "timeout").mockReturnValue(limit.signal);
+      const stop = facts.stopWindowsRuntimePathFacts(new AbortController().signal);
+      const rejected = expect(stop).rejects.toBe(reason);
+      expect(timeout).toHaveBeenCalledWith(TOOL_TIMEOUT_POLICY.windowsDriveLocalityMs);
+      limit.abort(reason);
+      await rejected;
+      expect(child.closed).toBe(false);
+    } finally {
+      vi.restoreAllMocks();
+      workers[first]?.emit("exit", 0);
+      vi.unstubAllGlobals();
+    }
+    expect(child.closed).toBe(true);
+  });
+
   it("never consumes an inspection worker or its previous answer for an immediate admission", async () => {
     const facts = await setup();
     const child = driveChild((reply, child) => {

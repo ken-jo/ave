@@ -519,6 +519,19 @@ describe("permissions IPC handlers", () => {
     }
   });
 
+  it("stores a typed file rule in the form in which rules are written", async () => {
+    const { deps, permissionManager } = await setup();
+    Object.assign(deps.conversationLoop, { getSessionExecutionCwd: () => process.cwd() });
+    // Only the isolation of macOS looks at the path itself, and it knows no drives.
+    const { setProcessPlatform } = await import("../../../__tests__/support/process-platform.js");
+    const own = process.platform;
+    setProcessPlatform("win32");
+    try { for (const [typed, stored] of [["Read(C:\\Users\\example\\x.txt)", "Read(C:/Users/example/x.txt)"], [" Edit(C:\\work\\**) ", "Edit(C:/work/**)"], ["Read(private/key.txt)", "Read(private/key.txt)"]] as const) {
+      expect(await invoke(PERMISSIONS.addRule, { pattern: typed, action: "deny", intent: USER_INTENT }), typed).toMatchObject({ ok: true });
+      expect(permissionManager.addRulePersist).toHaveBeenLastCalledWith({ pattern: stored, action: "deny" }, { kind: "user" });
+    } } finally { setProcessPlatform(own); }
+  });
+
   it("addRule and removeRule apply validated rule mutations", async () => {
     const { deps, permissionManager } = await setup();
 

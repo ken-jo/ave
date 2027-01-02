@@ -51,8 +51,8 @@ async function benchmark(root: string) {
     memoryManager: { sessions }, conversationLoop: { getSessionId: () => id(0) }, getSubAgentRunner: () => runner,
   } as unknown as Parameters<typeof chat.handleChatSessions>[0];
   let reads = 0;
-  const load = store.loadSessionMetadata.bind(store);
-  store.loadSessionMetadata = (key) => { reads++; return load(key); };
+  const load = store.readSessionMetadataStrict.bind(store);
+  store.readSessionMetadataStrict = (key) => { reads++; return load(key); };
   const samples: { sidebarMs: number; sidebarReads: number; historyMs: number; historyReads: number }[] = [];
   return {
     samples,

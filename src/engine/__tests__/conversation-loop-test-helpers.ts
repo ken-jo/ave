@@ -7,6 +7,8 @@ import type { CompactWithBoundaryResult } from "../structured-compact.js";
 import { CompressionStatus } from "../../shared/compact-status.js";
 import { unusedNetworkFetch, unusedProviderFetch } from "../../__tests__/support/network-fetch-stubs.js";
 import { makeConversationPermissionDeps, makeTurnJournalStore } from "./support/conversation-loop-fixtures.js";
+import { metadataIfReadable } from "../../memory/session-metadata-read.js";
+import { storedMetadata } from "../../__tests__/support/stored-metadata.js";
 
 export function makeConversationLoopSettings(
   autoCompact = true,
@@ -39,13 +41,13 @@ export function makeConversationLoopMemoryManager(
       ...makeTurnJournalStore(),
       listSessions: () => Object.keys(sessions).map((id) => ({ id, modifiedAt: new Date() })),
       loadSession: (id: string) => sessions[id] ?? null,
-      loadSessionMetadata: vi.fn(() => null),
+      readSessionMetadataStrict: vi.fn(() => storedMetadata(null)),
       saveSession: vi.fn((id: string, msgs: GenericMessage[]) => {
         sessions[id] = msgs;
       }),
       saveSessionMetadata: vi.fn(),
       async updateSessionMetadata(this: Sessions, ...[id, edit, options]: Parameters<Sessions["updateSessionMetadata"]>) {
-        const next = edit(this.loadSessionMetadata(id));
+        const next = edit(metadataIfReadable(this.readSessionMetadataStrict(id)));
         if (next !== undefined) await this.saveSessionMetadata(id, next, options?.hint);
       },
       appendCheckpoint: vi.fn<Sessions["appendCheckpoint"]>((meta, cp) => ({

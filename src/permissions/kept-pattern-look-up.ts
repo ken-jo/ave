@@ -1,0 +1,141 @@
+import { lstatSync, type BigIntStats } from "node:fs";
+import { posix } from "node:path";
+import { expandReadDenyGlobLinuxSteps, finishInTurns, type GlobWalkListings } from "./linux-read-deny-glob.js";
+
+/** A look-up that takes longer fails, and its caller says what follows. */
+const LOOK_UP_MS = 10_000;
+
+interface KeptLookUp { readonly folders: ReadonlyMap<string, string>; readonly result: unknown }
+const keptLookUps = new Map<string, KeptLookUp>();
+const MAX_KEPT_LOOK_UPS = 32;
+/** What each folder held, so that after a change only the changed folders are listed again. */
+const keptListings = new Map<string, { readonly stamp: string; readonly listing: Listing }>();
+const MAX_KEPT_LISTINGS = 200_000;
+/** A change so close to the look-up could carry the same time as the state it read. */
+const SETTLED_NS = 50_000_000n;
+
+type Listing = NonNullable<ReturnType<GlobWalkListings["get"]>>;
+
+/** What one start has read, so that its patterns look at each folder once. */
+export interface LookUpRound {
+  /** From before the first folder was listed: what changed since is looked up again next time. */
+  readonly started: bigint;
+  readonly stamps: Map<string, string | undefined>;
+  readonly listings: Map<string, Listing>;
+}
+export const newLookUpRound = (): LookUpRound => ({ started: BigInt(Date.now()) * 1_000_000n, stamps: new Map(), listings: new Map() });
+
+/** The time of the last change of a folder's entries. On macOS and Linux no program can set it back. None for a folder that cannot be looked at: it is listed anew, and held when that fails too. */
+function folderStamp(path: string): { text: string; changed: bigint } | undefined {
+  let info: BigIntStats | undefined;
+  try { info = lstatSync(path, { bigint: true, throwIfNoEntry: false }); } catch { return undefined; }
+  return info?.isDirectory() ? { text: `${info.dev}:${info.ino}:${info.ctimeNs}`, changed: info.ctimeNs } : undefined;
+}
+
+function stampIn(round: LookUpRound, path: string): string | undefined {
+  if (!round.stamps.has(path)) round.stamps.set(path, folderStamp(path)?.text);
+  return round.stamps.get(path);
+}
+
+function* unchanged(kept: KeptLookUp, round: LookUpRound): Generator<undefined, boolean, undefined> {
+  let seen = 0;
+  for (const [path, stamp] of kept.folders) {
+    if (stampIn(round, path) !== stamp) return false;
+    if (++seen % 256 === 0) yield;
+  }
+  return true;
+}
+
+/** The round's listings as one walk sees them: a folder that has not changed is not listed again, and each folder it asks for is noted. */
+class WalkListings extends Map<string, Listing> {
+  readonly folders = new Set<string>();
+  constructor(private readonly round: LookUpRound) { super(); }
+  override get(path: string): Listing | undefined {
+    this.folders.add(path);
+    const known = this.round.listings.get(path);
+    if (known !== undefined) return known;
+    const kept = keptListings.get(path);
+    if (kept === undefined || kept.stamp !== stampIn(this.round, path)) return undefined;
+    this.round.listings.set(path, kept.listing);
+    return kept.listing;
+  }
+  override has(path: string): boolean { return this.get(path) !== undefined; }
+  override set(path: string, listing: Listing): this {
+    this.folders.add(path);
+    this.round.listings.set(path, listing);
+    return this;
+  }
+}
+
+/** Notes what was listed, also when the time ran out: the next look-up goes on from there. Returns the folders, or nothing when one changed just now. */
+function* keepListings(listings: WalkListings, round: LookUpRound): Generator<undefined, ReadonlyMap<string, string> | undefined, undefined> {
+  const folders = new Map<string, string>();
+  let settled = true, seen = 0, pruned = false;
+  for (const path of listings.folders) {
+    if (++seen % 256 === 0) yield;
+    const stamp = folderStamp(path), listing = round.listings.get(path);
+    if (stamp === undefined || stamp.changed > round.started - SETTLED_NS) { settled = false; continue; }
+    folders.set(path, stamp.text);
+    if (listing === undefined || keptListings.get(path)?.stamp === stamp.text) continue;
+    if (keptListings.size >= MAX_KEPT_LISTINGS) {
+      if (!pruned) for (const other of keptListings.keys()) if (!listings.folders.has(other)) keptListings.delete(other);
+      pruned = true;
+      if (keptListings.size >= MAX_KEPT_LISTINGS) continue;
+    }
+    keptListings.set(path, { stamp: stamp.text, listing });
+  }
+  return settled && folders.size > 0 ? folders : undefined;
+}
+
+/** One walk, or its kept result as long as no folder it was read from has changed. */
+async function look<T>(key: string, signal: AbortSignal, round: LookUpRound, walk: (listings: WalkListings) => Generator<undefined, T, undefined>): Promise<T> {
+  const limit = AbortSignal.any([signal, AbortSignal.timeout(LOOK_UP_MS)]);
+  const kept = keptLookUps.get(key);
+  if (kept !== undefined && await finishInTurns(unchanged(kept, round), limit)) return kept.result as T;
+  keptLookUps.delete(key);
+  const listings = new WalkListings(round);
+  let result: T;
+  try { result = await finishInTurns(walk(listings), limit); }
+  catch (error) {
+    if (!signal.aborted) await finishInTurns(keepListings(listings, round), signal);
+    throw error;
+  }
+  const folders = await finishInTurns(keepListings(listings, round), signal);
+  if (folders !== undefined) {
+    if (keptLookUps.size >= MAX_KEPT_LOOK_UPS) keptLookUps.delete(keptLookUps.keys().next().value ?? "");
+    keptLookUps.set(key, { folders, result });
+  }
+  return result;
+}
+
+/** The names in each folder at and below `root`, read by `read`. A folder whose names could not be read has none to give. `key` stands for what `read` does. */
+export async function lookThrough<T>(
+  root: string, key: string, signal: AbortSignal, round: LookUpRound,
+  read: (folders: Iterable<readonly [folder: string, names: readonly string[] | undefined]>) => Generator<undefined, T, undefined>,
+): Promise<T> {
+  return look(JSON.stringify(["through", root, key]), signal, round, function* (listings) {
+    // A pattern that no name can match: the walk is wanted, not its result.
+    yield* expandReadDenyGlobLinuxSteps(`${root}/**/*.`, [root], new Set(), { anchor: root, listings });
+    return yield* read((function* () {
+      for (const folder of listings.folders) {
+        const listing = round.listings.get(folder);
+        if (listing !== undefined) yield [folder, Array.isArray(listing) ? listing.map(entry => entry.name) : undefined] as const;
+      }
+    })());
+  });
+}
+
+/** Where the paths a saved pattern names now really are, and the folders that could not be listed and may hold one. */
+export async function lookUpPattern(
+  pattern: string, grants: readonly string[], signal: AbortSignal, round: LookUpRound,
+): Promise<{ readonly found: readonly string[]; readonly unlistable: readonly string[] }> {
+  // Everything at any depth is closed with the entries of the first folder. The lookup reads `[` as a class of characters; in a
+  // saved rule it is part of a name.
+  const literal = pattern.replace(/\/\*\*\/\*$/u, "/*").replaceAll("[", "[[]");
+  const walkFromRoot = posix.dirname(`${pattern.slice(0, pattern.search(/[*?]/u))}x`) === "/";
+  return look(JSON.stringify([literal, grants]), signal, round, function* (listings) {
+    const unlistable = new Set<string>();
+    const found = yield* expandReadDenyGlobLinuxSteps(literal, grants, unlistable, { walkFromRoot, listings });
+    return { found, unlistable: [...unlistable] };
+  });
+}

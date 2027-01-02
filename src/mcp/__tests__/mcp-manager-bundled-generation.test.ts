@@ -835,13 +835,7 @@ describe("McpManager bundled generation", () => {
       if (generationId !== active.current) throw new Error("stale generation");
       return { generation: { generationId } as never, release: vi.fn() };
     });
-    manager.setPluginGenerationAccess({
-      getActive: vi.fn(() => undefined),
-      isExactAdmitted: vi.fn(() => true),
-      acquire: vi.fn(async () => { throw new Error("not used"); }),
-      acquireExact,
-      runWithLease: vi.fn(async (_lease, operation) => operation()),
-    });
+    manager.setPluginGenerationAccess({ acquireExact });
 
     const trust = new PluginMcpTrustStore();
     const g1Projection = preparePluginMcpGeneration(generation("g1"), root)[0];
@@ -871,7 +865,7 @@ describe("McpManager bundled generation", () => {
     await expect(registry.findByName("mcp_sampleportal_portal_read")?.execute({}, {} as never)).resolves.toMatchObject({ isError: false });
   });
 
-  it("routes an agent plugin's bundled leases to its registered source, for tool execution and every other call", async () => {
+  it("leases the exact activation of a package, for tool execution and every other call", async () => {
     const registry = new ToolRegistry();
     const manager = new McpManager(
       new McpGovernance(join(root, "policy-lease-source.json")),
@@ -879,23 +873,14 @@ describe("McpManager bundled generation", () => {
       unusedNetworkFetch,
       join(root, "servers-lease-source.json"),
     );
-    const lifecycleAcquire = vi.fn(async () => { throw new Error("plugin lifecycle asked for an agent plugin lease"); });
-    manager.setPluginGenerationAccess({
-      getActive: vi.fn(() => undefined),
-      isExactAdmitted: vi.fn(() => true),
-      acquire: vi.fn(async () => { throw new Error("not used"); }),
-      acquireExact: lifecycleAcquire,
-      runWithLease: vi.fn(async (_lease, operation) => operation()),
-    });
     const retired = new Set<string>();
     const released = vi.fn();
     const acquired: string[] = [];
-    manager.registerGenerationLeaseSource("agent-plugin/", async (pluginId, activationId) => {
+    manager.setPluginGenerationAccess({ acquireExact: async (pluginId, activationId) => {
       if (retired.has(activationId)) throw new Error(`bundled MCP generation ${activationId} of ${pluginId} is retired`);
       acquired.push(`${pluginId}#${activationId}`);
       return { release: released };
-    });
-    expect(() => manager.registerGenerationLeaseSource("agent-plugin/", async () => ({ release() {} }))).toThrow(/already registered/u);
+    } });
 
     const trust = new PluginMcpTrustStore();
     const projection = prepareBundledMcpProjection({ pluginId: "agent-plugin/meeting-kit", pluginVersion: "1.0.0",
@@ -910,7 +895,6 @@ describe("McpManager bundled generation", () => {
     await expect(manager.readUiResource(projection.serverId, "ui://card")).resolves.toMatchObject({ uri: "ui://card" });
     expect(acquired).toEqual(["agent-plugin/meeting-kit#run-1", "agent-plugin/meeting-kit#run-1", "agent-plugin/meeting-kit#run-1"]);
     expect(released).toHaveBeenCalledTimes(3);
-    expect(lifecycleAcquire).not.toHaveBeenCalled();
 
     retired.add("run-1");
     await expect(manager.callTool(projection.serverId, "read", {})).rejects.toThrow(/is retired/u);

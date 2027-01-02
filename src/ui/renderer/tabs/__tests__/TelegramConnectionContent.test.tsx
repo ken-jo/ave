@@ -217,7 +217,9 @@ describe("TelegramConnectionContent", () => {
       approval: { id: APPROVAL_ID, expiresAt: 1_800_000_000_000, matchesCurrentConversation: true },
     }));
     const first = render(<TelegramConnectionContent api={paired.api} />);
-    expect(await screen.findByTestId("telegram-connection-pairing")).toHaveTextContent("abc123def456");
+    // The bridge admits only the registered owner's own account, so the line names it and shows no fingerprint.
+    expect((await screen.findByTestId("telegram-connection-pairing")).textContent).toBe("My Telegram account");
+    expect(screen.getByTestId("telegram-connection-state")).not.toHaveTextContent("abc123def456");
     expect(screen.queryByTestId("telegram-connection-pairing-unrecognized")).toBeNull();
     first.unmount();
 
@@ -244,7 +246,7 @@ describe("TelegramConnectionContent", () => {
     render(<TelegramConnectionContent api={harness.api} />);
 
     // Paired but nothing shared: the pairing summary is visible and the share action is a separate, still-unclicked control.
-    expect(await screen.findByTestId("telegram-connection-pairing")).toHaveTextContent("abc123def456");
+    expect(await screen.findByTestId("telegram-connection-pairing")).toHaveTextContent("My Telegram account");
     expect(harness.approveCurrentConversation).not.toHaveBeenCalled();
 
     fireEvent.click(screen.getByTestId("telegram-connection-approve"));
@@ -384,6 +386,18 @@ describe("TelegramConnectionContent", () => {
     expect(screen.getByTestId("telegram-connection-pause")).toBeTruthy();
     fireEvent.click(screen.getByTestId("telegram-connection-retry"));
     await waitFor(() => expect(resume).toHaveBeenCalledTimes(1));
+  });
+
+  it("says that an ending was not saved", async () => {
+    const { api } = makeApi(snapshotOf({
+      state: "paired-unapproved",
+      botUsername: "my_assistant_bot",
+      pairing: { id: PAIRING_ID, accountFingerprint: "abc123def456" },
+    }));
+    vi.spyOn(api.telegramConnection, "pause").mockResolvedValueOnce({ ok: false, error: "ended-not-saved" });
+    render(<TelegramConnectionContent api={api} />);
+    fireEvent.click(await screen.findByTestId("telegram-connection-pause"));
+    expect(await screen.findByTestId("telegram-connection-feedback")).toHaveTextContent("Disconnected for now, but this could not be saved.");
   });
 
   it("offers the pause control while the connection is healthy", async () => {

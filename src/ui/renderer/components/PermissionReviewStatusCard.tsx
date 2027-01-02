@@ -18,11 +18,34 @@ function statusLabel(entry: PermissionReviewEntry): string {
   if (entry.status === "failed") return t("permissionReviewStatusCard.failed");
   // No level: no reviewer ran for this request (a host-terminal card asks the person directly), so there is no review to call complete.
   if (entry.verdictLevel === undefined) return t("permissionReviewStatusCard.approvalRequiredPlain");
-  const level =
-    entry.verdictLevel === "high" ? t("permissionReviewStatusCard.riskHigh") :
-    entry.verdictLevel === "medium" ? t("permissionReviewStatusCard.riskMedium") :
-    t("permissionReviewStatusCard.riskLow");
-  return t("permissionReviewStatusCard.approvalRequired", { level });
+  return t("permissionReviewStatusCard.approvalRequired", { level: riskLabel(entry.verdictLevel) });
+}
+
+function riskLabel(level: NonNullable<PermissionReviewEntry["verdictLevel"]>): string {
+  if (level === "high") return t("permissionReviewStatusCard.riskHigh");
+  return level === "medium" ? t("permissionReviewStatusCard.riskMedium") : t("permissionReviewStatusCard.riskLow");
+}
+
+/** The chip on a tool row may be cut, so it names the risk first and never cuts that word. */
+function ChipLabel({ entry }: { entry: PermissionReviewEntry }) {
+  if (entry.status !== "needs_approval" || entry.verdictLevel === undefined) {
+    return <span className="truncate font-medium">{statusLabel(entry)}</span>;
+  }
+  return (
+    <>
+      <span className="font-medium">{riskLabel(entry.verdictLevel)}</span>
+      <span className="truncate font-medium"> · {t("permissionReviewStatusCard.approvalRequiredPlain")}</span>
+    </>
+  );
+}
+
+/** The whole verdict in words, for the opened part of the tool row whose chip may be cut. */
+export function PermissionReviewDetail({ entry }: { entry: PermissionReviewEntry }) {
+  return (
+    <p className="font-sans text-tiny text-foreground" data-testid="permission-review-detail">
+      {statusLabel(entry)}{entry.reason ? ` — ${entry.reason}` : ""}
+    </p>
+  );
 }
 
 function toneClass(entry: PermissionReviewEntry): string {
@@ -61,7 +84,7 @@ function StatusIcon({ entry }: { entry: PermissionReviewEntry }) {
  * the chip carries only the verdict — which is also the exact field set that
  * survives persistence, keeping live and reloaded transcripts identical. The
  * reviewer's one-line rationale (`reason`) rides on the chip as a tooltip;
- * without one the chip is a plain cell — nothing to hover, nothing to focus.
+ * without one the chip is a plain cell with a title, nothing to focus.
  */
 export function PermissionReviewStatusCard({
   rowKey,
@@ -82,11 +105,13 @@ export function PermissionReviewStatusCard({
     tComp("permissionReviewStatusCard.sourceUnknown");
   const reason = variant === "attached" ? entry.reason : undefined;
   // The chip is the same in both places; only the element that carries the entry's identity differs.
-  const chipClass = `inline-flex min-w-0 max-w-full items-center gap-1 rounded border px-1.5 py-0.5 text-tiny [&_svg]:h-3 [&_svg]:w-3 ${toneClass(entry)}`;
+  // Its last column may shrink to nothing: on a narrow row the chip gives way before the name does, down to its icon and risk word.
+  const columns = entry.status === "needs_approval" && entry.verdictLevel !== undefined ? "grid-cols-[auto_auto_minmax(0,auto)]" : "grid-cols-[auto_minmax(0,auto)]";
+  const chipClass = `inline-grid max-w-full shrink-[999999] items-center gap-1 whitespace-nowrap rounded border px-1.5 py-0.5 text-tiny [&_svg]:h-3 [&_svg]:w-3 ${columns} ${toneClass(entry)}`;
   const chipBody = (
     <>
       <StatusIcon entry={entry} />
-      <span className="min-w-0 truncate font-medium">{statusLabel(entry)}</span>
+      <ChipLabel entry={entry} />
     </>
   );
   if (variant === "attached") {
@@ -97,6 +122,7 @@ export function PermissionReviewStatusCard({
         data-variant="attached"
         {...liveRegion}
         tabIndex={reason ? 0 : undefined}
+        title={reason ? undefined : statusLabel(entry)}
         className={chipClass}
       >
         {chipBody}
@@ -106,7 +132,7 @@ export function PermissionReviewStatusCard({
     return (
       <Tooltip>
         <TooltipTrigger asChild>{chip}</TooltipTrigger>
-        <TooltipContent side="top" className="max-w-xs">{reason}</TooltipContent>
+        <TooltipContent side="top" className="max-w-xs">{statusLabel(entry)} — {reason}</TooltipContent>
       </Tooltip>
     );
   }
@@ -121,13 +147,13 @@ export function PermissionReviewStatusCard({
       {...liveRegion}
       className={`w-full max-w-full min-w-0 rounded-md text-dense text-muted-foreground${enter ? " ave-anim-message-in" : ""}`}
     >
-      <div className="flex w-full min-w-0 flex-wrap items-center gap-x-2 gap-y-1 px-3 py-1.5">
-        <span className="flex min-w-0 max-w-full items-center gap-2">
+      <div className="flex w-full min-w-0 items-center gap-2 px-3 py-1.5">
+        <span className="flex min-w-0 max-w-full items-center gap-2 overflow-hidden">
           <Wrench className="h-3 w-3 flex-shrink-0" aria-hidden="true" />
           <span className="min-w-0 truncate font-medium" title={entry.toolName}>{getToolDisplayName(entry.toolName)}</span>
           <Badge variant="outline" className="max-w-[160px] shrink-0 truncate px-1 py-0 text-tiny">{source}</Badge>
         </span>
-        <span className={chipClass}>{chipBody}</span>
+        <span className={chipClass} title={statusLabel(entry)}>{chipBody}</span>
       </div>
       {entry.approvalPurpose?.confidence === "sufficient" && (
         <div className="min-w-0 truncate px-3 pb-1.5 text-dense text-muted-foreground">

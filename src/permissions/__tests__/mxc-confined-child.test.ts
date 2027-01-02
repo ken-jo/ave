@@ -2050,6 +2050,31 @@ describe("co-holder nesting and executable identity", () => {
     await parent.release();
   });
 
+  it.each([
+    ["a child of the shared root that both deny", "deny", "deny", true],
+    ["a child only the second denies", "open", "deny", false],
+    ["a child only the first denies", "deny", "open", false],
+    ["an existing child both hold read-only", "read-only", "read-only", false],
+  ] as const)("two programs on one writable root, with %s", async (_case, firstHolds, secondHolds, admitted) => {
+    const start = (name: string, holds: "open" | "deny" | "read-only", shared = "D:\\shared") => {
+      const stage = `D:\\${name}-stage`;
+      state.admit.mockReturnValueOnce({ model: mxcPolicyModel({ allowRead: ["C:\\runtime", "C:\\Windows"], allowWrite: [shared, stage],
+        denyRead: holds === "deny" ? ["D:\\shared\\private"] : [], denyWrite: holds === "read-only" ? ["D:\\shared\\private"] : [], protectedFloor: [] }), assertStillValid: state.validate });
+      return spawnMxcConfinedChild({ ...spec(), cwd: shared, home: `${stage}\\home`, temp: `${stage}\\temp`, allowWrite: [shared, stage],
+        filesystemOwnership: { readRoots: [], writeRoots: [shared, stage], hostStorageRoots: [] } });
+    };
+    const first = await start("first", firstHolds);
+    const refusal = /Container path lies inside another live holder's writable root/u;
+    if (admitted) {
+      const second = await start("second", secondHolds);
+      // The same denied name does not admit a holder whose own root is another one.
+      await expect(start("other", "open", "D:\\shared\\private")).rejects.toThrow(refusal);
+      await expect(start("outer", "open", "D:\\")).rejects.toThrow();
+      await second.release();
+    } else await expect(start("second", secondHolds)).rejects.toThrow(refusal);
+    await first.release();
+  });
+
   it("refuses an unrelated holder nested in a live holder's roots and re-checks at the spawn boundary", async () => {
     const first = await spawnMxcConfinedChild(spec());
     admitWrites("D:\\child");

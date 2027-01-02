@@ -1,3 +1,4 @@
+import { isIdStandInTitle } from "../../../shared/conversation-title.js";
 import { requestsScheduleChatLink } from "../../../shared/routines-types.js";
 import {
   useCallback,
@@ -10,7 +11,6 @@ import {
   type ReactNode,
 } from "react";
 import {
-  isSessionOnlyApprovalMemoryScope,
   resolveUserApprovalVerdict,
   type ApprovalRuleSave,
   type UserApprovalScope,
@@ -22,7 +22,6 @@ import { Checkbox } from "../../../components/ui/checkbox.js";
 import { Label } from "../../../components/ui/label.js";
 import { NativeSelect, NativeSelectOption } from "../../../components/ui/native-select.js";
 import { ChevronDown } from "lucide-react";
-import { buildApprovalScopeOptions } from "../../../permissions/approval-scope-options.js";
 import { SOURCE_BADGE } from "../constants.js";
 import { useApprovalSurfaceNotice, type ApprovalDecisionExtras } from "../hooks/use-approval.js";
 import { HOME_FOLDER_REFUSED } from "../../../shared/permissions-events.js";
@@ -59,15 +58,16 @@ import {
   type ElicitationEnumValue,
   type ElicitationFieldKind as ElicitationSchemaFieldKind,
 } from "../../../shared/mcp-elicitation-schema.js";
-import { displayHostPath, displayUrl, hasHiddenCharacters, middleTruncate, revealHiddenCharacters } from "../../../shared/display-safe-text.js";
+import { displayHostPath, displayUrl, hasHiddenCharacters, revealHiddenCharacters } from "../../../shared/display-safe-text.js";
 import { isRecord } from "../../../shared/is-record.js";
 import { approvalActionSummary } from "../../../shared/approval-action-summary.js";
 import { ApprovalEditDiff, ApprovalWritePreview } from "./permissions/ApprovalEditDiff.js";
-import { approvalAction } from "./permissions/approval-action.js";
-import { builtinOutsidePathHeadline, builtinReplacementNote } from "./permissions/builtin-approval-action.js";
+import { approvalAction } from "../../../permissions/approval-action.js";
+import { approvalAskReason, approvalSandboxSummary, shellAskReasonText } from "../../../permissions/approval-card-wording.js";
+import { builtinOutsidePathHeadline, builtinReplacementNote } from "../../../permissions/builtin-approval-action.js";
 import { TEST_IDS } from "../../../shared/test-ids.js";
 import type { RiskLevel, ToolCategory } from "../../../shared/permission-review-status.js";
-import { commandRouteBackendDetail, commandRouteLabel, shellExecutionEnvironmentFacts, shellExecutionEnvironmentNotices } from "../../../shared/shell-execution-environment.js";
+import { commandRouteBackendDetail, shellExecutionEnvironmentFacts, shellExecutionEnvironmentNotices } from "../../../shared/shell-execution-environment.js";
 import { terminalCommandLookalikes } from "../../../shared/terminal-command-lookalikes.js";
 import { ScheduleFilesSwitch } from "./schedule/ScheduleFilesSwitch.js";
 import { ApprovalDecisionBar, committedAllowChoice, decisionSlotsDisabled, editedRuleFor, useApprovalDecisionState } from "./permissions/ApprovalDecisionBar.js";
@@ -76,16 +76,14 @@ import { choiceOutcomeText, describeChoiceOutcome, evidenceScopeText, outsideSan
 import { useApprovalHelp } from "../hooks/use-approval-help.js";
 import {
   allowRefusalKey,
-  exactDecisionModel,
-  oneShotDecisionModel, conversationAskDecisionModel,
+  folderScopesOf,
+  isMcpElicitationRequest,
+  isOneShotRequest,
   offersFloorSessionWaiver,
   FOLDER_ALLOW_LABEL_KEY,
-  pathGrantDecisionModel,
+  requestDecisionModel,
   ruleSaveErrorText,
   shellRuleSaveFor,
-  shellDecisionModel,
-  offeredRulesOnly,
-  noSavedAllow,
   type ApprovalCardChoice,
   type RememberingChoice,
 } from "./permissions/approval-decision.js";
@@ -141,121 +139,10 @@ function isBoilerplateApprovalReason(value: string): boolean {
     || /\(\s*(?:category|trust)\s*:[^)]+\)\s*$/i.test(normalized);
 }
 
-/** One line per thing a shell command does that made the host ask. Up to three names, each escaped and cut; a file in the working directory is shown from there. */
-function shellAskReasonText(
-  { code, names, more }: NonNullable<ApprovalRequest["shellReasons"]>[number], cwd: string | undefined, translate: typeof t,
-): string {
-  const whole = (value = "") => revealHiddenCharacters(value, { lineBreaks: true });
-  const listed = (name: (value: string) => string = (value) => value) => names === undefined ? undefined
-    : [...names.map((value) => middleTruncate(revealHiddenCharacters(name(value), { lineBreaks: true }))), ...(more ? ["…"] : [])].join(", ");
-  switch (code) {
-    case "secret-read": {
-      const file = listed((name) => fromWorkingDirectory(displayHostPath(name), displayHostPath(cwd ?? "").replace(/[\\/]+$/u, "")));
-      return file === undefined ? translate("toolApprovalDialog.reasonSecretRead") : translate("toolApprovalDialog.reasonSecretReadFile", { file });
-    }
-    case "protected-path": return protectedPathReason(listed((name) => protectedEntryName(name, translate)), translate);
-    case "uncertain-target": {
-      const target = listed();
-      return target === undefined ? translate("toolApprovalDialog.reasonUncertainTarget") : translate("toolApprovalDialog.reasonUncertainTargetNamed", { target });
-    }
-    // Where a new repository goes is shown uncut.
-    case "repository-clone": return translate("toolApprovalDialog.reasonRepositoryClone", { source: whole(names?.[0]), folder: whole(names?.[1]) });
-    case "repository-create": return translate("toolApprovalDialog.reasonRepositoryCreate", { folder: whole(names?.[0]) });
-    case "critical-delete": return translate("toolApprovalDialog.reasonCriticalDelete", { path: whole(displayHostPath(names?.[0] ?? "")) });
-    case "drive-removal": return translate("toolApprovalDialog.reasonDriveRemoval");
-    case "project-escape": return translate("toolApprovalDialog.reasonProjectEscapeShell");
-  }
-}
-
-// Only a drive path ignores case.
-function fromWorkingDirectory(path: string, root: string): string {
-  const folded = (value: string) => /^[a-z]:/iu.test(root) ? value.toLowerCase() : value;
-  const inside = root !== "" && /[\\/]/u.test(path.charAt(root.length)) && folded(path.slice(0, root.length)) === folded(root);
-  return inside ? path.slice(root.length + 1) : path;
-}
-
-function protectedEntryName(entry: string, translate: typeof t): string {
-  return entry === "application-home" ? translate("toolApprovalDialog.protectedEntryApplicationHome")
-    : entry === "runtime-settings-file" ? translate("toolApprovalDialog.protectedEntryRuntimeSettings") : entry;
-}
-
-function protectedPathReason(entry: string | undefined, translate: typeof t): string {
-  if (entry === undefined) return translate("toolApprovalDialog.reasonProtectedPathGeneric");
-  return translate("toolApprovalDialog.reasonProtectedPath", { entry: revealHiddenCharacters(protectedEntryName(entry, translate), { lineBreaks: true }) });
-}
-
 /** A translated sentence with one path in it: the words in the text font, the path in the code font. */
 function sentenceWithPath(translate: typeof t, key: string, path: string): ReactNode {
   const [before, after = ""] = translate(key, { path: "\u0000" }).split("\u0000");
   return <>{before}<code className="font-mono">{path}</code>{after}</>;
-}
-
-/** An extension's host-mediated effect: its kind, and where it lands (the method, and its target when it names one). */
-function pluginEffect(args: unknown): { effect: string; where: string } {
-  const fields = typeof args === "object" && args !== null ? args as { effect?: unknown; methodPath?: unknown; target?: unknown } : {};
-  const method = typeof fields.methodPath === "string" ? fields.methodPath : "";
-  return {
-    effect: typeof fields.effect === "string" ? fields.effect : "",
-    where: typeof fields.target === "string" && fields.target ? `${method} → ${fields.target}` : method,
-  };
-}
-
-/** The host's reason for asking, worded from its code. A protected entry is a list name (`.git`) or one of two host namespaces. */
-function approvalAskReason(
-  request: Pick<ApprovalRequest, "reason" | "reasonCode" | "reasonDetail" | "target" | "targetAbsent" | "shellReasons" | "executionCwd" | "sourcePluginId" | "approvalScope" | "args">,
-  translate: typeof t,
-): string | null {
-  const shellReason = request.shellReasons?.[0];
-  if (shellReason && (request.reasonCode === "secret-read" || request.reasonCode === "protected-path" || request.reasonCode === "project-escape")) {
-    return shellAskReasonText(shellReason, request.executionCwd, translate);
-  }
-  switch (request.reasonCode) {
-    // The floor covers a link that leads out and an operand that walks out with parent segments; only the first has a second location.
-    case "project-escape": return translate(request.target?.canonicalPath ? "toolApprovalDialog.reasonProjectEscape" : "toolApprovalDialog.reasonProjectEscapeOperand");
-    case "secret-read": return translate("toolApprovalDialog.reasonSecretRead");
-    // A write where no file is yet creates one; "change" would contradict the card title.
-    case "file-write": return translate(request.targetAbsent === true ? "toolApprovalDialog.reasonFileCreate" : "toolApprovalDialog.reasonFileWrite");
-    case "shell-analysis-limit": return translate("toolApprovalDialog.reasonShellAnalysisLimit");
-    case "other-principal": return translate("toolApprovalDialog.reasonOtherPrincipal");
-    case "shell-approval": return translate("toolApprovalDialog.reasonShellApproval");
-    case "network-approval": return translate("toolApprovalDialog.reasonNetworkApproval");
-    case "external-tool": return translate("toolApprovalDialog.reasonExternalTool");
-    case "exfiltration-guardrail": return translate("toolApprovalDialog.reasonExfiltration");
-    case "manual-rerun": return translate("toolApprovalDialog.reasonManualRerun");
-    case "automation-paused": return translate("toolApprovalDialog.reasonAutomationPaused");
-    case "review-required": return translate("toolApprovalDialog.reasonReviewRequired");
-    case "reviewer-human-required": return translate("toolApprovalDialog.reasonReviewerHumanRequired");
-    case "rule-analysis-ask": return translate("toolApprovalDialog.reasonRuleAnalysisAsk");
-    case "destination-rule-ask": return translate("toolApprovalDialog.reasonDestinationRuleAsk");
-    case "sandbox-unavailable": return translate("toolApprovalDialog.reasonSandboxUnavailable");
-    // The host reason of a rule ask is the matched rule, not a sentence.
-    case "rule-ask": return translate("toolApprovalDialog.reasonRuleAsk", { rule: revealHiddenCharacters(request.reason, { lineBreaks: true }) });
-    case "critical-delete": {
-      const root = request.reasonDetail?.deletedRoot;
-      return root === undefined ? request.reason
-        : translate("toolApprovalDialog.reasonCriticalDelete", { path: revealHiddenCharacters(displayHostPath(root), { lineBreaks: true }) });
-    }
-    case "protected-path": return protectedPathReason(request.reasonDetail?.protectedEntry, translate);
-    // An extension's one-off operation and its host-mediated effect: the host text is an English audit literal.
-    // A sentence needs both of its names; without one the reason the request carries stands.
-    case "plugin-operation": {
-      const operation = request.approvalScope?.replace(/^operation:/u, "") ?? "";
-      return request.sourcePluginId && operation ? translate("toolApprovalDialog.reasonPluginOperation", {
-        extension: revealHiddenCharacters(request.sourcePluginId, { lineBreaks: true }),
-        operation: revealHiddenCharacters(operation, { lineBreaks: true }),
-      }) : null;
-    }
-    case "plugin-effect": {
-      const { effect, where } = pluginEffect(request.args);
-      return request.sourcePluginId && effect && where ? translate("toolApprovalDialog.reasonPluginEffect", {
-        extension: revealHiddenCharacters(request.sourcePluginId, { lineBreaks: true }),
-        effect: revealHiddenCharacters(effect, { lineBreaks: true }),
-        where: revealHiddenCharacters(where, { lineBreaks: true }),
-      }) : null;
-    }
-    // No code, or one that belongs to another card (a user-owned surface's decision): the host's reason text stands.
-    default: return null;
-  }
 }
 
 function enumOptionLabel(value: ElicitationEnumValue): string {
@@ -372,16 +259,6 @@ function buildElicitationContent(
     }
   }
   return content;
-}
-
-function isMcpElicitationRequest(request: ApprovalRequest | null): boolean {
-  return Boolean(
-    request &&
-      request.source === "mcp" &&
-      request.kind === "agent-action" &&
-      request.toolName.startsWith("mcp:") &&
-      request.toolName.endsWith(":elicitation"),
-  );
 }
 
 function hasRequestedElicitationSchema(request: ApprovalRequest | null): boolean {
@@ -540,11 +417,6 @@ function browserTargetText(
   );
 }
 
-function isSessionOnlyRemember(request: Pick<ApprovalRequest, "approvalMemory"> | null | undefined): boolean {
-  const memory = request?.approvalMemory;
-  return memory?.kind === "key" && isSessionOnlyApprovalMemoryScope(memory.scope);
-}
-
 export function ToolApprovalContent({
   open,
   request,
@@ -642,25 +514,7 @@ export function ToolApprovalContent({
   const outOfDir = isOutOfDir ? request?.outOfAllowedDir : undefined;
   const outOfDirCandidatePath = outOfDir?.candidatePath ?? "";
   const outOfDirSuggestedParent = outOfDir?.suggestedParent ?? null;
-  const outOfDirScopes = useMemo(() => {
-    if (!isOutOfDir) return null;
-    const options = buildApprovalScopeOptions({
-      candidatePath: outOfDirCandidatePath,
-      suggestedParent: outOfDirSuggestedParent,
-      ...(request?.allowedChoices ? { allowedChoices: request.allowedChoices } : {}),
-    });
-    return {
-      deny: options.find((scope) => scope.choice === "deny-once") ?? null,
-      always: options.find((scope) => scope.choice === "allow-always") ?? null,
-      session: options.find((scope) => scope.choice === "allow-session") ?? null,
-      once: options.find((scope) => scope.choice === "allow-once") ?? null,
-    };
-  }, [
-    isOutOfDir,
-    outOfDirCandidatePath,
-    outOfDirSuggestedParent,
-    request?.allowedChoices,
-  ]);
+  const outOfDirScopes = useMemo(() => folderScopesOf(request), [request]);
   const elicitationFields = elicitationParse.fields;
   const isMcpElicitation = isMcpElicitationRequest(request);
   const hasElicitationSchema = isMcpElicitation && hasRequestedElicitationSchema(request);
@@ -689,9 +543,6 @@ export function ToolApprovalContent({
   }, [request?.id, elicitationFields]);
 
   const finalVerdict = resolveUserApprovalVerdict(request ?? {});
-  const isAgentAction =
-    request?.category === "agent-action" && request.kind === "agent-action";
-
   const elicitationInvalid = isElicitationFormInvalid(elicitationFields, elicitationValues);
   const elicitationContent = useMemo(
     () => buildElicitationContent(elicitationFields, elicitationValues),
@@ -710,59 +561,12 @@ export function ToolApprovalContent({
 
   // Host-constrained approvals remain per-invocation. The "Always allow" control
   // stays visible for layout/decision consistency but is disabled with an explicit explanation.
-  const isHostConstrainedToOneShot =
-    request?.allowedChoices !== undefined &&
-    !request.allowedChoices.includes("allow-always") &&
-    (!isOutOfDir || !request.allowedChoices.includes("allow-session"));
-  const approvalIsOneShot =
-    isMcpElicitation ||
-    isAgentAction ||
-    isHostConstrainedToOneShot;
-  // For a path grant, availability comes from the shared scope authority (buildApprovalScopeOptions): allow-always exists only when the host resolved a safe parent AND the host
-  // did not narrow the choices. A browser scope is remembered until restart only; the remember button says so and records `scope: "session"` (the record handler enforces it).
-  const rememberIsSessionOnly = !outOfDirScopes && isSessionOnlyRemember(request);
+  const approvalIsOneShot = isOneShotRequest(request);
   const shellRule = request?.shellRule;
-  // An exact tool approval is remembered only where the host allows it; the host checks again from its own snapshot.
-  const exactAllowRefusal = request?.persistentAllowAllowed === false
-    ? "toolApprovalDialog.persistentUnavailableOneShot"
-    : finalVerdict === "high" && request?.persistentAllowAllowed !== true
-      ? "toolApprovalDialog.persistentUnavailableHighRisk"
-      : null;
-  // The host records no exact decision, an Always deny included, for a one-shot ask (`one-shot-not-recordable`); such a card offers none.
-  const exactDenyRefusal = request?.exactRecordAllowed === false ? "toolApprovalDialog.persistentUnavailableOneShot" : null;
-  const settingsEditing = onOpenPermanentDeny !== undefined;
-  const hasSession = Boolean(request?.sessionId);
-  // The template-run stage this card was raised for (host-derived); its card lists "Allow for this run".
-  const runStage = request?.runStage;
-  // One decision row for every approval type (owner 2026-10-25, unified approval card); only this model is type-specific. A request the host
-  // answers once only is one-shot whatever else it is, so that is decided before the folder card.
   const explicitAskRule = request?.explicitAskRule === true;
+  const settingsEditing = onOpenPermanentDeny !== undefined;
   const conversationAskOffered = request?.allowedChoices?.includes("allow-session") === true;
-  // A web_fetch conversation allow by origin is also the agent browser's grant for that site (owner decision 2026-12-11).
-  const coversSite = request?.toolName === "web_fetch" && request.source === "builtin"
-    && request.approvalMemory?.kind === "key" && request.approvalMemory.scope.kind === "origin";
-  const fullDecisionModel = useMemo(() => {
-    if (explicitAskRule || conversationAskOffered && !isOutOfDir) return conversationAskDecisionModel(conversationAskOffered);
-    if (shellRule) return shellDecisionModel(shellRule, runStage);
-    if (approvalIsOneShot) {
-      return oneShotDecisionModel(finalVerdict === "high" ? "toolApprovalDialog.persistentUnavailableHighRisk" : "toolApprovalDialog.persistentUnavailableOneShot");
-    }
-    if (outOfDirScopes) {
-      return pathGrantDecisionModel(
-        outOfDirScopes.always?.path ?? null,
-        outOfDirSuggestedParent ? "toolApprovalDialog.persistentUnavailableOneShot" : "toolApprovalDialog.persistentUnavailableNoParent",
-        settingsEditing,
-        exactDenyRefusal,
-        outOfDirScopes.session?.path ?? null,
-      );
-    }
-    return exactDecisionModel({ sessionOnly: rememberIsSessionOnly, hasSession, allowRefusalKey: exactAllowRefusal, denyRefusalKey: exactDenyRefusal, settingsEditing,
-      ...(runStage === undefined ? {} : { stage: runStage }), ...(coversSite ? { sessionLabelKey: "toolApprovalDialog.siteAllow" } : {}) });
-  }, [explicitAskRule, conversationAskOffered, isOutOfDir, shellRule, outOfDirScopes, outOfDirSuggestedParent, settingsEditing, approvalIsOneShot, finalVerdict, rememberIsSessionOnly, hasSession, exactAllowRefusal, exactDenyRefusal, runStage, coversSite]);
-  const decisionModel = useMemo(() => {
-    const offered = request?.offeredRulesOnly ? offeredRulesOnly(fullDecisionModel) : fullDecisionModel;
-    return request?.noSavedAllow ? noSavedAllow(offered) : offered;
-  }, [request?.offeredRulesOnly, request?.noSavedAllow, fullDecisionModel]);
+  const decisionModel = useMemo(() => requestDecisionModel(request, settingsEditing), [request, settingsEditing]);
   const decision = useApprovalDecisionState(request?.id ?? null);
   const readjudicationOffered = request?.readjudication !== undefined && request.source === "plugin"
     && finalVerdict === "high" && decisionModel.variant === "exact" && !approvalIsOneShot
@@ -1084,6 +888,8 @@ export function ToolApprovalContent({
     ? `${stageLabel} · ${tHook("toolApprovalDialog.requestingAgent", { title: request.requestingAgentTitle })}`
     : undefined;
   const surfaceLabel = stageAgentLabel ?? conversationLabel;
+  // A label that only spells the conversation's id stands for a missing name: the time it started is shown instead, or nothing.
+  const lineConversation = request?.sessionId && isIdStandInTitle(request.sessionId, conversationLabel) ? conversationStarted : conversationLabel;
   const dedicatedCard = dedicatedCardOf(request);
   if (dedicatedCard === "browser-site") return <BrowserSiteApprovalCard key={request.id} request={request} conversationLabel={stageLabel ?? conversationLabel} interactionLocked={interactionLocked} onDecide={onDecide} />;
   if (dedicatedCard === "user-owned-surface" && request.userOwnedSurface !== undefined) {
@@ -1143,7 +949,7 @@ export function ToolApprovalContent({
   const rows = isOutOfDir
     ? []
     : approvalReviewRows(request, category, argsStr, originLabel, source, sourceBadge);
-  const sandboxSummary = approvalSandboxSummary(request);
+  const sandboxSummary = approvalSandboxSummary(request, t);
   const replacementNote = builtinReplacementNote(request, tHook);
   const categoryImpact = approvalActionSummary(request, tHook);
   const specificReviewerReason = request.reviewerVerdict?.reason.trim() ?? "";
@@ -1240,10 +1046,15 @@ export function ToolApprovalContent({
                     <span>{categoryLabel(category)}</span>
                     <span aria-hidden="true">·</span>
                     <span>{originLabel}</span>
-                    <span aria-hidden="true">·</span>
-                    <span className="min-w-0 truncate" data-testid="approval-conversation">
-                      {conversationLabel}
-                    </span>
+                    {/* The conversation by a name the person knows, or not at all: "Session 352b9426" is an id, not a name. */}
+                    {lineConversation !== undefined ? (
+                      <>
+                        <span aria-hidden="true">·</span>
+                        <span className="min-w-0 truncate" data-testid="approval-conversation">
+                          {lineConversation}
+                        </span>
+                      </>
+                    ) : null}
                     {request.runStage ? (
                       <>
                         <span aria-hidden="true">·</span>
@@ -1411,19 +1222,22 @@ export function ToolApprovalContent({
                   {tHook("toolApprovalDialog.rowTool")}:{" "}
                   <code className="font-mono" data-testid="approval-tool-identity">{sourceToolToken(request)}</code>
                 </p>
-                <p className="break-all text-tiny text-muted-foreground">
-                  {/* The conversation by the name the person knows it by, as on the other cards; its id is not a name. */}
-                  {tHook("approvalAttribution.rowConversation")}:{" "}
-                  <span className="text-foreground" data-testid="approval-conversation-id">
-                    {/* A title is a name: quoted, its hidden characters spelled out, as the other names on the card are. A run stage's
-                        line and a surface's own words for itself ("Side chat", "not open in any tile") are the app's text, not a name. */}
-                    {!request.sessionId ? tHook("approvalAttribution.unattributed")
-                      : stageAgentLabel !== undefined ? revealHiddenCharacters(stageAgentLabel, { lineBreaks: true })
-                        : conversationTitle !== undefined
-                          ? tHook("approvalAttribution.conversationNamed", { title: revealHiddenCharacters(conversationTitle, { lineBreaks: true }) })
-                          : revealHiddenCharacters(conversationStarted ?? conversationLabel, { lineBreaks: true })}
-                  </span>
-                </p>
+                {!request.sessionId || stageAgentLabel !== undefined || conversationTitle !== undefined || conversationStarted !== undefined || lineConversation !== undefined ? (
+                  <p className="break-all text-tiny text-muted-foreground">
+                    {/* The conversation by the name the person knows it by, as on the other cards; its id is not a name, so a
+                        conversation that has neither a title nor a start time has no row. */}
+                    {tHook("approvalAttribution.rowConversation")}:{" "}
+                    <span className="text-foreground" data-testid="approval-conversation-id">
+                      {/* A title is a name: quoted, its hidden characters spelled out, as the other names on the card are. A run stage's
+                          line and a surface's own words for itself ("Side chat", "not open in any tile") are the app's text, not a name. */}
+                      {!request.sessionId ? tHook("approvalAttribution.unattributed")
+                        : stageAgentLabel !== undefined ? revealHiddenCharacters(stageAgentLabel, { lineBreaks: true })
+                          : conversationTitle !== undefined
+                            ? tHook("approvalAttribution.conversationNamed", { title: revealHiddenCharacters(conversationTitle, { lineBreaks: true }) })
+                            : revealHiddenCharacters(conversationStarted ?? lineConversation ?? "", { lineBreaks: true })}
+                    </span>
+                  </p>
+                ) : null}
                 {reviewOutcome?.reason === "homeFolderRefused" && (decisionModel.variant !== "path-grant" || reviewOutcome.action === "deny") ? (
                   <p className="break-words text-tiny text-muted-foreground">{choiceOutcomeText(tHook, reviewOutcome, "hint")}</p>
                 ) : null}
@@ -1704,7 +1518,7 @@ export function ToolApprovalContent({
                   {evidenceScopeText(tHook, evidenceOutcome, readjudicateSelected)}
                 </p>
                 <code className="block break-all text-tiny text-muted-foreground" data-testid="approval-readjudication-evidence">
-                  {request.readjudication?.pluginId} · {request.readjudication?.signerKeyId} · {request.readjudication?.artifactSha256}
+                  {request.readjudication?.pluginId} · {request.readjudication?.signerKeyId}
                 </code>
               </div>
             ) : null}
@@ -1844,63 +1658,6 @@ function isTextEntryShortcutTarget(target: EventTarget | null): boolean {
 function parseArgs(args: unknown): ParsedSummary | null {
   if (!args || typeof args !== "object" || Array.isArray(args)) return null;
   return args as ParsedSummary;
-}
-
-/** Built-in reads the host performs itself; no OS isolation row applies to them. grep_files runs the pinned ripgrep with host-built arguments. */
-const IN_PROCESS_READ_TOOLS: ReadonlySet<string> = new Set([
-  "read_file", "view_image", "read_document", "list_files", "glob_files", "grep_files",
-]);
-
-function approvalSandboxSummary(request: ApprovalRequest): ReviewBasisRow | null {
-  const plan = request.executionPlan;
-  const cap = plan?.capability ?? request.sandboxCapability;
-  if (!cap && !request.commandRoute && !request.mcpServerIsolated) return null;
-  if (!plan && !request.commandRoute && request.source === "builtin" && IN_PROCESS_READ_TOOLS.has(request.toolName)) return null;
-
-  let value: string;
-  if (request.commandRoute) {
-    value = commandRouteLabel(request.commandRoute, t, { approvalDetail: true });
-  } else if (request.mcpServerIsolated) {
-    value = t("toolApprovalDialog.sandboxServerIsolated");
-  } else if (cap?.kind === "partial") {
-    value = t("toolApprovalDialog.sandboxPartial");
-  } else if (cap?.kind === "fs-only") {
-    value = t("toolApprovalDialog.sandboxFsOnly");
-  } else if (cap?.kind === "none") {
-    // "Runs with your account" holds for a local host process; an MCP server may run on another machine.
-    value = t(request.source === "mcp" ? "toolApprovalDialog.sandboxNoneNeutral" : "toolApprovalDialog.sandboxNone");
-  } else if (cap?.confidence === "assumed") {
-    value = t("toolApprovalDialog.sandboxUnverified");
-  } else if (cap?.kind === "disposable-container") {
-    value = t("commandRoute.disposableGuest");
-  } else if (
-    cap?.confines &&
-    !(cap.confines.filesystem && cap.confines.process && cap.confines.network)
-  ) {
-    // Said in words from the same three marks: what the isolation blocks and what it leaves open.
-    const parts = [
-      [cap.confines.network, t("toolApprovalDialog.sandboxPartNetwork")],
-      [cap.confines.filesystem, t("toolApprovalDialog.sandboxPartFiles")],
-      [cap.confines.process, t("toolApprovalDialog.sandboxPartProcess")],
-    ] as const;
-    // A part is blocked only when the host says exactly that. Anything else that is not "open" is named as partly blocked, so the
-    // sentence can never claim more isolation than there is.
-    const blocked = parts.filter(([on]) => (on as unknown) !== false)
-      .map(([on, name]) => (on as unknown) === true ? name : t("toolApprovalDialog.sandboxPartPartly", { name }));
-    const open = parts.filter(([on]) => (on as unknown) === false).map(([, name]) => name);
-    const listed = (names: readonly string[]) => names.join(", ") || t("toolApprovalDialog.sandboxPartNone");
-    value = t("toolApprovalDialog.sandboxNetworkOnly", { blocked: listed(blocked), open: listed(open) });
-  } else {
-    value = t("toolApprovalDialog.sandboxActive");
-  }
-  if (!request.commandRoute && plan?.requiresExplicitUserApproval === true) {
-    value += ` · ${t("toolApprovalDialog.allowOnce")}`;
-  }
-  return {
-    label: t("toolApprovalDialog.rowSandbox"),
-    value,
-    testId: plan ? "tool-approval-execution-plan" : "tool-approval-sandbox",
-  };
 }
 
 /** A host-resolved file path is one line; other summaries may be multi-line but never carry invisible characters. */

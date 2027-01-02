@@ -378,7 +378,7 @@ export function bindsPowerShellProviderPaths(name: string): boolean {
   return policy !== undefined ? policy.native === undefined : hasPowerShellCmdletShape(canonical);
 }
 
-export const POWERSHELL_ANALYSIS_LIMITS = Object.freeze({ inputChars: 8_000, depth: 16, expressionDepth: 24 });
+export const POWERSHELL_ANALYSIS_LIMITS = Object.freeze({ inputChars: 65_536, depth: 16, expressionDepth: 24 });
 
 export class PowerShellStructuralLimitError extends Error {}
 

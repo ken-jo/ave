@@ -1,3 +1,4 @@
+import { EndedNotSavedError } from "../shared/ended-not-saved.js";
 import { createSerialQueue } from "../lib/serial-queue.js";
 import { MarketplaceError } from "../marketplace/errors.js";
 import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
@@ -8,7 +9,7 @@ import { isHostStartShown, mcpTrustValue, openMcpAccess, prepareMcpAccess, readM
 import { workerEgressAllowedDomains } from "../permissions/egress-runtime.js";
 import { sha256Hex } from "../lib/hex-digest-equal.js";
 import { MxcProcessCleanupError } from "../permissions/mxc-extension-errors.js";
-import { HostProgramNotFoundError } from "../shared/host-program-path.js";
+import { isHostProgramNotFound } from "../shared/host-program-path.js";
 import { MCP_DIAGNOSTIC_MESSAGES } from "../shared/agent-plugin-mcp-diagnostic.js";
 import { TrustedWindowsDesktopRequiredError } from "../permissions/extension-start-consent.js";
 import { proveRemoval, removeContent } from "../marketplace/content/removal.js";
@@ -62,7 +63,7 @@ import type { PluginRuntimeGenerationAccess } from "../plugins/plugin-host-gener
 import { runSwitchableCall } from "../plugins/switched-off-call.js";
 import { errorMessage } from "../shared/error-message.js";
 import { boundBundledCredential, bundledConfigId, bundledCredentialDeclaration, bundledCredentialKey, parseBundledConfigId, readBoundBundledCredential, type BundledPackageRef } from "./bundled-credential.js";
-import { MCP_CONFIG_RECOVERY_REQUIRED, MCP_CREDENTIAL_MIGRATION_FAILED } from "../shared/mcp-error-code.js";
+import { MCP_CONFIG_RECOVERY_REQUIRED, MCP_CREDENTIAL_MIGRATION_FAILED, MCP_PACKAGE_START_FAILED } from "../shared/mcp-error-code.js";
 import { assertServerCurrent, bindConfigRevision, normalizedServers } from "./server-config.js";
 import { assertHostRouteAllowed, requireLocalOwner, reviewedHostImage, stdioRoute } from "./stdio-route.js";
 import { isMcpServerWrapped } from "../permissions/sandbox-capability.js";
@@ -286,9 +287,7 @@ export class McpManager {
   private bundledDegraded = new Map<string, readonly BundledMcpDegradedState[]>();
   private readonly bundledBaseTools = new WeakMap<Tool, Tool>();
   private readonly bundledToolSnapshots = new Map<string, readonly Tool[]>();
-  private generationAccess: PluginRuntimeGenerationAccess | undefined;
-  /** Longest owner-prefix lease routing takes precedence over the plugin lifecycle. */
-  private readonly generationLeaseSources = new Map<string, (pluginId: string, activationId: string) => Promise<{ release(): void }>>();
+  private generationAccess: Pick<PluginRuntimeGenerationAccess, "acquireExact"> | undefined;
   private readonly configPath: string;
   private readonly configLockPath: string;
   private readonly configFiles: ReturnType<typeof bindAveHomeFiles>;
@@ -322,27 +321,12 @@ export class McpManager {
     this.admitConfigEffect = bindAveHomeAuthority(this.configPath);
   }
 
-  setPluginGenerationAccess(access: PluginRuntimeGenerationAccess): void {
+  setPluginGenerationAccess(access: Pick<PluginRuntimeGenerationAccess, "acquireExact">): void {
     this.generationAccess = access;
-  }
-
-  /** Agent plugins supply their own generation leases because the plugin lifecycle does not own them. */
-  registerGenerationLeaseSource(prefix: string, acquireExact: (pluginId: string, activationId: string) => Promise<{ release(): void }>): void {
-    if (!prefix || this.generationLeaseSources.has(prefix)) throw new Error(`bundled MCP lease source ${prefix} is already registered`);
-    this.generationLeaseSources.set(prefix, acquireExact);
   }
 
   /** Registered tools and all other bundled calls share the exact-generation lease acquisition path. */
   private async acquireOwnerLease(owner: { pluginId: string; activationId: string }): Promise<{ switchedOff?: AbortSignal; release(): void }> {
-    let source: ((pluginId: string, activationId: string) => Promise<{ release(): void }>) | undefined;
-    let matched = -1;
-    for (const [prefix, acquire] of this.generationLeaseSources) {
-      if (owner.pluginId.startsWith(prefix) && prefix.length > matched) {
-        source = acquire;
-        matched = prefix.length;
-      }
-    }
-    if (source) return source(owner.pluginId, owner.activationId);
     const access = this.generationAccess;
     if (!access) throw new Error("plugin generation access is not configured for bundled MCP");
     return access.acquireExact(owner.pluginId, owner.activationId);
@@ -1843,7 +1827,7 @@ export class McpManager {
           // Shared authority is checked again before isolating an ordinary server failure.
           runMcpAdmittedTurn(() => undefined, admitStart);
           const message = portable ? undefined : scrubSecrets(errorMessage(error));
-          const code = portable && error instanceof HostProgramNotFoundError ? "executable-unavailable" : "connection_failed";
+          const code = portable && isHostProgramNotFound(error) ? "executable-unavailable" : "connection_failed";
           report(projection, code, true, message);
           if (message !== undefined) log.warn(`bundled MCP candidate degraded (${projection.serverId}): %s`, message);
           continue;
@@ -2236,7 +2220,21 @@ export class McpManager {
       }
       else states.push({ id, status: "error", registeredTools: [], lastError });
     }
+    for (const [id, code] of this.bundledStartFailures()) {
+      if (!running.has(id) && !states.some((row) => row.id === id)) {
+        states.push({ id, status: "error", registeredTools: [], lastError: `${MCP_PACKAGE_START_FAILED}:${code}` });
+      }
+    }
     return states;
+  }
+
+  /** Why a published package has no connection for a server, by the id its settings row has. A server that waits for
+   * the person, for an approval or a key, is no failure. */
+  private bundledStartFailures(): Map<string, BundledMcpDegradedState["code"]> {
+    return new Map([...this.bundledDegraded.values()].flat().filter(({ code }) => code === "executable-unavailable" || code === "connection_failed").map(({ pluginId, localId, code }) => {
+      const [kind, name] = pluginId.includes("/") ? pluginId.split("/") as [BundledPackageRef["kind"], string] : ["plugin" as const, pluginId];
+      return [bundledConfigId({ kind, name }, localId), code];
+    }));
   }
 
   private oauthSessionForState(serverId: string): McpOAuthSession | undefined {
@@ -3113,7 +3111,8 @@ export class McpManager {
 
   /** Remove from the effective list, including legacy-backup entries, and write a new primary if needed. */
   /** Resolves to the removed server's isolation choice; Off only while its definition is the `recorded` one. */
-  async removeConfig(serverId: string, recorded?: McpServerConfig): Promise<boolean | undefined> {
+  /** `ended`: the person ends this server, so it stays closed even when that cannot be saved. Without it a removal is a step of an update. */
+  async removeConfig(serverId: string, recorded?: McpServerConfig, { ended = false } = {}): Promise<boolean | undefined> {
     this.assertConfigRecoverable();
     const previousRetirement = this.oauthRetirements.get(serverId) ?? 0;
     const retirement = previousRetirement + 1;
@@ -3195,8 +3194,17 @@ export class McpManager {
         await retireCredentials().catch((error: unknown) => log.warn({ err: error }, "MCP authorization retirement is pending"));
       } else await retireCredentials();
     });
-    return retiring.then(commitRemoval).then(() => isolation).catch((error: unknown) => {
-      if (!committed && this.oauthRetirements.get(serverId) === retirement) {
+    return retiring.then(commitRemoval).then(() => isolation).catch(async (error: unknown) => {
+      // A remote connection closes even when its removal cannot be saved. Its sign-in stays, so it can be connected again.
+      if (ended && !committed && predecessor && !predecessor.isStdio && this.clients.get(serverId) === predecessor) {
+        this.clients.delete(serverId);
+        this.toolRegistry.unregisterByMcp(serverId);
+        this.onServerDisconnected?.(serverId);
+        await predecessor.disconnect().catch((cause: unknown) => log.warn({ err: cause }, "MCP connection did not close cleanly"));
+        error = new EndedNotSavedError(error, errorMessage(error));
+      }
+      // Left as it is for an ended server, it also turns away a connection that is still being made.
+      if (!ended && !committed && this.oauthRetirements.get(serverId) === retirement) {
         if (previousRetirement === 0) this.oauthRetirements.delete(serverId);
         else this.oauthRetirements.set(serverId, previousRetirement);
       }

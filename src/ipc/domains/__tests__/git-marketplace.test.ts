@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { wirePackageGenerations } from "../../../__tests__/support/package-generations.js";
 import { EventEmitter } from "node:events";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { useConfigurationOwner } from "../../../__tests__/support/configuration-owner.js";
@@ -376,6 +377,7 @@ describe("agent-plugin credential removal on Windows", () => {
           registerSource(kind, { ...source, list: () => source.list().map((server) => ({ ...server, auth: "oauth" })) }));
         const deps = {
           settingsService: settings, mcpManager: manager, getMainWindow: () => null,
+          pluginBundleLifecycle: wirePackageGenerations(manager),
           pluginPaths: { registryPath: join(home, "plugins", "registry.json") },
           pluginMarketplace: { listInstalledPackages: async () => [] },
         } as unknown as IpcDeps;
@@ -1826,6 +1828,7 @@ describe("portable agent plugin lifecycle", () => {
       async () => { throw new Error("Unexpected MCP request"); }, undefined, undefined, undefined, settingsService);
     const deps = {
       settingsService, scriptHookManager, mcpManager, pluginPaths: resolvePluginPaths(),
+      pluginBundleLifecycle: wirePackageGenerations(mcpManager, scriptHookManager),
       pluginMarketplace: { listInstalledPackages: async () => [] },
       getMainWindow: () => null, getAppWindows: () => [],
     } as unknown as IpcDeps;

@@ -301,6 +301,11 @@ export function ChatGroupSession({
     });
   }, [onProjectError, t]);
 
+  const [savedDetailsCopy, setSavedDetailsCopy] = useState<{ sessionId: string; toast: ToastItem } | null>(null);
+  const reportSavedDetailsCopied = useCallback((sessionId: string, path: string) => setSavedDetailsCopy({ sessionId, toast: {
+    id: "chat-saved-details-copied", severity: "warning", expiresAt: Infinity, message: t("app.sessionDetailsCopied", { path }),
+  } }), [t]);
+
   // The tile's conversation, readable by the sub-agent frame filter before useCurrentSession (below) has run this render.
   const currentSessionIdRef = useRef("");
   // Sessions of the sub-agents THIS tile spawned. A child runs its own session,
@@ -437,6 +442,7 @@ export function ChatGroupSession({
     initialHistory: createdChat?.history,
     freshProject: freshTileProject,
     onChatNewRefused: reportChatNewRefused,
+    onSavedDetailsCopied: reportSavedDetailsCopied,
     focusSessionHolder: env.focusChatGroup,
     onHeldElsewhere: reportHeldElsewhere,
   });
@@ -868,7 +874,8 @@ export function ChatGroupSession({
         verifiedSession = sessionId;
         options?.onBindingRead?.(sessionId);
         if (carryDraft) draftCarryFromRef.current = previous;
-        if (!isCurrent()) return;
+        // The conversation on screen is replaced from here on, so its opening goes with it also when the person's focus has moved on.
+        if (!mountedRef.current) return;
         if (opening && "insertion" in opening) {
           setNewChatInsertion({ sessionId, insertion: opening.insertion });
         } else if (opening) {
@@ -1349,6 +1356,7 @@ export function ChatGroupSession({
         unsentQueueInputReader={unsentQueueInputReader}
         sendSuggestionRef={sendSuggestionRef}
         newChatNotice={newChatNotice ?? (bindingNotice ? { visibleToast: bindingNotice, onToastDismiss: () => setBindingNotice(null) }
+          : savedDetailsCopy?.sessionId === currentSessionId ? { visibleToast: savedDetailsCopy.toast, onToastDismiss: () => setSavedDetailsCopy(null) }
           : heldNotice ? { visibleToast: heldNotice, onToastDismiss: () => setHeldElsewhere(null) } : undefined)}
         composerRef={composerRef}
         trackStaging={trackStaging}

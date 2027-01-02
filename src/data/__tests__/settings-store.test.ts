@@ -4632,41 +4632,75 @@ describe("SettingsService Files tree width", () => {
   });
 });
 
-describe("owner-away approval wait settings", () => {
-  it("defaults to an unlimited wait and persists an explicit wait", async () => {
-    const userDataPath = mkdtempSync(join(tmpdir(), "owner-away-settings-"));
+// One setting for approval cards and question cards, a command-line run's too (owner decisions 2027-01-02): 1, 5 or 10
+// minutes, or 0 for never. The setting it replaced, `permissions.ownerAwayAutoSkipMinutes`, is read once and written no more.
+describe("the time after which an unanswered card closes", () => {
+  it("never closes a card by default and keeps each choice", async () => {
+    const userDataPath = mkdtempSync(join(tmpdir(), "unanswered-card-"));
     try {
       const service = new SettingsService({ encryption: mockedElectron.safeStorage, userDataPath });
-      expect(service.get("permissions")).toEqual({ ownerAwayAutoSkipMinutes: 0 });
+      expect(service.get("permissions")).toEqual({ unansweredCardCloseMinutes: 0 });
       const changed = vi.fn();
       service.onChanged("permissions", changed);
-      await service.patch({ permissions: { ownerAwayAutoSkipMinutes: 12 } });
-      expect(changed).toHaveBeenCalledOnce();
-      expect(new SettingsService({ encryption: mockedElectron.safeStorage, userDataPath }).get("permissions"))
-        .toEqual({ ownerAwayAutoSkipMinutes: 12 });
+      for (const minutes of [1, 5, 10, 0] as const) {
+        await service.patch({ permissions: { unansweredCardCloseMinutes: minutes } });
+        expect(new SettingsService({ encryption: mockedElectron.safeStorage, userDataPath }).get("permissions")).toEqual({ unansweredCardCloseMinutes: minutes });
+      }
+      expect(changed).toHaveBeenCalledTimes(4);
     } finally { await cleanupTmpDir(userDataPath); }
   });
 
-  it.each([-1, 0.5, Number.NaN, Number.POSITIVE_INFINITY, "5"])("rejects an invalid owner-away wait %s without changing the saved wait", async (value) => {
-    const userDataPath = mkdtempSync(join(tmpdir(), "owner-away-invalid-"));
+  it.each([2, 30, -1, 0.5, "5", null])("rejects %s as the time after which an unanswered card closes", async (value) => {
+    const userDataPath = mkdtempSync(join(tmpdir(), "unanswered-card-invalid-"));
     try {
       const service = new SettingsService({ encryption: mockedElectron.safeStorage, userDataPath });
-      await expect(service.patch({ permissions: { ownerAwayAutoSkipMinutes: value } } as never)).rejects.toThrow();
-      expect(service.get("permissions")).toEqual({ ownerAwayAutoSkipMinutes: 0 });
+      await expect(service.patch({ permissions: { unansweredCardCloseMinutes: value } } as never)).rejects.toMatchObject({ code: "invalid-unanswered-card-close" });
+      expect(service.get("permissions")).toEqual({ unansweredCardCloseMinutes: 0 });
     } finally { await cleanupTmpDir(userDataPath); }
   });
 
-  it("reads a malformed stored wait as unlimited and persists only the supported wait field", async () => {
-    const userDataPath = mkdtempSync(join(tmpdir(), "owner-away-policy-"));
+  it("refuses a patch that names the setting this one replaced", async () => {
+    const userDataPath = mkdtempSync(join(tmpdir(), "unanswered-card-old-patch-"));
+    try {
+      const service = new SettingsService({ encryption: mockedElectron.safeStorage, userDataPath });
+      await expect(service.patch({ permissions: { ownerAwayAutoSkipMinutes: 5 } } as never)).rejects.toMatchObject({ code: "invalid-unanswered-card-close" });
+      await expect(service.patch({ permissions: { ownerAwayAutoSkipMinutes: 5, unansweredCardCloseMinutes: 5 } } as never)).rejects.toMatchObject({ code: "invalid-unanswered-card-close" });
+      expect(service.get("permissions")).toEqual({ unansweredCardCloseMinutes: 0 });
+    } finally { await cleanupTmpDir(userDataPath); }
+  });
+
+  it("reads a stored value outside the choices as never", async () => {
+    const userDataPath = mkdtempSync(join(tmpdir(), "unanswered-card-stored-"));
+    try {
+      writeFileSync(join(userDataPath, "ave-settings.json"), currentSettingsJson({ permissions: { unansweredCardCloseMinutes: 30 } }));
+      expect(new SettingsService({ encryption: mockedElectron.safeStorage, userDataPath }).get("permissions")).toEqual({ unansweredCardCloseMinutes: 0 });
+    } finally { await cleanupTmpDir(userDataPath); }
+  });
+
+  // The nearest choice; 3 stands as near to 1 as to 5 and takes the longer. 0 was "never", and more than 10 waited
+  // longer than any choice, so both are "never".
+  it.each([
+    [0, 0], [1, 1], [2, 1], [3, 5], [4, 5], [5, 5], [6, 5], [7, 5], [8, 10], [9, 10], [10, 10], [11, 0], [60, 0], [10080, 0],
+    [-2, 0], [0.5, 0], ["5", 0],
+  ] as const)("carries a saved owner-away wait of %s minutes over to %s, once", async (saved, carried) => {
+    const userDataPath = mkdtempSync(join(tmpdir(), "unanswered-card-carry-"));
     const filePath = join(userDataPath, "ave-settings.json");
     try {
-      writeFileSync(filePath, currentSettingsJson({ permissions: { ownerAwayAutoSkipMinutes: -2, additionalDirectories: ["/workspace/first"] } }));
+      writeFileSync(filePath, currentSettingsJson({ permissions: { ownerAwayAutoSkipMinutes: saved, additionalDirectories: ["/workspace/first"] } }));
       const service = new SettingsService({ encryption: mockedElectron.safeStorage, userDataPath });
-      expect(service.get("permissions")).toEqual({ ownerAwayAutoSkipMinutes: 0 });
-      await service.patch({ permissions: { ownerAwayAutoSkipMinutes: 3 } });
-      expect(JSON.parse(readFileSync(filePath, "utf8")).permissions).toEqual({
-        ownerAwayAutoSkipMinutes: 3,
-      });
+      expect(service.get("permissions")).toEqual({ unansweredCardCloseMinutes: carried });
+      // The first write leaves only the one setting in the file, so nothing is carried over a second time.
+      await service.patch({ chat: { autoCompact: !service.get("chat").autoCompact } });
+      expect(JSON.parse(readFileSync(filePath, "utf8")).permissions).toEqual({ unansweredCardCloseMinutes: carried });
+      expect(new SettingsService({ encryption: mockedElectron.safeStorage, userDataPath }).get("permissions")).toEqual({ unansweredCardCloseMinutes: carried });
+    } finally { await cleanupTmpDir(userDataPath); }
+  });
+
+  it.each([0, 1, 5, 10] as const)("keeps a choice of %s the person already made, whatever the older setting says", async (chosen) => {
+    const userDataPath = mkdtempSync(join(tmpdir(), "unanswered-card-chosen-"));
+    try {
+      writeFileSync(join(userDataPath, "ave-settings.json"), currentSettingsJson({ permissions: { ownerAwayAutoSkipMinutes: 8, unansweredCardCloseMinutes: chosen } }));
+      expect(new SettingsService({ encryption: mockedElectron.safeStorage, userDataPath }).get("permissions")).toEqual({ unansweredCardCloseMinutes: chosen });
     } finally { await cleanupTmpDir(userDataPath); }
   });
 });

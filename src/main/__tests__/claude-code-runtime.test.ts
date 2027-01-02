@@ -113,11 +113,10 @@ async function paths() {
   const root = mkdtempSync(join(tmpdir(), "ave-claude-runtime-"));
   roots.push(root);
   normalizeFixtureAncestorPermissions(root);
-  return {
-    runtimeHome: await executableLocation.createPrivateDirectory(join(root, "home")),
-    workspaceDir: await executableLocation.createPrivateDirectory(join(root, "workspace")),
-    runtimeTempDir: await executableLocation.createPrivateDirectory(join(root, "tmp")),
-  };
+  const made = { runtimeHome: join(root, "home"), workspaceDir: join(root, "workspace"), runtimeTempDir: join(root, "tmp") };
+  // One request for all three: on Windows each request goes to another process.
+  await executableLocation.createPrivateDirectories(Object.values(made));
+  return made;
 }
 
 const QUALIFYING_AUTH_HELP = "Commands:\n  login [options]   Sign in\n  logout            Log out\n  status [options]  Show status\n";

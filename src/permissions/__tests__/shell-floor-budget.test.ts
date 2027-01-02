@@ -24,7 +24,7 @@ describe("bounded visible floor inspection", () => {
   });
 
   it("refuses oversized inputs before any floor parse", () => {
-    const command = `printf ${"data/path ".repeat(1_000)}`;
+    const command = `printf ${"data/path ".repeat(7_000)}`;
     const bash = vi.spyOn(shellAnalysis, "analyzeShell");
     const powershell = _recordPowerShellLexesForTest();
     try {
@@ -94,7 +94,7 @@ describe("bounded visible floor inspection", () => {
   it.each(["; ", " | ", "\n"])("counts all simple commands across %j", (separator) => {
     const groups: string[] = [];
     for (let words = 0; words < MAX_SHELL_ANALYSIS_TOKENS;) {
-      const size = Math.min(20, MAX_SHELL_ANALYSIS_TOKENS - words);
+      const size = Math.min(100, MAX_SHELL_ANALYSIS_TOKENS - words);
       groups.push(":" + " x".repeat(size - 1));
       words += size;
     }

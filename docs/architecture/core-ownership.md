@@ -74,14 +74,50 @@ cancels only its connection. The shutdown receipt follows cancellation,
 worker join and release of the profile. The last disconnect allows a
 short idle interval before the listener exits.
 
+For large session lists the confirmed profile owner can rank up to 20,000
+transcripts through the same read channel, independently of the search
+index. The request has a fixed tag and accepts no path. The owner scans
+the pinned directory in batches and queries each leaf relative to that
+handle because an open writer can leave directory entries out of date.
+The owner returns the newest 128 rows and any ties at the cutoff. The
+host checks the count and returned names, breaks timestamp ties, and
+rechecks ownership, project scope and the displayed files by descriptor.
+If a filter exhausts that prefix, the host reads a complete page.
+Only simultaneous requests share work. If the hint is unavailable or inconsistent,
+the host ranks valid names locally while retaining the owner checks. A lost
+owner fails the request.
+
 The confirmed profile service also answers bounded read-only search queries
 against the existing Windows session index. It accepts structured filters
-and search text. SQL and paths are selected by the service. The host retains
-source admission and the original transcript search for uncovered ranges.
+and search text. An idle inventory can also request up to 128 session IDs
+at a time by decimal SQLite row ID. SQL and paths are selected by the
+service. The host retains source admission and the original transcript
+search for uncovered ranges. The inventory checks for entirely absent
+rows in an otherwise usable index. An unreadable or declined page stops
+that inventory without publication. Older services can decline this optional
+read without losing the connection. Each page carries the pinned file
+identity and change clock. Before copying the source for a repair, the
+owner compares that generation with the handle pinned through commit.
+Each successful batch invalidates the inventory. A pass can publish up
+to three batches of at most 128 rows each. If work remains, a new pass
+starts after an idle delay with fresh admission. Foreground contention
+defers the pass up to five times with increasing delays. Closing the
+store cancels both running and scheduled work. Refused writes are never
+retried. This does not retire a crash marker or replace startup corruption
+recovery.
 The host projects admitted session rows. The profile owner validates and
 applies those rows in an isolated database, checks the sealed transaction
 and publishes the index. Each batch has an unpredictable token and
 ordered parts. A matching single row can skip database replacement.
+When a Windows store closes, it stops scheduling index work and retains
+the rows still owed by later saves. If a foreground incremental update
+has started staging rows, normal shutdown gives that transaction up to
+one second to finish its commit and conditional marker cleanup before
+retiring the sandbox and profile owner. The existing shutdown deadline
+can cut this short. No search, inventory, rebuild or queued transaction
+gets this grace period. Publication still checks live authority. An
+unfinished update leaves a repair marker for recovery at the next boot.
+
 Before the first source mutation the profile owner creates a durable
 search repair marker if none exists. Creation cannot replace an existing
 record of outstanding rows. Marker cleanup requires a matching file

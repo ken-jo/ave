@@ -29,6 +29,7 @@ import { estimateMessagesTokens } from "../auto-compact.js";
 import { CompressionStatus } from "../../shared/compact-status.js";
 import { makeConversationLoopDeps } from "./conversation-loop-test-helpers.js";
 import { readSecretsThrough } from "../../__tests__/support/settings-secrets.js";
+import { metadataIfReadable } from "../../memory/session-metadata-read.js";
 
 withSourceHostResources();
 
@@ -384,7 +385,7 @@ describe("hidden compaction instance persistence", () => {
     expect(reopenedChildren.listSessions({ kind: "all" }).map((entry) => entry.id)).toEqual([visibleChildId]);
     expect(reopenedSideChat.listSessions({ kind: "all" }).map((entry) => entry.id)).toEqual([sideChatId]);
     expect(reopenedChildren.listSubAgentSessionsForOrigin(sessionId).map((entry) => entry.childSessionId)).toEqual([visibleChildId]);
-    const metadata = reopenedMain.loadSessionMetadata(sessionId);
+    const metadata = metadataIfReadable(reopenedMain.readSessionMetadataStrict(sessionId));
     expect(metadata?.checkpoints).toHaveLength(2);
     const savedHistory = reopenedMain.loadSession(sessionId) as GenericMessage[] | null;
     const savedBoundary = requiredFixture(savedHistory).find((message) => message.meta?.compactBoundary);

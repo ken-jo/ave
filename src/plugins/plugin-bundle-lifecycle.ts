@@ -36,6 +36,7 @@ import type { PluginRuntime } from "./runtime.js";
 import type {
   ActivePluginGenerationSnapshot,
   CommittedPluginGeneration,
+  GenerationLease,
   HostPluginGenerationState,
   PluginRuntimeGenerationLifecycle,
   PluginRuntimeGenerationProjection,
@@ -43,6 +44,7 @@ import type {
   RetiringPluginRuntimeGeneration,
 } from "./plugin-host-generation.js";
 import type { PluginGenerationLease } from "./plugin-generation-coordinator.js";
+import { PackageGenerationLeases, type PackageGenerationLeaseSource } from "./package-generation-leases.js";
 import { createLogger } from "../lib/logger.js";
 import {
   PluginRetirementJournal,
@@ -183,6 +185,7 @@ export class PluginBundleLifecycle implements PluginBundleLifecycleHandler {
   readonly hookTrust: PluginHookTrustStore;
   readonly mcpTrust: PluginMcpTrustStore;
   private readonly coordinator = new PluginGenerationCoordinator<HostPluginGenerationState>();
+  private readonly packageGenerations = new PackageGenerationLeases();
   private readonly tails = new Map<string, Promise<void>>();
   private readonly lifecycleQueueContext = new AsyncLocalStorage<ReadonlyMap<string, LifecycleQueueToken>>();
   private readonly activeLifecycleQueueTokens = new WeakSet<LifecycleQueueToken>();
@@ -314,14 +317,20 @@ export class PluginBundleLifecycle implements PluginBundleLifecycleHandler {
     return this.coordinator.acquire(pluginId);
   }
 
-  acquireExact(pluginId: string, generationId: string): Promise<PluginGenerationLease<HostPluginGenerationState>> {
+  registerPackageGenerationSource(ownerPrefix: string, source: PackageGenerationLeaseSource): void {
+    this.packageGenerations.registerPackageGenerationSource(ownerPrefix, source);
+  }
+
+  acquireExact(pluginId: string, generationId: string): Promise<GenerationLease> {
+    if (this.packageGenerations.owns(pluginId)) return this.packageGenerations.acquireExact(pluginId, generationId);
     return this.coordinator.acquireExact(pluginId, generationId);
   }
 
   runWithLease<T>(
-    lease: PluginGenerationLease<HostPluginGenerationState>,
+    lease: GenerationLease,
     operation: () => Promise<T>,
   ): Promise<T> {
+    if (!lease.generation) return operation();
     return this.coordinator.runWithLease(lease, operation);
   }
 

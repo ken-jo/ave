@@ -31,18 +31,18 @@ test('switching exec-mode away from auto hides the reviewer prompt collapse agai
   await closeInlineSettings(app, settingsPage);
 });
 
-test('owner-away approval wait defaults to unlimited and saves a bounded auto-skip', async ({ app, mainWindow }) => {
+test('an unanswered card never closes by default, and the one setting saves a choice; no owner-away setting stands beside it', async ({ app, mainWindow }) => {
   const settingsPage = await openInlineSettings(app, mainWindow, 'permissions');
-  const minutes = settingsPage.getByTestId('owner-away-auto-skip');
-  await expect(minutes).toHaveValue('0');
-  await minutes.fill('2');
-  await minutes.press('Tab');
+  const close = settingsPage.getByTestId('unanswered-card-close');
+  await expect(close).toHaveValue('0');
+  await expect(settingsPage.getByTestId('owner-away-auto-skip')).toHaveCount(0);
+  await close.selectOption('5');
   await expect.poll(async () => settingsPage.evaluate(async () =>
-    (await window.aveApi.getSettings()).permissions?.ownerAwayAutoSkipMinutes,
-  )).toBe(2);
-  await settingsPage.screenshot({ path: test.info().outputPath('owner-away-settings.png') });
+    (await window.aveApi.getSettings()).permissions,
+  )).toEqual({ unansweredCardCloseMinutes: 5 });
+  await settingsPage.screenshot({ path: test.info().outputPath('unanswered-card-settings.png') });
   await closeInlineSettings(app, settingsPage);
   await openInlineSettings(app, mainWindow, 'permissions');
-  await expect(settingsPage.getByTestId('owner-away-auto-skip')).toHaveValue('2');
+  await expect(settingsPage.getByTestId('unanswered-card-close')).toHaveValue('5');
   await closeInlineSettings(app, settingsPage);
 });

@@ -1,4 +1,5 @@
 import "../../../__tests__/support/mutation-admission-mocks.js";
+import { wirePackageGenerations } from "../../../__tests__/support/package-generations.js";
 import { PROVIDER_PRESET, stagedMessaging, stagedProvider, registerSupplementalMutationAdmissionFixture, members, STORE_INTERNALS, LEDGER_INTERNALS } from "../../../__tests__/support/mutation-admission-fixture.js";
 import { readdir, rm } from "node:fs/promises";
 import * as fsPromises from "node:fs/promises";
@@ -36,11 +37,11 @@ const { ContentStore, stageLocalAgentPlugin } = storeModule;
 const { ContentLedger } = ledgerModule;
 
 const SETTINGS_OBSERVERS = ["getAll", "get", "getSaved", "getSavedSkillMemoryGeneration", "isMarketplaceContentWithheld", "getProviderConfigRevision", "getSecretGeneration", "isSecretIdentityUsable",
-  "onLeaseStateChanged", "onChanged", "getPluginConfig", "getSecret", "getSecrets", "getEncryptedSecret", "hasStoredSecret", "hasAnyStoredSecret", "isSecretStorageEncrypted",
+  "assertRead", "onLeaseStateChanged", "onChanged", "getPluginConfig", "getSecret", "getSecrets", "getEncryptedSecret", "hasStoredSecret", "hasAnyStoredSecret", "isSecretStorageEncrypted",
   "loadedMainLayout", "getDamagedCopy", "getSettingsFilePath", "getSavedMarketplaceContentSelection", "assertMarketplaceContentSelectionChange", "marketplaceProviderCredentialRevision"];
 const SETTINGS_OTHER_WRITES = ["migrateSecrets", "deleteRetiredLlmVendorApiKeys", "deleteUnusedProviderKeys",
   "replaceLlm", "setPluginConfig", "deletePluginConfig", "setSecret", "deleteSecret", "deletePluginSecrets"];
-const SETTINGS_INTERNALS = ["changeListeners", "damagedCopy", "savedSkillMemoryGeneration", "notifySavedChange", "providerConfigRevision", "secretGenerations", "observedSecretFingerprint",
+const SETTINGS_INTERNALS = ["options", "load", "readAgain", "readFailure", "startUnread", "changeListeners", "damagedCopy", "savedSkillMemoryGeneration", "notifySavedChange", "providerConfigRevision", "secretGenerations", "observedSecretFingerprint",
   "observedSecretMutation", "secretMutationRegressed", "leaseStateListeners", "readSecretFingerprint", "identityFingerprint",
   "notifyLeaseState", "providerConfigChanged", "secretStateChanged", "secretStatesChanged", "settingsPath", "secretsPath",
   "secretStore", "settings", "saved", "unsaved", "saving", "withheldSecretKeys", "restoringSecretKeys", "invalidatingSecretKeys",
@@ -71,7 +72,7 @@ describe("installed content mutation admission", () => {
       const packageRoot = join(mutationFixture.root, "packages");
       const makeRuntime = (settingsService: SettingsService) => loadInstalledContent({
         settingsService,
-        mcpManager: new McpManager(new McpGovernance(), new ToolRegistry(), fetch),
+        mcpManager: new McpManager(new McpGovernance(), new ToolRegistry(), fetch), pluginBundleLifecycle: wirePackageGenerations(),
         getMainWindow: () => null,
       } as unknown as IpcDeps, "token", packageRoot);
       const settings = makeSettings();
@@ -129,7 +130,7 @@ describe("installed content mutation admission", () => {
     const packageRoot = join(mutationFixture.root, "packages");
     const makeRuntime = (settingsService: SettingsService) => loadInstalledContent({
       settingsService,
-      mcpManager: new McpManager(new McpGovernance(), new ToolRegistry(), fetch),
+      mcpManager: new McpManager(new McpGovernance(), new ToolRegistry(), fetch), pluginBundleLifecycle: wirePackageGenerations(),
       getMainWindow: () => null,
     } as unknown as IpcDeps, "token", packageRoot);
 
@@ -222,7 +223,7 @@ describe("installed content mutation admission", () => {
 
       const boot = () => loadInstalledContent({
         settingsService: makeSettings(),
-        mcpManager: new McpManager(new McpGovernance(), new ToolRegistry(), fetch),
+        mcpManager: new McpManager(new McpGovernance(), new ToolRegistry(), fetch), pluginBundleLifecycle: wirePackageGenerations(),
         getMainWindow: () => null,
       } as unknown as IpcDeps, "token", packageRoot);
       for (let i = 0; i < 2; i++) {
@@ -268,7 +269,7 @@ describe("installed content mutation admission", () => {
 
     const boot = () => loadInstalledContent({
       settingsService: makeSettings(),
-      mcpManager: new McpManager(new McpGovernance(), new ToolRegistry(), fetch),
+      mcpManager: new McpManager(new McpGovernance(), new ToolRegistry(), fetch), pluginBundleLifecycle: wirePackageGenerations(),
       getMainWindow: () => null,
     } as unknown as IpcDeps, "token", packageRoot);
     const revisions = () => JSON.parse(readFileSync(join(packageRoot, "ledger.json"), "utf8")).settingsRevisions;
@@ -491,8 +492,8 @@ describe("installed content mutation admission", () => {
     const fetch = vi.fn(async () => { throw new Error("Unexpected MCP request"); });
     const manager = new McpManager(new McpGovernance(), new ToolRegistry(), fetch, undefined, undefined, undefined, settings);
     const hooks = new ScriptHookManager();
-    const hookRuntime = new AgentPluginHookRuntime(hooks);
-    const mcpRuntime = new AgentPluginMcpRuntime(manager);
+    const hookRuntime = new AgentPluginHookRuntime(hooks, wirePackageGenerations(hooks));
+    const mcpRuntime = new AgentPluginMcpRuntime(manager, wirePackageGenerations(manager));
     const activation = createContentActivation({ settingsService: settings } as IpcDeps, mcpRuntime, hookRuntime);
     const options = { root: join(mutationFixture.root, "packages"), activation };
     const installed = await ContentStore.open(options);
@@ -800,7 +801,8 @@ describe("installed content mutation admission", () => {
       const reopen = async () => {
         const settings = new SettingsService({ ...options, sealLegacyMarketplace: true });
         const mcpManager = new McpManager(new McpGovernance(), new ToolRegistry(), fetch);
-        const deps = { settingsService: settings, mcpManager, getMainWindow: () => null } as IpcDeps;
+        const deps = { settingsService: settings, mcpManager, pluginBundleLifecycle: wirePackageGenerations(mcpManager),
+          getMainWindow: () => null } as unknown as IpcDeps;
         const { store: content } = await loadInstalledContent(deps, "token", packageRoot);
         return { settings, content };
       };

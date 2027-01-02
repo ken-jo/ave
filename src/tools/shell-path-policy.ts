@@ -3,21 +3,23 @@ import { matchesWindowsNativeBashEvent, windowsNativeInvocationFor } from "../pe
 import { isEnclosingPath } from "../permissions/enclosing-repository-discovery.js";
 import { randomUUID } from "node:crypto";
 import { readShellOptionValue as readOptionValue } from "../shared/shell-option-value.js";
+import { cmdRunText, cmdTextPrograms } from "../shared/windows-native-command-operands.js";
 import { classifySedArgumentSlots } from "../shared/shell-sed-arguments.js";
 import { literalShellBodies, packageCallBodies, type LiteralBodyBudget } from "../shared/shell-literal-bodies.js";
-import { basename as hostBasename, dirname as hostDirname, isAbsolute, join, posix, sep, win32 } from "node:path";
+import { basename as hostBasename, dirname as hostDirname, isAbsolute, join, posix, relative, sep, win32 } from "node:path";
 import { gitRevisionOperandIndices, readOnlyGitArguments } from "../permissions/rules/git-readonly-argv.js";
 import { isReadOnlyGitLeaf } from "../permissions/reviewer/host-risk-inspector.js";
 import { hostScriptInvocationReadPaths, isHostScriptReadPath, isWindowsWorkbookScript, WINDOWS_WORKBOOK_LITERAL_REQUIRED } from "../main/host-script-runtime.js";
 import { t } from "../i18n/index.js";
 import { analyzeShell, displayShellWord, shellWordHasSingleField, staticShellWord, type PreparedShellAnalysis, type ShellWord } from "../shared/shell-analysis.js";
 import { commandLeaf, effectiveShellWords, namesCommandPath, stripCommandPath } from "../shared/shell-effective-command.js";
-import { assertStableShellEnvironmentVariable, inspectShellExecution, resolveGuestShellPath, ShellExecutionError, type EverydayGitFacts, type ShellExecutionFacts, type ShellCommandEvent } from "../shared/shell-execution.js";
+import { assertStableShellEnvironmentVariable, inspectShellExecution, resolveGuestShellPath, SHELL_STATE_COMMANDS, ShellExecutionError, type EverydayGitFacts, type ShellExecutionFacts, type ShellCommandEvent } from "../shared/shell-execution.js";
 import { pinSandboxLookups, validateSandboxPath, validateSandboxPaths } from "../sandbox/path-validator.js";
 import type { VerifiedReadPath } from "../permissions/rules/verified-read-inputs.js";
 import { observeWindowsShellDirectories } from "../permissions/admitted-obligation.js";
 import { admitLocalRoute, type LocalEntry, localFs, withLocalityDecision } from "../shared/local-path-io.js";
-import { canonicalizePathForMatch, caseFoldForMatch, foldCanonicalPathSeparators, isConfiguredSessionReadPath, isAdmissionDeniedPath, isDriveRoot, keepProjectEscapes, keepSecretNames, renamedByBackup, createProtectedNameTest, createPermissionPathEvidence, type PermissionPathEvidence } from "../permissions/sensitive-paths.js";
+import { canonicalizePathForMatch, caseFoldForMatch, foldCanonicalPathSeparators, isConfiguredSessionReadPath, isAdmissionDeniedPath, isDriveRoot, keepProjectEscapes, keepSecretNames, namesSecret, renamedByBackup, createProtectedNameTest, createPermissionPathEvidence, criticalDeleteTargetFor, GIT_CONTROL_ENTRIES, PROTECTED_ROOT_ENTRIES, SANDBOX_BARE_REPOSITORY_ENTRIES, type PermissionPathEvidence } from "../permissions/sensitive-paths.js";
+import { readFindReach, type FindReach } from "./find-reach.js";
 import { fileCompilesMagic, isReadOnlyShellLeaf, longOptionAbbreviates, shortClusterHas } from "../permissions/reviewer/host-risk-inspector.js";
 import { localFilesystemRootKey, pathEffectIsConfined, type PathEffect } from "../permissions/allowed-directories.js";
 import { parseTarListing } from "../shared/shell-tar-listing.js";
@@ -27,10 +29,10 @@ import { modelShellPath } from "../shared/shell-native-path.js";
 import { expandLeadingTilde, expandShellTildePaths } from "../shared/home-tilde.js";
 import { classifySqliteArgumentSlots } from "./shell-sqlite-arguments.js";
 import { CURL_OPTION_TABLE, WGET_OPTION_TABLE, WGETRC_COMMAND_TABLE, type ShellOptionTable } from "./shell-option-tables.js";
-import { shellFloorParserBudgetExceeded } from "../permissions/rules/shell-floor-policy.js";
-import { MAX_SHELL_ANALYSIS_TOKENS } from "../shared/shell-analysis-limits.js";
+import { isShellExecutionAnalysisLimit } from "../permissions/rules/shell-floor-policy.js";
+import { MAX_SHELL_ANALYSIS_TOKENS, NESTED_READING_WORK, newAnalysisWork, spendAnalysisWork } from "../shared/shell-analysis-limits.js";
 import { POWERSHELL_COMMAND_POLICIES } from "../permissions/rules/powershell-command-policy.js";
-import { codeArgumentPlaces, codeNamesKeptFile } from "../permissions/rules/project-work.js";
+import { codeArgumentPlaces, codeNamesKeptFile, startsDirectly, textsDirectly } from "../permissions/rules/project-work.js";
 import { wrapperCommand, wrapperOptions } from "../permissions/rules/shell-prefix-policy.js";
 import { shellQuote } from "../lib/shell-resolver.js";
 
@@ -106,8 +108,34 @@ function isMissingWindowsRevisionPath(cwd: string, revision: string): boolean {
   }
 }
 
+/**
+ * The parts around the colons of a word that a native program gets as text and that names no Windows path: `build:web`, `image:tag`, `HEAD~1`.
+ * Undefined for every other word, which stays a path: a drive or device, a `file:` or `shell:` address, a stream of an existing file, an option or `name=path`, a short name that exists.
+ * Git and docker have their own table for colons (`isNonPathColonOperand`), a message such as `fix: text` aside, and an address `user@host:path` is no plain name.
+ */
+export function nativeNameParts(program: string, word: string, cwd: string): string[] | undefined {
+  if (/:(?!\s|$)/u.test(word) && /^(?:git|docker)(?:\.exe)?$/iu.test(stripCommandPath(program)) || /@[^:]*:/u.test(word)) return undefined;
+  if (!/:|~\d/u.test(word) || /^[-~\\/]|^(?:file:|shell:|::)|:[\\/~]|[=$*?[\]<>|"]|(?:^|[^\w.-])[a-z]:/iu.test(word)) return undefined;
+  const entry = (name: string) => localFs.lstat(admitLocalRoute(join(cwd, name)).verdict);
+  const parts = word.split(":").filter(Boolean);
+  try {
+    // `file::name` is no stream.
+    const beforeStream = /^([^:]+):(?!:)/u.exec(word)?.[1];
+    if (beforeStream !== undefined && entry(beforeStream)?.isDirectory() === false) return undefined;
+    for (const part of parts) {
+      const folders = part.split(/[\\/]/u);
+      if (folders.some((name, index) => /~\d+(?:\.|$)/u.test(name) && entry(folders.slice(0, index + 1).join("/")) !== undefined)) return undefined;
+    }
+  } catch {
+    return undefined;
+  }
+  return parts;
+}
+
 // How a protected-write reason starts; the approval card tells the reasons apart by these.
 export const POSSIBLY_PROTECTED_WRITE = "The write target may be protected: ";
+/** Stands where the text of a write target is not known. */
+export const UNNAMED_OPERAND = "unresolved operand";
 export const UNRESOLVED_WRITE = "The write target's identity is unresolved: ";
 export const CLONES_REPOSITORY = "Clones ";
 export const CREATES_REPOSITORY = "Creates a git repository (.git) at ";
@@ -770,7 +798,14 @@ function classifyFindOperandSlots(argv: readonly string[], verbIndex: number): O
       ? [primary.endsWith("t") ? "literal" : "path"] as const
       : FIND_PRIMARY_OPERANDS.get(primary);
     // -exec, -execdir, and -ok carry variable child argv; never reinterpret them as find primaries.
-    if (roles === undefined || i + roles.length >= argv.length) return unclassified;
+    if (roles === undefined || i + roles.length >= argv.length) {
+      // A `-delete` behind them deletes all the same; whether the word is one is read with the tests.
+      if (argv.includes("-delete", i) && !extraCandidates.some(({ deleteIntent }) => deleteIntent)) {
+        const starts = roots.length > 0 ? roots.map((index) => ({ value: argv[index] ?? "", index })) : [{ value: ".", index: verbIndex }];
+        extraCandidates.push(...starts.map((start) => ({ ...start, effect: "write" as const, deleteIntent: true as const })));
+      }
+      return unclassified;
+    }
     for (const role of roles) {
       i += 1;
       if (role === "literal") nonPathIndices.add(i);
@@ -1846,6 +1881,15 @@ function isEverydayGit(verb: string, args: readonly (string | undefined)[], writ
   return table.settings?.some((name) => options.has(name)) ? "settings" : true;
 }
 
+/** How many words of a git command name no file that git writes: all from its subcommand on for a proven read or everyday work, otherwise none. `undefined` is a word the shell fills in, `written` its text. */
+export function gitWordsWithoutTarget(argv: readonly (string | undefined)[], written: readonly (string | undefined)[]): number {
+  const start = gitSubcommandIndex(argv), verb = argv[start];
+  if (start < 0 || verb === undefined) return 0;
+  const reads = isProvenGitRead(["git", verb, ...argv.slice(start + 1).map((word) => word ?? "HEAD")]);
+  return reads || isEverydayGit(verb, argv.slice(start + 1), written.slice(start + 1), { allowed: true, environment: {}, settings: false, absent: () => false }, (operand) => operand) !== false
+    ? argv.length - start : 0;
+}
+
 /** The folders, options and operands of a git command of literal words whose every option is in the everyday tables. */
 export function readEverydayGitArguments(argv: readonly string[]) {
   const start = gitSubcommandIndex(argv), verb = argv[start] ?? "";
@@ -1955,6 +1999,8 @@ function transferOperands(argv: readonly (string | undefined)[], verb: string, d
   const backup = (options.has("backup") || suffix !== undefined) && control !== "none" && control !== "off";
   const backupSuffixes = backup ? [suffix === undefined || suffix === "" || /[\\/]/u.test(suffix) ? defaultSuffix : suffix, ".~1~"] : [];
   if (folders.length === 1) return { sources: words, target: folders[0], folder: "yes", backupSuffixes };
+  // `cp -S FILE TARGET` of macOS: its source is judged where the words are checked.
+  if (verb === "cp" && words.length === 1 && suffix !== undefined) return { sources: [], target: words[0], folder: "look", backupSuffixes };
   // A lone operand of `ln` gets its name in the working directory.
   if (words.length < 2) return { sources: words, folder: "no", backupSuffixes };
   const target = words.at(-1) ?? 0;
@@ -2193,9 +2239,11 @@ function readFilePattern(signs: readonly { char: string; sign: boolean }[], powe
     name += sign ? "_" : char;
     const group = sign && char === "[";
     if (group) closer = bracketEnd(start + offset + 1);
-    expression += !sign ? char.replace(/[\\^$.*+?()[\]{}|]/gu, "\\$&") : char === "?" || group && closer >= 0 ? "." : ".*";
+    expression += !sign ? char.replace(/[\\^$.*+?()[\]{}|]/gu, "\\$&") : char === "?" || group && closer >= 0 ? "." : expression.endsWith(".*") ? "" : ".*";
     if (group && closer < 0) closer = lastCloser;
   }
+  // No file name is longer, and an expression of any length cannot be built.
+  if (name.replaceAll("_", "").length > 255) return { folder: text(signs.slice(0, start)), name, tail: text(signs.slice(end)), matches: () => false };
   const pattern = new RegExp(`^${expression}$`, powerShell ? "siu" : "su");
   // A leading dot is found only by a written dot.
   return { folder: text(signs.slice(0, start)), name, tail: text(signs.slice(end)), matches: (candidate) => (powerShell || candidate.startsWith(".") === name.startsWith(".")) && pattern.test(candidate) };
@@ -2577,21 +2625,57 @@ type PowerShellPathInspector = (command: string, cwd: string, environment: Reado
   paths: readonly PermissionPathEvidence[];
   unproven: boolean;
   unknownProtectedWrite?: string;
+  /** Everything the line leaves open about its writes, also what alone asks for nothing: the folder of a repository it creates. */
+  openWrites?: readonly string[];
   evidenceLimitExceeded?: true;
   createsRepository?: true;
   deletesDriveRoot?: true;
 };
 
 /** Whether deleting `target`, or everything in it (`D:\*`), deletes the root of a drive. A target that cannot be resolved is none. */
-export function reachesDriveRoot(target: string, directory: string | null, guestPosixPaths = false): boolean {
+export function reachesDriveRoot(target: string, directory: string | null, guestPosixPaths = false, otherComputer = false): boolean {
   const folder = target.replace(/(^|[\\/])\*(?:\.\*)?$/u, "$1") || ".";
-  if (isDriveRoot(folder)) return true;
+  if (isDriveRoot(folder) || otherComputer && isDriveRoot(folder, true)) return true;
   if (directory === null && !isAbsolute(folder)) return false;
   if (/^(?:\.[\\/]*)+$/u.test(folder) && isDriveRoot(directory ?? "")) return true;
   try {
     return isDriveRoot(guestPosixPaths ? resolveGuestShellPath(folder, directory)
       : canonicalizePathForMatch(resolveShellFilesystemPath(folder, directory ?? "", { dialect: "bash" })));
   } catch { return false; }
+}
+
+// A name that no written pattern means: a test that lets it pass keeps nothing back.
+const ANY_NAME = "\u0001";
+const PROTECTED_NAMES: ReadonlySet<string> = new Set([...PROTECTED_ROOT_ENTRIES.filter((entry) => !entry.includes("/")), ".ave"]);
+/** Git's objects are too many to list; one of each kind stands for them. */
+const GIT_OBJECTS: readonly string[] = [`00/${"0".repeat(38)}`, "pack/pack-0.pack", "pack/pack-0.idx"];
+/** What stands for a project whose files cannot be looked at. */
+const PROTECTED_UNSEEN: readonly string[] = [...PROTECTED_NAMES, ...[...GIT_OBJECTS.map((name) => `objects/${name}`), ...GIT_CONTROL_ENTRIES, ...SANDBOX_BARE_REPOSITORY_ENTRIES, "index"].map((name) => `.git/${name}`)];
+const MAX_LISTED_PROTECTED = 2_000;
+
+/** The protected files that are in a folder now, with everything in its protected folders. Undefined when that is too much to list. */
+function protectedFilesIn(project: string): string[] | undefined {
+  const found: string[] = [];
+  const open: string[] = [];
+  try {
+    for (const entry of localFs.entries(admitLocalRoute(project).verdict)) {
+      if (!PROTECTED_NAMES.has(entry.name.toLowerCase())) continue;
+      found.push(entry.isDirectory() ? `${entry.name}/` : entry.name);
+      if (entry.isDirectory()) open.push(entry.name);
+    }
+  } catch { return undefined; }
+  for (let folder = open.pop(); folder !== undefined; folder = open.pop()) {
+    let entries: readonly LocalEntry[];
+    try { entries = localFs.entries(admitLocalRoute(join(project, folder)).verdict); } catch { continue; }
+    for (const entry of entries) {
+      const path = `${folder}/${entry.name}`;
+      found.push(entry.isDirectory() ? `${path}/` : path);
+      if (/^\.git\/(?:modules\/.+\/)?objects$/u.test(path)) found.push(...GIT_OBJECTS.map((name) => `${path}/${name}`));
+      else if (entry.isDirectory()) open.push(path);
+    }
+    if (found.length > MAX_LISTED_PROTECTED) return undefined;
+  }
+  return found;
 }
 
 /** The folders a `find` without a filter lists with everything in them. */
@@ -2601,6 +2685,22 @@ function listedFolders(args: readonly string[]): string[] {
   if (!tests.every((arg) => /^(?:-(?:delete|depth|xdev|mount|mindepth|maxdepth|type|print|print0)|\d+|[a-z])$/u.test(arg))) return [];
   const roots = args.slice(0, args.length - tests.length).filter((arg) => !arg.startsWith("-"));
   return roots.length > 0 ? roots : ["."];
+}
+
+/** What `find` hands to the command of an action: all that a start folder holds, or with a filter a name below it, the written one where there is one.
+ * `args` are the words before `-exec`, for a `find` whose tests cannot be read. */
+function foundNames(args: readonly string[], reach: FindReach | undefined, action: number | undefined): string[] {
+  if (reach === undefined || action === undefined) {
+    const whole = listedFolders(args), firstTest = args.findIndex((word) => /^(?:-[a-z]{2,}|[!(])/u.test(word));
+    const folders = args.slice(0, firstTest < 0 ? undefined : firstTest).filter((word) => !word.startsWith("-"));
+    return whole.length > 0 ? whole : (folders.length > 0 ? folders : ["."]).map((root) => `${root.replace(/\/$/u, "")}/x`);
+  }
+  return reach.roots.flatMap((root) => {
+    const base = root.replace(/\/$/u, "");
+    if (["yes", "kind"].includes(reach.answer(action, `${base}/${ANY_NAME}`))) return [root];
+    const written = reach.names.filter((name) => !/[*?[]/u.test(name)).map((name) => name.includes("/") ? name : `${base}/${name}`).filter((name) => reach.answer(action, name) !== "no");
+    return written.length > 0 ? written : [`${base}/x`];
+  });
 }
 
 /** The folders a command deletes with everything in them, as written: `rm -r`, an unfiltered `find` with `-delete` or `-exec rm -r`, `cmd /c rd /s`, `format D:` and `git clean -d`. */
@@ -2627,25 +2727,24 @@ function deletedFolders(verb: string, argv: readonly string[]): string[] {
   // Windows npx hands its text to cmd.
   const call = packageCallBodies(argv).find((entry) => entry.dialect === "powershell");
   if (name !== "cmd" && !call) return [];
-  const body = call?.text ?? args.slice(args.findIndex((arg) => /^\/{1,2}[ck]$/iu.test(arg)) + 1).join(" ");
+  const text = call ? [call.text] : cmdRunText(args)?.words ?? args;
   let entered = "";
   let named = "";
-  return body.split(/[&|]+/u).flatMap((command) => {
-    // A cmd started inside the text is read in the same pass, however deep.
-    // cmd takes switches joined to the command and to each other: `rd/s/q D:\`.
-    const [, head = "", rest = ""] = /^(?:[\s@(]|call\s|cmd(?:\.exe)?(?:\s*\/{1,2}[a-z])+\s)*([a-z]+)(.*?)[\s)]*$/iu.exec(command.replaceAll('"', "")) ?? [];
-    const words = rest.trim().split(/\s+/u);
+  // A cmd started inside the text is read in the same pass, however deep.
+  return cmdTextPrograms(text).commands.flatMap(([head = "", ...words]) => {
     const switches = words.filter((word) => /^(?:\/{1,2}[a-z](?::[a-z-]*)?)+$/iu.test(word));
     const operands = words.filter((word) => word !== "" && !switches.includes(word));
     if (/^(?:cd|chdir|pushd)$/iu.test(head)) entered = named = operands[0] ?? "";
     // `D:` alone goes to the folder last entered on that drive, or to its root.
-    if (/^[a-z]$/iu.test(head) && rest.trim() === ":") entered = named.toLowerCase().startsWith(`${head.toLowerCase()}:`) ? named : `${head}:\\`;
-    return /^(?:rd|rmdir|del|erase)$/iu.test(head) && switches.some((word) => /\/s(?:\/|$)/iu.test(word)) || /^format$/iu.test(head)
+    if (/^[a-z]:$/iu.test(head) && words.length === 0) entered = named.toLowerCase().startsWith(head.toLowerCase()) ? named : `${head}\\`;
+    return /^(?:rd|rmdir|del|erase)$/iu.test(head) && switches.some((word) => /\/s(?:\/|$)/iu.test(word)) || /^format(?:\.com)?$/iu.test(head)
       ? operands.map((operand) => isDriveRoot(entered) && /^(?:\.[\\/]*)?(?:\*(?:\.\*)?)?$/u.test(operand) ? entered : operand) : [];
   });
 }
 
 interface ShellWriteTargetProof {
+  /** Everything the line leaves open about its writes. */
+  openWrites: Set<string>;
   dynamicWords: Set<ShellWord>;
   boundTargets: Set<ShellWord>;
   commands: number;
@@ -2658,6 +2757,8 @@ interface ShellWriteTargetProof {
   unmappedFile?: true;
   /** curl or wget sends text that a variable or a substitution adds to. */
   composedTransfer?: true;
+  /** A word of curl or wget holds something that the text does not show. */
+  unreadTransfer?: true;
   createsRepository?: true;
   deletesDriveRoot?: true;
   /** Control folders of the repositories the command creates where none was before. */
@@ -2666,12 +2767,6 @@ interface ShellWriteTargetProof {
   clonedInto?: ReadonlySet<string>;
   /** Allow mode: a write through a variable the command itself set. Its path is known and checked. */
   unboundWrite?: string;
-}
-
-export function isShellExecutionAnalysisLimit(message: string): boolean {
-  const reason = message.replace(/^(?:nested command cannot be analyzed: )+/u, "");
-  return shellFloorParserBudgetExceeded(reason)
-    || ["execution-state limit exceeded", "execution-step limit exceeded", "execution analysis depth exceeded", "loop expansion limit exceeded", "loop authority state does not converge within the execution-state limit"].includes(reason);
 }
 
 // win32 prepares PWD in shell form (/c/x) while analysis tracks the host form (C:\x). Both name one directory, so compare their canonical identity; any other change of value, or any other variable, still compares byte-for-byte.
@@ -2726,7 +2821,7 @@ function findShellPathPolicyViolationInDecision(
   onUnknownWrite?: (reason: string) => void,
   targetProof?: ShellWriteTargetProof,
   prepared?: PreparedShellAnalysis,
-  literalBudget: LiteralBodyBudget = { tokens: { count: 0 }, depth: 0 },
+  literalBudget: LiteralBodyBudget = { work: newAnalysisWork(), depth: 0 },
   inspectPowerShellBody?: PowerShellPathInspector,
   argumentView?: { rootAlreadyParsed: true; literalBodiesAlreadyInspected: boolean },
   observeDirectory = observeWindowsShellDirectories,
@@ -2736,8 +2831,10 @@ function findShellPathPolicyViolationInDecision(
     targetProof.newRepositories = repositories.created;
     targetProof.clonedInto = repositories.clonedInto;
   }
+  const noteOpenWrites = (reasons: readonly string[]): void => { for (const reason of reasons) targetProof?.openWrites.add(reason); };
   const reportUnboundWrite = (raw: string): void => {
     const reason = `The write target lacks a deterministic host environment binding: ${raw}`;
+    noteOpenWrites([reason]);
     if (targetProof && facts.holdsNoRepository !== undefined) targetProof.unboundWrite ??= reason;
     else onUnknownWrite?.(reason);
   };
@@ -2774,6 +2871,112 @@ function findShellPathPolicyViolationInDecision(
   // Operands of a command on a host fault path continued past its starting directory: only writes are checked.
   let enteredRoot: string | null = null;
   let commandWritesOnly = false;
+  // What the deletions of a `find` reach. Its start folder holds protected files, so the tests must leave those out, and not only some others.
+  // Below the project folder only a test that names a protected file counts.
+  const findDeletes = (args: readonly string[], folder: string | null) => {
+    const reach = readFindReach(args, (primary) => FIND_PRIMARY_OPERANDS.get(primary)?.length);
+    if (reach === undefined || folder === null) return undefined;
+    const resolve = (path: string): string | undefined => {
+      try { return facts.guestPosixPaths ? resolveGuestShellPath(path, folder) : canonicalize(resolveShellFilesystemPath(path, folder, { dialect: "bash" })); } catch { return undefined; }
+    };
+    const project = facts.guestPosixPaths ? sandboxRoot : canonicalize(sandboxRoot);
+    const named = reach.names.filter((name) => name.toLowerCase().split("/").some((part) => PROTECTED_NAMES.has(part))).map((name) => name.replace(/\[[^\]]*\]|[*?]/gu, "x"));
+    const result = {
+      reach,
+      /** The start folder is the project folder itself, and that is neither the home folder nor a drive. */
+      isProject: (root: string): boolean => resolve(root) === project && criticalDeleteTargetFor({ lexical: project, canonical: project }, [], { inspectHostFiles: !facts.guestPosixPaths }) === undefined,
+      /** What an action deletes that asks: the start folder, when it takes any file, or the protected files. Undefined when that cannot be told. */
+      reached: (root: string, actions: readonly number[]): readonly string[] | undefined => {
+        const at = resolve(root);
+        if (at === undefined) return undefined;
+        const base = root.replace(/\/+$/u, "");
+        const below = (path: string): string => path.startsWith("/") || path === base || path.startsWith(`${base}/`) ? path : `${base}/${path}`;
+        const reaches = (path: string): boolean => actions.some((action) => reach.answer(action, path) !== "no");
+        const protectedFiles = named.map(below);
+        let whole = false;
+        // Both are canonical, with forward slashes on every system.
+        if (project === at || project.startsWith(at.endsWith("/") ? at : `${at}/`)) {
+          whole = reaches(`${base}/${ANY_NAME}`);
+          for (const place of new Set([at, project])) {
+            const files = facts.guestPosixPaths ? PROTECTED_UNSEEN : protectedFilesIn(place);
+            if (files === undefined) return undefined;
+            const inside = (facts.guestPosixPaths ? posix.relative(at, place) : relative(at, place).replaceAll(sep, "/"));
+            protectedFiles.push(...files.map((path) => [base, inside, path].filter((part, index) => index === 0 || part !== "").join("/")));
+          }
+        }
+        return [...whole ? [root] : [], ...protectedFiles.filter(reaches).slice(0, 3)];
+      },
+      /** What a command gets for `{}` that it must not change unasked. A condition without a name that only some files meet says nothing of these. */
+      handsOn: (action: number): readonly string[] => reach.roots.flatMap((root) => reach.names.length === 0
+        && !["yes", "kind"].includes(reach.answer(action, `${root.replace(/\/+$/u, "")}/${ANY_NAME}`)) ? []
+        // What cannot be looked up counts as reached.
+        : result.reached(root, [action]) ?? [root, `${root.replace(/\/+$/u, "")}/.git`]),
+    };
+    return result;
+  };
+  // Whatever command gets the files that `find` hands on, as `{}`: the protected ones that it deletes or writes count like in the bare command.
+  const judgeHandedOn = (command: readonly string[], files: readonly string[], shown: ReadonlySet<string>, folder: string): void => {
+    if (files.length === 0) return;
+    const text = command.flatMap((word) => word.includes("{}") ? files.map((name) => word.replaceAll("{}", name)) : [word])
+      .map((word) => [...shown].some((part) => word.startsWith(part)) ? word : shellQuote(word)).join(" ");
+    const { paths, gitWorkOnly } = inspectPosixShellPermissionPaths(text, folder, facts, undefined, { work: literalBudget.work, depth: literalBudget.depth + 1 }, inspectPowerShellBody, undefined, observeDirectory);
+    evidence?.push(...paths.filter((path) => path.deleteIntent || path.effect === "write" && path.protectedControl && !gitWorkOnly));
+  };
+  // A command behind a runner that this walk does not open deletes and changes protected files like one that stands alone.
+  // `docker exec` works on the files of its container and `ssh` on those of the other computer, and the words behind `sudo` and its kind are read below.
+  const judgeStarted = (argv: readonly (string | undefined)[], words: readonly ShellWord[], folder: string): void => {
+    const runner = commandName(argv[0] ?? "");
+    if (!evidence || runner === "docker" || PRIVILEGE_ESCALATION_COMMANDS.has(runner)) return;
+    const raw = (index: number): string => words[index]?.source.raw ?? "";
+    const shown = new Set(argv.flatMap((value, index) => value === undefined ? [raw(index)] : []));
+    const known = argv.map((value, index) => value ?? raw(index));
+    // `find` puts what it finds in place of `{}`: with a filter a name below its start folders, without one all that they hold.
+    // `xargs` adds the names at the end, unless an option gives them a place.
+    const deletes = runner === "find" ? findDeletes(known.slice(1), folder) : undefined;
+    const handedOn: [string[], readonly string[]][] = [];
+    let place = 0;
+    const texts = textsDirectly(argv.map((value, index) => value ?? raw(index).replace(/^"([\s\S]*)"$/u, "$1")));
+    for (let started of startsDirectly(known)) {
+      const action = deletes?.reach.starts[place++];
+      // The same runner again says nothing new, and a chain of them must not go one reading deeper for each.
+      while (commandName(started[0] ?? "") === runner) {
+        const [next, ...others] = startsDirectly(started);
+        if (next === undefined || others.length > 0) break;
+        started = next;
+      }
+      // A runner starts programs: behind `corepack`, `enable` is its own word and no command of the shell.
+      if (SHELL_STATE_COMMANDS.has(started[0] ?? "") && runner !== "command" && runner !== "builtin") continue;
+      const found = runner === "find" ? foundNames(known.slice(1, known.findIndex((word) => /^-(?:exec|ok)(?:dir)?$/u.test(word))), deletes?.reach, action) : [];
+      if (deletes && action !== undefined) handedOn.push([started, deletes.handsOn(action)]);
+      if (runner === "find") started = started.flatMap((word) => word.includes("{}") ? found.map((name) => word.replaceAll("{}", name)) : [word]);
+      // What `xargs` reads goes into the words that the transfer sends.
+      if (targetProof && runner === "xargs" && ["curl", "wget"].includes(commandName(started[0] ?? ""))) targetProof.unreadTransfer = true;
+      const adds = runner === "xargs" && !known.slice(1, known.length - started.length).some((word) => /^(?:-[IJi]|--replace)/u.test(word));
+      texts.push([...started.map((word) => shown.has(word) || runner === "find" && [...shown].some((part) => word.startsWith(part)) ? word : shellQuote(word)), ...adds ? ["{}"] : []].join(" "));
+    }
+    for (const text of texts) {
+      const nested = inspectPosixShellPermissionPaths(text, folder, runner === "ssh" ? { ...facts, otherComputer: true } : facts, undefined, { work: literalBudget.work, depth: literalBudget.depth + 1 }, inspectPowerShellBody, undefined, runner === "ssh" ? undefined : observeDirectory);
+      // Of the other computer one thing counts: a whole root is never deleted, on a server either.
+      if (runner === "ssh") {
+        if (nested.deletesDriveRoot && targetProof) targetProof.deletesDriveRoot = true;
+        continue;
+      }
+      if (nested.unproven?.kind === "analysis-limit") throw new ShellExecutionError("Shell analysis total token limit exceeded");
+      // What is known of the command counts as if it stood alone, also what a later version learns of it. Named here is only what must not:
+      // everyday git is known by its bare name alone, so neither that mark nor the writes that it covers go on;
+      // and whether `find` deletes a whole root depends on its tests too, and is read where those are known.
+      const { paths, unproven, unknownProtectedWrite, openWrites: _openWrites, newRepositories, clonedInto, gitWorkOnly, resolvedWriteTargetsOnly: _plainDataOnly, ...counts } = nested;
+      if (runner === "find" && known.some((word) => word.includes("{}"))) delete counts.deletesDriveRoot;
+      evidence.push(...gitWorkOnly ? paths.filter((path) => !(path.effect === "write" && path.protectedControl)) : paths);
+      unresolvedEvidence ??= unproven;
+      if (unknownProtectedWrite) onUnknownWrite?.(unknownProtectedWrite);
+      noteOpenWrites(openWritesOf(nested));
+      for (const folder of newRepositories ?? []) repositories.created.add(folder);
+      for (const folder of clonedInto ?? []) repositories.clonedInto.add(folder);
+      if (targetProof) Object.assign(targetProof, counts satisfies Partial<ShellWriteTargetProof>);
+    }
+    for (const [command, files] of handedOn) judgeHandedOn(command, files, shown, folder);
+  };
   const checkPath = (path: string, label: string, cwd: string | null, effect: PathEffect, deleting = false, role?: "directory" | "git-revision"): void => {
     if (commandWritesOnly && (effect !== "write" || role === "directory")) return;
     if (evidence && role === "directory") effect = "read";
@@ -2889,15 +3092,8 @@ function findShellPathPolicyViolationInDecision(
     return null;
   };
   // A projected argv reuses its original input charge and separately inspected bodies.
-  let firstAnalysis = true;
   try {
-    inspectShellExecution(command, cwd, facts, { analysisTokens(count) {
-      if (!evidence) return;
-      if (firstAnalysis && argumentView?.rootAlreadyParsed) { firstAnalysis = false; return; }
-      firstAnalysis = false;
-      literalBudget.tokens.count += count;
-      if (literalBudget.tokens.count > MAX_SHELL_ANALYSIS_TOKENS) throw new ShellExecutionError("Shell analysis total token limit exceeded");
-    }, path: (path, raw, at, effect, role) => { commandWritesOnly = false;
+    inspectShellExecution(command, cwd, facts, { rootPaid: argumentView?.rootAlreadyParsed === true, path: (path, raw, at, effect, role) => { commandWritesOnly = false;
       if (targetProof && effect === "write" && role !== "directory" && !SHELL_DEVICE_PATHS.has(path)) targetProof.gitWorkOnly = false; checkPath(path, raw, at, effect, false, role); },
       observeDirectory,
       word(word) {
@@ -2928,6 +3124,8 @@ function findShellPathPolicyViolationInDecision(
           unresolvedEvidence ??= { kind: "dynamic-path", reason: "Shell path policy: unresolved redirect target", candidate: raw };
           return true;
         }
+      }, unreadCommand(words, at) {
+        judgeStarted(words.map((word) => staticShellWord(word)), words, at ?? cwd);
       }, command(event) {
       commandWritesOnly = event.faultWritesOnly === true;
       const {node, effective} = event;
@@ -2938,9 +3136,10 @@ function findShellPathPolicyViolationInDecision(
       for (const body of bodies) {
         if (!evidence || body.dialect !== "powershell") continue;
         if (!inspectPowerShellBody) throw new Error("Missing cross-dialect shell path inspector");
-        const nested = inspectPowerShellBody(body.text, event.cwd ?? (facts.guestPosixPaths ? "" : cwd), event.environment, { tokens: literalBudget.tokens, depth: literalBudget.depth + 1 }, { inspectHostFiles: facts.guestPosixPaths !== true, holdsNoRepository: facts.holdsNoRepository, everydayGit: facts.everydayGit });
+        const nested = inspectPowerShellBody(body.text, event.cwd ?? (facts.guestPosixPaths ? "" : cwd), event.environment, { work: literalBudget.work, depth: literalBudget.depth + 1 }, { inspectHostFiles: facts.guestPosixPaths !== true, holdsNoRepository: facts.holdsNoRepository, everydayGit: facts.everydayGit });
         evidence.push(...bodies.length > 1 ? keepProjectEscapes(nested.paths, sandboxRoot) : nested.paths);
         if (nested.unknownProtectedWrite) onUnknownWrite?.(nested.unknownProtectedWrite);
+        noteOpenWrites(openWritesOf(nested));
         if (nested.createsRepository && targetProof) targetProof.createsRepository = true;
         if (nested.deletesDriveRoot && targetProof) targetProof.deletesDriveRoot = true;
         if (nested.evidenceLimitExceeded) throw new ShellExecutionError("Shell analysis total token limit exceeded");
@@ -2970,6 +3169,7 @@ function findShellPathPolicyViolationInDecision(
       const argv = view.argv.map(asRead);
       const knownArgv = view.knownArgv.map(asRead);
       if (evidence && slots.unknownWriteTarget) onUnknownWrite?.(slots.unknownWriteTarget);
+      if (evidence && !event.functionCall) judgeStarted(argv, words, projectedCwd ?? cwd);
       if (view.unsupported) decline(view.unsupported.reason, view.unsupported.word);
       const head = argv[0];
       if (head === undefined) {
@@ -2981,13 +3181,24 @@ function findShellPathPolicyViolationInDecision(
       // Git Bash has a `/` of its own that resolves to no host folder, so a `cd` into a root is kept as written.
       if (verb === "cd") enteredRoot = argv[1] !== undefined && isDriveRoot(argv[1]) ? argv[1] : null;
       const written = view.argv.map((argument, index) => argument ?? everythingIn(words[index]) ?? "-");
-      const reaches = (folder: string): boolean => reachesDriveRoot(folder, projectedCwd ?? enteredRoot, facts.guestPosixPaths === true);
+      const reaches = (folder: string): boolean => reachesDriveRoot(folder, projectedCwd ?? enteredRoot, facts.guestPosixPaths === true, facts.otherComputer);
       // `find <root> | xargs rm -r` deletes what it lists. The analysis stops at xargs, so its words are read here.
       const next = event.pipeline?.[event.pipeline.indexOf(event.original) + 1];
       const fed = verb === "find" && next?.kind === "command" ? next.words.map((word) => staticShellWord(word) ?? "-") : [];
       const remover = stripCommandPath(fed[0] ?? "") === "xargs" ? fed.findIndex((word) => stripCommandPath(word) === "rm") : -1;
       const deleted = remover > 0 && deletedFolders("rm", [...fed.slice(remover), "{}"]).length > 0 ? listedFolders(written.slice(1)) : deletedFolders(verb, written);
       if (targetProof && deleted.some(reaches)) targetProof.deletesDriveRoot = true;
+      if (evidence && next?.kind === "command" && commandName(fed[0] ?? "") === "xargs") {
+        // `xargs` adds the names at the end, or puts them where its option says.
+        const words = next.words.map((word) => staticShellWord(word) ?? word.source.raw), shown = new Set(next.words.flatMap((word) => staticShellWord(word) === undefined ? [word.source.raw] : []));
+        const files = findDeletes(written.slice(1), projectedCwd);
+        for (const started of startsDirectly(words)) {
+          const options = words.slice(1, words.length - started.length), option = options.findIndex((word) => /^(?:-[Ii]|--replace)/u.test(word));
+          const mark = options[option] === "-I" ? options[option + 1] : options[option]?.replace(/^(?:-[Ii]|--replace=?)/u, "") || "{}";
+          const command = option < 0 || mark === undefined ? [...started, "{}"] : started.map((word) => word.replaceAll(mark, "{}"));
+          for (const action of files?.reach.prints ?? []) judgeHandedOn(command, files?.handsOn(action) ?? [], shown, projectedCwd ?? cwd);
+        }
+      }
       if (targetProof) {
         targetProof.commands++;
         targetProof.simpleDataCommand &&= ["echo", "printf"].includes(head) && event.original.assignments.length === 0
@@ -3006,7 +3217,7 @@ function findShellPathPolicyViolationInDecision(
         if (operand.directory !== undefined) {
           try { directory = resolveDirectory(operand.directory, base); } catch { unresolvedDirectory = true; }
         }
-        const budget = { tokens: literalBudget.tokens, depth: literalBudget.depth + 1 };
+        const budget = { work: literalBudget.work, depth: literalBudget.depth + 1 };
         for (const text of operand.texts) {
           const nested = inspectPosixShellPermissionPaths(text, directory, facts, undefined, budget, inspectPowerShellBody, undefined, observeDirectory);
           if (nested.unproven?.kind === "analysis-limit") throw new ShellExecutionError("Shell analysis total token limit exceeded");
@@ -3028,6 +3239,7 @@ function findShellPathPolicyViolationInDecision(
           evidence.push(...nested.paths);
           if (nested.deletesDriveRoot && targetProof) targetProof.deletesDriveRoot = true;
           if (nested.unknownProtectedWrite) onUnknownWrite?.(nested.unknownProtectedWrite);
+        noteOpenWrites(openWritesOf(nested));
           if (nested.unproven) unresolvedEvidence ??= nested.unproven;
         }
       }
@@ -3106,8 +3318,9 @@ function findShellPathPolicyViolationInDecision(
         && (verb === "curl" || projectedSlots.programIndices?.has(index) || !projectedSlots.nonPathIndices.has(index) || projectedSlots.extraCandidates.some((path) => path.index === index)) ? [index] : []);
       if (targetProof && words.some((word, index) => argv[index] === undefined && (isTransferData(word, projectedSlots.transferValues?.get(index))
         || ["curl", "wget"].includes(verb) && isQuotedRemoteUrl(word) && word.parts.some((part) => part.kind === "substitution")))) targetProof.composedTransfer = true;
+      if (targetProof && ["curl", "wget"].includes(verb) && (argv.includes(undefined) || event.original.words.some((word) => staticShellWord(word) === undefined))) targetProof.unreadTransfer = true;
       for (const unknown of unknowns) {
-        if (isUnknownWriteTarget(verb, unknown, argv, knownArgv, projectedSlots, words[unknown])) onUnknownWrite?.(`${POSSIBLY_PROTECTED_WRITE}${words[unknown]?.source.raw ?? "unresolved operand"}`);
+        if (isUnknownWriteTarget(verb, unknown, argv, knownArgv, projectedSlots, words[unknown])) onUnknownWrite?.(`${POSSIBLY_PROTECTED_WRITE}${words[unknown]?.source.raw ?? UNNAMED_OPERAND}`);
         else if (evidence && words[unknown]?.source.raw.startsWith("~/")) {
           for (const candidate of expandShellTildePaths(words[unknown]!.source.raw)) checkPath(candidate, words[unknown]!.source.raw, projectedCwd, "read");
         }
@@ -3126,7 +3339,8 @@ function findShellPathPolicyViolationInDecision(
         for (let index = 1; index < argv.length; index++) {
           if (argv[index] === undefined || !isUnknownWriteTarget(verb, index, argv, knownArgv, projectedSlots, words[index])) continue;
           const originalWord = event.original.words.find((word) => word.source === words[index]?.source);
-          if (originalWord && originalWord.parts.some((part) => part.kind !== "literal" && !(part.kind === "pattern" && patterns.has(index)))
+          // `X='mkdir a'; $X`: the variable that names the program gives these words with it, and each is judged as written out.
+          if (originalWord && originalWord.source !== words[0]?.source && originalWord.parts.some((part) => part.kind !== "literal" && !(part.kind === "pattern" && patterns.has(index)))
             && !hostBoundPathWord(originalWord, facts.environment, projectedEnvironment)) {
             reportUnboundWrite(originalWord.source.raw);
           }
@@ -3137,10 +3351,12 @@ function findShellPathPolicyViolationInDecision(
         throw new PathPolicyError({ kind: "dynamic-path", reason: WINDOWS_WORKBOOK_LITERAL_REQUIRED });
       }
       const hostScriptReads = facts.guestPosixPaths ? [] : hostScriptInvocationReadPaths(argv, projectedEnvironment);
+      const beforeHeads = evidence?.length ?? 0;
       for (const executable of executableHeads) {
         checkPath(executable.value, executable.word.source.raw, executable.cwd,
           evidence || nativeRoles !== undefined || hostScriptReads.includes(executable.value) ? "read" : effect);
       }
+      for (const head of evidence?.slice(beforeHeads) ?? []) head.startsProgram = true;
       if (nativeRoles?.directoryListing) checkPath(cwd, cwd, cwd, "read", false, "directory");
       for (const wrapperPath of wrapperPaths) {
         checkPath(wrapperPath.value, wrapperPath.word.source.raw, wrapperPath.cwd, "read");
@@ -3209,13 +3425,35 @@ function findShellPathPolicyViolationInDecision(
             noteTouches(index, from);
           }
         }
+        let foundDeletes: ReturnType<typeof findDeletes>;
         for(const path of projectedSlots.extraCandidates){
           if (evidence && argv[path.index] === undefined) continue;
           const from = evidence?.length ?? 0;
+          if (evidence && path.deleteIntent && verb === "find") {
+            foundDeletes ??= findDeletes(knownArgv.slice(1), projectedCwd);
+            if (foundDeletes?.reach.deletions.length === 0) continue;
+            const reached = foundDeletes?.reached(path.value, foundDeletes.reach.deletions);
+            // With tests that leave the protected files out, files in the project folder go and not the folder, as with `rm a.txt`.
+            const keepsFolder = reached?.length === 0 && foundDeletes?.isProject(path.value) === true;
+            const files = keepsFolder ? [`${path.value.replace(/\/+$/u, "")}/x`] : reached?.filter((file) => file !== path.value) ?? [];
+            checkPath(path.value, words[path.index]?.source.raw ?? path.value, projectedCwd, "write", !keepsFolder);
+            for (const file of files) checkPath(file, file, projectedCwd, "write", true);
+            continue;
+          }
           for (const value of [path.value, ...filesProgramFinds(path.value, path.index)]) checkPath(value,words[path.index]!.source.raw,projectedCwd,evidence ? path.effect ?? (isUnknownWriteTarget(verb, path.index, argv, knownArgv, projectedSlots, words[path.index]) ? "write" : "read") : path.refuseAfterCheck ? path.effect ?? effect : effect, path.deleteIntent === true);
           noteTouches(path.index, from);
           // File-backed options are reads, but can redirect output at runtime.
           if(path.refuseAfterCheck)ambiguousTransferPath();
+        }
+        // On macOS `-S` of `cp` and `install` takes no value, so the word behind it is a file. It counts on every system when it names a secret file: a suffix does not look like one.
+        if (evidence && (verb === "cp" || verb === "install")) {
+          const separator = argv.indexOf("--");
+          for (const [index, word] of argv.entries()) {
+            if (word === undefined || !/^-[^-]*S$/u.test(argv[index - 1] ?? "") || separator >= 0 && index > separator) continue;
+            const from = evidence.length;
+            checkPath(word, words[index]?.source.raw ?? word, projectedCwd, "read");
+            evidence.push(...evidence.splice(from).filter(namesSecret));
+          }
         }
         if (evidence && evidenceForPath && operandTouches.size > 0) {
           // A move or link gives its sources another name. With words that cannot be told apart, each may be a source.
@@ -3231,7 +3469,7 @@ function findShellPathPolicyViolationInDecision(
         }
       }
       if (!nativeRoles?.directoryListing && !argumentView?.literalBodiesAlreadyInspected) inspectEmbeddedShellPrograms(event,outerSlots);
-    }}, evidence ? MAX_SHELL_ANALYSIS_TOKENS : undefined, prepared);
+    }}, literalBudget.work, prepared);
     return firstPendingViolation() ?? unresolvedEvidence;
   }catch(error){
     if (targetProof) targetProof.gitWorkOnly = false;
@@ -3243,12 +3481,17 @@ function findShellPathPolicyViolationInDecision(
   }
 }
 
+export const openWritesOf = (found: { unknownProtectedWrite?: string; openWrites?: readonly string[] }): readonly string[] =>
+  found.openWrites ?? (found.unknownProtectedWrite ? [found.unknownProtectedWrite] : []);
+
 /** Collect parsed operands, retaining repeated spellings and their individual effects.
  * A non-null unproven result means paths may be partial; route that uncertainty through the pipeline. */
-export function inspectPosixShellPermissionPaths(command: string, cwd: string, facts: ShellExecutionFacts = { dialect: "bash", environment: {} }, prepared?: PreparedShellAnalysis, literalBudget: LiteralBodyBudget = { tokens: { count: 0 }, depth: 0 }, inspectPowerShellBody?: PowerShellPathInspector, argumentView?: { rootAlreadyParsed: true; literalBodiesAlreadyInspected: boolean }, observeDirectory?: typeof observeWindowsShellDirectories): {
+export function inspectPosixShellPermissionPaths(command: string, cwd: string, facts: ShellExecutionFacts = { dialect: "bash", environment: {} }, prepared?: PreparedShellAnalysis, literalBudget: LiteralBodyBudget = { work: newAnalysisWork(), depth: 0 }, inspectPowerShellBody?: PowerShellPathInspector, argumentView?: { rootAlreadyParsed: true; literalBodiesAlreadyInspected: boolean }, observeDirectory?: typeof observeWindowsShellDirectories): {
   paths: readonly PermissionPathEvidence[];
   unproven: ShellPathPolicyViolation | null;
   unknownProtectedWrite?: string;
+  /** Everything the line leaves open about its writes, also what alone asks for nothing: the folder of a repository it creates. */
+  openWrites?: readonly string[];
   resolvedWriteTargetsOnly?: true;
   /** Control folders of the repositories it creates where the check found none before. */
   newRepositories?: readonly string[];
@@ -3265,19 +3508,21 @@ export function inspectPosixShellPermissionPaths(command: string, cwd: string, f
   /** It names an absolute path that is no folder of this computer, so it lies outside every project. */
   /** curl or wget sends text that a variable or a substitution adds to. */
   composedTransfer?: true;
+  /** A word of curl or wget holds something that the text does not show. */
+  unreadTransfer?: true;
   unmappedFile?: true;
 } {
   prepared ??= { command, analysis: analyzeShell(command, "bash", { totalTokens: MAX_SHELL_ANALYSIS_TOKENS }) };
-  if (literalBudget.depth >= 16 || literalBudget.tokens.count > MAX_SHELL_ANALYSIS_TOKENS) return { paths: [], unproven: { kind: "analysis-limit", reason: "Shell analysis total token limit exceeded" } };
+  if (!spendAnalysisWork(literalBudget.work, NESTED_READING_WORK) || literalBudget.depth >= 16) return { paths: [], unproven: { kind: "analysis-limit", reason: "Shell analysis total token limit exceeded" } };
   const paths: PermissionPathEvidence[] = [];
   let unknownProtectedWrite: string | undefined;
-  const targetProof: ShellWriteTargetProof = { dynamicWords: new Set(), boundTargets: new Set(), commands: 0, simpleDataCommand: true, gitWorkOnly: true };
-  const unproven = findShellPathPolicyViolation(command, cwd, cwd, [], false, facts, paths, (reason) => { unknownProtectedWrite ??= reason; }, targetProof, prepared, literalBudget, inspectPowerShellBody, argumentView, observeDirectory);
+  const targetProof: ShellWriteTargetProof = { openWrites: new Set(), dynamicWords: new Set(), boundTargets: new Set(), commands: 0, simpleDataCommand: true, gitWorkOnly: true };
+  const unproven = findShellPathPolicyViolation(command, cwd, cwd, [], false, facts, paths, (reason) => { unknownProtectedWrite ??= reason; targetProof.openWrites.add(reason); }, targetProof, prepared, literalBudget, inspectPowerShellBody, argumentView, observeDirectory);
   // Naming the folder of a new repository through a variable of the same command is part of creating it; any other such write keeps the floor.
   if (!targetProof.createsRepository) unknownProtectedWrite ??= targetProof.unboundWrite;
   const resolvedWriteTargetsOnly = unproven === null && !unknownProtectedWrite && targetProof.commands > 0 && targetProof.simpleDataCommand
     && targetProof.dynamicWords.size > 0 && [...targetProof.dynamicWords].every((word) => targetProof.boundTargets.has(word));
-  return { paths, unproven, ...(unknownProtectedWrite ? { unknownProtectedWrite } : {}), ...(resolvedWriteTargetsOnly ? { resolvedWriteTargetsOnly: true as const } : {}),
+  return { paths, unproven, ...(unknownProtectedWrite ? { unknownProtectedWrite } : {}), ...(targetProof.openWrites.size > (unknownProtectedWrite ? 1 : 0) ? { openWrites: [...targetProof.openWrites] } : {}), ...(resolvedWriteTargetsOnly ? { resolvedWriteTargetsOnly: true as const } : {}),
     ...(targetProof.newRepositories?.size ? { newRepositories: [...targetProof.newRepositories] } : {}),
     ...(targetProof.clonedInto?.size ? { clonedInto: [...targetProof.clonedInto] } : {}),
     ...(targetProof.createsRepository ? { createsRepository: true as const } : {}),
@@ -3285,6 +3530,7 @@ export function inspectPosixShellPermissionPaths(command: string, cwd: string, f
     ...(targetProof.unresolvedFile ? { unresolvedFile: true as const } : {}),
     ...(targetProof.unmappedFile ? { unmappedFile: true as const } : {}),
     ...(targetProof.composedTransfer ? { composedTransfer: true as const } : {}),
+    ...(targetProof.unreadTransfer ? { unreadTransfer: true as const } : {}),
     ...(targetProof.gitWorkOnly && !targetProof.unresolvedFile && targetProof.commands > 0 && !unknownProtectedWrite ? { gitWorkOnly: true as const } : {}) };
 }
 

@@ -49,7 +49,7 @@ describe("wireReviewerAndPermissions subscription runtime", () => {
       const context = {
         host: createBootHostFixture(), toolRegistry: { setDenyRules: vi.fn() },
         permissionManager: new PermissionManager(join(tempDir, "permissions.json")),
-        approvalGate: { setOwnerAwayAutoSkipMinutes: vi.fn() },
+        approvalGate: {},
         settingsService: {
           onChanged: vi.fn(),
           get: (key: string) => key === "llm" ? {
@@ -129,7 +129,7 @@ describe("wireReviewerAndPermissions subscription runtime", () => {
         host: createBootHostFixture(),
         toolRegistry: { setDenyRules: vi.fn() },
         permissionManager,
-        approvalGate: { setOwnerAwayAutoSkipMinutes: vi.fn() },
+        approvalGate: {},
         settingsService,
         providerFetch: () => vi.fn(),
         getMainWindow: () => null,
@@ -188,7 +188,7 @@ it.each([false, true])("blocks existing reviewer authority before a production c
       return {};
     });
     const context = { host: createBootHostFixture(), toolRegistry: { setDenyRules: vi.fn() }, permissionManager: manager,
-      approvalGate: { setOwnerAwayAutoSkipMinutes: vi.fn() }, settingsService: { onChanged: vi.fn(), get: settingsGet, getSecret: vi.fn() },
+      approvalGate: {}, settingsService: { onChanged: vi.fn(), get: settingsGet, getSecret: vi.fn() },
       providerFetch: () => vi.fn(), singleHopNetworkFetch: vi.fn(), getMainWindow: () => null, subscriptionProviderFactory: vi.fn(),
       rewireReviewerAgent: undefined as (() => Promise<void>) | undefined };
     await wireReviewerAndPermissions(context as never);
@@ -429,7 +429,7 @@ async function withLiveReviewer(
     manager.setMode("auto");
     const context = {
       host: createBootHostFixture(), toolRegistry: { setDenyRules: vi.fn() }, permissionManager: manager,
-      approvalGate: { setOwnerAwayAutoSkipMinutes: vi.fn() }, getMainWindow: () => null,
+      approvalGate: {}, getMainWindow: () => null,
       settingsService: {
         onChanged: vi.fn(), getSecret: vi.fn<() => string | Promise<string>>(() => "fixture-key"),
         get: (key: string) => key === "llm" ? getLlm() : {},

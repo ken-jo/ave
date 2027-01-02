@@ -1,5 +1,6 @@
 /** End to end through the runtime, the real out-of-process factory and the real envelope registration:
  * a native plugin child whose termination is unverified quarantines before any second spawn or replacement. */
+import { requireExtensionGeneration } from "../../plugin-host-generation.js";
 import { afterAll, beforeAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PluginDirectoryReadGrantError } from "../../../permissions/plugin-directory-read-grant-types.js";
 import { configureHostResources } from "../../../main/host-resources.js";
@@ -1011,7 +1012,7 @@ describe("native plugin child quarantine through the runtime", () => {
     const holdNextDrain = async () => {
       // Wake the timed-out drain and take a fresh lease before its follow-up pauses admission.
       heldLease.release();
-      heldLease = await lifecycle.acquireExact(PLUGIN_ID, generationId);
+      heldLease = requireExtensionGeneration(await lifecycle.acquireExact(PLUGIN_ID, generationId));
       await vi.advanceTimersByTimeAsync(0);
     };
 

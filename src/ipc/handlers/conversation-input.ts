@@ -11,6 +11,7 @@ import { llmSettingsForRoute } from "../../engine/conversation-route.js";
 import { onSubscriptionRuntimeStatusChanged } from "../../main/subscription-runtime-service.js";
 import type { QueueDelivery } from "../../shared/chat-origin.js";
 import type { IpcDeps } from "../types.js";
+import type { SendFromPage } from "../../engine/conversation-surface-runtime.js";
 import { type ConversationInputClaim, ConversationInputQueue } from "../../engine/conversation-input-queue.js";
 import { ConversationInputCommandSchema, type ConversationInputState } from "../../shared/conversation-input-command.js";
 
@@ -107,7 +108,7 @@ interface ConversationInputOwner {
   isResetting?(): boolean;
   isBusy(): boolean;
   isTurnRunning(): boolean;
-  send(claim: ConversationInputClaim, admission: ConversationInputAdmission, finish: (result: unknown) => void, keyboardIntent?: VerifiedUserKeyboardIntent): boolean;
+  send(claim: ConversationInputClaim, admission: ConversationInputAdmission, finish: (result: unknown) => void, keyboardIntent?: VerifiedUserKeyboardIntent, sendFromPage?: SendFromPage): boolean;
   stop?(): void;
   steer?(queue: ConversationInputQueue): void;
   publish(state: ConversationInputState): void;
@@ -159,10 +160,12 @@ export class ConversationInputBinding {
   private intent: { ids: ReadonlySet<string>; keyboardIntent?: VerifiedUserKeyboardIntent; interrupting: boolean } | undefined;
   private stopRequested = false;
   private settlementStopRequested = false;
+  private releaseRequested = false;
   private cleanup: (() => void)[] = [];
   private revision = 0;
   private lastState: ConversationInputState | undefined;
   private disposed = false;
+  private readonly pageSenders = new Map<string, SendFromPage>();
 
   constructor(private readonly sessionEpoch: () => number, private readonly owner: ConversationInputOwner) {
     this.epoch = sessionEpoch();
@@ -177,6 +180,7 @@ export class ConversationInputBinding {
       this.intent = undefined;
       this.stopRequested = false;
       this.settlementStopRequested = false;
+      this.releaseRequested = false;
       this.epoch = epoch;
     }
     return this.queue;
@@ -189,6 +193,7 @@ export class ConversationInputBinding {
   retire(): void {
     if (this.disposed) return;
     this.disposed = true;
+    this.pageSenders.clear();
     this.queue.retire();
     this.owner.terminal?.prune();
     this.intent = undefined;
@@ -201,7 +206,9 @@ export class ConversationInputBinding {
   observeOutcome(result: unknown): void {
     const queue = this.current();
     const stopped = this.stopRequested;
+    const release = this.releaseRequested;
     this.stopRequested = false;
+    this.releaseRequested = false;
     if (result && typeof result === "object" && "projectWorkRevoked" in result && result.projectWorkRevoked === true) {
       queue.retire();
       this.intent = undefined;
@@ -215,7 +222,29 @@ export class ConversationInputBinding {
       && (result instanceof Error || (stopReason !== undefined && stopReason !== "end_turn"))) {
       this.intent = undefined;
       queue.pause();
-    }
+    } else if (release && !stopped && stopReason === "end_turn") queue.resume();
+  }
+
+  waiting() {
+    const { rows, paused } = this.current().snapshot();
+    return { count: rows.length, held: paused };
+  }
+
+  /** A message sent from a paired page while an answer runs waits here like one typed in the window. */
+  holdFromPage(text: string, send: SendFromPage): "held" | "queue-full" | undefined {
+    const queue = this.current();
+    if (this.disposed || !this.owner.isCurrent() || this.owner.isResetting?.()) return undefined;
+    if (queue.isFull(text)) return "queue-full";
+    const id = queue.add(text, "queue", undefined, false, false, [], true);
+    if (!id) return undefined;
+    this.pageSenders.set(id, send);
+    this.reconcile();
+    return "held";
+  }
+
+  releaseAfterAnswer(): void {
+    this.current();
+    this.releaseRequested = true;
   }
 
   settleDeferredStop(): void {
@@ -253,6 +282,8 @@ export class ConversationInputBinding {
     } else {
       const intent = this.intent;
       const claimNext = (selected?: typeof intent) => queue.tryClaim(claim => {
+        const sendFromPage = this.pageSenders.get(claim.rows[0].id);
+        if (claim.rows[0].fromPage && !sendFromPage) throw new Error("A message from a paired page lost its sender");
         const displayText = formatQueueDisplay(claim.rows);
         const result = this.owner.send(claim, {
           delivery: selected ? "interrupt" : "queue",
@@ -278,8 +309,9 @@ export class ConversationInputBinding {
             queue.pause();
           }
           this.publish();
-          if (refusal === "queue-blocked") this.reconcile();
-        }, selected?.keyboardIntent);
+          // A page whose access ended is refused before its turn takes the lease, so no end of a turn sends the next message.
+          if (refusal === "queue-blocked" || (sendFromPage && !recoverable)) this.reconcile();
+        }, selected?.keyboardIntent, sendFromPage);
         return result;
       }, selected ?? {});
       if (!intent) claimNext();
@@ -294,6 +326,7 @@ export class ConversationInputBinding {
   publish = (): ConversationInputState => {
     const snapshot = this.current().snapshot();
     this.owner.terminal?.prune(this.queue);
+    for (const id of this.pageSenders.keys()) if (!snapshot.rows.some(row => row.id === id)) this.pageSenders.delete(id);
     const terminalCommand = this.owner.isCurrent() ? this.owner.terminal?.active()?.id : undefined;
     const sessionId = this.owner.getSessionId();
     const held = this.owner.isCurrent() && this.owner.isHeld();

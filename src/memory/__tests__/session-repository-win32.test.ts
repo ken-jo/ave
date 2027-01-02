@@ -1,3 +1,5 @@
+import { runIndexTransaction, activeIndexPublication } from "../session-index-queue.js";
+import { publishWindowsIndex, type SearchOwner } from "../session-search-core-win32.js";
 import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import * as home from "../../shared/ave-home.js";
 import { readWindowsDacls } from "../../shared/windows-path-facts.js";
@@ -22,6 +24,7 @@ import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { assertBoundAtomicWrite, syncExistingFile, type syncExistingFileSync, writeUtf8FileAtomic, writeUtf8FileAtomicSync } from "../../lib/atomic-file.js";
 import { windowsHandleMetadata } from "../../shared/verified-file-identity.js";
 import { turnInflightPath, writeTurnInflightRecord } from "../session-turn-journal.js";
+import { metadataIfReadable } from "../session-metadata-read.js";
 
 withSourceHostResources();
 
@@ -47,6 +50,29 @@ vi.mock("node:fs/promises", async (importOriginal) => {
 vi.mock("../../lib/atomic-file.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../lib/atomic-file.js")>();
   return { ...actual, syncExistingFile: vi.fn(actual.syncExistingFile), writeUtf8FileAtomic: vi.fn(actual.writeUtf8FileAtomic) };
+});
+
+it.each(["row", "rebuild", "inventory", "revoked"])("only joins an incremental commit and its marker on quit (%s)", async kind => {
+  const events: string[] = [];
+  const owner: SearchOwner = {
+    current: () => {},
+    read: async () => "null",
+    repairStamp: () => null,
+    update: async raw => {
+      const { op } = JSON.parse(raw);
+      if (activeIndexPublication()) events.push(op);
+      return kind === "revoked" && op === "seal" ? "refused" : "ok";
+    },
+  };
+  const work = runIndexTransaction(async () => {
+    await publishWindowsIndex(owner, owner.current, kind === "rebuild", [{ remove: "a" }], kind === "inventory" ? "v" : undefined);
+    if (activeIndexPublication()) events.push("retire");
+  });
+  const next = runIndexTransaction(async () => { expect(activeIndexPublication()).toBeUndefined(); });
+  if (kind === "revoked") await expect(work).rejects.toThrow();
+  else await work;
+  await next;
+  expect(events).toEqual(kind === "row" ? ["begin", "rows", "seal", "commit", "retire"] : kind === "revoked" ? ["begin", "rows", "seal", "abort"] : []);
 });
 
 describe("SessionRepository", () => {
@@ -221,6 +247,80 @@ describe("SessionRepository", () => {
       setAveHomeConfigurationOwner(undefined);
       _resetAveHomePrivacyForTest();
       vi.unstubAllEnvs();
+    });
+
+    it.runIf(process.platform === "win32")("checks the complete catalog and binds the shared ranking to its owner", async () => {
+      const ids = ["a", "b", "c"].map(c => `${c.repeat(8)}-1111-2222-3333-444444444444`);
+      const rows = ids.map(leaf => {
+        const path = join(dir, "sessions", `${leaf}.jsonl`);
+        writeFileSync(path, `${JSON.stringify(first)}\n`);
+        utimesSync(path, 1_700_000_000, 1_700_000_000);
+        const stat = statSync(path);
+        return [leaf, stat.size, stat.mtime.getTime()];
+      });
+      const read = vi.spyOn(core, "searchSessions").mockResolvedValue(JSON.stringify([ids.length, rows]));
+      const [one, two] = await Promise.all([repository.prepareSessionListPage(1), repository.prepareSessionListPage(1)]);
+      expect(read).toHaveBeenCalledExactlyOnceWith('{"catalog":"sessions-v1"}');
+      expect(one?.({ limit: 1 }).map(row => row.id)).toEqual([ids[2]]);
+      expect(two?.({ before: new Date(1_700_000_000_000), beforeId: ids[2], limit: 1 }).map(row => row.id)).toEqual([ids[1]]);
+      for (const invalid of [rows.slice(1), [rows[0], rows[0], rows[2]], [...rows.slice(1), [ids[0], -1, 0]]]) {
+        read.mockResolvedValueOnce(JSON.stringify([ids.length, invalid]));
+        const fallback = await repository.prepareSessionListPage(1);
+        expect(fallback?.({ limit: 1 }).map(row => row.id)).toEqual([ids[2]]);
+      }
+      read.mockRejectedValueOnce(new Error("channel unavailable"));
+      const offline = await repository.prepareSessionListPage(1);
+      expect(offline?.({ limit: 1 }).map(row => row.id)).toEqual([ids[2]]);
+      read.mockResolvedValueOnce("null");
+      const legacy = await repository.prepareSessionListPage(1);
+      expect(legacy?.({ limit: 1 }).map(row => row.id)).toEqual([ids[2]]);
+      setAveHomeConfigurationOwner(undefined);
+      expect(() => one?.({ limit: 1 })).toThrow();
+      expect(() => legacy?.({ limit: 1 })).toThrow();
+    });
+
+    it.runIf(process.platform === "win32")("keeps valid chats when a sync copy causes a declined catalog", async () => {
+      const ids = ["a", "b", "c"].map(c => `${c.repeat(8)}-1111-2222-3333-444444444444`);
+      const folder = join(dir, "sessions");
+      for (const leaf of ids) writeFileSync(join(folder, `${leaf}.jsonl`), `${JSON.stringify(first)}\n`);
+      writeFileSync(join(folder, `${ids[2]} (1).jsonl`), "not a transcript");
+      vi.spyOn(core, "searchSessions").mockResolvedValue("false");
+      const page = await repository.prepareSessionListPage(1);
+      expect(page?.({ limit: 3 }).map(row => row.id).sort()).toEqual(ids);
+    });
+
+    it.runIf(process.platform === "win32")("retries a list after a new chat arrives during native ranking", async () => {
+      const folder = join(dir, "sessions");
+      const ids = ["a", "b", "c", "d"].map(c => `${c.repeat(8)}-1111-2222-3333-444444444444`);
+      const add = (leaf: string) => writeFileSync(join(folder, `${leaf}.jsonl`), `${JSON.stringify(first)}\n`);
+      ids.slice(0, 3).forEach(add);
+      const read = vi.spyOn(core, "searchSessions").mockResolvedValue("false").mockImplementationOnce(async () => {
+        add(ids[3]);
+        return "[4,[]]";
+      });
+      const page = await repository.prepareSessionListPage(1);
+      expect(page?.({ limit: 4 }).map(row => row.id).sort()).toEqual(ids);
+      expect(read).toHaveBeenCalledTimes(2);
+      read.mockImplementationOnce(async () => {
+        setAveHomeConfigurationOwner(undefined);
+        throw new Error("channel unavailable");
+      });
+      await expect(repository.prepareSessionListPage(1)).rejects.toThrow();
+    });
+
+    it.runIf(process.platform === "win32")("uses the complete listing for a cursor outside the ranked prefix", async () => {
+      const rows = Array.from({ length: 130 }, (_, i) => {
+        const leaf = `b0000000-1111-2222-3333-${String(1000 + i).padStart(12, "0")}`;
+        const path = join(dir, "sessions", `${leaf}.jsonl`);
+        writeFileSync(path, `${JSON.stringify(first)}\n`);
+        utimesSync(path, 1_700_000_000, 1_700_000_000 - i);
+        const stat = statSync(path);
+        return [leaf, stat.size, stat.mtime.getTime()] as const;
+      });
+      vi.spyOn(core, "searchSessions").mockResolvedValue(JSON.stringify([rows.length, rows.slice(0, 128)]));
+      const read = await repository.prepareSessionListPage(2);
+      expect(read?.({ limit: 2 }).map(row => row.id)).toEqual(rows.slice(0, 2).map(row => row[0]));
+      expect(read?.({ before: new Date(rows[127][2]), limit: 2 }).map(row => row.id)).toEqual(rows.slice(128).map(row => row[0]));
     });
 
     it.runIf(process.platform === "win32").each(["inline", "stream"])("binds %s metadata and project detach to the exact sidecar bytes", async mode => {
@@ -586,6 +686,21 @@ describe("SessionRepository", () => {
       expect(repository.loadToolResultArtifact(id, toolUseId)).toBeNull();
     });
 
+    it.runIf(process.platform === "win32")("does not seal a full rebuild after closing during staging", async () => {
+      const marker = join(dir, "sessions", ".search-repair.json");
+      writeFileSync(marker, "true");
+      const commands: string[] = [];
+      vi.spyOn(core, "updateSessionIndex").mockImplementation(async request => {
+        const { op } = JSON.parse(request);
+        commands.push(op);
+        if (op === "begin") repository.closeSearchIndex();
+        return "ok";
+      });
+      await expect(repository.verifyOrRebuildSearchIndex()).rejects.toThrow("Session search index closed");
+      expect(commands).toEqual(["begin", "abort"]);
+      expect(readFileSync(marker, "utf8")).toBe("true");
+    });
+
     it.runIf(process.platform === "win32")("keeps the repair intent and abandons a sealed index when authorization changes", async () => {
       const marker = join(dir, "sessions", ".search-repair.json");
       writeFileSync(marker, "true");
@@ -601,6 +716,55 @@ describe("SessionRepository", () => {
       expect(readFileSync(marker, "utf8")).toBe("true");
       expect(existsSync(join(dir, "search", "index.db"))).toBe(false);
     });
+
+    it.runIf(process.platform === "win32").each(["clean", "during", "after"])(
+      "retires only a fully published repair at shutdown (%s)", async timing => {
+        const marker = join(dir, "sessions", ".search-repair.json");
+        writeFileSync(marker, "true");
+        const refresh = vi.fn(async () => () => "enabled" as const);
+        const store = new WindowsSessionRepository({ aveDir: dir, refreshSearchIndexPolicy: refresh });
+        repository = store;
+        const mainId = "dddddddd-1111-2222-3333-444444444444";
+        mockSessionWrites().mockImplementation(async (message, grant, _signal, _limit, prepare) => {
+          const fields = message.split("\n");
+          expect(fields[4]).toBe(mainId);
+          prepare?.();
+          grant();
+          writeFileSync(join(dir, "sessions", `${mainId}.jsonl`), fields.slice(8).join("\n"));
+          return "C";
+        });
+        const save = () => store.saveSession(mainId, [{ role: "user", content: "late message", meta: { messageId: mainId } }]);
+        const events: string[] = [];
+        let first = true;
+        let recovered = false;
+        vi.spyOn(core, "updateSessionIndex").mockImplementation(async request => {
+          const command = JSON.parse(request);
+          events.push(command.op);
+          if (command.op === "seal" && first) {
+            first = false;
+            if (timing === "during") await save();
+            store.closeSearchIndex();
+            if (timing === "after") await save();
+          }
+          if (command.op === "clear") rmSync(marker);
+          if (command.op === "rows" && command.rows.some((r: { content: string }) => r.content.includes("late message"))) recovered = true;
+          return command.op === "check" ? "present" : "ok";
+        });
+        await store.verifyOrRebuildSearchIndex();
+        await store.searchIndexIdle();
+        expect(await store.searchSessionsIncludingHistory("late")).toEqual({ unanswered: "unavailable" });
+        expect(refresh).toHaveBeenCalledOnce();
+        const clean = timing === "clean";
+        expect(events).toEqual(clean ? ["begin", "seal", "commit", "clear"] : ["begin", "seal", "commit"]);
+        expect(existsSync(marker)).toBe(!clean);
+        events.length = 0;
+        repository = new WindowsSessionRepository({ aveDir: dir, refreshSearchIndexPolicy: refresh });
+        await repository.verifyOrRebuildSearchIndex();
+        expect(events).toEqual(clean ? ["check"] : ["begin", "rows", "seal", "commit", "clear"]);
+        expect(recovered).toBe(!clean);
+        expect(existsSync(marker)).toBe(false);
+      },
+    );
 
     it.runIf(process.platform === "win32")("publishes a full repair marker through the owner before rebuilding a named legacy marker", async () => {
       const marker = join(dir, "sessions", ".search-repair.json");
@@ -654,7 +818,7 @@ describe("SessionRepository", () => {
       expect(readFileSync(source, "utf8")).toBe(raw);
     });
 
-    it.runIf(process.platform === "win32")("finishes a rebuild although a save lands during it, then adds only that conversation", async () => {
+    it.runIf(process.platform === "win32").each(["open", "matches", "begin"])("publishes the save made during a rebuild with shutdown at %s", async closeAt => {
       const [quiet, busy] = ["aaaaaaaa", "bbbbbbbb"].map(head => `${head}-1111-2222-3333-444444444444`);
       const row = (content: string) => ({ role: "user", content, meta: { messageId: content } });
       const file = (id: string) => join(dir, "sessions", `${id}.jsonl`);
@@ -674,6 +838,7 @@ describe("SessionRepository", () => {
       vi.spyOn(core, "updateSessionIndex").mockImplementation(async request => {
         const command = JSON.parse(request);
         commands.push(command);
+        if (saved && command.op === closeAt) store.closeSearchIndex();
         if (command.op === "seal" && !saved) {
           saved = true;
           await repository.saveSession(busy, [row("during")]);
@@ -682,16 +847,73 @@ describe("SessionRepository", () => {
       });
       await repository.verifyOrRebuildSearchIndex();
       await store.searchIndexIdle();
+      if (closeAt === "matches") {
+        expect(commands.map(({ op }) => op)).toEqual(["begin", "rows", "seal", "commit", "check", "matches"]);
+        expect(existsSync(marker)).toBe(true);
+        return;
+      }
       expect(commands.map(({ op }) => op)).toEqual(["begin", "rows", "seal", "commit", "check", "matches", "begin", "rows", "seal", "commit", "clear"]);
       expect(commands.filter(({ op }) => op === "begin").map(({ rebuild }) => rebuild)).toEqual([true, false]);
       expect(commands[7].rows).toMatchObject([{ sessionId: busy, content: expect.stringContaining("during") }]);
     });
 
-    it.runIf(process.platform === "win32")("does not supersede an index publication with an interactive probe", async () => {
+    it.runIf(process.platform === "win32").each(["rebuild", "incremental"])("isolates one unknown scope and restores only that row through the owner (%s)", async mode => {
+      const good = "aaaaaaaa-1111-2222-3333-444444444444";
+      const bad = "bbbbbbbb-1111-2222-3333-444444444444";
+      const marker = join(dir, "sessions", ".search-repair.json");
+      const path = join(dir, "sessions", `${bad}.meta.json`);
+      const transcript = join(dir, "sessions", `${bad}.jsonl`);
+      writeFileSync(join(dir, "sessions", `${good}.jsonl`), JSON.stringify(first));
+      writeFileSync(transcript, JSON.stringify(second));
+      writeFileSync(path, "{");
+      if (mode === "rebuild") writeFileSync(marker, "true");
+      mockSessionWrites().mockImplementation(async (message, grant) => {
+        grant();
+        writeFileSync(transcript, message.split("\n").slice(8).join("\n"));
+        return "C";
+      });
+      const store = new WindowsSessionRepository({ aveDir: dir, refreshSearchIndexPolicy: async () => () => "enabled" });
+      repository = store;
+      const commands: { op: string; rows?: unknown[]; rebuild?: boolean }[] = [];
+      vi.spyOn(core, "updateSessionIndex").mockImplementation(async request => {
+        const command = JSON.parse(request);
+        commands.push(command);
+        if (command.op === "clear") rmSync(marker);
+        return command.op === "check" ? "present" : command.op === "matches" ? "changed" : "ok";
+      });
+      vi.spyOn(core, "searchSessions").mockResolvedValue(JSON.stringify({
+        hits: [{ sessionId: good, timestamp: "", sessionKind: "main", title: "", matchedMessage: "healthy" }],
+        gaps: [],
+      }));
+      if (mode === "rebuild") await store.verifyOrRebuildSearchIndex();
+      else await store.saveSession(bad, [second]);
+      await store.searchIndexIdle();
+      expect(commands.find(command => command.op === "rows")?.rows).toMatchObject(
+        mode === "rebuild" ? [{ sessionId: good }] : [{ remove: bad }],
+      );
+      expect(commands.map(command => command.op)).toContain("commit");
+      expect(existsSync(marker)).toBe(true);
+      expect(readFileSync(path, "utf8")).toBe("{");
+      commands.length = 0;
+      expect(await store.searchSessionsWithCurrentPolicy("healthy")).toMatchObject([{ sessionId: good }]);
+      expect(commands).toEqual([]);
+      writeFileSync(path, JSON.stringify({ projectRoot: "C:/Work/Restored" }));
+      await store.searchSessionsWithCurrentPolicy("healthy");
+      expect(commands.find(command => command.op === "begin")?.rebuild).toBe(false);
+      expect(commands.find(command => command.op === "rows")?.rows).toMatchObject([
+        { sessionId: bad, projectRoot: "C:/Work/Restored", content: expect.stringContaining("reply") },
+      ]);
+      expect(commands.map(command => command.op).slice(-2)).toEqual(["commit", "clear"]);
+      expect(existsSync(marker)).toBe(false);
+      expect(existsSync(join(dir, "search", "index.db"))).toBe(false);
+    });
+
+    it.runIf(process.platform === "win32").each(["same", "other"])("does not supersede an index publication with a probe from the %s repository", async source => {
       writeFileSync(join(dir, "sessions", ".search-repair.json"), "true");
       const refresh = vi.fn(async () => () => "enabled" as const);
       const store = new WindowsSessionRepository({ aveDir: dir, refreshSearchIndexPolicy: refresh });
       repository = store;
+      const reader = source === "same" ? store : new WindowsSessionRepository({ aveDir: dir, refreshSearchIndexPolicy: refresh });
       const read = vi.spyOn(core, "searchSessions").mockResolvedValue('{"hits":[],"gaps":[]}');
       let result: ReturnType<typeof store.searchSessionsWithCurrentPolicy> | undefined;
       const events: string[] = [];
@@ -700,7 +922,7 @@ describe("SessionRepository", () => {
         events.push(op);
         if (op === "clear") rmSync(join(dir, "sessions", ".search-repair.json"));
         if (op === "seal") {
-          result = store.searchSessionsWithCurrentPolicy("needle");
+          result = reader.searchSessionsWithCurrentPolicy("needle");
           await Promise.resolve();
           expect(refresh).toHaveBeenCalledOnce();
         }
@@ -712,6 +934,64 @@ describe("SessionRepository", () => {
       expect(events).toContain("commit");
       expect(read).toHaveBeenCalledOnce();
       expect(refresh).toHaveBeenCalledTimes(2);
+      if (reader !== store) reader.closeSearchIndex();
+    });
+
+    it.runIf(process.platform === "win32")("still schedules idle inventory when boot has a pending native row", async () => {
+      class Store extends WindowsSessionRepository {
+        scheduled = 0;
+        protected override scheduleSearchReconciliation() {
+          this.scheduled++;
+          super.scheduleSearchReconciliation();
+        }
+      }
+      const store = new Store({ aveDir: dir, refreshSearchIndexPolicy: async () => () => "enabled" });
+      repository = store;
+      const pending = "aaaaaaaa-1111-2222-3333-444444444444";
+      mockSessionWrites().mockImplementation(async (message, grant) => {
+        grant();
+        writeFileSync(join(dir, "sessions", `${pending}.jsonl`), message.split("\n").slice(8).join("\n"));
+        return "C";
+      });
+      const commands: string[] = [];
+      vi.spyOn(core, "updateSessionIndex").mockImplementation(async request => {
+        const { op } = JSON.parse(request);
+        commands.push(op);
+        return op === "check" ? "present" : op === "matches" ? "same" : "ok";
+      });
+      await store.saveSession(pending, [first], "before-journal");
+      expect(commands).toEqual([]);
+      await store.verifyOrRebuildSearchIndex();
+      expect(commands).toEqual(["check", "matches", "clear"]);
+      expect(store.scheduled).toBe(1);
+    });
+
+    it.runIf(process.platform === "win32")("uses only the attached owner to inventory and restore missing rows", async () => {
+      class Store extends WindowsSessionRepository {
+        reconcile() { return this.reconcileMissingSearchRows(new AbortController().signal); }
+      }
+      const store = new Store({ aveDir: dir });
+      const missing = "aaaaaaaa-1111-2222-3333-444444444444";
+      writeFileSync(join(dir, "sessions", `${missing}.jsonl`), JSON.stringify(first));
+      const generation = "0x1234567890abcdef:0x0123456789abcdef0123456789abcdef:0x0123456789abcdef";
+      const rows = Array.from({ length: 128 }, (_, i) => [String(i + 1), id]);
+      const read = vi.spyOn(core, "searchSessions").mockResolvedValueOnce("null")
+        .mockResolvedValueOnce(JSON.stringify({ generation, rows }))
+        .mockResolvedValueOnce(JSON.stringify({ generation: generation.replace(/f$/, "0"), rows: [] }))
+        .mockResolvedValueOnce(JSON.stringify({ generation, rows: [["9007199254740993", id]] }));
+      const update = vi.spyOn(core, "updateSessionIndex").mockResolvedValue("ok");
+      try {
+        await expect(store.reconcile()).rejects.toThrow("Invalid session index page");
+        await expect(store.reconcile()).rejects.toThrow("Session index changed");
+        expect(update).not.toHaveBeenCalled();
+        await store.reconcile();
+        expect(read.mock.calls.map(([raw]) => JSON.parse(raw).afterRowId)).toEqual(["0", "0", "128", "0"]);
+        const commands = update.mock.calls.map(([raw]) => JSON.parse(raw));
+        expect(commands.map(({ op }) => op)).toEqual(["begin", "rows", "seal", "commit"]);
+        expect(commands[0]).toMatchObject({ rebuild: false, generation });
+        expect(commands[1].rows).toMatchObject([{ sessionId: missing, content: expect.stringContaining("안녕") }]);
+        expect(existsSync(join(dir, "search", "index.db"))).toBe(false);
+      } finally { store.closeSearchIndex(); }
     });
 
     it.runIf(process.platform === "win32")("asks the core for one search at a time when searches overlap", async () => {
@@ -1640,12 +1920,12 @@ describe("SessionRepository", () => {
       .toBe(`${JSON.stringify(first)}\n${JSON.stringify(second)}\n`);
     const reopened = new WindowsSessionRepository({ aveDir: dir });
     expect(reopened.loadSession(sessionId)).toEqual([first, second]);
-    expect(reopened.loadSessionMetadata(sessionId)).toMatchObject({ sessionKind: "main", title: "Saved conversation" });
+    expect(metadataIfReadable(reopened.readSessionMetadataStrict(sessionId))).toMatchObject({ sessionKind: "main", title: "Saved conversation" });
     expect(reopened.listSessions()).toMatchObject([{ id: sessionId, title: "Saved conversation" }]);
 
     await reopened.deleteSession(sessionId);
     expect(repository.loadSession(sessionId)).toBeNull();
-    expect(repository.loadSessionMetadata(sessionId)).toBeNull();
+    expect(metadataIfReadable(repository.readSessionMetadataStrict(sessionId))).toBeNull();
     expect(repository.listSessions()).toEqual([]);
     reopened.closeSearchIndex();
   });

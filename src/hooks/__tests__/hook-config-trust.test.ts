@@ -22,6 +22,7 @@ import {
 import { runHookTrustWorkflow } from "../hook-trust-prompt.js";
 import { acceptHookTrust, listHookTrustState } from "../hook-trust-commands.js";
 import { wireHookSystem } from "../../boot/steps/hook-system-wiring.js";
+import { homeAsTilde } from "../../shared/home-tilde.js";
 import { writeJsonConfig, hookDirLayout, type HookDirLayout } from "./test-helpers.js";
 
 let tmpDir: string;
@@ -309,7 +310,7 @@ describe("hooks.json /permission hooks accept restores + loads", () => {
     expect(configRow?.state).toBe("trusted");
     expect(configRow?.source).toBe("config");
     expect(configRow?.entryCount).toBe(1);
-    expect(configRow?.entries?.[0]).toMatchObject({ event: "pre", command: join(hooksDir, "policy.sh") });
+    expect(configRow?.entries?.[0]).toMatchObject({ event: "pre", command: homeAsTilde(join(hooksDir, "policy.sh")) });
   });
 
   it("accept rejects an identity that is not the exact config literal (no traversal)", async () => {

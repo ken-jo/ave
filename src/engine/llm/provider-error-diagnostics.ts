@@ -1,7 +1,38 @@
-import type { ErrorCategory } from "./error-classifier.js";
+import type { StreamEvent } from "./types.js";
+import { isConnectionFailure, isPermanentProxyFailure, type ErrorCategory } from "./error-classifier.js";
 import { isRecord } from "../../shared/is-record.js";
 import { errorMessageOrSerialized } from "../../shared/error-message.js";
 import { scrubDiagnosticSecrets } from "../../shared/dlp.js";
+
+/** Only a structured first-event refusal can leave a suspended child eligible for an explicit retry. */
+export function confirmedUnavailable(event: Extract<StreamEvent, { type: "error" }>, classification?: string) {
+  const info = event.providerError;
+  return !event.uncertainPriorAttempt && info?.origin === "provider" && info.statusCode === 503 && info.isRetryable === true
+    && !event.usage && [classification, event.classification, info.classification].every(
+      value => value === undefined || value === "network" || value === "unknown",
+    );
+}
+
+// The last is the host's own word for an answer that broke off without its end.
+const BROKEN_CONNECTION = /socket hang up|\bterminated\b|other side closed|\bepipe\b|etimedout|overloaded|stream ended without message_complete/i;
+
+/** A failure that passes by itself: the service is down or busy, the connection broke, or a limit holds for a while. */
+export function isPassingProviderFailure({ classification, providerError: info }: {
+  classification?: string; providerError?: ProviderErrorDiagnostics;
+}): boolean {
+  if (info?.isRetryable === false || isPermanentProxyFailure(info?.messagePreview ?? "")) return false;
+  const status = info?.statusCode, said = `${info?.providerCode ?? ""} ${info?.messagePreview ?? ""}`;
+  return classification === "network" || classification === "rate-limit"
+    || classification === "unknown" && (status === undefined ? isConnectionFailure(said) || BROKEN_CONNECTION.test(said) : status >= 500 || status === 408);
+}
+
+// Keep the structured event when the fallback chain exhausts its attempts.
+export class RetryableStreamEventError extends Error {
+  constructor(readonly event: Extract<StreamEvent, { type: "error" }>) {
+    super(event.error);
+    this.name = "RetryableStreamEventError";
+  }
+}
 
 export interface ProviderRateLimitDiagnostics {
   kind: "tokens-per-minute" | "requests-per-minute" | "unknown";

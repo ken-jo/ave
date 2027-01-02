@@ -108,6 +108,10 @@ export interface ToolExecutionContext {
   /** `permissions.blockReadsOutsideWorkingDirectories`; re-fence READ-tier path operands to the same allow-list writes are confined to. Threaded here because a shell tool re-runs the path policy on its own execution surface, and
    * running it with a different answer than the permission layer used would refuse at execute time exactly what the executor had just admitted. Absent is the shipped policy; reads are not confined; the setting ships off and has no UI. */
   blockReadsOutsideWorkingDirectories?: boolean;
+  /** The saved rules that close files for reading or changing, for this call. */
+  savedFileDenies?: import("../permissions/rules/scoped-rule-matcher.js").SavedFileDenies;
+  /** The project of a call that nobody is there to answer for: the isolation closes its secret files. */
+  secretsClosedIn?: string;
   /** A person approved this call after shell analysis exhausted its budget. The shell tool accepts that approval for the analysis limit only. */
   shellAnalysisLimitAdmitted?: true;
   /**
@@ -137,6 +141,8 @@ export interface ToolExecutionContext {
   windowsContainerShellCwd?: import("../permissions/shell-working-directory-identity.js").ShellWorkingDirectoryIdentity | null;
   /** The host-plan PowerShell parse made before this invocation's card; used once, only for the same text, cwd and plan. */
   preCardPowerShellParse?: import("./shell-tools.js").PreCardPowerShellParse | undefined;
+  /** The contained parse that outlasted its wait before the card; used once. The invocation stops it at its end. */
+  runningPowerShellParse?: import("./shell-tools.js").RunningPowerShellParse | undefined;
   /** Per-invocation bookkeeping the executor threads to tools. `sessionId` is declared OPTIONAL on purpose: an invocation can be raised with no conversation behind it, and tools that cannot function unattributed
    * (`ask_user_question`, `skill_load`, `session_tasks`) refuse when it is missing. The executor therefore omits the key rather than substituting a placeholder, which would make every one of those refusals unreachable. */
   metadata: { sessionId?: string } & Record<string, unknown>;

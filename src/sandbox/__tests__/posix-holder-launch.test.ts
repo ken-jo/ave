@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { MxcExecutableNotAdmissibleError, prepareMxcHolderStart, resolvePosixHolderLaunch, spawnMxcBundledHolder } from "../wrap-bundled-command.js";
+import { isHostProgramNotFound } from "../../shared/host-program-path.js";
 import { aveHome } from "../../shared/ave-home.js";
 import { setProcessPlatform } from "../../__tests__/support/process-platform.js";
 import { getLocale, setLocale } from "../../i18n/index.js";
@@ -33,6 +34,17 @@ describe.runIf(process.platform === "darwin" || process.platform === "linux")("P
     program(bin, "fake-node", "\x7fELF-not-a-script");
   });
   afterAll(() => rmSync(root, { recursive: true, force: true }));
+
+  it("tells a program that is not there from one it may not run", () => {
+    const failure = (command: string): unknown => {
+      try { return resolvePosixHolderLaunch(command, { PATH: bin }); } catch (error) { return error; }
+    };
+    expect(failure("not-installed")).toBeInstanceOf(MxcExecutableNotAdmissibleError);
+    expect(isHostProgramNotFound(failure("not-installed"))).toBe(true);
+    program(bin, "odd-interpreter", "#!/usr/bin/env -S fake-node\n");
+    expect(failure("odd-interpreter")).toBeInstanceOf(MxcExecutableNotAdmissibleError);
+    expect(isHostProgramNotFound(failure("odd-interpreter"))).toBe(false);
+  });
 
   it.each([
     ["darwin", "en", "[Oo]pen a narrower project folder"],

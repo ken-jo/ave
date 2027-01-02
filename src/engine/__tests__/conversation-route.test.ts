@@ -32,6 +32,7 @@ import { MODEL_CALL_FUNCTION_IDS } from "../telemetry/model-call-ids.js";
 import { contextBudgetForCurrentRuntime } from "../turn/compaction.js";
 import type { TurnCallbacks } from "../turn/types.js";
 import { makeConversationLoopDeps } from "./conversation-loop-test-helpers.js";
+import { metadataIfReadable } from "../../memory/session-metadata-read.js";
 
 vi.mock("../llm/provider-factory.js", async (original) => ({
   ...await original<typeof import("../llm/provider-factory.js")>(),
@@ -278,7 +279,7 @@ describe("a model route per conversation", () => {
 
     const { sessions } = deps().memoryManager;
     const id = loop.getSessionId();
-    await sessions.saveSessionMetadata(id, { ...sessions.loadSessionMetadata(id), chatRoute: { kind: "api", vendor: "openai" } as never });
+    await sessions.saveSessionMetadata(id, { ...metadataIfReadable(sessions.readSessionMetadataStrict(id)), chatRoute: { kind: "api", vendor: "openai" } as never });
     const reopened = await openLoop();
     await reopened.loadSession(id);
     await send(reopened, "Again.");
@@ -377,12 +378,12 @@ describe("a model route per conversation", () => {
     const id = loop.getSessionId();
     const messages = loop.history.getMessages();
     await sessions.saveCheckpointSnapshot(id, 1, messages);
-    await sessions.saveSessionMetadata(id, sessions.appendCheckpoint(sessions.loadSessionMetadata(id) ?? {}, {
+    await sessions.saveSessionMetadata(id, sessions.appendCheckpoint(metadataIfReadable(sessions.readSessionMetadataStrict(id)) ?? {}, {
       id: "checkpoint", triggeredAt: new Date().toISOString(), trigger: "manual", ctxUsageAtTrigger: 0.5, summary: null,
       messageCountAtTrigger: messages.length, compactNum: 1,
     }));
     const { newSessionId } = await loop.branchFromCheckpoint(1);
-    expect(sessions.loadSessionMetadata(newSessionId)?.chatRoute).toEqual(route);
+    expect(metadataIfReadable(sessions.readSessionMetadataStrict(newSessionId))?.chatRoute).toEqual(route);
   });
 });
 
