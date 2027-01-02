@@ -500,10 +500,11 @@ describe("local-api-server", () => {
       const { first, next, auth, start, core } = listener();
       await start();
       const before = readInfo(home);
-      const gate = Promise.withResolvers<void>();
+      let resume!: () => void;
+      const gate = new Promise<void>(resolve => { resume = resolve; });
       const wait = vi.spyOn(core, "listenerRestored");
       if (paused) wait.mockImplementationOnce(async reader => {
-        await gate.promise;
+        await gate;
         return !reader.aborted && core.profileRestored();
       });
       first.abort();
@@ -512,7 +513,7 @@ describe("local-api-server", () => {
         await vi.waitFor(() => expect(wait).toHaveBeenCalledOnce());
         expect(readInfo(home).port).toBe(0);
         expect(auth).toHaveBeenCalledTimes(1);
-        gate.resolve();
+        resume();
       }
       const result = await pending;
       const after = readInfo(home);
