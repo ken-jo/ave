@@ -1200,7 +1200,14 @@ describe("builtin shell — Windows MXC containers", () => {
       if (plan === undefined || launch === undefined) throw new Error("Expected the container plan and the launch mock");
       const parser = hangingChild();
       let first = true;
+      const close = (code: number) => {
+        Object.assign(parser, { exitCode: code });
+        parser.emit("exit", code, null);
+        parser.emit("close", code, null);
+      };
+      const ended = vi.fn(() => { queueMicrotask(() => { close(1); }); });
       childProcessMock.spawn.mockImplementation((file: string, args: readonly string[], options: unknown) => {
+        if (/taskkill\.exe$/iu.test(file) && args.includes(String(parser.pid))) ended();
         if (!args.includes(PARSER_REQUEST) || !first) return launch(file, args, options);
         first = false;
         return parser;
@@ -1211,15 +1218,13 @@ describe("builtin shell — Windows MXC containers", () => {
         { timeoutSeconds: 7, keep: (kept) => { running = kept; } })).toBeUndefined();
       if (running === undefined) throw new Error("Expected the running parse");
       await vi.waitFor(() => expect(first).toBe(false));
-      expect(parser.kill).not.toHaveBeenCalled();
+      expect(ended).not.toHaveBeenCalled();
       const answer = () => {
         (parser.stdout as PassThrough).end(PARSED);
         (parser.stderr as PassThrough).end();
-        Object.assign(parser, { exitCode: 0 });
-        parser.emit("exit", 0, null);
-        parser.emit("close", 0, null);
+        close(0);
       };
-      return { running, parser, answer };
+      return { running, ended, answer };
     }
     const parserLaunches = () => mxcLaunchMock.prepare.mock.calls
       .filter(([input]) => isParserLaunch(input as { commandLine: string })).length;
@@ -1236,11 +1241,11 @@ describe("builtin shell — Windows MXC containers", () => {
 
     it("hands its answer to the tool, which starts no second parser", async () => {
       const ctx = { ...context("outlasting"), cwd };
-      const { running, parser, answer } = await outlast(ctx);
+      const { running, ended, answer } = await outlast(ctx);
       const executing = executePowerShell({ ...ctx, runningPowerShellParse: running });
       answer();
       expect(await executing).toMatchObject({ isError: false, metadata: { sandboxed: true } });
-      expect(parser.kill).not.toHaveBeenCalled();
+      expect(ended).not.toHaveBeenCalled();
       expect(parserLaunches()).toBe(1);
     });
 
@@ -1251,9 +1256,9 @@ describe("builtin shell — Windows MXC containers", () => {
       { other: "conversation", change: (running: RunningPowerShellParse) => ({ ...running, sessionId: "another" }) },
     ])("is ended and read fresh when it belongs to another $other", async ({ change }) => {
       const ctx = { ...context("outlasting-other"), cwd };
-      const { running, parser } = await outlast(ctx);
+      const { running, ended } = await outlast(ctx);
       expect(await executePowerShell({ ...ctx, runningPowerShellParse: change(running) })).toMatchObject({ isError: false });
-      expect(parser.kill).toHaveBeenCalledOnce();
+      await vi.waitFor(() => expect(ended).toHaveBeenCalledOnce());
       expect(parserLaunches()).toBe(2);
     });
 
@@ -1272,12 +1277,12 @@ describe("builtin shell — Windows MXC containers", () => {
     it("ends with the request that the person stops while the tool waits for it", async () => {
       const abort = new AbortController();
       const ctx = { ...context("outlasting-stopped"), cwd, abortSignal: abort.signal };
-      const { running, parser } = await outlast(ctx);
+      const { running, ended } = await outlast(ctx);
       const executing = executePowerShell({ ...ctx, runningPowerShellParse: running }).catch(() => undefined);
       await afterQueuedCallbacks();
       abort.abort(new Error("stopped"));
       await executing;
-      expect(parser.kill).toHaveBeenCalledOnce();
+      await vi.waitFor(() => expect(ended).toHaveBeenCalledOnce());
       expect(mxcLaunchMock.prepare).toHaveBeenCalledOnce();
     });
   });
