@@ -5,6 +5,9 @@ import { expandReadDenyGlobLinuxSteps, finishInTurns, type GlobWalkListings } fr
 /** A look-up that takes longer fails, and its caller says what follows. */
 const LOOK_UP_MS = 10_000;
 
+/** The closed files' one spelling: `/` between names on every system, as saved rules are written. Windows opens it too. */
+export const withSlashes = (path: string): string => process.platform === "win32" ? path.replaceAll("\\", "/") : path;
+
 interface KeptLookUp { readonly folders: ReadonlyMap<string, string>; readonly result: unknown }
 const keptLookUps = new Map<string, KeptLookUp>();
 const MAX_KEPT_LOOK_UPS = 32;
@@ -25,7 +28,7 @@ export interface LookUpRound {
 }
 export const newLookUpRound = (): LookUpRound => ({ started: BigInt(Date.now()) * 1_000_000n, stamps: new Map(), listings: new Map() });
 
-/** The time of the last change of a folder's entries. On macOS and Linux no program can set it back. None for a folder that cannot be looked at: it is listed anew, and held when that fails too. */
+/** The time of the last change of a folder's entries. On macOS and Linux no program can set it back, on Windows one of the same user can. None for a folder that cannot be looked at: it is listed anew, and held when that fails too. */
 function folderStamp(path: string): { text: string; changed: bigint } | undefined {
   let info: BigIntStats | undefined;
   try { info = lstatSync(path, { bigint: true, throwIfNoEntry: false }); } catch { return undefined; }
@@ -108,18 +111,19 @@ async function look<T>(key: string, signal: AbortSignal, round: LookUpRound, wal
   return result;
 }
 
-/** The names in each folder at and below `root`, read by `read`. A folder whose names could not be read has none to give. `key` stands for what `read` does. */
+/** The names in each folder at and below `root`, read by `read`, each folder in the spelling of `withSlashes`. A folder whose names could not be read has none to give. `key` stands for what `read` does. */
 export async function lookThrough<T>(
   root: string, key: string, signal: AbortSignal, round: LookUpRound,
   read: (folders: Iterable<readonly [folder: string, names: readonly string[] | undefined]>) => Generator<undefined, T, undefined>,
 ): Promise<T> {
-  return look(JSON.stringify(["through", root, key]), signal, round, function* (listings) {
+  const top = withSlashes(root);
+  return look(JSON.stringify(["through", top, key]), signal, round, function* (listings) {
     // A pattern that no name can match: the walk is wanted, not its result.
-    yield* expandReadDenyGlobLinuxSteps(`${root}/**/*.`, [root], new Set(), { anchor: root, listings });
+    yield* expandReadDenyGlobLinuxSteps(`${top}/**/*.`, [top], new Set(), { anchor: top, listings });
     return yield* read((function* () {
       for (const folder of listings.folders) {
         const listing = round.listings.get(folder);
-        if (listing !== undefined) yield [folder, Array.isArray(listing) ? listing.map(entry => entry.name) : undefined] as const;
+        if (listing !== undefined) yield [withSlashes(folder), Array.isArray(listing) ? listing.map(entry => entry.name) : undefined] as const;
       }
     })());
   });

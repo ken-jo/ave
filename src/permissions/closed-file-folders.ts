@@ -1,10 +1,17 @@
 import { posix } from "node:path";
 import { baseAllowedDirectories } from "./base-allowed-directories.js";
-import { lookThrough, newLookUpRound, type LookUpRound } from "./kept-pattern-look-up.js";
-import { atOrUnder } from "./mxc-posix.js";
+import { lookThrough, newLookUpRound, withSlashes, type LookUpRound } from "./kept-pattern-look-up.js";
+import { atOrUnder as pathAtOrUnder } from "./mxc-posix.js";
 import { denyCovers, denyNames, denyReaches, type IsolatedFileDeny } from "./rules/scoped-rule-matcher.js";
 import { resolvePathForPolicy } from "./sensitive-paths.js";
 import { withLocalityDecision } from "../shared/local-path-io.js";
+
+/** Paths in the spelling of `withSlashes`. Windows has one file under both cases of a name; elsewhere paths are given as the disk keeps them. */
+export const atOrUnder = (path: string, root: string): boolean => pathAtOrUnder(path, root, process.platform === "win32");
+
+/** One key for every spelling of a path that the disk takes for the same file. */
+const keyOf = (path: string): string => process.platform === "win32" ? withSlashes(path).toLowerCase() : path;
+const strictlyUnder = (path: string, root: string): boolean => keyOf(path) !== keyOf(root) && atOrUnder(path, root);
 
 /** More folders than this would outgrow the profile. */
 const MAX_LOCKED_FOLDERS = 400;
@@ -29,20 +36,20 @@ export interface ClosedPath extends HeldBy { readonly root: string }
 
 /** The write folders to look through: the shared temporary folders hold what all programs of this computer leave there. */
 export function withoutSharedTemporaryFolders(writes: Iterable<string>): readonly string[] {
-  const shared = withLocalityDecision(() => new Set(baseAllowedDirectories().map(path => resolvePathForPolicy(path))));
-  return [...new Set(writes)].filter(path => !shared.has(path));
+  const shared = withLocalityDecision(() => new Set(baseAllowedDirectories().map(path => keyOf(resolvePathForPolicy(path)))));
+  return [...new Set(writes)].filter(path => !shared.has(keyOf(path))).map(withSlashes);
 }
 
 /** The folders above these closed paths, up to the write folder each was found in. */
 export function foldersAbove(closed: readonly ClosedPath[], unfinished: readonly HeldBy[], named: readonly ClosedPath[] = []): LockedFolders {
   const above = ({ root, path }: ClosedPath) => {
     const folders: string[] = [];
-    for (let folder = posix.dirname(path); folder !== root && atOrUnder(folder, root, false); folder = posix.dirname(folder)) folders.push(folder);
+    for (let folder = posix.dirname(path); strictlyUnder(folder, root); folder = posix.dirname(folder)) folders.push(folder);
     return folders;
   };
   const reasons = new Map<string, HeldBy>(), wholes = new Map(unfinished.map(each => [each.path, each]));
   const reasonFor = (folders: readonly string[], { rule, path }: HeldBy) => {
-    for (const folder of folders) if (!reasons.has(folder)) reasons.set(folder, rule === undefined ? { path } : { rule, path });
+    for (const folder of folders) if (!reasons.has(keyOf(folder))) reasons.set(keyOf(folder), rule === undefined ? { path } : { rule, path });
   };
   // By the entry of a write folder they lie in, which is given up as a whole when there are too many.
   const entries = new Map<string, Set<string>>();
@@ -63,12 +70,12 @@ export function foldersAbove(closed: readonly ClosedPath[], unfinished: readonly
     if (count <= MAX_LOCKED_FOLDERS) folders.push(...inside);
     else {
       folders.push(entry);
-      wholes.set(entry, { ...reasons.get(entry), path: entry });
+      wholes.set(entry, { ...reasons.get(keyOf(entry)), path: entry });
     }
   }
   return {
     folders: folders.sort(), wholly: [...wholes.keys()], unfinished, closed: [...closed, ...named],
-    heldBy: folder => reasons.get(folder) ?? [...wholes].find(([whole]) => folder !== whole && atOrUnder(folder, whole, false))?.[1],
+    heldBy: folder => reasons.get(keyOf(folder)) ?? [...wholes].find(([whole]) => strictlyUnder(withSlashes(folder), whole))?.[1],
   };
 }
 
@@ -82,7 +89,7 @@ function* closedIn(
   for (const [folder, names] of folders) {
     for (const { deny, closes, closed } of closedFolders) {
       const isClosed = (at: string): boolean => {
-        if (at === root || !atOrUnder(at, root, false)) return false;
+        if (!strictlyUnder(at, root)) return false;
         const known = closed.get(at) ?? (isClosed(posix.dirname(at)) || closes(at));
         closed.set(at, known);
         return known;
@@ -110,7 +117,7 @@ export async function closedPathsBelow(root: string, denies: readonly IsolatedFi
  */
 export async function foldersOfClosedFiles(denies: readonly IsolatedFileDeny[], writes: readonly string[], signal: AbortSignal): Promise<LockedFolders> {
   const closed: ClosedPath[] = [], unfinished: HeldBy[] = [], round = newLookUpRound();
-  const roots = [...new Set(writes)];
+  const roots = [...new Set(writes)].map(withSlashes);
   for (const root of withoutSharedTemporaryFolders(roots)) {
     // A rule that closes the whole write folder leaves no name in it open.
     const patterns = denies.filter(deny => deny.pattern && denyReaches(deny, root) && !denyCovers(deny, root));
@@ -123,6 +130,6 @@ export async function foldersOfClosedFiles(denies: readonly IsolatedFileDeny[], 
       unfinished.push({ rule: patterns[0]?.rule ?? "", path: root });
     }
   }
-  const named = roots.flatMap(root => denies.filter(deny => !deny.pattern && atOrUnder(deny.path, root, false)).map(({ rule, path }) => ({ root, rule, path })));
+  const named = roots.flatMap(root => denies.filter(deny => !deny.pattern && atOrUnder(deny.path, root)).map(({ rule, path }) => ({ root, rule, path })));
   return foldersAbove(closed, unfinished, named);
 }
