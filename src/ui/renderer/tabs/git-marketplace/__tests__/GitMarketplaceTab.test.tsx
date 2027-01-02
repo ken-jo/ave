@@ -1467,6 +1467,9 @@ describe("GitMarketplaceTab Updates card (design §18.9)", () => {
     expect(screen.getByTestId("git-marketplace:updates:history-reset")).toHaveTextContent("marketplaces/updates.json");
     expect(screen.getByTestId("git-marketplace:updates:cadence")).toHaveTextContent("아직 확인하지 않음");
 
+    act(() => fake.emitUpdateStatus(updateStatus({ historyUnreadable: true })));
+    expect(await screen.findByTestId("git-marketplace:updates:history-unreadable")).toHaveTextContent("자동 업데이트를 멈춥니다");
+
     act(() => fake.emitUpdateStatus(updateStatus({ discovery: { lastAttemptAt: checked, lastSuccessAt: checked, result: "partial", nextAt: next } })));
     const partial = await screen.findByTestId("git-marketplace:updates:partial");
     expect(partial).toHaveTextContent("일부 소스에 연결하지 못해");

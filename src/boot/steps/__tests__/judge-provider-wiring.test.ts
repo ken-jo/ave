@@ -192,6 +192,114 @@ describe("judge configured provider wiring", () => {
     }
   });
 
+  it("keeps the limit on reading outside the project while the settings cannot be read, names the file, and follows it once it can", async () => {
+    const directory = mkdtempSync(join(tmpdir(), "read-limit-wiring-"));
+    vi.resetModules();
+    const { configureHostResources } = await import("../../../main/host-resources.js");
+    configureHostResources({ resourcePath: resolve("resources"), isPackaged: false });
+    vi.doMock("../reviewer-wiring.js", () => ({ wireReviewerAgent: () => ({ recentlyDenied: { setReplayResolver: vi.fn() } }) }));
+    vi.doMock("../judge-wiring.js", () => ({ wireJudgeAgent: vi.fn() }));
+    const settingsPath = join(directory, "settings.json");
+    vi.doMock("../../../permissions/permission-settings-store.js", async (importOriginal) => {
+      const actual = await importOriginal<typeof import("../../../permissions/permission-settings-store.js")>();
+      return {
+        ...actual,
+        permissionSettingsPath: () => settingsPath,
+        inspectReviewerSettings: async (_path: string | undefined, catalog: Parameters<typeof actual.inspectReviewerSettings>[1]) => {
+          reads++;
+          await held;
+          if (untrusted) throw new Error("untrusted");
+          const read = actual.inspectReviewerSettings(settingsPath, catalog);
+          lastRead = read;
+          return read;
+        },
+      };
+    });
+    let untrusted = false;
+    let reads = 0;
+    let held: Promise<void> | undefined;
+    let lastRead: Promise<unknown> | undefined;
+    const start = async () => {
+      const { wireReviewerAndPermissions } = await import("../reviewer-permission-wiring.js");
+      const permissionManager = new PermissionManager(join(directory, "permissions.json"));
+      const deliver = vi.fn((_cue: unknown) => ({ accepted: true }));
+      const context = {
+        host: { ...createBootHostFixture(), desktop: { getAppWindows: () => [] } }, toolRegistry: { setDenyRules: vi.fn() }, permissionManager,
+        approvalGate: { setOwnerAwayAutoSkipMinutes: vi.fn() }, notificationService: { deliver },
+        settingsService: { get: (key: string) => key === "llm" ? structuredClone(DEFAULT_SETTINGS.llm) : {}, getSecret: () => null, onChanged: vi.fn() },
+        providerFetch: () => unusedNetworkFetch, singleHopNetworkFetch: unusedNetworkFetch,
+        getMainWindow: () => null, subscriptionProviderFactory: vi.fn(() => null),
+      };
+      await wireReviewerAndPermissions(context as never);
+      return {
+        deliver, limited: () => permissionManager.getBlockReadsOutsideWorkingDirectories(),
+        rewire: () => (context as unknown as { rewireReviewerAgent: () => Promise<void> }).rewireReviewerAgent(),
+      };
+    };
+    const write = (blockReadsOutsideWorkingDirectories: boolean) => writeFileSync(settingsPath, JSON.stringify({ permissions: { blockReadsOutsideWorkingDirectories } }));
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const missing = await start();
+      expect(missing.limited()).toBe(false);
+      expect(missing.deliver).not.toHaveBeenCalled();
+
+      write(true);
+      await missing.rewire();
+      writeFileSync(settingsPath, "{");
+      await missing.rewire();
+      expect(missing.limited()).toBe(true);
+      await missing.rewire();
+      await vi.waitFor(() => expect(missing.deliver).toHaveBeenCalledTimes(1));
+      expect(JSON.stringify(missing.deliver.mock.calls)).toContain(JSON.stringify(settingsPath).slice(1, -1));
+
+      write(false);
+      await missing.rewire();
+      untrusted = true;
+      await expect(missing.rewire()).rejects.toThrow("untrusted");
+      expect(missing.limited()).toBe(true);
+      await vi.waitFor(() => expect(missing.deliver).toHaveBeenCalledTimes(2));
+      untrusted = false;
+      await vi.advanceTimersByTimeAsync(30_000);
+      await missing.rewire();
+      writeFileSync(settingsPath, "{");
+      await missing.rewire();
+      expect(missing.limited()).toBe(false);
+      await vi.waitFor(() => expect(missing.deliver).toHaveBeenCalledTimes(3));
+
+      const unknown = await start();
+      expect(unknown.limited()).toBe(true);
+      await vi.waitFor(() => expect(unknown.deliver).toHaveBeenCalledTimes(1));
+      write(false);
+      await vi.advanceTimersByTimeAsync(30_000);
+      await vi.waitFor(() => expect(unknown.limited()).toBe(false));
+
+      const { runShutdownHooks } = await import("../../../main/app-shutdown.js");
+      writeFileSync(settingsPath, "{");
+      await unknown.rewire();
+      let release = () => {};
+      held = new Promise((done) => { release = done; });
+      reads = 0;
+      await vi.advanceTimersByTimeAsync(30_000);
+      const due = reads;
+      expect(due).toBeGreaterThan(0);
+      runShutdownHooks();
+      lastRead = undefined;
+      release();
+      held = undefined;
+      await vi.waitFor(() => expect(lastRead).toBeDefined());
+      await lastRead;
+      await vi.advanceTimersByTimeAsync(90_000);
+      expect(reads).toBe(due);
+    } finally {
+      vi.useRealTimers();
+      vi.doUnmock("../reviewer-wiring.js");
+      vi.doUnmock("../judge-wiring.js");
+      vi.doUnmock("../../../permissions/permission-settings-store.js");
+      vi.resetModules();
+      await cleanupTmpDir(directory);
+    }
+  });
+
   it("follows chat when unset and requires a pinned destination for an explicit reviewer model", async () => {
     const directory = mkdtempSync(join(tmpdir(), "reviewer-model-wiring-"));
     vi.resetModules();
