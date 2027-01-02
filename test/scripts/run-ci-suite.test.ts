@@ -472,7 +472,7 @@ describe("CI test selection fallbacks", () => {
   describe("CI scheduling scope", () => {
     const paths = [
       "config/ci-vitest-sequencer.ts", "config/vitest.analysis.config.ts", "scripts/plan-windows-tests.ts",
-      "test/scripts/plan-windows-tests.test.ts", "test/scripts/run-ci-suite.test.ts", "docs/guides/windows-setup.md",
+      "test/scripts/plan-windows-tests.test.ts", "test/scripts/run-ci-suite.test.ts", "docs/guides/ci-scheduler-example.md",
     ];
     const before = 'import { CiVitestSequencer } from "./ci-vitest-sequencer.js";\n    sequence: process.env.AVE_CI_WEIGHTED_SHARDS === "1" ? { sequencer: CiVitestSequencer } : undefined,';
     const after = before.replace("CiVitestSequencer } from", "CiVitestSequencer, WindowsBatchSequencer } from")
@@ -517,7 +517,7 @@ describe("CI test selection fallbacks", () => {
           expect(planCiSuite(eventName, pr).mode).toBe("full");
         });
       }
-      for (const other of ["src/main.ts", "package.json", ".github/workflows/ci.yml", "scripts/run-ci-suite.mjs"]) {
+      for (const other of ["src/main.ts", "package.json", ".github/workflows/ci.yml", "scripts/run-ci-suite.mjs", "README.md"]) {
         withGitOutputs(["head first second\n", diff([...paths, other]), trackedTests.join("\0")], () => {
           expect(planCiSuite(eventName, pr).mode).toBe("full");
         });

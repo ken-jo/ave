@@ -1,3 +1,5 @@
+import { isDocumentationPath } from "../hooks/pre-push-markdown-policy.mjs";
+
 // Only scheduling inputs belong here. Changes to the workflow, selection gates,
 // test setup or product code must go through the normal impact analysis.
 const analysis = "config/vitest.analysis.config.ts";
@@ -23,7 +25,7 @@ const checks = [
 
 function schedulingPaths(paths) {
   return paths.some(path => inputs.has(path))
-    && paths.every(path => inputs.has(path) || path === analysis || checks.includes(path) || path === "docs/guides/windows-setup.md");
+    && paths.every(path => inputs.has(path) || path === analysis || checks.includes(path) || isDocumentationPath(path));
 }
 
 // Only the sequencer import and the root choice of Windows ordering may differ.
