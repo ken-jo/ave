@@ -63,7 +63,8 @@ const REQUESTED_OUTPUT_REVIEW_TTL_MS = 30_000;
 
 function outputPage(evidence: RemoteWorkDecisionEvidence): RequestedOutputPage | undefined {
   if (!evidence.outputPage) return;
-  return { id: evidence.outputPage.id, login: evidence.login, authority: evidence.authority, canViewProject: canViewOutputProject };
+  return { id: evidence.outputPage.id, login: evidence.login, authority: evidence.authority, canViewProject: canViewOutputProject,
+    conversation: { sessionId: evidence.conversationId, controller: evidence.outputPage.controller } };
 }
 
 function withProjectAuthority(evidence: RemoteWorkDecisionEvidence, projectRoot: string | undefined): RemoteWorkDecisionEvidence {

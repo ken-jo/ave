@@ -356,7 +356,7 @@ export function isMcpElicitationRequest(request: ApprovalRequest | null): boolea
   );
 }
 
-export function isSessionOnlyRemember(request: Pick<ApprovalRequest, "approvalMemory"> | null | undefined): boolean {
+function isSessionOnlyRemember(request: Pick<ApprovalRequest, "approvalMemory"> | null | undefined): boolean {
   const memory = request?.approvalMemory;
   return memory?.kind === "key" && isSessionOnlyApprovalMemoryScope(memory.scope);
 }

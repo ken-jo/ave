@@ -1,3 +1,4 @@
+import { approvalSurfaceNow } from "./turn/approval-surface-now.js";
 import { MODEL_CALL_FUNCTION_IDS } from "./telemetry/model-call-ids.js";
 import type { GuidanceDropReason } from "../shared/chat-origin.js";
 import { AsyncLocalStorage } from "node:async_hooks";
@@ -1336,11 +1337,13 @@ export class ConversationLoop {
       return { text: "", toolCalls: [], route: "general", stopReason: "interrupted", projectWorkRevoked: true };
     }
     const sessionEpoch = this.sessionEpoch;
+    const turnSessionId = options?.sessionIdOverride ?? this.sessionId;
+    const approvalSurface = () => approvalSurfaceNow(this.deps, turnSessionId, options?.remoteControllerAuthority);
     const runWithPolicy = () => turnExtensionPolicyContext.run(
       resolveTurnExtensionPolicy(options?.remoteControllerAuthority, this.deps.headless === true, {
         // A helper inherits the owner's absence, never the single-use authority that opened the parent turn.
-        start: turnStartOf({ sessionId: options?.sessionIdOverride ?? this.sessionId, subagent: this.sessionKind === "subagent", host: this.deps, options }),
-        approvalSurface: this.deps.approvalSurface,
+        start: turnStartOf({ sessionId: turnSessionId, subagent: this.sessionKind === "subagent", host: { headless: this.deps.headless, approvalSurface: approvalSurface() }, options }),
+        get approvalSurface() { return approvalSurface(); },
         overlayTriggerOrigin: options?.originSource,
         ...(options?.approvalReasonPrefix ? { floor: {
           code: "other-principal", reason: options.approvalReasonPrefix,

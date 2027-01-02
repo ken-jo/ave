@@ -1924,6 +1924,7 @@ function renderTailnetWebDocument(nonce: string, state: TailnetWebPageState): st
     "<h2 id=\"assistant-heading\" data-web-message=\"assistant\"></h2>",
     "<pre id=\"assistant\"></pre>",
     "</section>",
+    "<div id=\"approval-cards\"></div>",
     "<form id=\"command\" hidden>",
     "<label for=\"input\" data-web-message=\"message\"></label>",
     "<textarea id=\"input\" autocomplete=\"off\" maxlength=\"24000\"></textarea>",

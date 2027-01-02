@@ -24,7 +24,21 @@ export interface AppControlCardContent {
   readonly argsText: string;
 }
 
-export type RequestedOutputCardChoice = "allow-once" | "deny-once";
+/** An approval card of the conversation the page shows. No choices: it is answered at the computer. */
+export interface ApprovalCardContent {
+  readonly kind: "approval";
+  readonly title: string;
+  readonly text: string;
+  readonly reason: string;
+  readonly argsText: string;
+  readonly helper?: string;
+  readonly folder?: string;
+  readonly isolation?: string;
+  readonly choices: readonly RequestedOutputCardChoice[];
+}
+
+/** "allow-session" exists on an approval card alone. */
+export type RequestedOutputCardChoice = "allow-once" | "allow-session" | "deny-once";
 export type RequestedOutputCardResolution = "desk" | "tailnet-surface" | "expired";
 
 /** Argument text as it stands, or an encoded file in place of its value: size, and the type and name the arguments state. */
@@ -32,6 +46,6 @@ export type OutputCardArgsPart = string | { readonly size: string; readonly type
 
 export type RequestedOutputCardView = { requestId: string } & (
   /** `argsParts`: set when the arguments hold encoded files. `content.argsText` is always the full text. */
-  | { content: RequestedOutputCardContent | AppControlCardContent; handle: string; argsParts?: readonly OutputCardArgsPart[] }
+  | { content: RequestedOutputCardContent | AppControlCardContent | ApprovalCardContent; handle: string; argsParts?: readonly OutputCardArgsPart[] }
   | { resolvedBy: RequestedOutputCardResolution }
 );

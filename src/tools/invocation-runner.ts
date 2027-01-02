@@ -1698,7 +1698,9 @@ async function runToolInvocationAttempt(
         if (hasRemoteApprover()) return false;
         if (permissionContext.headless === true) return true;
         if (!beganUnseen(permissionContext.start) && !checkFileAttendance && !checkShellAttendance()) return false;
-        return services.approvalGate?.hasToolApprovalRecipient?.(approvalSessionId) === false;
+        // A page counts only where the person began the turn: for a schedule, a window has to show the chat right now.
+        return services.approvalGate?.hasToolApprovalRecipient?.(approvalSessionId) === false
+          && (ownerAwayTurn || beganUnseen(permissionContext.start) || services.approvalGate.hasPageRecipient?.(approvalSessionId) !== true);
       },
       rationaleAvailable: rationaleBatchContext !== undefined || rationaleResumeContext !== undefined,
       ...(approvalCacheKey ? { approvalCacheKey } : {}),

@@ -1,3 +1,4 @@
+import { createCardAnswerRecorder } from "../../permissions/approval-record.js";
 import { surfaceForContents } from "../../main/approval-surfaces.js";
 import { MODEL_CALL_FUNCTION_IDS, type ModelCallFunctionId } from "../../engine/telemetry/model-call-ids.js";
 import { createChatGroupLifecycle } from "../chat-group-lifecycle.js";
@@ -324,6 +325,12 @@ export async function wireConversation(
     settingsService,
     memoryCaptureService,
   });
+
+  // A paired page saves what its answer remembers as the window does, also where no window is open.
+  approvalGate.setCardAnswerRecorder(createCardAnswerRecorder({
+    approvalGate, conversationLoop: { permissionManager },
+    configChanged: () => broadcastPermissionConfigChangedFromHost(ctx.host.desktop?.getAppWindows() ?? []),
+  }));
 
   let conversationLoop!: ConversationLoop;
   // Main, group and routine loops share storage, so held-session checks must inspect every other loop. A routine loop holds a chat only

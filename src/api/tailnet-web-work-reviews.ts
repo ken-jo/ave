@@ -87,7 +87,8 @@ export async function loadTailnetWebMessages(locale: Locale): Promise<Record<str
   return Object.fromEntries(Object.entries(messages).filter(([key]) => REVIEW_MESSAGE_KEYS.has(key)
     || key.startsWith("tailnetWorkReviews.") || key.startsWith("reasonCodes.")
     || key.startsWith("workflowSchedule.") || key.startsWith("workflowTemplates.joinReason.")
-    || key === "toolApprovalDialog.allowOnce" || key === "toolApprovalDialog.showFullInput" || key === "toolApprovalDialog.decisionDeny"));
+    || key === "toolApprovalDialog.allowOnce" || key === "toolApprovalDialog.showFullInput" || key === "toolApprovalDialog.decisionDeny"
+    || key === "toolApprovalDialog.decisionAllowSession" || key === "toolApprovalDialog.rowSandbox"));
 }
 
 export const TAILNET_WORK_REVIEW_STYLE = `
@@ -109,6 +110,18 @@ export const TAILNET_WORK_REVIEW_STYLE = `
   #output-execution-cards { display: grid; gap: .75rem; margin-block: .75rem; }
   #output-execution-cards .work-review-card { padding: .85rem; }
   #output-execution-cards pre { max-block-size: min(45vh, 25rem); overflow: auto; }
+  #approval-cards { display: grid; gap: .75rem; margin-block: .75rem; min-inline-size: 0; overflow-wrap: anywhere; }
+  #approval-cards article { min-inline-size: 0; border: 1px solid var(--line); border-radius: .75rem; background: var(--panel); padding: .85rem; }
+  #approval-cards h3 { margin: 0 0 .6rem; font-size: 1rem; }
+  #approval-cards pre { margin: 0; padding: .6rem; border-radius: .4rem; background: var(--surface); white-space: pre-wrap; overflow-wrap: anywhere; max-block-size: min(45vh, 25rem); overflow: auto; }
+  #approval-cards dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: .3rem .7rem; margin-block: .7rem; }
+  #approval-cards dt { color: var(--muted); }
+  #approval-cards dd { margin: 0; min-inline-size: 0; }
+  #approval-cards summary { cursor: pointer; padding-block: .35rem; }
+  .approval-actions { display: grid; grid-template-columns: 1fr 1fr; gap: .5rem; margin-block-start: .8rem; }
+  .approval-actions button { min-block-size: 44px; padding: .45rem .7rem; white-space: nowrap; }
+  .approval-actions button[data-choice="allow-session"], .approval-actions button:only-child { grid-column: 1 / -1; }
+  .approval-actions button[data-choice="allow-once"]:enabled { background: var(--accent); color: var(--on-accent); border-color: transparent; }
   #output-retries .work-review-card { padding: .85rem; margin-block: .75rem; }
   .work-review-body label { display: grid; gap: .25rem; margin-block: .65rem; }
   .work-review-body :is(input, select, textarea) { box-sizing: border-box; inline-size: 100%; min-inline-size: 0; color: inherit; }
@@ -144,6 +157,7 @@ export const TAILNET_WORK_REVIEW_SCRIPT = String.raw`
     const recentHeading = document.getElementById("work-review-recent-heading");
     const recentResults = document.getElementById("work-review-recent-results");
     const outputList = document.getElementById("output-execution-cards");
+    const approvalList = document.getElementById("approval-cards");
     const executionCards = new Map();
     const executionSubmissions = new Map();
     const retryList = document.getElementById("output-retries");
@@ -178,7 +192,7 @@ export const TAILNET_WORK_REVIEW_SCRIPT = String.raw`
       parent.append(element("h4", label), element("pre", value));
     }
     function updateExecutionCards(snapshot) {
-      if (!outputList) return;
+      if (!outputList || !approvalList) return;
       const visible = new Set();
       for (const card of snapshot.outputCards ?? []) {
         const id = card.requestId;
@@ -206,12 +220,14 @@ export const TAILNET_WORK_REVIEW_SCRIPT = String.raw`
         }
         const content = card.content;
         const node = element("article");
-        node.className = "work-review-card work-review-body";
-        const title = element("h3", content.toolName);
+        // A card of the conversation itself stands at the conversation, not among the work approvals.
+        const approval = content.kind === "approval";
+        node.className = approval ? "approval-card" : "work-review-card work-review-body";
+        const title = element("h3", approval ? content.title : content.toolName);
         node.append(title);
         // An app-control card: the host's own card text, then its targets.
         if (content.kind === "app-control") node.append(element("p", content.reason));
-        else {
+        else if (!approval) {
           facts(node, [[workText("outputOwner"), content.ownerId], [workText("outputServiceEndpoint"), content.serviceEndpoint],
             [workText("outputTarget"), content.target ?? workText("outputTargetUnknown")], [workText("outputCanonicalTarget"), content.canonicalTarget]]);
         }
@@ -222,26 +238,34 @@ export const TAILNET_WORK_REVIEW_SCRIPT = String.raw`
           args.setAttribute("aria-label", label);
           return args;
         };
-        const fullArgs = content.kind === "app-control" ? reveal(content.argsText) : content.argsText;
+        const fullArgs = content.kind !== undefined ? reveal(content.argsText) : content.argsText;
         // An encoded file reads as its size, type and name; what will be sent stays complete below.
         const namedArgs = card.argsParts?.map(part => typeof part === "string" ? reveal(part)
           : reveal(JSON.stringify([message("approvalAction.fileData", { size: part.size }), part.type, part.name].filter(Boolean).join(", ")))).join("");
-        node.append(element("h4", workText("arguments")), argsBlock(namedArgs ?? fullArgs, workText("arguments")));
-        if (namedArgs !== undefined) {
+        if (approval) {
+          if (content.helper) node.append(element("p", content.helper));
+          node.append(argsBlock(reveal(content.text), workText("arguments")));
+          facts(node, [[workText("approvalFolder"), content.folder], [message("toolApprovalDialog.rowSandbox"), content.isolation]]);
+          node.append(element("p", content.reason));
+        } else node.append(element("h4", workText("arguments")), argsBlock(namedArgs ?? fullArgs, workText("arguments")));
+        if (approval ? content.argsText !== content.text : namedArgs !== undefined) {
           const full = message("toolApprovalDialog.showFullInput");
           detail(node, full).append(argsBlock(fullArgs, full));
         }
         const actions = element("div");
-        actions.className = "work-review-actions";
-        const status = element("p");
+        actions.className = approval ? "approval-actions" : "work-review-actions";
+        const status = element("p", approval && content.choices.length === 0 ? workText("answerAtComputer") : undefined);
         status.setAttribute("role", "status");
         const controls = [];
         held = { node, title, controls, handle: card.handle };
-        for (const [choice, label] of [["allow-once", "toolApprovalDialog.allowOnce"], ["deny-once", "toolApprovalDialog.decisionDeny"]]) {
+        const labels = { "allow-session": "toolApprovalDialog.decisionAllowSession", "allow-once": "toolApprovalDialog.allowOnce", "deny-once": "toolApprovalDialog.decisionDeny" };
+        for (const choice of approval ? content.choices : ["allow-once", "deny-once"]) {
+          const label = labels[choice];
           const button = element("button", message(label));
           button.type = "button";
           button.disabled = locked;
-          button.dataset.workAction = choice === "allow-once" ? "approve" : "deny";
+          button.dataset.workAction = choice === "deny-once" ? "deny" : "approve";
+          button.dataset.choice = choice;
           button.addEventListener("click", async () => {
             if (!held.handle || button.disabled || revoked || scope !== snapshot.scope || !node.isConnected) return;
             const submission = { retryable: false, completedAt: undefined };
@@ -257,7 +281,7 @@ export const TAILNET_WORK_REVIEW_SCRIPT = String.raw`
               if (response.ok && result.ok) status.textContent = workText("submitted");
               else {
                 submission.retryable = true;
-                status.textContent = refusal(result.error);
+                status.textContent = approval && result.error === "requested-output-card-unavailable" ? workText("approvalUnavailable") : refusal(result.error);
               }
             } catch {
               submission.retryable = true;
@@ -273,7 +297,7 @@ export const TAILNET_WORK_REVIEW_SCRIPT = String.raw`
         }
         node.append(actions, status);
         executionCards.set(id, held);
-        outputList.append(node);
+        (approval ? approvalList : outputList).append(node);
       }
       for (const [id, held] of executionCards) {
         if (visible.has(id)) continue;
@@ -738,6 +762,7 @@ export const TAILNET_WORK_REVIEW_SCRIPT = String.raw`
     }
     function clear(text) {
       outputList?.replaceChildren();
+      approvalList?.replaceChildren();
       executionCards.clear();
       retryList?.replaceChildren();
       retries.clear();
@@ -1024,7 +1049,7 @@ export const TAILNET_WORK_REVIEW_SCRIPT = String.raw`
           states.delete(identity);
         }
       }
-      empty.hidden = reviews.size !== 0 || executionCards.size !== 0 || retries.size !== 0;
+      empty.hidden = reviews.size !== 0 || (outputList?.childElementCount ?? 0) !== 0 || retries.size !== 0;
       section.hidden = false;
       recentResults.hidden = false;
       syncRecentHeading();

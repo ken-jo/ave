@@ -138,6 +138,7 @@ import {
   type SubAgentSuspension,
 } from "../shared/subagent-events.js";
 import { sha256Hex } from "../lib/hex-digest-equal.js";
+import type { ApprovalSurface } from "../shared/authorization-required.js";
 import { nobodyToAsk } from "../shared/turn-start.js";
 import { currentEffectGateContext } from "../permissions/effect-enforcement.js";
 import { sessionAuthorityWithheld, turnExtensionPolicyContext, withholdSessionAuthorityForLifetime } from "../shared/turn-extension-policy.js";
@@ -2829,6 +2830,9 @@ export class SubAgentRunner {
     const caller = turnExtensionPolicyContext.getStore();
     // A refused call that the person runs again from the settings belongs to no turn. They have just answered its card.
     const ranAgain = currentEffectGateContext()?.permissionContext?.manualRerun === true;
+    const parentSurface = this.deps.parentDeps.approvalSurface;
+    const surfaceOfCaller = (): ApprovalSurface => args.unattendedStage || caller?.start === undefined && !args.attended && !ranAgain
+      ? "unavailable" : caller?.start === undefined ? parentSurface : caller.approvalSurface ?? parentSurface;
     const childDeps: ConversationLoopDeps = {
       ...this.deps.parentDeps,
       toolRegistry: scopedRegistry,
@@ -2838,9 +2842,11 @@ export class SubAgentRunner {
       memoryManager: this.deps.subAgentMemoryManager,
       approvalGate: wrappedApprovalGate,
       // These are the app's own dependencies. Where nobody can answer the turn that starts or continues the helper, nobody can answer the helper.
-      ...(caller?.start === undefined ? args.attended || ranAgain ? {} : { headless: true, approvalSurface: "unavailable" as const }
-        : nobodyToAsk(caller) ? { headless: caller.headless, approvalSurface: caller.approvalSurface } : {}),
-      ...(args.unattendedStage ? { headless: true, approvalSurface: "unavailable" as const } : {}),
+      ...(caller?.start === undefined ? args.attended || ranAgain ? {} : { headless: true }
+        : nobodyToAsk(caller) ? { headless: caller.headless } : {}),
+      ...(args.unattendedStage ? { headless: true } : {}),
+      // The caller's answer as of each call: who can be asked may come and go while the helper works.
+      get approvalSurface() { return surfaceOfCaller(); },
       unattendedMcpEnabled: envelope ? true : undefined,
       // Sub-agent runs are fire-and-forget; no post-turn hook chain to keep the parent session unaffected.
       postTurnHookChain: undefined,
@@ -3256,6 +3262,7 @@ export class SubAgentRunner {
         ...inherited,
         allowExternalHooks: inherited?.allowExternalHooks ?? true,
         remoteControllerAuthority: undefined,
+        get approvalSurface() { return inherited?.approvalSurface; },
         ...(input.unattendedStage ? { unattendedStage: true as const, headless: true, approvalSurface: "unavailable" as const, withholdSessionAuthority: true, allowExternalHooks: false } : {}),
       }), () => this.runSpawnChild(checkpointChild, input, callbacks, executionPolicy, durableLinkBarrier, stageParent));
     } finally {
@@ -4003,6 +4010,7 @@ export class SubAgentRunner {
       ...inherited,
       allowExternalHooks: inherited?.allowExternalHooks ?? true,
       remoteControllerAuthority: undefined,
+      get approvalSurface() { return inherited?.approvalSurface; },
     }), () => this.runResume(
       resumeId,
       continuationInstructions,

@@ -46,7 +46,7 @@ export function parseTailnetWorkDecision(raw: unknown): TailnetWorkDecisionReque
   if (kind === "output-execution-card") {
     if (!hasTemplateKeys(input, ["handle", "choice"]) || typeof input.handle !== "string" || input.handle.length > 115
       || !/^[\da-f-]{36}\.\d{1,16}\.[\da-f]{64}$/u.test(input.handle)
-      || (input.choice !== "allow-once" && input.choice !== "deny-once")) return null;
+      || (input.choice !== "allow-once" && input.choice !== "allow-session" && input.choice !== "deny-once")) return null;
     return { ...base, kind, input: { handle: input.handle, choice: input.choice } };
   }
   if (kind === "create-and-run") {

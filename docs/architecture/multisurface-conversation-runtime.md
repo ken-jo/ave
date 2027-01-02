@@ -201,6 +201,16 @@ owner controller page whatever its conversation scope (owner decision
 2026-12-10 (app-control remote scope)). It is offered only while the desktop
 card is shown, with Allow once and Deny only, and the host re-checks the target
 before the change.
+The approval cards of the conversation a page shows, its helpers' included,
+are listed there too and answered as in the window (owner decision 2027-01-02).
+There is one gate and one pending card: the page gets a second drawing of it,
+and its answer passes the same saving and the same checks. The choices reach at
+most to the end of the conversation. What switches the isolation off, changes
+the mode or the rules, installs an extension or pairs a device stays at the
+computer; a card of that kind is listed without choices. A page that may only
+send messages is given no cards. On a host without a window the person who sent
+the turn is there while their page may answer: the turn asks at each call, and
+an open card closes as refused when that authority ends.
 The phone listing needs a readable work board: when the board cannot be read,
 the snapshot fails as before and the desktop card is the required answer place.
 

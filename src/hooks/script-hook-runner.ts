@@ -276,6 +276,7 @@ export async function runOneHookScript(
     try {
       const admission = await raceWithAbort(turnExtensionPolicyContext.run({
         ...inherited, allowExternalHooks: inherited?.allowExternalHooks !== false, abortSignal,
+        get approvalSurface() { return inherited?.approvalSurface; },
       }, () => options.authorizeCommand!(runnable, payload, cwd, projectDir, (physicalCwd, dispose) => {
         if (abortSignal?.aborted) { dispose(); return; }
         cwd = physicalCwd;

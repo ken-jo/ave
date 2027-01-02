@@ -7,8 +7,8 @@ import { browserOrigin } from "../shared/browser-tools.js";
 import { extensionStartApprovalRows, isBrowserSiteChoice, isExtensionStartChoices, type BrowserSiteChoice, type ExtensionStartChoice } from "../shared/permissions-events.js";
 import { aveHome, isAveHomeConfigurationRefused } from "../shared/ave-home.js";
 import { isRemoteConnection, isRemoteControllerBoundToSession, isRemoteUserOrigin, refreshRemoteControllerBoundToSession } from "../shared/chat-origin.js";
-import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
-import { bindAnswerConnection, connectionOf, isApprovalRendererUnresponsive, isRemoteSurface, observeApprovalOwnerRelease, registeredSurface, isSurfaceAttached, sameSurface, type SurfaceRef, type WorkBoardApprovalProject } from "./approval-surface-registry.js";
+import { createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
+import { bindAnswerConnection, connectionOf, isApprovalRendererUnresponsive, isRemoteSurface, observeApprovalOwnerRelease, registeredSurface, isSurfaceAttached, sameSurface, updateApprovalSurface, type SurfaceRef, type WorkBoardApprovalProject } from "./approval-surface-registry.js";
 import { APPROVAL_SETTLED_CHANNEL } from "../contract/app-contract.js";
 import { t } from "../i18n/index.js";
 import { approvalActionSummary } from "../shared/approval-action-summary.js";
@@ -33,6 +33,7 @@ import { approvalWaitLeftMs, isIssuedToolApprovalWait, withToolApprovalWait, typ
 import { maskSensitiveData } from "../audit/dlp-filter.js";
 import { formatApprovalArgs, isExactApprovalText, maskArgsForDisplay, requestedOutputArgsError } from "../shared/approval-args-display.js";
 import type { AppControlCardContent, RequestedOutputCardChoice, RequestedOutputCardContent, RequestedOutputCardResolution, RequestedOutputCardView } from "../shared/requested-output-card.js";
+import { answeredAtComputer, pageApprovalCard, type PageApprovalCard } from "./page-approval-card.js";
 import type { RequestedOutputApproval, RequestedOutputPage, RequestedOutputResolution, RequestedOutputSlotInvocation } from "./requested-output-approval.js";
 import { isIssuedAppControlCardMark, type AppControlCardMark } from "./app-control-card-mark.js";
 import type { WorkDecisionAuthority } from "../work-board/work-decision-authority.js";
@@ -44,7 +45,7 @@ import { buildShellRuleApproval, type HostTerminalApprovalBinding } from "./rule
 import { isGitBashBuiltinCommand, resolveGitBashExecutable, type GitBashExecutableProof } from "./rules/git-bash-executable.js";
 import { captureProjectRuleRootBinding, type ProjectRuleRootBinding } from "./rules/project-rule-files.js";
 import type { ShellRuleApproval } from "../shared/permissions-events.js";
-import { captureApprovalWorkingDirectory } from "./user-approval-store.js";
+import { approvalConversationRoot, captureApprovalWorkingDirectory } from "./user-approval-store.js";
 import { matchesPluginReadjudicationBasis, type PluginReadjudicationBasis } from "./plugin-readjudication-evidence.js";
 import type { PluginReadjudicationEvidence } from "../shared/permissions-events.js";
 import { exactCanonicalStringify } from "../shared/exact-json.js";
@@ -1058,6 +1059,8 @@ function requestedOutputContent(entry: PendingEntry): RequestedOutputCardContent
 }
 
 interface PendingEntry {
+  /** The card as a page shows it that may answer for the conversation, built once from the masked renderer request. */
+  pageCard?: PageApprovalCard & { resolvedBy?: RequestedOutputCardResolution };
   /** A card the Tailnet owner page may also answer: a requested output, or a host app-control card (`appControl`). */
   requestedOutput?: {
     invocation: RequestedOutputSlotInvocation;
@@ -1312,9 +1315,16 @@ const MAX_REQUESTED_OUTPUT_PAGES = 256;
 const MAX_REQUESTED_OUTPUT_RESOLUTIONS = 256;
 const REQUESTED_OUTPUT_OFFER_TTL_MS = 30_000;
 
+type CardPage = RequestedOutputPage & Required<Pick<RequestedOutputPage, "conversation">>;
+const isCardPage = (page: RequestedOutputPage): page is CardPage => page.conversation !== undefined;
+const pageContent = (entry: PendingEntry) => requestedOutputContent(entry) ?? entry.pageCard?.content;
+
 type DesktopAnswerer = { surface: SurfaceRef; frame: "main" };
 
 type OutputAnswerResult = "accepted" | "approval-already-resolved" | "requested-output-card-unavailable";
+/** Saves what a card's answer remembers (`createCardAnswerRecorder`). */
+type CardAnswerRecorder = (body: Record<string, unknown>, surface: SurfaceRef) => Promise<{ readonly ok: boolean; readonly error?: string }>;
+
 type OutputAnswer = [handle: string, choice: RequestedOutputCardChoice, page: RequestedOutputPage];
 type SignedAnswer = [requestId: string, decision: ApprovalDecision, answerer: ApprovalAnswerer | DesktopAnswerer, signal?: AbortSignal];
 
@@ -1336,6 +1346,33 @@ export class ApprovalGate implements ApprovalPort {
   private readonly requestedOutputPages = new Map<string, { page: RequestedOutputPage; expiresAt: number; offers: Map<string, number> }>();
   private readonly requestedOutputResolutions = new Map<string, RequestedOutputResolution>();
 
+  // Pages that show a conversation and may answer its cards: present for as long as their authority holds, however seldom they ask for news.
+  private readonly cardPages = new Map<string, CardPage>();
+  // The page behind a surface that exists only while one of its answers is taken.
+  private readonly pageAnswers = new Map<string, CardPage>();
+  private cardAnswerRecorder?: CardAnswerRecorder;
+
+  /** The page saves what its answer remembers through the same function as the window. */
+  setCardAnswerRecorder(recorder: CardAnswerRecorder): void {
+    this.cardAnswerRecorder = recorder;
+  }
+
+  private pageShows(page: CardPage, sessionId: string | undefined): boolean {
+    return sessionId !== undefined && page.authority.isCurrent() && approvalConversationRoot(sessionId) === page.conversation.sessionId;
+  }
+
+  /** Whether someone sits at a page that shows this conversation and may answer its cards; with `controller`, whether it is that person. */
+  private pagePresent(sessionId: string | undefined, controller?: RemoteControllerAuthority): boolean {
+    if (this.lifetime.signal.aborted || (controller !== undefined && controller.kind !== "tailnet-controller")) return false;
+    for (const [id, page] of this.cardPages) {
+      if (!page.authority.isCurrent()) { this.cardPages.delete(id); continue; }
+      const at = page.conversation.controller;
+      if (this.pageShows(page, sessionId) && (controller === undefined || controller.actorId === at.actorId
+        && controller.pairedShare?.pairingId === at.pairedShare?.pairingId && controller.pairedShare?.shareId === at.pairedShare?.shareId)) return true;
+    }
+    return false;
+  }
+
   bindRequestedOutput(sessionId: string, invocation: RequestedOutputApproval): () => void {
     if (this.requestedOutputInvocations.has(sessionId)) throw new Error("Requested output invocation already bound");
     this.requestedOutputInvocations.set(sessionId, invocation);
@@ -1353,7 +1390,7 @@ export class ApprovalGate implements ApprovalPort {
   }
 
   hasRequestedOutputPage(projectRoot?: string): boolean {
-    return !this.isHeadlessExec && [...this.requestedOutputPages.values()].some(({ page }) =>
+    return [...this.requestedOutputPages.values()].some(({ page }) =>
       this.canReceiveRequestedOutputs(page, projectRoot));
   }
 
@@ -1366,13 +1403,31 @@ export class ApprovalGate implements ApprovalPort {
     return `${requestId}.${deadline}.${signature}`;
   }
 
-  private canOfferRequestedOutput(output: NonNullable<PendingEntry["requestedOutput"]>, page: RequestedOutputPage, now: number): boolean {
+  private rememberResolution(requestId: string, resolution: Omit<RequestedOutputResolution, "expiresAt">): void {
+    this.requestedOutputResolutions.set(requestId, { ...resolution, expiresAt: Date.now() + REQUESTED_OUTPUT_OFFER_TTL_MS });
+    for (const oldest of this.requestedOutputResolutions.keys()) {
+      if (this.requestedOutputResolutions.size <= MAX_REQUESTED_OUTPUT_RESOLUTIONS) break;
+      this.requestedOutputResolutions.delete(oldest);
+    }
+  }
+
+  private canOfferCard(entry: PendingEntry, page: RequestedOutputPage, now: number): boolean {
+    const output = entry.requestedOutput;
+    if (!output) return entry.pageCard !== undefined && isCardPage(page) && this.pageShows(page, entry.sessionId);
     return now < output.deadline && page.canViewProject(output.invocation.projectRoot) && output.invocation.canExecute();
   }
 
   listRequestedOutputCards(page: RequestedOutputPage): readonly RequestedOutputCardView[] {
-    if (this.isHeadlessExec || !page.authority.isCurrent()) return [];
+    if (!page.authority.isCurrent()) return [];
     const now = Date.now();
+    if (isCardPage(page)) {
+      this.cardPages.delete(page.id);
+      this.cardPages.set(page.id, page);
+      for (const oldest of this.cardPages.keys()) {
+        if (this.cardPages.size <= MAX_REQUESTED_OUTPUT_PAGES) break;
+        this.cardPages.delete(oldest);
+      }
+    }
     const offers = this.currentOutputPage(page)?.offers ?? new Map<string, number>();
     this.requestedOutputPages.delete(page.id);
     this.requestedOutputPages.set(page.id, { page, expiresAt: now + REQUESTED_OUTPUT_OFFER_TTL_MS, offers });
@@ -1383,17 +1438,17 @@ export class ApprovalGate implements ApprovalPort {
     const cards: RequestedOutputCardView[] = [];
     for (const id of offers.keys()) if (!this.pending.has(id)) offers.delete(id);
     for (const [requestId, entry] of this.pending) {
-      const output = entry.requestedOutput;
-      const content = requestedOutputContent(entry);
-      if (!output || !content || !this.canOfferRequestedOutput(output, page, now)) continue;
+      const content = pageContent(entry);
+      if (!content || !this.canOfferCard(entry, page, now)) continue;
       const offered = offers.get(requestId);
-      const deadline = offered !== undefined && offered > now ? offered : Math.min(output.deadline, now + REQUESTED_OUTPUT_OFFER_TTL_MS);
+      const deadline = offered !== undefined && offered > now ? offered : Math.min(entry.requestedOutput?.deadline ?? Number.POSITIVE_INFINITY, now + REQUESTED_OUTPUT_OFFER_TTL_MS);
       offers.set(requestId, deadline);
       cards.push({ requestId, content, handle: this.requestedOutputHandle(page.id, requestId, deadline, entry) });
     }
     for (const [requestId, resolution] of this.requestedOutputResolutions) {
       if (now >= resolution.expiresAt) this.requestedOutputResolutions.delete(requestId);
-      else if (page.canViewProject(resolution.projectRoot)) cards.push({ requestId, resolvedBy: resolution.by });
+      else if (resolution.conversationId === undefined ? page.canViewProject(resolution.projectRoot)
+        : isCardPage(page) && this.pageShows(page, resolution.conversationId)) cards.push({ requestId, resolvedBy: resolution.by });
     }
     return cards;
   }
@@ -1406,8 +1461,8 @@ export class ApprovalGate implements ApprovalPort {
       if (!("handle" in card)) return true;
       const entry = this.pending.get(card.requestId);
       const deadline = registered.offers.get(card.requestId);
-      return entry?.requestedOutput !== undefined && requestedOutputContent(entry) === card.content
-        && deadline !== undefined && now < deadline && this.canOfferRequestedOutput(entry.requestedOutput, page, now)
+      return entry !== undefined && pageContent(entry) === card.content
+        && deadline !== undefined && now < deadline && this.canOfferCard(entry, page, now)
         && card.handle === this.requestedOutputHandle(page.id, card.requestId, deadline, entry);
     });
   }
@@ -1418,7 +1473,7 @@ export class ApprovalGate implements ApprovalPort {
     if (!entry) return "approval-already-resolved";
     const output = entry.requestedOutput;
     const deadline = Number(deadlineText);
-    if (!output) return "requested-output-card-unavailable";
+    if (!output) return entry.pageCard && isCardPage(page) ? this.answerPageCard(entry, requestId, { handle, deadline }, choice, page) : "requested-output-card-unavailable";
     const current = () => output.invocation.canExecute() && page.canViewProject(output.invocation.projectRoot)
       && Date.now() < deadline && this.currentOutputPage(page)?.offers.get(requestId) === deadline;
     if (!current() || handle !== this.requestedOutputHandle(page.id, requestId, deadline, entry)) return "requested-output-card-unavailable";
@@ -1428,6 +1483,37 @@ export class ApprovalGate implements ApprovalPort {
     const winner = { isCurrent: page.authority.isCurrent, refreshCurrent: page.authority.refreshCurrent };
     const decision = this.resolveDecision(requestId, { requestId, choice, nonce: entry.nonce, hmac: entry.expectedHmac }, "tailnet-surface", false, undefined, true, winner);
     return decision && !isHostApprovalRejectedDecision(decision) ? "accepted" : "requested-output-card-unavailable";
+  }
+
+  /**
+   * The page's answer to an approval card of its conversation. It stands for the window here (owner decision 2027-01-02): the same saving, the
+   * same checks and the same single settlement, so whichever answer comes first counts and the other finds the card gone.
+   */
+  private async answerPageCard(entry: PendingEntry, requestId: string, offer: { handle: string; deadline: number }, choice: RequestedOutputCardChoice, page: CardPage): Promise<OutputAnswerResult> {
+    const unavailable = "requested-output-card-unavailable";
+    const answer = entry.pageCard?.answers[choice];
+    const current = () => this.pageShows(page, entry.sessionId) && Date.now() < offer.deadline && this.currentOutputPage(page)?.offers.get(requestId) === offer.deadline;
+    if (!answer || !current() || offer.handle !== this.requestedOutputHandle(page.id, requestId, offer.deadline, entry)) return unavailable;
+    if (!await page.authority.refreshCurrent()) return unavailable;
+    const senderCurrent = await refreshRemoteControllerBoundToSession(entry.remoteControllerAuthority, entry.sessionId);
+    if (this.pending.get(requestId) !== entry) return "approval-already-resolved";
+    if (!current()) return unavailable;
+    if (!senderCurrent) { this.refuseRevokedController(requestId, entry); return unavailable; }
+    const surface: SurfaceRef = { surfaceId: `page-answer:${randomUUID()}`, generation: 1 };
+    updateApprovalSurface({ kind: "surface/attached", surface, state: "running", connection: page.conversation.controller });
+    this.pageAnswers.set(surface.surfaceId, page);
+    try {
+      if (answer.record) {
+        const saved = await this.cardAnswerRecorder?.({ ...answer.record, requestId }, surface);
+        if (this.pending.get(requestId) !== entry) return "approval-already-resolved";
+        if (saved?.ok !== true || !this.pageShows(page, entry.sessionId)) return unavailable;
+      }
+      const decision = this.resolveDecision(requestId, { ...answer.decision, requestId, nonce: entry.nonce, hmac: entry.expectedHmac }, "tailnet-surface", true, surface, true);
+      return decision && !isHostApprovalRejectedDecision(decision) ? "accepted" : unavailable;
+    } finally {
+      this.pageAnswers.delete(surface.surfaceId);
+      updateApprovalSurface({ kind: "surface/detached", surface });
+    }
   }
 
   hasRecentRequestedOutputResolution(requestId: string): boolean {
@@ -1827,7 +1913,12 @@ export class ApprovalGate implements ApprovalPort {
 
   hasRemoteToolApprovalRecipient(sessionId: string | undefined, authority: RemoteControllerAuthority | undefined): boolean {
     if (!sessionId || !authority || this.lifetime.signal.aborted || !isRemoteControllerBoundToSession(authority, sessionId)) return false;
-    return [...this.pendingObservers].some(observer => observer.canReceiveToolApproval?.(sessionId, authority) === true);
+    return this.pagePresent(sessionId, authority) || [...this.pendingObservers].some(observer => observer.canReceiveToolApproval?.(sessionId, authority) === true);
+  }
+
+  /** Whether a paired page shows the conversation and may answer its cards, whoever sent the turn. */
+  hasPageRecipient(sessionId: string | undefined): boolean {
+    return this.pagePresent(sessionId);
   }
 
   hasToolApprovalRecipient(sessionId: string | undefined): boolean {
@@ -2027,7 +2118,7 @@ export class ApprovalGate implements ApprovalPort {
     let outputCard: RequestedOutputCardContent | undefined;
     if (requestedOutput) {
       requestedOutput.recordWinner(undefined);
-      if (this.isHeadlessExec || requestedOutput.signal.aborted || !requestedOutput.canExecute()) return rejectBeforeAnswer(NO_APPROVER_MESSAGE);
+      if (requestedOutput.signal.aborted || !requestedOutput.canExecute()) return rejectBeforeAnswer(NO_APPROVER_MESSAGE);
       const { filePath: target, canonicalPath: canonicalTarget } = req.target ?? {};
       const { serviceEndpoint } = requestedOutput;
       const endpointUrl = serviceEndpoint === undefined || !URL.canParse(serviceEndpoint) ? undefined : new URL(serviceEndpoint);
@@ -2169,9 +2260,10 @@ export class ApprovalGate implements ApprovalPort {
       return isAborted() ? denyForAbortedTurn(request, executionPlanAudit) : unresponsiveRecipientDecision(req.id);
     }
     const gitBashHost = isGitBashHostPlan(executionPlanAudit);
-    if (gitBashHost && (this.isHeadlessExec || req.evaluationContext?.headless ||
+    const atPage = this.pagePresent(req.sessionId, remoteControllerAuthority);
+    if (gitBashHost && (this.isHeadlessExec && !atPage || req.evaluationContext?.headless ||
         (ownerUnattended || sessionAuthorityWithheld()) && !this.hasToolApprovalRecipient(req.sessionId) ||
-        !isRemoteConnection(remoteControllerAuthority) && (remoteControllerAuthority !== undefined || isRemoteUserOrigin(req.trustOrigin)))) {
+        !atPage && !isRemoteConnection(remoteControllerAuthority) && (remoteControllerAuthority !== undefined || isRemoteUserOrigin(req.trustOrigin)))) {
       return rejectBeforeAnswer(NO_APPROVER_MESSAGE, request, executionPlanAudit);
     }
     const gitBashPlan = gitBashHost ? oneShotPermitBinding?.plan : undefined;
@@ -2368,7 +2460,10 @@ export class ApprovalGate implements ApprovalPort {
     const canDeliverRemotely = () => req.category === "tool" && (req.kind === undefined || req.kind === "tool") &&
       hostTerminal === undefined && userOwnedSurface === undefined && oneShotPermitBinding?.executionMode !== "host" &&
       this.hasRemoteToolApprovalRecipient(req.sessionId, remoteControllerAuthority);
-    if (deliveryProject === undefined && this.cardSurface(fullReq) === null && !canDeliverToPhone() && !canDeliverRemotely()) {
+    const pageAnswerable = deliveryProject === undefined && requestedOutput === undefined && !appControlCard && req.sessionId !== undefined;
+    const canDeliverToPage = () => pageAnswerable && !ownerUnattended && !answeredAtComputer(req) && this.pagePresent(req.sessionId);
+    const deliveredElsewhere = () => canDeliverToPhone() || canDeliverToPage() || canDeliverRemotely();
+    if (deliveryProject === undefined && this.cardSurface(fullReq) === null && !deliveredElsewhere()) {
       if (isAborted()) return denyForAbortedTurn(fullReq, executionPlanAudit);
       const headless = this.headlessDenied !== undefined;
       logPermissionEvent("approval_surface_unavailable", {
@@ -2459,6 +2554,7 @@ export class ApprovalGate implements ApprovalPort {
       let detachOwnerRelease: (() => void) | undefined;
       let checkRecipients: ReturnType<typeof setInterval> | undefined;
       let outputEntry: PendingEntry["requestedOutput"];
+      let pageCard: PendingEntry["pageCard"];
       const sent: PendingEntry["sent"] = { to: null };
       const askedDuring = fullReq.sessionId === undefined ? currentTurnSessionId() : undefined;
       const presentation = new AbortController();
@@ -2474,12 +2570,9 @@ export class ApprovalGate implements ApprovalPort {
         // Every way a PARKED request ends passes through here — desk answer, remote answer, timeout, turn abort, cancel, shutdown sweep — so this is the one place an observer's card — and the renderer's — can be told the request is no longer answerable.
         if (outputEntry) {
           const by = outputEntry.resolvedBy ?? "expired";
-          this.requestedOutputResolutions.set(fullReq.id, { by, expiresAt: Date.now() + REQUESTED_OUTPUT_OFFER_TTL_MS, projectRoot: outputEntry.invocation.projectRoot });
-          for (const oldest of this.requestedOutputResolutions.keys()) {
-            if (this.requestedOutputResolutions.size <= MAX_REQUESTED_OUTPUT_RESOLUTIONS) break;
-            this.requestedOutputResolutions.delete(oldest);
-          }
+          this.rememberResolution(fullReq.id, { by, projectRoot: outputEntry.invocation.projectRoot });
         }
+        if (pageCard) this.rememberResolution(fullReq.id, { by: pageCard.resolvedBy ?? "expired", conversationId: fullReq.sessionId });
         if (!outputEntry || outputEntry.appControl) this.notifyPendingSettled(fullReq.id, decision);
         const refetchers = this.refetchedBy.get(fullReq.id) ?? [];
         this.refetchedBy.delete(fullReq.id);
@@ -2716,6 +2809,7 @@ export class ApprovalGate implements ApprovalPort {
           kind: "app-control", toolName: maskedSignedReq.toolName, reason: maskedSignedReq.reason ?? "", argsText: formatApprovalArgs(maskedSignedReq.args),
         });
       }
+      if (pageAnswerable) parked.pageCard = pageCard = pageApprovalCard(maskedSignedReq, t);
       this.notifyConversationInputHoldChanged();
       const denySendFailure = (error: unknown, surfaceUnavailable: boolean): void => {
         if (this.settleUnattendedPresentationFailure(fullReq.id, parked, error)) return;
@@ -2728,6 +2822,17 @@ export class ApprovalGate implements ApprovalPort {
           trustOrigin: fullReq.trustOrigin,
         }, "warn");
         settle(rejectBeforeAnswer(surfaceUnavailable ? NO_APPROVER_MESSAGE : undefined, fullReq, executionPlanAudit));
+      };
+      // No window has the card. One that only a page could answer ends with that page.
+      const waitsElsewhere = (): boolean => {
+        if (!deliveredElsewhere()) return false;
+        if (canDeliverToPage() && checkRecipients === undefined) {
+          checkRecipients = setInterval(() => {
+            if (!deliveredElsewhere() && this.liveSurfaceFor(fullReq.sessionId) === null) denySendFailure(new Error("no approval surface"), true);
+          }, 1_000);
+          checkRecipients.unref();
+        }
+        return true;
       };
       if (requestedOutput) {
         const check = () => {
@@ -2756,7 +2861,7 @@ export class ApprovalGate implements ApprovalPort {
         const during = askedDuring !== undefined && fullReq.source === "mcp" && fullReq.kind === "agent-action" ? this.liveSurfaceFor(askedDuring) : null;
         const surface = isRemoteSurface(during) ? during : this.cardSurface(fullReq);
         if (!surface) {
-          if (canDeliverToPhone() || canDeliverRemotely()) return;
+          if (waitsElsewhere()) return;
           surfaceUnavailable = true;
           throw new Error("no approval surface");
         }
@@ -2781,9 +2886,9 @@ export class ApprovalGate implements ApprovalPort {
         }
         sent.to = surface;
         void this.present(surface, maskedSignedReq, presentation.signal)
-          .catch(error => { if (!canDeliverToPhone() && !canDeliverRemotely()) denySendFailure(error, true); });
+          .catch(error => { if (!waitsElsewhere()) denySendFailure(error, true); });
       } catch (sendErr) {
-        if (!canDeliverToPhone() && !canDeliverRemotely()) denySendFailure(sendErr, surfaceUnavailable);
+        if (!waitsElsewhere()) denySendFailure(sendErr, surfaceUnavailable);
       }
     });
     // The wait wrapper can throw before running the callback (a budget that cannot pause), so the catch sits outside it.
@@ -2874,6 +2979,8 @@ export class ApprovalGate implements ApprovalPort {
   // Conversation cards follow their live registration. Project cards follow project delivery, and unattributed cards retain their bound recipient.
   private isRendererOwner(entry: PendingEntry, contents: SurfaceRef | undefined): boolean {
     if (!isSurfaceAttached(contents)) return false;
+    const page = this.pageAnswers.get(contents.surfaceId);
+    if (page) return entry.pageCard !== undefined && this.pageShows(page, entry.sessionId);
     if (entry.projectDelivery) return this.ownsProjectDelivery(entry.projectDelivery, contents);
     return sameSurface(entry.unattributedOwner ?? this.cardSurface(entry), contents);
   }
@@ -3159,6 +3266,7 @@ export class ApprovalGate implements ApprovalPort {
         output.invocation.recordWinner(outputAnswer ?? { isCurrent: desktopCurrent, refreshCurrent: async () => desktopCurrent() });
       }
     }
+    if (entry.pageCard) entry.pageCard.resolvedBy = answeredBy === "tailnet-surface" || answeredBy === "platform-bridge" ? "tailnet-surface" : "desk";
     if (connection !== undefined) bindAnswerConnection(resolvedDecision, connection);
     if (nativeRenderer && entry.userOwnedSurface !== undefined && entry.sessionId !== undefined && resolvedDecision.choice === "allow-once" && isUserOwnedSurfaceChoice(resolvedDecision.userOwnedSurfaceChoice)) {
       this.approvedSurfaceChoices.set(resolvedDecision, { sessionId: entry.sessionId, surface: entry.userOwnedSurface, choice: resolvedDecision.userOwnedSurfaceChoice });

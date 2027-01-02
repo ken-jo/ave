@@ -1,6 +1,9 @@
+import { createCardAnswerRecorder } from "../../../permissions/approval-record.js";
+import type { RequestedOutputPage } from "../../../permissions/requested-output-approval.js";
+import type { RequestedOutputCardChoice } from "../../../shared/requested-output-card.js";
 import { updateApprovalSurface } from "../../../permissions/approval-surface-registry.js";
 import { remoteConnectionFixture } from "../../../__tests__/support/remote-connection.js";
-import type { RemoteControllerAuthority } from "../../../shared/chat-origin.js";
+import type { RemoteControllerAuthority, TailnetControllerAuthority } from "../../../shared/chat-origin.js";
 import { testSurface } from "../../../__tests__/support/approval-surface.js";
 import { choiceOutcomeText, describeChoiceOutcome } from "../../../ui/renderer/components/permissions/approval-choice-outcome.js";
 import { conversationAskDecisionModel, exactDecisionModel, networkAnswer, networkDecisionModel, shellDecisionModel } from "../../../ui/renderer/components/permissions/approval-decision.js";
@@ -1408,6 +1411,85 @@ describe("live native approval ownership", () => {
     expect(addRule).not.toHaveBeenCalled();
     await invoke(PERMISSIONS.approvalRespond, frameEvent(f.windowA), allowOnceCardAnswer(card));
     expect(f.gate.pendingCount).toBe(0);
+  });
+
+  describe("the approval card on a paired page", () => {
+    /** A phone paired on paper that shows the conversation; what its answers remember is saved as the host saves it. */
+    const phoneAt = (f: { gate: ApprovalGate; manager: PermissionManager }) => {
+      f.gate.setCardAnswerRecorder(createCardAnswerRecorder({ approvalGate: f.gate, conversationLoop: { permissionManager: f.manager }, configChanged: () => undefined }));
+      const phone = remoteConnectionFixture({ phone: true });
+      const isCurrent = () => phone.pairing.current;
+      const page: RequestedOutputPage = {
+        id: "phone-page", login: "owner@example.com", authority: { isCurrent, refreshCurrent: async () => isCurrent() }, canViewProject: () => false,
+        conversation: { sessionId: SESSION_ID, controller: phone.authority as TailnetControllerAuthority },
+      };
+      const answer = async (choice: RequestedOutputCardChoice) => {
+        const card = f.gate.listRequestedOutputCards(page).find((view) => "handle" in view);
+        if (!card || !("handle" in card) || !("choices" in card.content)) throw new Error("Expected an approval card on the page");
+        expect(card.content.choices).toContain(choice);
+        return f.gate.resolveWithFreshIdentity(card.handle, choice, page);
+      };
+      return { ...phone, page, answer };
+    };
+
+    it("keeps an exact tool approval for the conversation", async () => {
+      const f = await subject();
+      const phone = phoneAt(f);
+      const { result } = f.queueCard();
+      await expect(phone.answer("allow-session")).resolves.toBe("accepted");
+      await expect(result).resolves.toMatchObject({ choice: "allow-session" });
+      expect(approvals.listSessionApprovals()).toEqual([expect.objectContaining({ toolName: "write_probe", decision: "allow", scope: "session" })]);
+    });
+
+    it("keeps nothing when the window refuses while the page's answer is being saved", async () => {
+      const f = await subject();
+      const phone = phoneAt(f);
+      const { request, result } = f.queueCard();
+      const card = await f.waitForCard();
+      const late = phone.answer("allow-session");
+      await invoke(PERMISSIONS.approvalRespond, frameEvent(f.windowA), { requestId: request.id, choice: "deny-once", nonce: card.nonce, hmac: card.hmac });
+      await expect(late).resolves.toBe("approval-already-resolved");
+      await expect(result).resolves.toMatchObject({ choice: "deny-once" });
+      expect(approvals.listSessionApprovals()).toEqual([]);
+    });
+
+    it("saves a command's own rule for the conversation and answers the command once", async () => {
+      const f = await subject("strict");
+      const phone = phoneAt(f);
+      const addRule = vi.spyOn(f.manager, "addSessionRule");
+      const { result } = f.queueCard({ toolName: "bash", toolCategory: "shell", args: { command: "printf ready" } });
+      await expect(phone.answer("allow-session")).resolves.toBe("accepted");
+      await expect(result).resolves.toMatchObject({ choice: "allow-once" });
+      expect(addRule).toHaveBeenCalledWith(SESSION_ID, "Bash(printf ready)", expect.anything());
+    });
+
+    it("lets a folder answer grant that folder for the conversation", async () => {
+      const f = await subject();
+      const phone = phoneAt(f);
+      const folder = join(f.root, "elsewhere");
+      const { result } = f.queueCard({
+        kind: "out-of-allowed-dir", allowedChoices: ["allow-once", "allow-session", "deny-once"],
+        outOfAllowedDir: { candidatePath: join(folder, "a.txt"), suggestedParent: folder, currentAllowed: [f.root], adjacencyWarnings: [] },
+      });
+      await expect(phone.answer("allow-session")).resolves.toBe("accepted");
+      const decision = await result;
+      expect(decision).toMatchObject({ choice: "allow-session", rememberPattern: folder });
+      expect(() => f.gate.recordApprovedDirectoryMutation(decision, { scope: "session", directory: folder, from: [], to: [folder] })).not.toThrow();
+    });
+
+    it("lets a command run without isolation once, and for the conversation", async () => {
+      const f = await terminalFloorSubject();
+      const phone = phoneAt(f);
+      const run = (turnId: string, command: string) => runWithHostTerminalTurn({ sessionId: SESSION_ID, turnId },
+        () => f.runTerminal(turnId, command, phone.in(SESSION_ID)));
+      const first = run("first", "printf ready");
+      await f.waitForCard();
+      await expect(phone.answer("allow-session")).resolves.toBe("accepted");
+      await first;
+      await run("second", "printf again");
+      expect(f.write).toHaveBeenCalledTimes(2);
+      expect(f.gate.pendingCount).toBe(0);
+    });
   });
 
   describe.each(["over the remote connection", "at this computer"] as const)("a conversation shown on a paired computer, in a turn started %s", (started) => {

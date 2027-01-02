@@ -2566,6 +2566,42 @@ describe("app-control cards on the paired owner page", () => {
       expect(page.host.port.deleteConversations).not.toHaveBeenCalled();
     }));
 
+  const ask = (sessionId: string) => ({
+    id: crypto.randomUUID(), sessionId, category: "tool" as const, kind: "tool" as const, toolName: "calendar_create", toolCategory: "write" as const, source: "mcp" as const,
+    args: { title: "<b>Lunch</b>" }, reason: "Adds an event", createdAt: 1, trustOrigin: "llm-tool-arg",
+  });
+
+  it("lists and answers the approval card of the conversation it shows, and of no other", () => withPage({}, async (page) => {
+    void page.gate.requestAndWait(ask("another-conversation"));
+    expect((await page.read()).outputCards ?? []).toEqual([]);
+    const decided = page.gate.requestAndWait(ask(CONVERSATION_ID));
+    const { scope, card } = await page.offered();
+    expect(card.content).toMatchObject({ kind: "approval", choices: ["deny-once", "allow-once"], argsText: expect.stringContaining("<b>Lunch</b>") });
+    const desktop = page.desktopCards.find(({ id }) => id === card.requestId);
+    for (const secret of [desktop?.hmac, desktop?.nonce]) expect(JSON.stringify(card.content)).not.toContain(secret);
+    expect(await (await page.post(scope, card.handle, "allow-once")).json()).toEqual({ ok: true, kind: "output-execution-card" });
+    await expect(decided).resolves.toMatchObject({ choice: "allow-once" });
+    expect((await page.read()).outputCards).toEqual([{ requestId: card.requestId, resolvedBy: "tailnet-surface" }]);
+  }));
+
+  it("neither shows the card to a page that may only send messages nor takes its answer", () => withPage({}, async (page) => {
+    void page.gate.requestAndWait(ask(CONVERSATION_ID));
+    const { scope, card } = await page.offered();
+    const sendsOnly: Record<string, string> = { ...page.outputHeaders };
+    for (const [name, value] of Object.entries(tailnetRoleHeaders(["observer", "controller"]))) sendsOnly[name] = value;
+    expect((await page.read(sendsOnly)).outputCards).toBeUndefined();
+    const refused = await page.post(scope, card.handle, "allow-once", sendsOnly);
+    expect(refused.status).toBe(403);
+    expect(page.gate.pendingCount).toBe(1);
+  }));
+
+  it.each(["allow-always", "deny-always", "allow-project"])("does not take \"%s\", which would change the rules", (choice) => withPage({}, async (page) => {
+    void page.gate.requestAndWait(ask(CONVERSATION_ID));
+    const { scope, card } = await page.offered();
+    expect((await page.post(scope, card.handle, choice as "allow-once")).status).toBe(400);
+    expect(page.gate.pendingCount).toBe(1);
+  }));
+
   it("refuses a page Allow whose target changed after the card", () => withPage({}, async (page) => {
     const { pending } = await page.openCard();
     const { scope, card } = await page.offered();
@@ -3373,6 +3409,34 @@ describe("phone work reviews", () => {
       expect(projection).toHaveBeenCalledWith(expect.objectContaining({ outputPage: expect.objectContaining({ id: expect.any(String) }) }));
       await waitForPhoneDom(browser, () => expect(card?.textContent).toContain("Resolved by phone"));
       expect(card?.querySelector("button, pre")).toBeNull();
+    } finally { browser.window.close(); }
+  });
+
+  it.each([
+    ["en", ["Allow for this conversation", "Deny", "Allow once"], "This has to be answered at the computer."],
+    ["ko", ["이번 대화 동안 허용", "거부", "한 번만 허용"], "컴퓨터에서 답해야 합니다."],
+  ])("draws the conversation's approval cards at the conversation (%s)", async (language, labels, atComputer) => {
+    const requestId = crypto.randomUUID();
+    const handle = `${requestId}.${Date.now() + 30_000}.${"f".repeat(64)}`;
+    const content = { kind: "approval", title: "Run this command?", text: "npm test \u202E<img src=x>", reason: "Needs approval", argsText: "{}", folder: "~/work", isolation: "Isolated", choices: ["allow-session", "deny-once", "allow-once"] } as const;
+    const projection = vi.fn(async (): Promise<TailnetOutputSnapshot> => () => ({ outputCards: [
+      { requestId, handle, content }, { requestId: crypto.randomUUID(), handle, content: { ...content, title: "Start the extension?", choices: [] } },
+    ] }));
+    const { browser, received, waitForDecisions } = await openPhoneReviews([], () => ({ ok: true, kind: "output-execution-card" }), language, roles, projection);
+    try {
+      const { document } = browser.window;
+      expect(document.querySelector("#output-execution-cards article")).toBeNull();
+      const [card, computerOnly] = document.querySelectorAll("#approval-cards article");
+      const buttons = [...card?.querySelectorAll("button") ?? []];
+      expect(buttons.map(({ textContent }) => textContent)).toEqual(labels);
+      expect(card?.querySelector("pre")?.textContent).toBe("npm test ⟨U+202E⟩<img src=x>");
+      expect(card?.querySelector("img")).toBeNull();
+      for (const shown of ["Run this command?", "~/work", "Isolated", "Needs approval"]) expect(card?.textContent).toContain(shown);
+      expect(computerOnly?.querySelector("button")).toBeNull();
+      expect(computerOnly?.textContent).toContain(atComputer);
+      buttons[0]?.click();
+      await waitForDecisions(1);
+      expect(received[0]).toMatchObject({ kind: "output-execution-card", input: { handle, choice: "allow-session" } });
     } finally { browser.window.close(); }
   });
 
