@@ -56,9 +56,6 @@ import { sentApprovalCards } from "../../__tests__/test-helpers.js";
 import { setLocale, t } from "../../i18n/runtime.js";
 import { loadLocaleMessages } from "../../i18n/messages/index.js";
 import { SANDBOX_UNAVAILABLE_REASON } from "../decision-pipeline.js";
-import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
-
-withSourceHostResources();
 
 // Mock WebContents
 

@@ -6,7 +6,6 @@ import { tmpdir } from "node:os";
 import { join, posix } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setProcessPlatform } from "../../__tests__/support/process-platform.js";
-import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 
 const fixtures = vi.hoisted(() => ({
   extension: new TextEncoder().encode("pinned extension"),
@@ -95,8 +94,6 @@ vi.mock("../document-engine-release-pins.js", async () => {
 });
 vi.mock("../document-engine-signature.js", () => ({ verifyDocumentEngineAppSignature: fixtures.verifyPlatform }));
 vi.mock("../document-engine-system-command.js", () => ({ runDocumentEngineSystemCommand: fixtures.system }));
-
-withSourceHostResources();
 
 const HOST_PLATFORM = process.platform;
 let home: string;

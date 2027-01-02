@@ -6,7 +6,6 @@ import { existsSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import type { IpcMainInvokeEvent } from "electron";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { withSourceHostResources } from "../../../__tests__/support/source-host-resources.js";
 import { ScriptHookManager } from "../../../hooks/script-hook-manager.js";
 import { PermissionTestResources } from "../../../permissions/__tests__/test-resources.js";
 import { ApprovalGate, type ApprovalRequest, type ApprovalRequestInput, IPC_APPROVAL_REQUEST } from "../../../permissions/approval-gate.js";
@@ -389,5 +388,3 @@ describe("Allow for this run, from the card to node R", () => {
   });
 });
 import { requestBoundShellCard } from "../../../__tests__/support/host-shell-approval.js";
-
-withSourceHostResources();

@@ -11,7 +11,6 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { answeredApprovalDecision, answeringRequestAndWait } from "../../__tests__/support/answering-approval-gate.js";
-import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { t } from "../../i18n/runtime.js";
 import { PermissionManager } from "../../permissions/permission-manager.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
@@ -44,8 +43,6 @@ import { planApprovalCardRule, saveApprovalCardRule } from "../../permissions/ap
 import { cardGate, defined } from "../../__tests__/support/forced-shell-card.js";
 import * as workingDirectory from "../../permissions/shell-working-directory-identity.js";
 import { publishWindowsExtensionBootLauncher } from "../../permissions/windows-extension-start-integrity.js";
-
-withSourceHostResources();
 
 const sandboxedHost = vi.hoisted(() => ({ active: false }));
 vi.mock("../../permissions/os-sandbox.js", async (original) => ({

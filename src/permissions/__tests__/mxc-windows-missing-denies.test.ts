@@ -1172,7 +1172,7 @@ describe.runIf(process.platform === "win32")("absent config.worktree names of a 
     const project = join(first.root, "project");
     mkdirSync(project);
     const marker = join(first.root, ".git");
-    const { observation: { grants } } = observeMxcShellFilesystem({ cwd: project, filesystem: shellLists([project]),
+    const { observation: { grants } } = observeMxcShellFilesystem({ closedFiles: undefined, cwd: project, filesystem: shellLists([project]),
       gitDiscovery: { project, vacantWriteDenies: [join(project, ".git")] },
       enclosingRepository: { root: first.root, marker, markerFile: true, gitdir: first.store, common,
         rows: enclosingGitMetadataRows(first.store, common, []), movementPins: [marker, first.store, common], verify: () => {} } });

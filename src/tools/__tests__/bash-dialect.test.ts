@@ -1,4 +1,3 @@
-import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { getHostShellExecutionPlan } from "../../permissions/sandbox-capability.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -25,8 +24,6 @@ afterEach(() => {
   backgroundShellManager.disposeSession("bash-dialect");
   vi.restoreAllMocks();
 });
-
-withSourceHostResources();
 
 describe("Bash dialect across execution paths", () => {
   it("executes arrays and here-strings in the foreground", async () => {

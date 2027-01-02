@@ -657,7 +657,7 @@ describe("Windows shell request admission", () => {
       const write = parser ? [home] : [WORKSPACE, home];
       const readPolicy = getBuiltinShellReadPolicy([WORKSPACE, ...write], PROFILE, home, undefined, "mxc");
       const { filesystem } = _powerShellMxcFilesystemForTest(write, readPolicy, getDefaultSensitiveWriteDenyPaths());
-      const rank = () => observeMxcShellFilesystem({
+      const rank = () => observeMxcShellFilesystem({ closedFiles: undefined,
         cwd: WORKSPACE, sandboxHome: home, filesystem,
         ...(parser ? { rowScope: [WORKSPACE, home] } : {}),
       });
@@ -665,7 +665,7 @@ describe("Windows shell request admission", () => {
         const cwd = mode.startsWith("sealed") ? win32.join(AVE_HOME, "runtime", "plugin-deps", "sample", "media", "a".repeat(64))
           : win32.join(AVE_HOME, "runtime", "local-generations", "a".repeat(64), "component-0");
         mkdirSync(cwd, { recursive: true });
-        const { observation: { grants } } = observeMxcShellFilesystem({
+        const { observation: { grants } } = observeMxcShellFilesystem({ closedFiles: undefined,
           cwd, sandboxHome: home, filesystem: {
             ...filesystem, allowRead: [...filesystem.allowRead, cwd],
             allowWrite: mode.endsWith("write") ? [...filesystem.allowWrite, cwd] : filesystem.allowWrite,

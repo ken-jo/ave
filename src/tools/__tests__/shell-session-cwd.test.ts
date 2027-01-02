@@ -2,7 +2,6 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { mockPosixShellChild } from "./support/posix-shell-child.js";
 import { getHostShellExecutionPlan } from "../../permissions/sandbox-capability.js";
 
@@ -24,8 +23,6 @@ import { preparedShellCwdProbe } from "../prepared-shell-invocation.js";
 import { ToolRegistry } from "../registry.js";
 import { _trackShellSessionCwdForTest, BashTool, spawnWithSandbox } from "../shell-tools.js";
 import { prepareSandboxFixture } from "./support/prepared-shell.js";
-
-withSourceHostResources();
 
 const SHELL_TIMEOUT_SECONDS = 10;
 

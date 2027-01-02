@@ -34,7 +34,6 @@ import { EGRESS_GRANT_SCOPES } from "../../shared/egress-grant-scopes.js";
 import { _resetAveHomePrivacyForTest, AveHomeConfigurationRefusedWriteError, ensureAveHomePrivate, setAveHomeConfigurationRefusedAtBoot } from "../../shared/ave-home.js";
 import { migrateAveHomeConfiguration } from "../../shared/ave-home-configuration.js";
 import { setAveHomeConfigurationOwner } from "../../shared/ave-home-configuration-access.js";
-import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { setFixtureOwner } from "../../__tests__/support/fixture-owner.js";
 import * as homeTrust from "../../shared/ave-home-trust.js";
 import { deferred } from "../../__tests__/support/deferred.js";
@@ -49,8 +48,6 @@ const github = { host: "github.com", port: 443 };
 let dir: string;
 let file: string;
 let projectRoot: string;
-
-withSourceHostResources();
 
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), "ave-egress-grants-"));

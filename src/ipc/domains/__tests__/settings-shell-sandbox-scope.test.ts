@@ -26,7 +26,6 @@ import { unavailableSecretEncryption } from "../../../__tests__/support/host-run
 import { cleanupTmpDir } from "../../../__tests__/support/tmp-dir-teardown.js";
 import { CHANNELS } from "../../../contract/app-contract.js";
 import { PERMISSIONS } from "../../../shared/ipc-channels.js";
-import { withSourceHostResources } from "../../../__tests__/support/source-host-resources.js";
 import { SECURITY_FEATURE_KEYS } from "../../../shared/security-settings.js";
 import * as backgroundFeatures from "../../../permissions/windows-background-features.js";
 import { securitySettingsGestures } from "../../security-settings-gesture.js";
@@ -66,8 +65,6 @@ vi.mock("../../../shared/ave-home.js", async (importOriginal) => ({
   ...await importOriginal<typeof import("../../../shared/ave-home.js")>(),
   isAveHomePrivacyVerifiedAtBoot: () => true,
 }));
-
-withSourceHostResources();
 
 let userDataPath: string;
 let stopSettingsListener: (() => void) | undefined;

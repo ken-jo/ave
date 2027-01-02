@@ -4,7 +4,6 @@ import { mkdirSync, mkdtempSync, realpathSync, renameSync, writeFileSync } from 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { win32SystemBinary } from "../../shared/windows-system-path.js";
 import { readWindowsDacls, type WindowsDaclFacts } from "../../shared/windows-path-facts.js";
@@ -22,8 +21,6 @@ vi.mock("../../shared/verified-executable.js", async (original) => ({
     return "volume:image";
   },
 }));
-
-withSourceHostResources();
 
 describe.runIf(process.platform === "win32")("Windows installation proof worker", () => {
   let port: EventEmitter;

@@ -7,7 +7,6 @@ import { beforeEach, expect, it, vi } from "vitest";
 import { gitProbeChild } from "../../__tests__/support/git-probe-child.js";
 import { systemProcessProbe } from "../../__tests__/support/test-run-dirs.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
-import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { holdSandboxGitWrites } from "../host-git.js";
 import { runGitProbeAsync, runGitProbeSync, runWorkspaceGitProbe } from "../host-git-probe.js";
 
@@ -25,7 +24,6 @@ vi.mock("../tool-timeout-policy.js", async (importOriginal) => {
 });
 
 beforeEach(() => vi.resetAllMocks());
-withSourceHostResources();
 
 it("does not start a repository probe while sandbox writes hold its workspace", async () => {
   const cwd = mkdtempSync(join(tmpdir(), "git-probe-workspace-"));

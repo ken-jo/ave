@@ -1,7 +1,6 @@
 import type { TerminalObservationEvent } from "../../shared/agent-observation.js";
 import { ObservationDaemon } from "../../observation/daemon.js";
 import { TerminalObservationAdapter } from "../../observation/terminal-adapter.js";
-import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { runWithAgentObservationTurn } from "../../tools/agent-observation-context.js";
 import { setAgentTerminalObservationSink } from "../../tools/agent-terminal-observation.js";
 import { PermissionManager } from "../../permissions/permission-manager.js";
@@ -190,8 +189,6 @@ afterEach(async () => {
 
 // The broker requires Linux sockets and POSIX ownership/mode/no-follow checks; native Windows must fail closed.
 const itPosixBroker = it.skipIf(process.platform === "win32");
-
-withSourceHostResources();
 
 describe("brokered workload runtime", () => {
   const authority = (operation: "shell.run" | "shell.start" | "file.read_binary", toolName: "bash" | "view_image") =>

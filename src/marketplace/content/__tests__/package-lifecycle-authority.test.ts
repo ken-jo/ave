@@ -10,13 +10,10 @@ import { SettingsService } from "../../../data/settings-store.js";
 import { createContentActivation } from "../../../ipc/domains/marketplace-content.js";
 import type { IpcDeps } from "../../../ipc/types.js";
 import * as settingsFiles from "../../../shared/ave-home-authority.js";
-import { withSourceHostResources } from "../../../__tests__/support/source-host-resources.js";
 import { ContentStore } from "../store.js";
 import { recordLegacySettingsSupersession } from "../ledger.js";
 import { writeAuthorityFileAtomicAtPath } from "../../../main/storage/feature-namespace.js";
 import { seedableSettingsFile } from "../../../__tests__/support/settings-file.js";
-
-withSourceHostResources();
 
 it("holds an unknown passive inventory when its ledger has disappeared", async () => {
   const { unlink } = await import("node:fs/promises");

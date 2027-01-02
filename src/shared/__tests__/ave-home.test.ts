@@ -506,9 +506,9 @@ describe("ensureAveHomePrivate", () => {
     const dir = home();
     ensureAveHomePrivate(dir);
     writeFileSync(join(dir, "config", "ave-settings.json"), "{}");
-    for (const name of ["config", "run"]) chmodSync(join(dir, name), 0);
+    for (const name of ["config", "runtime"]) chmodSync(join(dir, name), 0);
     expect(ensureAveHomePrivate(dir)).toEqual({ enforcement: "posix-mode", home: dir });
-    for (const name of ["config", "run"]) expect(statSync(join(dir, name)).mode & 0o777).toBe(0o700);
+    for (const name of ["config", "runtime"]) expect(statSync(join(dir, name)).mode & 0o777).toBe(0o700);
     expect(readFileSync(join(dir, "config", "ave-settings.json"), "utf8")).toBe("{}");
   });
   it.skipIf(process.platform === "win32")("creates the POSIX home with owner-only mode", () => {

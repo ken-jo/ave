@@ -57,7 +57,7 @@ describe.runIf(process.platform === "win32")("a container shell's working direct
   const launch = async (cwd: string): Promise<unknown> => {
     const lifecycle = createContainedShellLifecycle();
     try {
-      return await prepareMxcShellLaunch({ egressToken: "tok", commandLine: "cmd.exe /d /c echo hi", cwd, sandboxHome: own(),
+      return await prepareMxcShellLaunch({ savedFileDenies: undefined, secretsClosedIn: undefined, egressToken: "tok", commandLine: "cmd.exe /d /c echo hi", cwd, sandboxHome: own(),
         filesystem: { allowWrite: [cwd], allowRead: [], denyRead: [], denyWrite: [] },
         env: { SYSTEMROOT: String.raw`C:\Windows` }, timeoutMs: 5_000, exists: () => true }, lifecycle).catch((error: unknown) => error);
     } finally {

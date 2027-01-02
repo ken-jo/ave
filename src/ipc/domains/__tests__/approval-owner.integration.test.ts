@@ -25,7 +25,6 @@ import type { IpcMainInvokeEvent } from "electron";
 import { createPluginReadjudicationBasis } from "../../../permissions/plugin-readjudication-evidence.js";
 import { bindPluginInstanceIntegrity, recordPluginFactoryIntegrity } from "../../../plugins/runtime-integrity-evidence.js";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
-import { withSourceHostResources } from "../../../__tests__/support/source-host-resources.js";
 import { t } from "../../../i18n/runtime.js";
 import { translate } from "../../../i18n/translate.js";
 import { makeSubAgentApprovalAdapter } from "../../../engine/subagent-runner.js";
@@ -1862,5 +1861,3 @@ describe("live native approval ownership", () => {
   });
 });
 import { requestBoundShellCard } from "../../../__tests__/support/host-shell-approval.js";
-
-withSourceHostResources();

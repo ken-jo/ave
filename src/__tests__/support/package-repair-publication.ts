@@ -5,7 +5,6 @@ import { afterEach, expect, it, vi } from "vitest";
 import { deferred } from "./deferred.js";
 import { PROVIDER_PRESET, registerSupplementalMutationAdmissionFixture, stagedMessaging, stagedProvider } from "./mutation-admission-fixture.js";
 import { ipc, rendererEvents } from "./mutation-admission-mocks.js";
-import { withSourceHostResources } from "./source-host-resources.js";
 import { CHANNELS } from "../../contract/app-contract.js";
 import { SettingsService } from "../../data/settings-store.js";
 import { createContentActivation, registerMarketplaceContentHandlers } from "../../ipc/domains/marketplace-content.js";
@@ -50,7 +49,6 @@ vi.mock("react", async (original) => ({
 }));
 
 export function registerPackageRepairPublication(cases: readonly RepairCase[]): void {
-  withSourceHostResources();
   const fixture = registerSupplementalMutationAdmissionFixture();
 
   afterEach(() => {

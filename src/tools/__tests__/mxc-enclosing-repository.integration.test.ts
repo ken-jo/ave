@@ -353,7 +353,7 @@ describe.runIf(process.platform === "win32")("explicit enclosing repository requ
             const readPolicy = getBuiltinShellReadPolicy([git], profile, undefined, undefined, "mxc");
             const projectMarker = join(project, ".git");
             const launch = await prepareMxcShellLaunch({
-              cwd: project, commandLine, env, egressToken: egress.token,
+              savedFileDenies: undefined, secretsClosedIn: undefined, cwd: project, commandLine, env, egressToken: egress.token,
               timeoutMs: CHILD_TIMEOUT_MS, exists: existsSync,
               filesystem: { allowWrite: [project, scratch], allowRead: readPolicy.allowRead,
                 denyRead: [...readPolicy.denyRead, secret], denyWrite: [projectMarker] },

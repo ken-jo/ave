@@ -5,7 +5,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { withSourceHostResources } from "../../../__tests__/support/source-host-resources.js";
 import { readLocalAgentPlugin, studioZip } from "../../../studio/package.js";
 import { FakeVolume, nodeFolders, TEST_FOLDER_LIMITS, writeFolderFiles } from "../../__tests__/fixtures/folder-fs.js";
 import { folderService, type FolderServiceHarness } from "../../__tests__/fixtures/folder-service.js";
@@ -50,8 +49,6 @@ function expectedPayloadDigest(files: Array<{ path: string; data: Buffer; execut
 
 let root: string;
 let harness: FolderServiceHarness;
-
-withSourceHostResources();
 
 beforeEach(async () => { root = await mkdtemp(join(tmpdir(), "ave-folder-add-review-")); });
 afterEach(async () => {

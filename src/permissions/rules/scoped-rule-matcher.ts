@@ -1,5 +1,5 @@
-import { admitLocalRoute, localFs, withLocalityDecision } from "../../shared/local-path-io.js";
-import { dirname, isAbsolute, sep } from "node:path";
+import { admitLocalRoute, localFs, rethrowLocalityFailure, withLocalityDecision } from "../../shared/local-path-io.js";
+import { dirname, isAbsolute, resolve, sep } from "node:path";
 import { compileGlobMatcher, globMatch, containsGlobMetacharacter } from "../../lib/glob-matcher.js";
 import { resolveShellFilesystemPath } from "../../shared/shell-filesystem-path.js";
 import { windowsOpensAs } from "../../shared/shell-native-path.js";
@@ -96,7 +96,14 @@ function canonicalFilePattern(spec: FileRuleSpecifier, root: string, action: Per
   const pattern = editPattern(spec, root);
   const wildcard = pattern.search(/[*?]/);
   const anchor = wildcard === -1 ? pattern : pattern.slice(0, pattern.lastIndexOf("/", wildcard)) || "/";
-  const resolvedAnchor = resolveShellFilesystemPath(anchor, root);
+  let resolvedAnchor: string;
+  try { resolvedAnchor = resolveShellFilesystemPath(anchor, root); }
+  catch (error) {
+    // A link without a target, a network drive or a folder without access cannot be judged now: what the rule says is all there is to close.
+    if (action === "allow") throw error;
+    rethrowLocalityFailure(error);
+    return pattern;
+  }
   if (process.platform !== "win32" && resolvedAnchor.includes("\\")) throw new Error("Ambiguous rule path");
   const canonicalAnchor = foldCanonicalPathSeparators(resolvedAnchor);
   if ((relative || (action === "allow" && isWithinRoot(root, anchor))) && !isWithinRoot(root, canonicalAnchor)) return undefined;
@@ -124,7 +131,9 @@ export function savedFileDenies(root: string, ...scopes: ReadonlyArray<readonly 
 }
 
 /** The pattern as written and with its fixed beginning resolved. */
-function filePatterns(spec: FileRuleSpecifier, root: string): readonly string[] {
+function filePatterns(written: FileRuleSpecifier, root: string): readonly string[] {
+  // `/x` is a place on the drive of the project on Windows, and no place by itself.
+  const spec = process.platform === "win32" && /^\/(?!\/)/u.test(written.path) ? { ...written, path: foldCanonicalPathSeparators(resolve(root, written.path)) } : written;
   return [...new Set([editPattern(spec, root), canonicalFilePattern(spec, root, "deny")])].filter(pattern => pattern !== undefined);
 }
 
@@ -186,7 +195,7 @@ export function isolatedFileDenies(denies: SavedFileDenies | undefined): readonl
   if (denies === undefined) return [];
   // Everything below a folder is the folder: a new name in it is closed too.
   return withLocalityDecision(() => (["read", "edit"] as const).flatMap(access => denies[access].flatMap(rule =>
-    filePatterns(fileSpecifier(rule), denies.root).map(path => path.replace(/(?:\/\*\*)+$/u, "") || "/").map(path => ({ rule, access, path, pattern: containsGlobMetacharacter(path) })))));
+    filePatterns(fileSpecifier(rule), denies.root).map(path => path.replace(/(?:\/\*\*)+$/u, "").replace(/^([A-Za-z]:)\/$/u, "$1") || "/").map(path => ({ rule, access, path, pattern: containsGlobMetacharacter(path) })))));
 }
 
 /** The files the person closed, as every start of an extension, worker or server must give them, with the start's own folders. */
@@ -209,9 +218,9 @@ export async function extensionFileDenies(): Promise<readonly IsolatedFileDeny[]
 }
 
 /** Such a process starts with the closed files closed. It cannot start when a rule closes its program or its whole folder. */
-export function assertExtensionFoldersOpen(denies: readonly IsolatedFileDeny[], needed: readonly string[]): void {
-  for (const path of needed) {
-    const rule = denies.find(deny => deny.access === "read" && (denyCovers(deny, path) || withLocalityDecision(() => denyCovers(deny, resolvePathForPolicy(path)))))?.rule;
+export function assertExtensionFoldersOpen(denies: readonly IsolatedFileDeny[], needed: readonly string[], written: readonly string[] = []): void {
+  for (const path of [...needed, ...written]) {
+    const rule = denies.find(deny => (deny.access === "read" || written.includes(path)) && (denyCovers(deny, path) || withLocalityDecision(() => denyCovers(deny, resolvePathForPolicy(path)))))?.rule;
     if (rule !== undefined) throw new Error(t("sandboxPolicy.savedRuleStopsExtension", { rule, path }));
   }
 }
@@ -291,6 +300,9 @@ export function ruleClosingFolder(denies: SavedFileDenies | undefined, folder: s
   return isolatedFileDenies(denies).find(deny => deny.access === "read" && withLocalityDecision(() => denyCovers(deny, resolvePathForPolicy(folder))))?.rule;
 }
 
+/** One key for the spellings of a path that Windows takes for the same file, as the closed paths are kept with `/`. Elsewhere the path itself. */
+export const closedPathKey = (path: string): string => process.platform === "win32" ? foldCanonicalPathSeparators(path).toLowerCase() : path;
+
 /** What `ln` says of a file closed on Linux, which is a mount of its own there. Another disk gives the same words, so this alone tells no refusal. */
 const OTHER_MOUNT = /cross-device link|\bEXDEV\b/iu;
 
@@ -302,12 +314,12 @@ export function closedFilesNamedByCommand(
   output: string, command: string, cwd: string, held: LockedFolders | undefined, { failed, translated }: { readonly failed: boolean; readonly translated: boolean },
 ): readonly string[] {
   if (!failed || held === undefined || !output.split(/\r?\n/u).some(line => REFUSED_ACCESS.test(line) || OTHER_MOUNT.test(line) || translated && PROGRAM_ERROR.test(line))) return [];
-  const located = (word: string) => resolvePathForPolicy(resolveToolPathForPermission(word, cwd));
+  const located = (word: string) => closedPathKey(resolvePathForPolicy(resolveToolPathForPermission(word, cwd)));
   return withLocalityDecision(() => [...new Set(command.split(/[\s;&|<>()'"]+/u).flatMap(word => {
     const tail = /^.*\$(?:\{[^}]*\}|\w+)(\/.+)$/u.exec(word)?.[1];
     if (word === "" || tail === undefined && /[$`*?]/u.test(word)) return [];
     const told = tail === undefined ? [located(word)] : output.split(/[\s:'"`]+/u).filter(each => `/${each}`.endsWith(tail)).map(located);
-    const by = held.closed.find(closed => told.length > 0 ? told.includes(closed.path) : tail !== undefined && closed.path.endsWith(tail));
+    const by = held.closed.find(closed => told.length > 0 ? told.includes(closedPathKey(closed.path)) : tail !== undefined && closedPathKey(closed.path).endsWith(closedPathKey(tail)));
     if (by === undefined) return [];
     return [by.rule === undefined ? t("sandboxPolicy.secretFilesClosed", { paths: by.path }) : t("sandboxPolicy.closedFileNamed", { rule: by.rule, path: by.path })];
   }))]);
@@ -319,11 +331,11 @@ export function heldFolderNotices(output: string, cwd: string, held: LockedFolde
   return withLocalityDecision(() => [...new Set(refusedPaths(output, cwd, translated).flatMap(path => {
     const folder = resolvePathForPolicy(path), by = held.heldBy(folder);
     if (by === undefined) return [];
-    const { rule, path: closed } = by, inside = folder.startsWith(`${closed}/`);
+    const { rule, path: closed } = by, same = closedPathKey(folder) === closedPathKey(closed), inside = closedPathKey(folder).startsWith(`${closedPathKey(closed)}/`);
     if (inside && !isFolder(folder)) return [];
     // A secret file that was refused itself is named by its own notice.
-    if (rule === undefined) return folder === closed ? [] : [t(inside ? "sandboxPolicy.foldersHeldForSecrets" : "sandboxPolicy.secretFileHoldsFolder", { path: closed })];
-    if (folder === closed) return [t("sandboxPolicy.savedRuleRefused", { rule })];
+    if (rule === undefined) return same ? [] : [t(inside ? "sandboxPolicy.foldersHeldForSecrets" : "sandboxPolicy.secretFileHoldsFolder", { path: closed })];
+    if (same) return [t("sandboxPolicy.savedRuleRefused", { rule })];
     return [t(inside ? "sandboxPolicy.foldersHeldAsWhole" : "sandboxPolicy.closedFileHoldsFolder", { rule, path: closed })];
   }))]);
 }
@@ -435,6 +447,7 @@ function editDepthCandidatesInDecision(path: string, cwd: string): EditDepthCand
   if (containsGlobMetacharacter(target) || isAdmissionDeniedPath(caseFoldForMatch(target), "write")) return [];
   try { parseRuleSpecifier(formatRuleSpecifier({ kind: "edit", path: target, recursive: false })); }
   catch { return []; }
+  if (target.startsWith("//")) return [];
   let directory = false;
   try { directory = localFs.stat(admitLocalRoute(target).verdict).isDirectory(); } catch { /* A new target is a file candidate. */ }
   const parent = directory ? target : dirname(target);

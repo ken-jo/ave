@@ -1,5 +1,4 @@
 import { collectPermissionEvents } from "../../__tests__/support/permission-events.js";
-import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 /** Load each package’s revocations from its bound source and pin before plugins start. */
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -15,8 +14,6 @@ import { revocationRegistry } from "../../plugins/revocation/revocation-registry
 const PIN = "a".repeat(40);
 
 describe("feedRevocationsFromSnapshots", () => {
-  withSourceHostResources();
-
   let home: string;
   let events: ReturnType<typeof collectPermissionEvents>["events"];
 

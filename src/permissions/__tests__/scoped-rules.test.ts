@@ -4,7 +4,6 @@ vi.mock("../../shared/windows-configuration-handles.js", async original => (awai
 vi.mock("node:fs", async original => (await import("../../__tests__/support/simulated-win32-drive.js")).simulatedConfigurationFs(await original()));
 
 import { afterEach, beforeEach, describe, expect, it, vi, onTestFinished } from "vitest";
-import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -13,6 +12,7 @@ import { PermissionManager, type PermissionRule } from "../permission-manager.js
 import { editDepthCandidates, evaluateScopedRules, type ScopedRuleSubject } from "../rules/scoped-rule-matcher.js";
 import { canonicalRuleSpecifier, matchesWebFetchHost, parseRuleSpecifier } from "../rules/rule-specifier.js";
 import { projectRulesLocation } from "../rules/project-rule-files.js";
+import { validatePermissionRule } from "../rules/rule-files.js";
 import { caseFoldForMatch, foldCanonicalPathSeparators, protectedControlEntryFor } from "../sensitive-paths.js";
 import { ToolExecutor } from "../../tools/executor.js";
 import { ToolRegistry } from "../../tools/registry.js";
@@ -26,8 +26,6 @@ import { createDynamicTool } from "../../tools/base.js";
 import { bindRemoteControllerToSession } from "../../shared/chat-origin.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { answeredApprovalDecision, answeringRequestAndWait } from "../../__tests__/support/answering-approval-gate.js";
-
-withSourceHostResources();
 
 let directory: string;
 let project: string;
@@ -203,9 +201,11 @@ describe("scoped permission rules", () => {
     expect(canonicalRuleSpecifier(String.raw`Edit(C:\project\src\**)`)).toBe("Edit(C:/project/src/**)");
     expect(parseRuleSpecifier(String.raw`Edit(C:\project\src\**)`)).toEqual(parseRuleSpecifier("Edit(C:/project/src/**)"));
     expect(canonicalRuleSpecifier("Edit(src/cafe\u0301/**)")).toBe("Edit(src/caf\u00e9/**)");
-    for (const path of ["../outside/**", "src/../../outside", "src/./a", "src//a", "//server/share/**", "~/src/**"]) {
+    for (const path of ["../outside/**", "src/../../outside", "src/./a", "src//a", "//server", "//server/share//a", "~/src/**"]) {
       expect(() => parseRuleSpecifier(`Edit(${path})`)).toThrow();
     }
+    // A share can be named only to close it.
+    expect(() => validatePermissionRule(allow("Edit(//server/share/**)"))).toThrow("Edit(//server/share/**)");
     for (const host of ["example.com:0", "example.com:65536", "example.com:0443", "example.com:443/path", "example.com@evil.com", "example.com:443:80"]) {
       expect(() => parseRuleSpecifier(`WebFetch(domain:${host})`)).toThrow();
     }

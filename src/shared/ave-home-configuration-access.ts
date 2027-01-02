@@ -1522,6 +1522,8 @@ function* entryChecks(path: string, pinned?: { row?: WindowsPathFacts }): Checks
   if (process.platform === "win32") {
     const row = (yield* configurationPins([path]))[0]!;
     if (!admitWindowsReparse(row, "evidence")) throw new Error("Configuration path is a link or is unverified");
+    // Nothing can lie below a file: that says the folder was replaced, not that there is no configuration.
+    if (row.exists === false && row.ancestors.some(ancestor => ancestor.exists === true && !ancestor.directory)) throw new Error("Configuration folder is not a folder");
     if (pinned !== undefined) pinned.row = row;
     return row.exists === true;
   }

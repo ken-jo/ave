@@ -3,7 +3,6 @@
 import { win32 as winPath } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SIMULATED_MXC_RUNTIME_ROOT, SYNTHETIC_MXC_STAGING_PARENT } from "../../__tests__/support/mxc-staging-parent.js";
-import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { escapeRegExp } from "../../shared/escape-reg-exp.js";
 import { assertSandboxWindowsExtensionPlan } from "../../shared/sandbox-capability-info.js";
 
@@ -370,8 +369,6 @@ describe("bash-incompatible before admission", () => {
 });
 
 describe("executable rule", () => {
-  withSourceHostResources();
-
   it("resolves a PATH program to its canonical .exe and reads only its directory", async () => {
     await spawnMxcBundledHolder(input());
     const spec = lastSpec();
@@ -452,7 +449,6 @@ describe("executable rule", () => {
 });
 
 describe("node or bun from PATH for an approved local extension", () => {
-  withSourceHostResources();
   const TOOLS = "E:\\tools\\nodejs";
   const IMAGE = `${TOOLS}\\node.exe`;
   const local = (overrides: Parameters<typeof input>[0] = {}) => input({ localPackage: true,
@@ -572,7 +568,6 @@ describe("node or bun from PATH for an approved local extension", () => {
 });
 
 describe("installed node, bun and python for the isolated shell", () => {
-  withSourceHostResources();
   const NODE = "E:\\tools\\nodejs";
   const BUN = "E:\\tools\\.bun\\bin";
   const PYTHON = "E:\\tools\\Python314";

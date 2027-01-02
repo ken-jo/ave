@@ -3,7 +3,6 @@ import { withCurrentShellRuleVersion } from "../../shared/shell-rule-version.js"
 import { turnExtensionPolicyContext } from "../../shared/turn-extension-policy.js";
 // Unsandboxed shell rules compare complete raw literal words; network card saves remain destination host rules.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 
 import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -17,8 +16,6 @@ import { buildShellRuleApproval, isWildcardShellRule, shellRuleCoversCommand } f
 import { _recordPowerShellLexesForTest, powerShellRuleShape } from "../rules/powershell-exfiltration.js";
 import { validatePermissionRule } from "../rules/rule-files.js";
 import { encodeScript } from "./fixtures/encoded-command.js";
-
-withSourceHostResources();
 
 // #223 executable-bound startup admission: win32 launch paths cannot offer or replay an exact allow.
 const UNPROVEN_STARTUP = process.platform === "win32";

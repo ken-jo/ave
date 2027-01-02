@@ -4,15 +4,12 @@ import * as childProcess from "node:child_process";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 
 import { setProcessPlatform } from "../../__tests__/support/process-platform.js";
 import * as windowsPathFacts from "../../shared/windows-path-facts.js";
 import { gitReadOnlyEnvironment } from "../rules/git-readonly-argv.js";
 import { inspectGitRepository } from "../rules/git-repository-inputs.js";
 import { windowsHandleMetadata } from "../../shared/verified-file-identity.js";
-
-withSourceHostResources();
 
 vi.mock("../../shared/sync-process.js", async () => (await import("../../__tests__/support/node-sync-process.js")).nodeSyncProcess());
 vi.mock("node:child_process", { spy: true });
