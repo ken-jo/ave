@@ -592,14 +592,8 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
       partialWindowsSandbox();
       setWindowsSandboxSubstrate(windowsSubstrateFor({ shellRequested: true, workerRequested: false, mxc: { state: "available" }, windowsBuild: null }, "proxy-only"),
         mxcShellCapability());
-      const rows = {
-        "$p | Remove-Item": ast({ name: "Remove-Item", text: "Remove-Item", arguments: [literal("Remove-Item")], piped: true, pipedVariable: true }),
-        "& $p": ast({ name: null, text: "& $p", arguments: [{ kind: "dynamic", text: "$p" }] }),
-        "'a.txt' | Remove-Item": ast({ name: "Remove-Item", text: "Remove-Item", arguments: [literal("Remove-Item")], piped: true }),
-      };
       const seen: Record<string, string> = {};
-      for (const [command, parsed] of Object.entries(rows)) {
-        const parse = vi.spyOn(shellTools, "parsePowerShellAstBeforeCard").mockImplementation(async (text, cwd, plan) => ({ command: text, cwd, plan, ast: parsed }));
+      for (const command of ["$p | Remove-Item", "& $p", "'a.txt' | Remove-Item"]) {
         const manager = new PermissionManager(join(testRoot, "permissions.json"));
         manager.setMode("strict");
         const tool = new PowerShellTool();
@@ -615,7 +609,6 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
           seen[command] = `${cards > 0 ? `card${cards}+` : ""}${execute.mock.calls.length > 0 ? "run" : "deny"}`;
         } finally {
           gate.disposeAll();
-          parse.mockRestore();
         }
       }
       expect(seen).toEqual({
@@ -669,40 +662,6 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
       } finally { parse.mockRestore(); }
     });
 
-  });
-
-  it.runIf(process.platform === "win32").each([
-    ["a yes", "git push origin main", "allow-once", 1], ["a no", "git push origin main", "deny-once", 1], ["no card", "Get-ChildItem", "allow-once", 0],
-    ["a card, for a text that may load from the project,", "using module ./m.psm1; git push", "allow-once", 0],
-  ] as const)("starts the parse for the approved run when the card opens: %s", async (_case, command, choice, starts) => {
-    partialWindowsSandbox();
-    setWindowsSandboxSubstrate(windowsSubstrateFor({ shellRequested: true, workerRequested: false, mxc: { state: "available" }, windowsBuild: null }, "proxy-only"),
-      mxcShellCapability());
-    const { gate } = gateResolving(choice);
-    const events: string[] = [];
-    const start = shellTools.startPowerShellParseAtCard;
-    const started = vi.spyOn(shellTools, "startPowerShellParseAtCard").mockImplementation((...given) => {
-      if (given[0].startsWith("using")) return start(...given);
-      events.push("parse");
-      const [text, cwd, plan] = given;
-      return { command: text, cwd, plan, capability: mxcShellCapability(), sessionId: given[3], answer: new Promise(() => {}), stop: () => { events.push("stop"); } };
-    });
-    const ask = gate.requestAndWait.bind(gate);
-    vi.spyOn(gate, "requestAndWait").mockImplementation((request) => { events.push("card"); return ask(request); });
-    const manager = new PermissionManager(join(testRoot, "permissions.json"));
-    const tool = new PowerShellTool();
-    const execute = vi.spyOn(tool, "execute").mockImplementation(async () => { events.push("run"); return { output: "executed", isError: false }; });
-    const registry = new ToolRegistry();
-    registry.register(tool);
-    try {
-      await new ToolExecutor(registry, undefined, manager, undefined, gate).executeAll(
-        [{ id: "at-card", name: tool.name, input: { command } }], { sessionId: "at-card", executionCwd: testRoot, permissionContext: permissionContext() });
-      expect(events).toEqual([...starts ? ["parse"] : [], ...command === "Get-ChildItem" ? [] : ["card"], ...choice === "allow-once" ? ["run"] : [], ...starts ? ["stop"] : []]);
-      expect(execute.mock.calls[0]?.[1]?.runningPowerShellParse).toEqual(starts === 1 && choice === "allow-once" ? expect.objectContaining({ command }) : undefined);
-    } finally {
-      gate.disposeAll();
-      started.mockRestore();
-    }
   });
 
   describe("while the container start check is pending", () => {

@@ -680,19 +680,16 @@ prove an installation immutable to themselves.
 
 An unpinned host AST parser starts only after genuine one-shot host authority
 is verified and consumed, and only if executable admission independently
-succeeds. MXC performs its AST inspection inside a separate confined invocation,
-then applies existing structural/path gates before execution. Its internal
-parser response has a separate 1 MiB byte limit; truncation or an
+succeeds. A PowerShell command that runs in its MXC container is judged from its
+text and started once; PowerShell does not parse it first. The container is the
+boundary, so a text that PowerShell cannot parse fails inside it. Only the exact
+form that starts a bundled script gets that script's extra access, read from the
+same text. If the container plan was replaced after the judgment, the command is
+refused. A command for the host is still parsed in a confined invocation before
+its card. That parser response has a separate 1 MiB byte limit; truncation or an
 oversized response is a parser failure, never a partial proof. Native preflight
 is deferred on unpinned paths. A pinned path retains the original full-text
 literal-evaluation exact exception.
-
-Starting the command's container beside the parser was tried and is not done. A
-text run inside an already started PowerShell does not behave like `-Command`
-(exit codes, error texts, `$MyInvocation`). A small waiting program that starts
-PowerShell after the decision did in a trial outside a container. It would save
-an estimated 0.4 to 0.7 seconds, but a refused command throws the early
-container away. Look at it again when one command's file state is read only once.
 
 Nested launchers use one generic admission operation over declarative recipes
 in [verified-launcher-argv.ts](../../src/permissions/rules/verified-launcher-argv.ts).

@@ -1,8 +1,8 @@
 import { execFileSync } from "node:child_process";
 import { EventEmitter } from "node:events";
-import { existsSync, linkSync, mkdirSync, mkdtempSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
+import { linkSync, mkdirSync, mkdtempSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, dirname, join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { PassThrough } from "node:stream";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { cardGate } from "../../__tests__/support/forced-shell-card.js";
@@ -26,7 +26,6 @@ import { prepareVerifiedWorkspaceGitProbe } from "../../shared/host-git-executab
 import * as policyHome from "../../shared/policy-home.js";
 import { resolveTrustedPowerShellExecutable } from "../../shared/powershell-executable.js";
 import { ToolExecutor } from "../executor.js";
-import type { PowerShellAstSummary } from "../powershell-ast.js";
 import { ToolRegistry } from "../registry.js";
 import { PowerShellTool } from "../shell-tools.js";
 import { MADE_UP_PID, withoutRealSignals } from "../../__tests__/support/made-up-child.js";
@@ -69,18 +68,6 @@ vi.mock("node:child_process", async importOriginal => {
     return started;
   }) as unknown as typeof actual.spawn };
 });
-
-function parsed(command: string): PowerShellAstSummary {
-  const literalAssignments = [...command.matchAll(/\$(\w+)='([^']*)'/gu)].map(match => ({
-    start: match.index, end: match.index + match[0].length, name: match[1] ?? "", value: match[2] ?? "",
-  }));
-  const [name = "", operand = "", ...rest] = command.split("; ").at(-1)?.split(" ") ?? [];
-  const literal = (text: string) => ({ kind: "literal" as const, text, value: text.replaceAll("'", "") });
-  const argument = (text: string) => text.startsWith("$") ? { kind: "dynamic" as const, text }
-    : text.startsWith("-") ? { kind: "parameter" as const, text, name: text.slice(1) } : literal(text);
-  return { errors: [], unsupported: [], members: [], redirections: [], literalAssignments, commands: [{ name, text: [name, operand, ...rest].join(" "),
-    arguments: [literal(name), ...[operand, ...rest].map(argument)] }] };
-}
 
 describe.runIf(process.platform === "win32")("variable reads in the enclosing repository", () => {
   registerMxcShellLaunchAdmissionFixture();
@@ -160,12 +147,9 @@ describe.runIf(process.platform === "win32")("variable reads in the enclosing re
   async function run(command: string, additionalDirectories: string[] = [], start: "asked" | "allowed" = "asked", holdsReads = false) {
     const cards = approval.cards().length;
     const requests: Parameters<typeof mxc.openMxcRequestTransport>[0][] = [];
-    const parsers: typeof requests = [];
     const transport = vi.spyOn(mxc, "openMxcRequestTransport").mockImplementation(async (request) => {
-      const script = Buffer.from(request.process.commandLine.split(" ").at(-1) ?? "", "base64").toString("utf16le");
-      const parser = script.includes("::ParseInput(");
-      child.outputs.push(parser ? JSON.stringify(parsed(command)) : "payload output");
-      (parser ? parsers : requests).push(request);
+      child.outputs.push("payload output");
+      requests.push(request);
       return { args: ["--config-base64", ""], bindChild: () => {}, release: async () => {} } as never;
     });
     const permissions = new PermissionManager(join(base, "permissions.json"));
@@ -177,13 +161,13 @@ describe.runIf(process.platform === "win32")("variable reads in the enclosing re
       if (start === "allowed") {
         const result = await new PowerShellTool().execute({ command }, { cwd: project, extraAllowedDirectories: [], metadata: { sessionId: SESSION },
           blockReadsOutsideWorkingDirectories: false, hostShellExecutionPlan: getHostShellExecutionPlan() });
-        return { content: result.output, isError: result.isError === true, filesystem: requests.at(-1)?.filesystem, launches: requests.length, parsers, cards: 0 };
+        return { content: result.output, isError: result.isError === true, filesystem: requests.at(-1)?.filesystem, launches: requests.length, cards: 0 };
       }
       const [result] = await new ToolExecutor(registry, undefined, permissions, undefined, approval.gate).executeAll(
         [{ id: "read", name: "powershell", input: { command } }],
         { sessionId: SESSION, executionCwd: project,
           permissionContext: { trustOrigin: "llm-tool-arg", approvalSurface: "interactive", additionalDirectories } } as never);
-      return { content: String(result?.content), isError: result?.is_error === true, filesystem: requests.at(-1)?.filesystem, launches: requests.length, parsers,
+      return { content: String(result?.content), isError: result?.is_error === true, filesystem: requests.at(-1)?.filesystem, launches: requests.length,
         cards: approval.cards().length - cards };
     } finally { transport.mockRestore(); }
   }
@@ -246,20 +230,12 @@ describe.runIf(process.platform === "win32")("variable reads in the enclosing re
     });
   });
 
-  it("reads a variable path in the folder of a job, with a parser that opens only its own HOME", async () => {
+  it("reads a variable path in the folder of a job", async () => {
     const release = holdJobShellToFolder(SESSION, project);
     try {
       const own = await run("$p='notes.txt'; Get-Content $p");
       expect(own).toMatchObject({ isError: false, launches: 1, content: expect.stringContaining("payload output") });
       expect(granted(own)).toEqual([project]);
-      expect(own.parsers).toHaveLength(1);
-      const [parser] = own.parsers;
-      const issued = parser?.process.cwd ?? "";
-      expect(basename(issued)).toMatch(/^ave-sandbox-home-/u);
-      const opened = [...parser?.filesystem?.readwritePaths ?? [], ...parser?.filesystem?.readonlyPaths ?? []];
-      expect(opened).toContain(issued);
-      expect(opened.filter(path => mxc.isWindowsPathAtOrUnder(path, base) && !mxc.isWindowsPathAtOrUnder(path, issued))).toEqual([]);
-      expect(existsSync(issued)).toBe(false);
     } finally { release(); }
   });
 
