@@ -66,7 +66,7 @@ import { getActiveWorkloadBrokerProjection, isWorkloadBrokerActive } from "../wo
 import { analyzeShellForRules } from "./rules/shell-rule-matcher.js";
 import { isPlainProjectPath, isPlainTouch, judgeTouches, liesIn, namesProtected, type TouchFindings } from "./touches.js";
 import { readsSecretOfHistory } from "./rules/git-history-secrets.js";
-import { discardsFiles, hasTransfer, isLocalGit, isPlainTransfer, namesKeptFile, onlyRunsAndTransfers, planBashWork, readCommandLineText, readsOnlyNamedFiles, workStaysInProject } from "./rules/project-work.js";
+import { discardsFiles, hasTransfer, isLocalGit, isPlainTransfer, namesKeptFile, onlyRunsAndTransfers, planBashWork, planWorkCommand, readCommandLineText, readsOnlyNamedFiles, workStaysInProject } from "./rules/project-work.js";
 import { isDestructiveShellArgv, noReusableRuleReason, MAX_LITERAL_COMMAND_LENGTH } from "./rules/shell-prefix-values.js";
 import { isStagedTurnSource } from "../shared/staged-origins.js";
 import { PERMISSION_REVIEWER_FRAMEWORK_VERSION } from "../shared/permission-reviewer-framework.js";
@@ -3142,8 +3142,9 @@ export class PermissionManager {
     const scheduleProgram = scheduleCommand && workPlan !== undefined && shellSignals?.unregisteredProgramOnly === true && staysInProject() && unattendedTextStaysHere();
     // The isolation lets a program write in the whole workspace, so a stage with narrower write paths runs none.
     const buildRefused = !scheduleProgram
-      // Joined with a command that has no plan, such as `tee`.
-      ? scheduleCommand && workPlan === undefined && shellShape?.ok === true && shellShape.commands.length > 1 ? {} : context.buildRefused
+      // A program joined with a command that has no plan, such as `tee`.
+      ? scheduleCommand && workPlan === undefined && shellShape?.ok === true && shellShape.commands.length > 1 && parsed?.analysis.ok === true && !readCommandLineText(parsed.analysis.program).actsElsewhere
+        && shellShape.commands.some(({ argv }) => argv.every(word => word !== undefined) && planWorkCommand(argv, argv, workDialect, false)?.unknown === true) ? {} : context.buildRefused
       : unattended !== undefined && !unattended.envelope.writePaths.includes("**") ? { writePaths: unattended.envelope.writePaths }
       // Each other part of the line must be one that runs by itself in this mode, as the table has it.
       : hasTransfer(workPlan, workDialect) || !onlyRunsAndTransfers(workPlan, workDialect, ([name]) => this.modeFor(context) !== "strict"
