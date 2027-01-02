@@ -1,4 +1,5 @@
-import { acceptedTextKeeper, hookChange, type HookChange } from "./hook-accepted-text.js";
+import { acceptedTextKeeper, hookChange, readHookText, type HookChange, type HookTextFile } from "./hook-accepted-text.js";
+import { homeAsTilde } from "../shared/home-tilde.js";
 import { isEntryMissing } from "../lib/entry-state.js";
 import { bindAveHomeFilesSync } from "../shared/ave-home-authority.js";
 import { join } from "node:path";
@@ -31,6 +32,8 @@ import { createHookTrustValidator } from "./hook-trust-validator.js";
 import { createHash } from "node:crypto";
 
 export interface HookTrustCommandOptions {
+  /** Put the text of new and changed hooks on the listed rows. Only the settings list asks for it. */
+  showText?: boolean;
   sourceId?: string;
   hookSource?: HookSourceKind;
   expectedSha256?: string;
@@ -52,6 +55,10 @@ export interface HookTrustRow {
   previousSha256?: string;
   // A changed hook: the text of its files when it was accepted and now, for the review to show what changed.
   change?: HookChange;
+  // The accepted hook judged tool calls and its file changed: those calls are refused until the person confirms or disables it.
+  refusesCalls?: true;
+  // A hook that was never accepted: the text of its files, for the person to look at before answering.
+  content?: HookTextFile[];
   // Config trust rows expose command/event/matcher summaries; script rows omit them.
   source?: "sh" | "config";
   entryCount?: number;
@@ -115,6 +122,7 @@ function rowFromDiff(diff: HookDiff): HookTrustRow {
     ...rowFromHook(diff.hook, diff.judged ? "changed" : diff.state),
     ...(diff.previousSha256 ? { previousSha256: diff.previousSha256 } : {}),
     ...(diff.unusable ? { unusable: true as const } : {}),
+    ...(diff.judged && diff.judged.length > 0 ? { refusesCalls: true as const } : {}),
   };
 }
 
@@ -148,7 +156,8 @@ function withConfigSummary(row: HookTrustRow, entries: HookConfigEntry[], errors
 }
 
 export function hookDefinitionSummary(entry: HookConfigEntry): string {
-  if (!entry.http) return entry.command.join(" ");
+  // The bound command holds whole paths; a path in the person's home reads from `~/`.
+  if (!entry.http) return entry.command.map(homeAsTilde).join(" ");
   try {
     const target = new URL(entry.http.url);
     const route = createHash("sha256").update(`${target.pathname}${target.search}`).digest("hex").slice(0, 12);
@@ -225,9 +234,14 @@ export function listHookTrustState(
       const row = d.hook.fileName === HOOKS_CONFIG_FILENAME
         ? withConfigSummary(rowFromDiff(d), activeConfig.entries, activeConfig.errors)
         : rowFromDiff(d);
-      const change = d.state === "changed" && d.previousSha256 && !d.unusable
+      // The text of hook files is for the settings list alone; the chat command's rows carry none of it.
+      if (!opts.showText) return row;
+      const change = (d.state === "changed" || d.judged !== undefined) && d.previousSha256 && !d.unusable
         ? hookChange(lockfilePath(opts), opts.sourceId, d.hook, d.previousSha256, hooksDir(opts)) : undefined;
-      return change ? { ...row, change } : row;
+      if (change) return { ...row, change };
+      // What is asked about without an earlier acceptance to compare with shows what it is.
+      const content = !d.unusable && !d.previousSha256 && (d.state === "new" || d.state === "unconfirmed") ? readHookText(d.hook, hooksDir(opts))?.files : undefined;
+      return content ? { ...row, content } : row;
     }),
     disabled: disabled.map((hook) => {
       const config = disabledHookOriginalName(hook.fileName) === HOOKS_CONFIG_FILENAME ? loadHookConfig(hook.path, hooksDir(opts)) : undefined;
@@ -239,8 +253,11 @@ export function listHookTrustState(
       row.hashState = previous ? previous.sha256 === hook.sha256 ? "trusted" : "changed" : "new";
       if (previous && previous.sha256 !== hook.sha256) {
         row.previousSha256 = previous.sha256;
-        const change = hookChange(lockfilePath(opts), opts.sourceId, hook, previous.sha256, hooksDir(opts));
+        const change = opts.showText ? hookChange(lockfilePath(opts), opts.sourceId, hook, previous.sha256, hooksDir(opts)) : undefined;
         if (change) row.change = change;
+      } else if (!previous && opts.showText) {
+        const content = readHookText(hook, hooksDir(opts))?.files;
+        if (content) row.content = content;
       }
       return row;
     }),

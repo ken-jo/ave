@@ -696,7 +696,7 @@ describe("GitMarketplaceTab package sheet", () => {
     const review = await within(sheet).findByTestId("git-marketplace:review");
     expect(review).toHaveTextContent("컨테이너 없이 사용자 권한으로 실행됩니다");
     // The hook is named by when it runs, and its path reads as a path inside the package.
-    expect(within(review).getByTestId("git-marketplace:hook-consent:0").textContent).toBe("도구 실행 전 훅 실행 승인node server/hook.js제한 시간: 1200ms");
+    expect(within(review).getByTestId("git-marketplace:hook-consent:0").textContent).toBe("도구 실행 전 훅 실행 승인node server/hook.js제한 시간: 1.2초");
     // Version, source and date; the commit is under "Details" and nowhere else in the review.
     expect(within(review).getByTestId("git-marketplace:review:origin").textContent).toBe("team에서 받음 · 2026. 9. 20. 게시10분 안에 진행하지 않으면 다시 확인합니다자세히커밋 aaaaaaa에 고정");
     expect(within(review).getByTestId("git-marketplace:review:more")).not.toHaveAttribute("open");

@@ -157,6 +157,17 @@ function componentLine(t: ReturnType<typeof useTranslation>["t"], item: { kind: 
   return <>{t(`gitMarketplace.components.${item.kind}`)} · <span className="font-mono">{item.name}</span></>;
 }
 
+/** The components an update leaves as they are, counted by kind: "Unchanged: 1 hook". Nothing when every one changes. */
+function UnchangedComponents({ components, delta }: { components: AgentPluginComponents; delta: NonNullable<UpdatePlanView["componentsDelta"]> }) {
+  const { t } = useTranslation();
+  const touched = new Set([...delta.added, ...delta.changed].map((item) => `${item.kind}:${item.name}`));
+  const counts = new Map<string, number>();
+  for (const item of componentInventory(components)) if (!touched.has(`${item.kind}:${item.name}`)) counts.set(item.kind, (counts.get(item.kind) ?? 0) + 1);
+  if (counts.size === 0) return null;
+  const items = [...counts].map(([kind, count]) => t("gitMarketplace.review.componentCount", { kind: t(`gitMarketplace.components.${kind}`), count }));
+  return <p className="text-micro text-muted-foreground" data-testid="git-marketplace:review:unchanged">{t("gitMarketplace.review.unchangedComponents", { items: items.join(", ") })}</p>;
+}
+
 function ComponentsList({ components }: { components: AgentPluginComponents }) {
   const { t } = useTranslation();
   const items = componentInventory(components);
@@ -641,11 +652,14 @@ export function PackageSheet({ api, alertsApi, onOpenPluginSettings, onOpenModel
                   <AuthorityList authority={authority} />
                 </ReviewSection>
               )}
-              {reviewPlan.components && (
-                <ReviewSection title={t("gitMarketplace.components.title")}>
-                  <ComponentsList components={reviewPlan.components} />
-                </ReviewSection>
-              )}
+              {/* An update has listed what changes above: the rest stands as one line, not as the whole list again. */}
+              {reviewPlan.components && (isUpdatePlan(reviewPlan) && reviewPlan.componentsDelta
+                ? <UnchangedComponents components={reviewPlan.components} delta={reviewPlan.componentsDelta} />
+                : (
+                  <ReviewSection title={t("gitMarketplace.components.title")}>
+                    <ComponentsList components={reviewPlan.components} />
+                  </ReviewSection>
+                ))}
               {reviewPlan.key.kind === "agent-plugin" && reviewPlan.components && (
                 <ComponentStartNotice confinement={reviewPlan.startConfinement} servers={Object.values(reviewPlan.components.mcpServers)} hooks={reviewPlan.components.hooks} />
               )}
@@ -681,7 +695,7 @@ export function PackageSheet({ api, alertsApi, onOpenPluginSettings, onOpenModel
                           <span className="block font-medium">{t("gitMarketplace.review.hookConsent", { event: hookNameByEvent(t, hook.event) })}</span>
                           <code className="block break-all">{hookRunLine(hook)}</code>
                           {hook.matcher && <span className="block">{hook.matcher}</span>}
-                          <span className="block">{t("gitMarketplace.review.hookTimeout", { timeout: hook.timeoutMs })}</span>
+                          <span className="block">{t("gitMarketplace.review.hookTimeout", { seconds: hook.timeoutMs / 1000 })}</span>
                         </span>
                       </label>
                     ))}

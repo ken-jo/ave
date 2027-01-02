@@ -1017,7 +1017,7 @@ export function registerPermissionsHandlers(deps: IpcDeps): void {
     const state = deps.scriptHookManager
       ? (await import("../../hooks/hook-source-controller.js")).listRuntimeHookTrustState(deps.scriptHookManager,
         conversationLoop.getSessionProjectRoot?.() ?? undefined)
-      : (await import("../../hooks/hook-trust-commands.js")).listHookTrustState();
+      : (await import("../../hooks/hook-trust-commands.js")).listHookTrustState({ showText: true });
     return {
       ok: true,
       active: state.active,

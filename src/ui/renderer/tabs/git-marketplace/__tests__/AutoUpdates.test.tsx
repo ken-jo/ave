@@ -773,9 +773,11 @@ describe("the update review's consent rows (§18.7.3)", () => {
     expect(row("hook:audit").textContent).toBe("훅 audit실행 명령은 그대로입니다실행node hooks/audit.js");
     // A package's hook has a number, not a name: it is called by when it runs.
     expect(row("hook:0").textContent).toBe("도구 실행 전 훅실행 명령은 그대로입니다실행node server/hook.mjs");
-    // The changed files stand once for all rows.
-    expect(within(sheet).getByTestId("git-marketplace:consent-changed-code").textContent).toBe("바뀐 코드: dist/server.js, hooks/audit.js, mcp/unread.js");
-    expect(within(sheet).getByTestId("git-marketplace:consent-changed-other").textContent).toBe("바뀐 기타 파일: README.md");
+    // How many files change stands once for all rows; their names are under "Details", one to a line.
+    const files = within(sheet).getByTestId("git-marketplace:consent-changed-files");
+    expect(files.textContent).toBe("파일 4개가 바뀝니다자세히바뀐 코드dist/server.jshooks/audit.jsmcp/unread.js바뀐 기타 파일README.md");
+    expect(files.querySelector("details")).not.toHaveAttribute("open");
+    expect([...files.querySelectorAll("li")].map((item) => item.textContent)).toEqual(["dist/server.js", "hooks/audit.js", "mcp/unread.js", "README.md"]);
     expect(within(sheet).queryByTestId("git-marketplace:consent-ran:hook:audit")).toBeNull();
     // A hook that calls an address shows the address.
     expect(row("hook:notify")).toHaveTextContent("훅 notify새로 추가되었습니다실행https://hooks.example.com/stop");
@@ -785,6 +787,26 @@ describe("the update review's consent rows (§18.7.3)", () => {
     expect(row("mcpServer:unread").textContent).toBe("MCP 서버 unread내용이 바뀌었습니다");
     // No digest anywhere in the review.
     expect(sheet.textContent).not.toMatch(/[0-9a-f]{12}/u);
+  });
+
+  it("lists what an update changes once, and the rest as one line instead of the whole list again", async () => {
+    const fake = fakeMarketplace({ sources: [team], entries: [calendar] });
+    const digest = "d".repeat(64);
+    fake.market.planUpdate.mockResolvedValue({ ok: true, value: plan({
+      components: {
+        skills: [{ name: "check", hasScripts: false, digest }, { name: "draft", hasScripts: false, digest }],
+        mcpServers: { notes: { transport: "stdio", command: "node", args: ["server.js"], cwd: ".", digest } },
+        prompts: [], agents: [], routineTemplates: [],
+        hooks: [{ event: "pre", command: ["node", "hook.js"], timeoutMs: 5000, digest }],
+      },
+      componentsDelta: { added: [], removed: [], changed: [{ kind: "mcp", name: "notes", digest }] },
+    }) });
+    renderTab(fake);
+    const sheet = await openReview(fake);
+    expect(sheet).toHaveTextContent("변경됨 · MCP 서버(코드 실행) · notes");
+    expect(within(sheet).getByTestId("git-marketplace:review:unchanged").textContent).toBe("그대로: 훅(코드 실행) 1개, 스킬 2개");
+    // The full list does not stand below the changes.
+    expect(sheet.textContent).not.toContain("스킬 · check");
   });
 
   it("a code-free change is one row of non-code files and one Approve update that approves every changed component", async () => {

@@ -790,7 +790,7 @@ describe("a turn parked on an approval, with two tiles", () => {
     await waitFor(() => expect(toast()?.textContent).toContain("third-provider"));
   });
 
-  it("calls the conversation by its title on the card and in the review details, never by its id", async () => {
+  it("names a conversation on the card by its title or not at all: never by its id or a stand-in for it", async () => {
     const { container, emitApproval } = await renderApp({ hasApiKey: true });
     const [, second] = await splitIntoTwoTiles(container);
 
@@ -799,14 +799,11 @@ describe("a turn parked on an approval, with two tiles", () => {
     });
 
     await waitFor(() => expect(dock(second!.element)).toHaveLength(1));
-    const label = second!.element.querySelector('[data-testid="approval-conversation"]');
-    expect(label?.textContent).not.toContain(`session-${second!.chatGroupId}`);
-    expect(label?.textContent?.trim().length).toBeGreaterThan(0);
-    // The details name it as the card does: an id is no name a person knows a conversation by. This conversation has no
-    // title yet, so nothing stands in quotation marks either.
-    const named = second!.element.querySelector('[data-testid="approval-conversation-id"]')?.textContent ?? "";
-    expect(named).not.toContain(`session-${second!.chatGroupId}`);
-    expect(named).toBe(label?.textContent?.trim());
+    // This conversation has no title yet. Its stored label only spells the start of its id ("Session session-"), which is
+    // no name a person knows it by, so neither the card's line nor the review details name it.
+    expect(second!.element.querySelector('[data-testid="approval-conversation"]')).toBeNull();
+    expect(second!.element.querySelector('[data-testid="approval-conversation-id"]')).toBeNull();
+    expect(dock(second!.element)[0]?.textContent).not.toContain("session-");
   });
 
   it("tells the waiting tile that its queued messages are held by the approval", async () => {

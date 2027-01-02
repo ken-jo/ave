@@ -172,7 +172,7 @@ export function registerHookSourceController(manager: ScriptHookManager, policy:
 
 export function listRuntimeHookTrustState(manager: ScriptHookManager, projectRoot?: string): Extract<HookTrustCommandResult, { verb: "list" }> {
   const controller = controllers.get(manager);
-  if (!controller) return listHookTrustState();
+  if (!controller) return listHookTrustState({ showText: true });
   if (projectRoot) {
     const source = projectLocation(projectRoot);
     if (source) controller.sources.set(source.id, source);
@@ -183,7 +183,7 @@ export function listRuntimeHookTrustState(manager: ScriptHookManager, projectRoo
   for (const source of controller.sources.values()) {
     if (source.kind === "project" && source.id !== currentProject?.id) continue;
     if (source.kind !== "user" && isEntryMissing(source.hooksDir) && !existsSync(source.disabledDir)) continue;
-    const listed = listHookTrustState(optionsFor(source, controller));
+    const listed = listHookTrustState({ ...optionsFor(source, controller), showText: true });
     // Without trust in its project a hook refuses nothing once the list can be read: it waits like a new one.
     const off = source.kind === "project" && !isProjectTrusted(source, controller) && readHookList(controller.lockfilePath).lost === undefined;
     const decorate = (row: HookTrustRow): HookTrustRow => ({ ...row, ...(off && row.state === "unconfirmed" ? { state: "new" as const } : {}), sourceId: source.id, hookSource: source.kind,

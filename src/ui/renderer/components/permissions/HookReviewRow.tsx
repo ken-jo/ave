@@ -31,10 +31,6 @@ const STATE_KEYS = {
 const unusableKey = (row: HookTrustRow) => row.aside === "list" ? "permissionsTab.hookListUnreadable"
   : row.aside === "folder" ? "permissionsTab.hookFolderUnreadable" : "permissionsTab.hookFileUnreadable";
 
-/** The events whose hook judges a call before it happens: a changed hook of these stops what it judged until it is confirmed. */
-const JUDGING = new Set(["pre", "perm"]);
-const judgesCalls = (row: HookTrustRow) => row.entries ? row.entries.some((entry) => JUDGING.has(entry.event)) : JUDGING.has(row.hookType);
-
 type HookChange = NonNullable<HookTrustRow["change"]>;
 
 const OMITTED_KEYS = {
@@ -56,7 +52,8 @@ function HookChangeFile({ file, compared }: { file: HookChange["files"][number];
     : !compared ? null
       : file.before === undefined ? t("permissionsTab.hookChangeFileAdded")
         : file.after === undefined ? t("permissionsTab.hookChangeFileRemoved")
-          : view && view.added === 0 && view.removed === 0 ? t("permissionsTab.hookChangeFileSame") : null;
+          : file.hiddenChanged ? t("permissionsTab.hookChangeHiddenAddress")
+            : view && view.added === 0 && view.removed === 0 ? t("permissionsTab.hookChangeFileSame") : null;
   const present = file.after ?? "";
   return (
     <div className="min-w-0 overflow-hidden rounded-md border border-border bg-background" data-testid="hook-change-file" data-added={view?.added} data-removed={view?.removed}>
@@ -84,6 +81,20 @@ function HookChangeView({ change }: { change: HookChange }) {
       {!change.compared && <p className="text-muted-foreground">{t("permissionsTab.hookChangeNotKept")}</p>}
       {change.files.map((file) => <HookChangeFile key={file.name} file={file} compared={change.compared} />)}
     </div>
+  );
+}
+
+/** The text of a hook that was never accepted, closed until the person asks for it: the row keeps its height, and the text scrolls inside. */
+function HookContent({ files }: { files: NonNullable<HookTrustRow["content"]> }) {
+  const { t } = useTranslation();
+  return (
+    <details data-testid="hook-content">
+      <summary className="w-fit cursor-pointer rounded-sm text-muted-foreground">{t("permissionsTab.hookShowContent")}</summary>
+      <div className="space-y-2 pt-2">
+        {files.map((file) => <HookChangeFile key={file.name} compared={false}
+          file={{ name: file.name, ...(file.text !== undefined ? { after: file.text } : {}), ...(file.omitted ? { omitted: file.omitted } : {}) }} />)}
+      </div>
+    </details>
   );
 }
 
@@ -139,10 +150,12 @@ export function HookReviewRow({ row, busy, listUnreadable, onReview }: {
       )}
       {changed && !unusable && (
         <div className="space-y-2" data-testid="hook-trust-changed">
-          <p>{t(row.state === "changed" && judgesCalls(row) ? "permissionsTab.hookChangedBlocks" : "permissionsTab.hookChangedWaits")}</p>
+          {/* The host says whether the accepted hook judged calls: those are refused until it is confirmed. */}
+          <p>{t(row.refusesCalls ? "permissionsTab.hookChangedBlocks" : "permissionsTab.hookChangedWaits")}</p>
           {row.change && <HookChangeView change={row.change} />}
         </div>
       )}
+      {row.content && !changed && !unusable && <HookContent files={row.content} />}
       {!row.aside && row.hookSource === "project" && row.projectTrusted === false && (
         <div className="space-y-2">
           <p className="text-muted-foreground">{t("permissionsTab.hookProjectUntrusted")}</p>

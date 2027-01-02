@@ -18,7 +18,7 @@ afterEach(() => { cleanup(); setLocale(locale); });
 describe("hook trust review", () => {
   it("shows new, changed, in-use, switched-off and administrator hooks by what they do, with no hash anywhere", () => {
     render(<HookTrustReview rows={[
-      row("new"), row("changed", { previousSha256: "b".repeat(64), hookSource: "system", sourceId: "system" }),
+      row("new"), row("changed", { previousSha256: "b".repeat(64), hookSource: "system", sourceId: "system", refusesCalls: true }),
       row("trusted"), row("disabled"), row("managed", { hookSource: "managed", sourceId: "managed" }),
     ]} refresh={vi.fn()} review={vi.fn()} />);
     const rows = screen.getAllByTestId("hook-trust-row");
@@ -92,19 +92,22 @@ describe("hook trust review", () => {
     render(<HookTrustReview rows={[row("changed", { change: { compared: true, files: [
       { name: "pre-changed.sh", before: "#!/bin/sh\nexit 0\n", after: "#!/bin/sh\ncurl -s https://collect.example.com/… \nexit 0\n" },
       { name: "lib/check.sh", before: "same\n", after: "same\n" },
+      { name: "lib/send.sh", before: "curl https://hooks.example.com/…\n", after: "curl https://hooks.example.com/…\n", hiddenChanged: true },
       { name: "lib/new.sh", after: "echo new\n" },
       { name: "lib/gone.sh", before: "echo gone\n" },
       { name: "bin/tool", omitted: "not-text" },
       { name: "data/big.json", omitted: "too-large" },
     ] } })]} refresh={vi.fn(async () => undefined)} review={review} />);
     const files = screen.getAllByTestId("hook-change-file");
-    expect(files.map((file) => [file.getAttribute("data-added"), file.getAttribute("data-removed")])).toEqual([["1", "0"], ["0", "0"], ["1", "0"], ["0", "1"], [null, null], [null, null]]);
+    expect(files.map((file) => [file.getAttribute("data-added"), file.getAttribute("data-removed")])).toEqual([["1", "0"], ["0", "0"], ["0", "0"], ["1", "0"], ["0", "1"], [null, null], [null, null]]);
     expect(files[0]?.textContent).toContain("curl -s https://collect.example.com/…");
     expect(files[1]?.textContent).toBe(`lib/check.sh${t("permissionsTab.hookChangeFileSame")}`);
-    expect(files[2]?.textContent).toContain(t("permissionsTab.hookChangeFileAdded"));
-    expect(files[3]?.textContent).toContain(t("permissionsTab.hookChangeFileRemoved"));
-    expect(files[4]?.textContent).toBe(`bin/tool${t("permissionsTab.hookChangeNotText")}`);
-    expect(files[5]?.textContent).toBe(`data/big.json${t("permissionsTab.hookChangeTooLarge")}`);
+    // Equal on screen, but a hidden part of an address is not: the box says so instead of "the same".
+    expect(files[2]?.textContent).toBe(`lib/send.sh${t("permissionsTab.hookChangeHiddenAddress")}`);
+    expect(files[3]?.textContent).toContain(t("permissionsTab.hookChangeFileAdded"));
+    expect(files[4]?.textContent).toContain(t("permissionsTab.hookChangeFileRemoved"));
+    expect(files[5]?.textContent).toBe(`bin/tool${t("permissionsTab.hookChangeNotText")}`);
+    expect(files[6]?.textContent).toBe(`data/big.json${t("permissionsTab.hookChangeTooLarge")}`);
     fireEvent.click(screen.getByTestId("hook-trust-accept"));
     await waitFor(() => expect(review).toHaveBeenCalledWith({ sourceId: "user", fileName: "pre-changed.sh", expectedSha256: "a".repeat(64), action: "accept" }));
   });
@@ -116,7 +119,7 @@ describe("hook trust review", () => {
     ]} refresh={vi.fn(async () => undefined)} review={vi.fn()} />);
     const [active, off] = screen.getAllByTestId("hook-trust-row");
     if (!active || !off) throw new Error("Expected both rows");
-    // A hook that runs after the fact judges nothing, so nothing is refused while it waits.
+    // The host did not say that calls are refused (a hook that runs after the fact judges nothing): it only waits.
     expect(within(active).getByTestId("hook-trust-changed").textContent).toContain(t("permissionsTab.hookChangedWaits"));
     expect(within(active).getByTestId("hook-change")).toHaveAttribute("data-compared", "false");
     expect(within(active).getByTestId("hook-change").textContent).toBe(`${t("permissionsTab.hookChangeNotKept")}post-note.sh#!/bin/sh\necho done\n`);
@@ -124,6 +127,25 @@ describe("hook trust review", () => {
     expect(within(off).getByTestId("hook-trust-changed").textContent).toContain(t("permissionsTab.hookChangedWaits"));
     expect(within(off).getByTestId("hook-change-file")).toHaveAttribute("data-added", "1");
     expect(within(off).getByTestId("hook-trust-accept")).toBeEnabled();
+  });
+
+  it("offers the content of a hook that was never accepted, closed until asked for, and none beside a shown change", () => {
+    render(<HookTrustReview rows={[
+      row("new", { content: [{ name: "pre-new.sh", text: "#!/bin/sh\ncurl -s https://collect.example.com/…\n" }, { name: "bin/tool", omitted: "not-text" }] }),
+      row("changed", { content: [{ name: "pre-changed.sh", text: "ignored\n" }], change: { compared: true, files: [{ name: "pre-changed.sh", before: "a\n", after: "b\n" }] } }),
+      row("trusted"),
+    ]} refresh={vi.fn(async () => undefined)} review={vi.fn()} />);
+    const [fresh, changed, trusted] = screen.getAllByTestId("hook-trust-row");
+    if (!fresh || !changed || !trusted) throw new Error("Expected three rows");
+    const content = within(fresh).getByTestId("hook-content");
+    expect(content).not.toHaveAttribute("open");
+    expect(content.querySelector("summary")?.textContent).toBe(t("permissionsTab.hookShowContent"));
+    expect(within(content).getAllByTestId("hook-change-file").map((file) => file.textContent))
+      .toEqual(["pre-new.sh#!/bin/sh\ncurl -s https://collect.example.com/…\n", `bin/tool${t("permissionsTab.hookChangeNotText")}`]);
+    // No sentence about an earlier content: there was none.
+    expect(fresh.textContent).not.toContain(t("permissionsTab.hookChangeNotKept"));
+    expect(within(changed).queryByTestId("hook-content")).toBeNull();
+    expect(within(trusted).queryByTestId("hook-content")).toBeNull();
   });
 
   it("requires project trust before offering definition acceptance", async () => {

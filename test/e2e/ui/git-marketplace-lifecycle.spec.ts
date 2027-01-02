@@ -400,7 +400,9 @@ test.describe('git marketplace lifecycle', () => {
         // The package's files changed, its server declaration among them (code), so each component's approval is asked again with the full review (§18.7.3), not the one-row form.
         await expect(sheet.getByTestId('git-marketplace:code-free')).toHaveCount(0);
         // The changed files stand once above the rows; the server's row shows what changed for it: the value its declaration sets.
-        await expect(sheet.getByTestId('git-marketplace:consent-changed-code')).toContainText('mcp.json');
+        await expect(sheet.getByTestId('git-marketplace:consent-changed-files')).toContainText('mcp.json');
+        // What the update leaves as it is stands as one line, not as the whole list again.
+        await expect(sheet.getByTestId('git-marketplace:review:unchanged')).toBeVisible();
         await expect(sheet.getByTestId('git-marketplace:consent-ran:mcpServer:notes')).toContainText('HARBOR_VERSION=1.0.0 node server/index.mjs');
         await expect(sheet.getByTestId('git-marketplace:consent-runs:mcpServer:notes')).toContainText('HARBOR_VERSION=1.1.0 node server/index.mjs');
         // The hook is named by when it runs, and its command is the same.

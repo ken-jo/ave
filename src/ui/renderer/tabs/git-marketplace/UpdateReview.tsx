@@ -177,15 +177,24 @@ export function UpdateConsentReview({ plan, approved, onApprovedChange }: {
   const changedCode = [...new Set(delta.flatMap((entry) => entry.changedFiles?.code ?? []))].sort();
   const changedOther = [...new Set(delta.flatMap((entry) => entry.changedFiles?.nonCode ?? []))].sort();
   return (
-    <div className="space-y-1" data-testid="git-marketplace:consent-review">
+    <div className="space-y-2" data-testid="git-marketplace:consent-review">
       <p className="text-micro font-medium">{t("gitMarketplace.consent.title")}</p>
       {plan.reviewComponents.length > 0 && <p className="text-micro text-muted-foreground">{t("gitMarketplace.consent.approveHelp")}</p>}
-      {/* The files that changed stand once, above the rows: each server and hook of a package is checked against all of them. */}
-      {changedCode.length > 0 && (
-        <p className="break-all text-micro text-muted-foreground" data-testid="git-marketplace:consent-changed-code">{t("gitMarketplace.consent.changedCode", { files: changedCode.join(", ") })}</p>
-      )}
-      {changedOther.length > 0 && (
-        <p className="break-all text-micro text-muted-foreground" data-testid="git-marketplace:consent-changed-other">{t("gitMarketplace.consent.changedOther", { files: changedOther.join(", ") })}</p>
+      {/* How many files change stands once, above the rows: each server and hook of a package is checked against all of them.
+          Their names are under "Details", one to a line, so that no path breaks in the middle. */}
+      {changedCode.length + changedOther.length > 0 && (
+        <div className="pb-1 text-micro text-muted-foreground" data-testid="git-marketplace:consent-changed-files">
+          <p>{t("gitMarketplace.consent.changedCount", { count: changedCode.length + changedOther.length })}</p>
+          <details>
+            <summary className="w-fit cursor-pointer rounded-sm">{t("gitMarketplace.review.more")}</summary>
+            {([["gitMarketplace.consent.changedCodeTitle", changedCode], ["gitMarketplace.consent.changedOtherTitle", changedOther]] as const).map(([title, files]) => files.length > 0 && (
+              <div key={title} className="pt-1">
+                <p>{t(title)}</p>
+                <ul className="font-mono">{files.map((file) => <li key={file} className="[overflow-wrap:anywhere]">{file}</li>)}</ul>
+              </div>
+            ))}
+          </details>
+        </div>
       )}
       <ConsentDeltaRows
         delta={delta}

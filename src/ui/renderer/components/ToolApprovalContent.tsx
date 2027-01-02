@@ -1,3 +1,4 @@
+import { isIdStandInTitle } from "../../../shared/conversation-title.js";
 import { requestsScheduleChatLink } from "../../../shared/routines-types.js";
 import {
   useCallback,
@@ -1084,6 +1085,8 @@ export function ToolApprovalContent({
     ? `${stageLabel} · ${tHook("toolApprovalDialog.requestingAgent", { title: request.requestingAgentTitle })}`
     : undefined;
   const surfaceLabel = stageAgentLabel ?? conversationLabel;
+  // A label that only spells the conversation's id stands for a missing name: the time it started is shown instead, or nothing.
+  const lineConversation = request?.sessionId && isIdStandInTitle(request.sessionId, conversationLabel) ? conversationStarted : conversationLabel;
   const dedicatedCard = dedicatedCardOf(request);
   if (dedicatedCard === "browser-site") return <BrowserSiteApprovalCard key={request.id} request={request} conversationLabel={stageLabel ?? conversationLabel} interactionLocked={interactionLocked} onDecide={onDecide} />;
   if (dedicatedCard === "user-owned-surface" && request.userOwnedSurface !== undefined) {
@@ -1240,10 +1243,15 @@ export function ToolApprovalContent({
                     <span>{categoryLabel(category)}</span>
                     <span aria-hidden="true">·</span>
                     <span>{originLabel}</span>
-                    <span aria-hidden="true">·</span>
-                    <span className="min-w-0 truncate" data-testid="approval-conversation">
-                      {conversationLabel}
-                    </span>
+                    {/* The conversation by a name the person knows, or not at all: "Session 352b9426" is an id, not a name. */}
+                    {lineConversation !== undefined ? (
+                      <>
+                        <span aria-hidden="true">·</span>
+                        <span className="min-w-0 truncate" data-testid="approval-conversation">
+                          {lineConversation}
+                        </span>
+                      </>
+                    ) : null}
                     {request.runStage ? (
                       <>
                         <span aria-hidden="true">·</span>
@@ -1411,19 +1419,22 @@ export function ToolApprovalContent({
                   {tHook("toolApprovalDialog.rowTool")}:{" "}
                   <code className="font-mono" data-testid="approval-tool-identity">{sourceToolToken(request)}</code>
                 </p>
-                <p className="break-all text-tiny text-muted-foreground">
-                  {/* The conversation by the name the person knows it by, as on the other cards; its id is not a name. */}
-                  {tHook("approvalAttribution.rowConversation")}:{" "}
-                  <span className="text-foreground" data-testid="approval-conversation-id">
-                    {/* A title is a name: quoted, its hidden characters spelled out, as the other names on the card are. A run stage's
-                        line and a surface's own words for itself ("Side chat", "not open in any tile") are the app's text, not a name. */}
-                    {!request.sessionId ? tHook("approvalAttribution.unattributed")
-                      : stageAgentLabel !== undefined ? revealHiddenCharacters(stageAgentLabel, { lineBreaks: true })
-                        : conversationTitle !== undefined
-                          ? tHook("approvalAttribution.conversationNamed", { title: revealHiddenCharacters(conversationTitle, { lineBreaks: true }) })
-                          : revealHiddenCharacters(conversationStarted ?? conversationLabel, { lineBreaks: true })}
-                  </span>
-                </p>
+                {!request.sessionId || stageAgentLabel !== undefined || conversationTitle !== undefined || conversationStarted !== undefined || lineConversation !== undefined ? (
+                  <p className="break-all text-tiny text-muted-foreground">
+                    {/* The conversation by the name the person knows it by, as on the other cards; its id is not a name, so a
+                        conversation that has neither a title nor a start time has no row. */}
+                    {tHook("approvalAttribution.rowConversation")}:{" "}
+                    <span className="text-foreground" data-testid="approval-conversation-id">
+                      {/* A title is a name: quoted, its hidden characters spelled out, as the other names on the card are. A run stage's
+                          line and a surface's own words for itself ("Side chat", "not open in any tile") are the app's text, not a name. */}
+                      {!request.sessionId ? tHook("approvalAttribution.unattributed")
+                        : stageAgentLabel !== undefined ? revealHiddenCharacters(stageAgentLabel, { lineBreaks: true })
+                          : conversationTitle !== undefined
+                            ? tHook("approvalAttribution.conversationNamed", { title: revealHiddenCharacters(conversationTitle, { lineBreaks: true }) })
+                            : revealHiddenCharacters(conversationStarted ?? lineConversation ?? "", { lineBreaks: true })}
+                    </span>
+                  </p>
+                ) : null}
                 {reviewOutcome?.reason === "homeFolderRefused" && (decisionModel.variant !== "path-grant" || reviewOutcome.action === "deny") ? (
                   <p className="break-words text-tiny text-muted-foreground">{choiceOutcomeText(tHook, reviewOutcome, "hint")}</p>
                 ) : null}

@@ -76,7 +76,7 @@ export function LocalPluginPackageSheet({ api, preview, onClose, onInstalled }: 
             <span className="text-micro"><strong>{t("gitMarketplace.review.hookConsent", { event: hook.event })}</strong>
               <code className="block break-all">{JSON.stringify(hook.command)}</code>
               {hook.matcher && <span className="block">{hook.matcher}</span>}
-              <span className="block">{t("gitMarketplace.review.hookTimeout", { timeout: hook.timeoutMs })}</span>
+              <span className="block">{t("gitMarketplace.review.hookTimeout", { seconds: hook.timeoutMs / 1000 })}</span>
             </span>
           </label>)}
         </section>}
