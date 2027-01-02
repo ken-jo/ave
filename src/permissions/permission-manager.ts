@@ -59,7 +59,7 @@ import { inspectShellCommand } from "./rules/literal-shell-inspection.js";
 import { ShellFloorContext, shellFloorInputExceeded, shellFloorParserBudgetExceeded } from "./rules/shell-floor-policy.js";
 import { prepareShellFloorInput, type ShellFloorInput } from "./rules/shell-literal-data.js";
 import { inspectPowerShellCommand, inspectPowerShellPermissionPaths, isLiteralPowerShellPwdOrEcho, mayOpenListedSubfolders, parsePowerShellCommand, POWERSHELL_PROVIDER_VARIABLE_REASON,
-  powerShellProviderVariable, powerShellRuleShape, POWERSHELL_ALIAS_DEFINITION_REASON, POWERSHELL_DRIVE_MAPPING_REASON, POWERSHELL_DRIVE_REMOVAL_REASON, powerShellDriveMutation } from "./rules/powershell-exfiltration.js";
+  powerShellProviderVariable, powerShellReadFromText, powerShellRuleShape, POWERSHELL_ALIAS_DEFINITION_REASON, POWERSHELL_DRIVE_MAPPING_REASON, POWERSHELL_DRIVE_REMOVAL_REASON, powerShellDriveMutation } from "./rules/powershell-exfiltration.js";
 import { isActiveBrokerGuestSubstrate, type DisposablePathPolicyRelaxation } from "./execution-router.js";
 import { getActiveWorkloadBrokerProjection, isWorkloadBrokerActive } from "../workload/runtime.js";
 import { analyzeShellForRules } from "./rules/shell-rule-matcher.js";
@@ -2778,7 +2778,7 @@ export class PermissionManager {
       ? inspectShellPermissionPaths(command, analysisCwd, { dialect: ruleSubject.dialect, environment: shellExecution.environmentSnapshot ?? {}, holdsNoRepository, everydayGit,
           ...(brokerGuestRoute ? { guestPosixPaths: true as const, guestCwd: analysisCwd } : { windowsNativeInvocation: context.windowsNativeInvocation }) }, parsed, cwdBatch?.observeDirectory) : undefined;
     const readsPowerShell = !containedReadAnalysis && hostPlan?.platform === "win32" && isPowerShellStartupPinned(hostPlan.platform, hostPlan);
-    const isolatedPowerShell = readsPowerShell && shellExecution.runsSandboxed && !context.shellEscalated;
+    const isolatedPowerShell = readsPowerShell && powerShellReadFromText(hostPlan) && shellExecution.runsSandboxed && !context.shellEscalated;
     const powerShellPaths = (!shellInspectionExhausted || pathsReadable) && command !== undefined && ruleSubject?.dialect === "powershell" && analysisCwd !== undefined
       ? inspectPowerShellPermissionPaths(containedReadAnalysis ?? parsedPowerShell ?? command, analysisCwd, shellExecution.environmentSnapshot ?? {}, undefined,
         { inspectHostFiles: !brokerGuestRoute, holdsNoRepository, everydayGit, windowsNativeInvocation: brokerGuestRoute ? undefined : context.windowsNativeInvocation, isolated: isolatedPowerShell }) : undefined;

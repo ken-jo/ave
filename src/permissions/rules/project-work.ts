@@ -9,7 +9,7 @@ import { isReadOnlyShellLeaf, selectsExecutionTarget } from "../reviewer/host-ri
 import { createPermissionPathEvidence, createProjectMembership, protectedControlEntryFor } from "../sensitive-paths.js";
 import { isPlainProjectPath } from "../touches.js";
 import { ENVIRONMENT_SELECTORS } from "./git-readonly-argv.js";
-import { canonicalPowerShellName } from "./powershell-command-policy.js";
+import { POWERSHELL_COMMAND_POLICIES, canonicalPowerShellName } from "./powershell-command-policy.js";
 import { proveStaticArgv } from "./shell-argument-grammar.js";
 import { stripGlobalOptions } from "./shell-prefix-policy.js";
 import { changesServer, isDestructiveShellArgv, noReusableRuleReason, programName, SHELLS, WRAPPER_SET } from "./shell-prefix-values.js";
@@ -642,20 +642,21 @@ export function planWorkCommand(
 }
 
 /**
- * A PowerShell command that `planWorkCommand` leaves out because of what the program does: a program with a grammar of its own, a form with a
- * question of its own. `readCommandLineText` answers for that, as for the commands of a Bash text. An unread word is empty. Another shell, an
- * alias and a cmdlet stay out.
+ * A PowerShell command that `planWorkCommand` leaves out because of what the program does: it loses files, publishes, acts on a server or opens a
+ * connection. `readCommandLineText` answers for that, as for the commands of a Bash text. An unread word is empty. Any other program counts as
+ * code; another shell, an alias and a cmdlet stay out.
  */
-export function planShownCommand(argv: readonly string[]): WorkCommand | undefined {
+export function planShownCommand(argv: readonly string[], sends = false): WorkCommand | undefined {
   const [head = ""] = argv;
-  if (!/[\\/]/u.test(head) && canonicalPowerShellName(head) !== head.toLowerCase() || !namesProgram(argv, "powershell")) return undefined;
-  if (argv.includes("") && plainName(head) !== "git" && !losesWork(argv) && !unknownProgramAsks(argv, false)) return undefined;
-  const command: WorkCommand = { kind: "command", argv, unknown: true, targets: [], values: [], asks: "person" };
+  const policy = POWERSHELL_COMMAND_POLICIES[canonicalPowerShellName(head)];
+  if (SHELLS.includes(plainName(head)) || !/[\\/]/u.test(head) && policy !== undefined && policy.native === undefined) return undefined;
   const read = codeRead(argv, false);
-  const shell = read.shell.map(planShellText);
-  if (!shell.every((plan): plan is WorkPlan => plan !== undefined)) return undefined;
-  return { ...command, shell, operands: argv.filter((word, index) => index > 0 && word !== "" && !read.at.includes(index)),
-    code: argv.filter((_word, index) => shell.length === 0 && read.at.includes(index)) };
+  // Shell text that is not planned keeps the question and is read for the files it names.
+  const shell = read.shell.map(planShellText), planned = shell.every((plan): plan is WorkPlan => plan !== undefined);
+  if (planned && !sends && plainName(head) !== "git" && !losesWork(argv) && !startedCommands(argv).some(actsElsewhere) && !unknownProgramAsks(argv, false)) return undefined;
+  const command: WorkCommand = { kind: "command", argv, unknown: true, targets: [], values: [], asks: "person" };
+  return { ...command, shell: planned ? shell as WorkPlan[] : [], operands: argv.filter((word, index) => index > 0 && word !== "" && !read.at.includes(index)),
+    code: argv.filter((_word, index) => (shell.length === 0 || !planned) && read.at.includes(index)) };
 }
 
 /** Text that runs like the lines of a script file: only the files it names are read. */
@@ -664,7 +665,6 @@ export function planCode(code: string): WorkCommand {
 }
 
 export function holdsCode(plan: WorkPlan): boolean { return !every(plan, ({ argv, code }) => argv.length > 0 || code === undefined); }
-export function holdsProgram(plan: WorkPlan): boolean { return !every(plan, ({ unknown }) => !unknown); }
 export function plansConnection(plan: WorkPlan): boolean { return !every(plan, ({ sends }) => !sends); }
 /** No command of the plan keeps its question; with `line`, none that a run from the command line may not answer. */
 export function planAnswers(plan: WorkPlan, line = false): boolean { return every(plan, ({ asks }) => asks === undefined || line && asks === "person"); }

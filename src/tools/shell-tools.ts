@@ -9,7 +9,7 @@ import { proveLocalShellExecutable, sameShellExecutable } from "../permissions/r
 import { assertWindowsNativeInvocationCurrent, holdWindowsNativeInvocation, windowsNativeInvocationFor, type WindowsNativeInvocation } from "../permissions/windows-native-invocation.js";
 import { discoverEnclosingRepository, type EnclosingRepositoryGrant } from "../permissions/enclosing-repository-discovery.js";
 import { ConversationShellRouteChangedError } from "../permissions/host-shell-execution-plan-issuance.js";
-import { inspectPowerShellPermissionPaths, mayDiscardToPowerShellNull, POWERSHELL_PROVIDER_VARIABLE_REASON, powerShellProviderVariable, readPowerShellTextCommands, refusedPowerShellProgram } from "../permissions/rules/powershell-exfiltration.js";
+import { inspectPowerShellPermissionPaths, mayDiscardToPowerShellNull, POWERSHELL_PROVIDER_VARIABLE_REASON, powerShellProviderVariable, powerShellReadFromText, readPowerShellTextCommands, refusedPowerShellProgram } from "../permissions/rules/powershell-exfiltration.js";
 import { redactTerminalOutput, redactTerminalText } from "../observation/terminal-adapter.js";
 import { TERMINAL_OBSERVATION_LIMITS } from "../shared/agent-observation.js";
 import { gitChildTrace, gitShNotStarted } from "../sandbox/git-sh-not-started.js";
@@ -128,7 +128,7 @@ import {
   validateShellWorkingDirectory,
 } from "./shell-path-policy.js";
 import { absentGitMarkerNote, annotateWithSandboxViolations, getBuiltinShellReadPolicy, getDefaultSensitiveWriteDenyPaths, getUserReadDenies, runWithSandboxWritePreflight, userReadDenyCovering } from "../permissions/os-sandbox.js";
-import { canonicalizePathForMatch, createSensitivePathMatcher, protectedControlEntryFor } from "../permissions/sensitive-paths.js";
+import { canonicalizePathForMatch, createProjectMembership, createSensitivePathMatcher, protectedControlEntryFor } from "../permissions/sensitive-paths.js";
 import { createAveHomeBoundarySnapshot } from "../permissions/ave-home-boundary-snapshot.js";
 import { openEgressInvocation, type ShellEgressContext } from "../permissions/egress-invocations.js";
 import { isWindowsPathAtOrUnder, mayIndicateMxcShellStartupFailure, mxcLauncherBackendCause, MXC_BASH_UNAVAILABLE_MESSAGE, MxcProtectedReadCoverageError, type MxcProtectedReadScan, parseMxcLauncherBackendError, powerShellMxcCommandLine } from "../permissions/mxc-windows.js";
@@ -4798,7 +4798,8 @@ export class PowerShellTool extends ZodTool<typeof PowerShellToolInputSchema> {
       return notStarted({ output: `PowerShell parser failed: ${(error as Error).message}`, isError: true,
         metadata: { sandboxed: false, sandboxAttempted: true, isolation: "unavailable" } }, ctx.abortSignal?.aborted ? "cancelled-before-start" : parsesInMxc ? "container-refused" : "denied");
     }
-    const structuralViolation = validatePowerShellAstStructure(commandAst);
+    const judgedFromText = !disposableExecution && powerShellReadFromText(hostShellPlan);
+    const structuralViolation = judgedFromText ? null : validatePowerShellAstStructure(commandAst);
     if (structuralViolation !== null) {
       return notStarted({ output: `PowerShell command blocked: ${structuralViolation}`, isError: true }, "denied");
     }
@@ -4825,7 +4826,7 @@ export class PowerShellTool extends ZodTool<typeof PowerShellToolInputSchema> {
     const floorAdmitted = hostShellPlan.mode === "plain" && hostShellPlan.platform === "win32" && ctx.shellAnalysisLimitAdmitted === true &&
       (commandPathViolation?.kind === "analysis-limit" || commandPathViolation?.unresolvedOperand === true);
     if (
-      commandPathViolation && !floorAdmitted &&
+      commandPathViolation && !judgedFromText && !floorAdmitted &&
       !disposableGrantRelaxesPathPolicy(executionAuthority, commandPathViolation.kind)
     ) {
       return notStarted({ output: commandPathViolation.reason, isError: true }, "denied");
@@ -6091,6 +6092,16 @@ function powerShellTextMayHoldExpression(command: string): boolean {
     index += 1;
   }
   return false;
+}
+
+/** The first file outside `folders` that an isolated text names to read, where the settings hold reads to them. */
+export function powerShellTextReadsOutside(command: string, cwd: string, folders: readonly string[]): ShellPathPolicyViolation | null {
+  return withWindowsRuntimePathFacts(() => {
+    const inside = folders.map((folder) => createProjectMembership(folder));
+    const found = inspectPowerShellPermissionPaths(command, cwd, undefined, undefined, { isolated: true }).paths
+      .find(({ effect, canonical }) => effect === "read" && !inside.some((contains) => contains(canonical)));
+    return found === undefined ? null : { kind: "sandbox-boundary", reason: `path outside sandbox: ${found.lexical}`, path: found.canonical, candidate: found.lexical };
+  });
 }
 
 /** A contained command is parsed before its card only when its text may hold an expression operand the text check cannot prove. */

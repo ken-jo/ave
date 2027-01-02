@@ -154,6 +154,8 @@ describe("provider targets stay outside filesystem authority", () => {
       `Set-ItemProperty -Path ${target} -Name fixture -Value y`, `Get-Content -Path ${target}`,
     ]) {
       const result = check(command, MXC_PLAN);
+      // The isolation has an environment of its own, which a script file reads too.
+      if (platform === "win32" && command === "Get-Content -Path Env:fixture") { expect(result.decision, command).toBe("allow"); continue; }
       expect(result, command).toMatchObject({ decision: "ask", reasonCode: "shell-approval" });
       expect(result.pipelineRequest?.floor, command).toBeUndefined();
       expect(decidePermission(result.pipelineRequest!).outcome, command).toBe("ask");

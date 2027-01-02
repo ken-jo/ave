@@ -469,6 +469,20 @@ describe("builtin shell — Windows MXC containers", () => {
     }
   });
 
+  // The text is judged before the card. After it only the isolation refuses, so what the parser adds is no new answer.
+  it.each([
+    ["a method call", "[IO.File]::ReadAllText('a.txt')", ["InvokeMemberExpressionAst"], []],
+    ["a function", "function f { 1 }; f", ["FunctionDefinitionAst"], ["f"]],
+    ["a file beside the project", "Get-Content ../x.txt", [], ["Get-Content", "../x.txt"]],
+  ] as const)("starts a command that the text let through: %s", async (_label, command, unsupported, words) => {
+    bootMxcShells();
+    const summary = { errors: [], redirections: [], unsupported: [...unsupported], members: [],
+      commands: words.length > 0 ? [{ name: words[0], text: words.join(" "), arguments: words.map((value) => ({ kind: "literal", text: value, value })) }] : [] };
+    childProcessMock.spawn.mockImplementation((_command: string, args: readonly string[]) =>
+      args.includes(PARSER_REQUEST) ? fakeChild(JSON.stringify(summary), 0) : fakeChild(CONTAINER_OUTPUT, 0));
+    expect(await executePowerShell(context("after-the-card"), command)).toMatchObject({ isError: false, output: expect.stringContaining(CONTAINER_OUTPUT) });
+  });
+
   it("uses a permit's admitted cwd for both starts and preserves a command exit 125", async () => {
     bootMxcShells();
     const ctx = context("mxc-permit-cwd");
