@@ -193,6 +193,8 @@ it("measures PowerShell classification on the contained route", { timeout: 3_600
     // A parse past the pre-card budget is dropped; the bench measures every parse to completion.
     const plan = getHostShellExecutionPlan();
     expect(plan.mode).toBe("os-sandbox");
+    // Only a line for the host is parsed before its card.
+    const hostPlan = getHostShellExecutionPlan("host");
 
     let marks: Array<{ stage: string; elapsedMs: number; at: number }> = [];
     let unavailable: string[] = [];
@@ -209,8 +211,8 @@ it("measures PowerShell classification on the contained route", { timeout: 3_600
 
     const rows: BenchRow[] = [];
     const transports: Record<string, string[]> = {};
-    const transportOf = (): string => marks.some((mark) => mark.stage === "parser-policy-pipe-ready") ? "pipe"
-      : marks.some((mark) => mark.stage === "parser-inline-policy-ready") ? "inline" : "unrecorded";
+    const transportOf = (): string => marks.some((mark) => /^(?:parser-)?policy-pipe-ready$/u.test(mark.stage)) ? "pipe"
+      : marks.some((mark) => /^(?:parser-)?inline-policy-ready$/u.test(mark.stage)) ? "inline" : "unrecorded";
     const noteTransport = (metric: string, seen: Set<string>): void => { transports[metric] = [...seen].sort(); };
     // Helper runs and their summed time for one call, up to `until` (performance.now() scale) when given.
     const helperCost = (since: number, until = Number.POSITIVE_INFINITY) => {
@@ -229,7 +231,7 @@ it("measures PowerShell classification on the contained route", { timeout: 3_600
     };
 
     const firstStarted = performance.now();
-    expect(await parsePowerShellAstBeforeCard(COMMANDS.simple, project, plan, undefined)).toBeDefined();
+    expect(await parsePowerShellAstBeforeCard(COMMANDS.simple, project, hostPlan, undefined)).toBeDefined();
     const firstCallMs = performance.now() - firstStarted;
 
     for (const [name, command] of Object.entries(COMMANDS)) {
@@ -240,7 +242,7 @@ it("measures PowerShell classification on the contained route", { timeout: 3_600
       rows.push(row(metric, await sampled(async () => {
         marks = [];
         const started = performance.now();
-        const parsed = await parsePowerShellAstBeforeCard(command, project, plan, undefined);
+        const parsed = await parsePowerShellAstBeforeCard(command, project, hostPlan, undefined);
         const elapsed = performance.now() - started;
         expect(parsed, command).toBeDefined();
         perCall.push(stageDeltas(marks));
@@ -262,31 +264,27 @@ it("measures PowerShell classification on the contained route", { timeout: 3_600
       const perCall: Array<Map<string, number>> = [];
       const helper: Array<ReturnType<typeof helperCost>> = [];
       const seen = new Set<string>();
-      const metric = `execute-time classify ms (${name})`;
+      const metric = `contained command ms (${name})`;
       rows.push(row(metric, await sampled(async () => {
         marks = [];
         const started = performance.now();
         const result = await new PowerShellTool().execute({ command, timeoutSeconds: TOOL_TIMEOUT_POLICY.shellDefaultMs / 1000 },
           { cwd: project, extraAllowedDirectories: [], metadata: {}, hostShellExecutionPlan: plan });
         expect(result.isError, result.output).toBeFalsy();
-        const done = marks.find((mark) => mark.stage === "ast-checks-done");
-        if (done === undefined) throw new Error("execute-time classification recorded no ast-checks-done stage");
-        const classified = marks.filter((mark) => mark.elapsedMs <= done.elapsedMs);
-        perCall.push(stageDeltas(classified));
-        // The timing marks count from the command's own start, which follows `started` by the call's setup only.
-        helper.push(helperCost(started, started + done.elapsedMs));
-        seen.add(classified.some((mark) => mark.stage === "parser-policy-pipe-ready") ? "pipe"
-          : classified.some((mark) => mark.stage === "parser-inline-policy-ready") ? "inline" : "unrecorded");
-        return done.elapsedMs;
+        const elapsed = performance.now() - started;
+        perCall.push(stageDeltas(marks));
+        helper.push(helperCost(started));
+        seen.add(transportOf());
+        return elapsed;
       })));
       noteTransport(metric, seen);
-      rows.push(row(`execute-time path-facts helper requests (${name})`, helper.slice(warmup).map((cost) => cost.count)));
-      rows.push(row(`execute-time path-facts helper spawns (${name})`, helper.slice(warmup).map((cost) => cost.spawns)));
-      rows.push(row(`execute-time path-facts helper ms (${name})`, helper.slice(warmup).map((cost) => cost.ms)));
-      rows.push(row(`execute-time path-facts warm-session requests (${name})`, helper.slice(warmup).map((cost) => cost.warm)));
-      rows.push(row(`execute-time path-facts warm-session ms (${name})`, helper.slice(warmup).map((cost) => cost.warmMs)));
-      rows.push(row(`execute-time path-facts pin calls ms incl. helper lock and image check (${name})`, helper.slice(warmup).map((cost) => cost.pinMs)));
-      stageSamples(`execute-time (${name})`, perCall.slice(warmup));
+      rows.push(row(`contained command path-facts helper requests (${name})`, helper.slice(warmup).map((cost) => cost.count)));
+      rows.push(row(`contained command path-facts helper spawns (${name})`, helper.slice(warmup).map((cost) => cost.spawns)));
+      rows.push(row(`contained command path-facts helper ms (${name})`, helper.slice(warmup).map((cost) => cost.ms)));
+      rows.push(row(`contained command path-facts warm-session requests (${name})`, helper.slice(warmup).map((cost) => cost.warm)));
+      rows.push(row(`contained command path-facts warm-session ms (${name})`, helper.slice(warmup).map((cost) => cost.warmMs)));
+      rows.push(row(`contained command path-facts pin calls ms incl. helper lock and image check (${name})`, helper.slice(warmup).map((cost) => cost.pinMs)));
+      stageSamples(`contained command (${name})`, perCall.slice(warmup));
     }
 
     if (process.env.AVE_BENCH_CLASSIFY_ONLY === "1") {
@@ -302,7 +300,7 @@ it("measures PowerShell classification on the contained route", { timeout: 3_600
       try {
         marks = [];
         unavailable = [];
-        const parsed = await parsePowerShellAstBeforeCard(COMMANDS.pipeline, project, plan, undefined);
+        const parsed = await parsePowerShellAstBeforeCard(COMMANDS.pipeline, project, hostPlan, undefined);
         // A stand-in script prints nothing, so a clean run ends at decoding its empty reply, never at a failed launch.
         if (script === undefined) expect(parsed).toBeDefined();
         else expect(unavailable.join("\n")).toMatch(/JSON/u);

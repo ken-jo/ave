@@ -189,7 +189,7 @@ describe.skipIf(process.platform !== "win32")("verified Windows command operands
     expect(launchPlan).toMatchObject({ mode: "os-sandbox", substrate: "mxc" });
     const proof = prepareWindowsNativeInvocation(command, cwd, "powershell", [cwd]);
     expect(proof).toBeDefined();
-    expect(findPowerShellAstPathViolation(ast(command), cwd, cwd, [], false, command, undefined, undefined, proof)).toBeNull();
+    expect(findPowerShellAstPathViolation(ast(command), cwd, cwd, [], false, command, undefined, proof)).toBeNull();
     const paths = inspectPowerShellPermissionPaths(command, cwd, {}, undefined, { windowsNativeInvocation: proof }).paths;
     expect(paths).toHaveLength(name === "cmd.exe" ? 2 : 1);
     expect(paths.every(path => path.effect === "read")).toBe(true);
