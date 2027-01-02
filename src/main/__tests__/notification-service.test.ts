@@ -164,6 +164,11 @@ const noticeTemplates: Partial<Record<MessageCatalogKey, { en?: number; ko?: num
   "startupTab.launchRegisterFailedBody": { en: 92 },
 };
 
+const damagedFile = (key: string): string => ["%USERPROFILE%", ".ave", ({
+  routines: "routine\\routines.json", skills: "skills\\approvals.json", replay: "a2a-remote\\exact-send-replay.json",
+  remote: "a2a-remote\\client-state.json", device: "tailnet\\own-device-admission.json",
+}[/^storageRecovery\.([a-z]+)Damaged/u.exec(key)?.[1] ?? ""] ?? "unknown store ".repeat(9))].join("\\");
+
 describe("NotificationService — body truncation", () => {
   it("keeps bilingual notification titles and bodies within the preview limit", () => {
     for (const locale of ["en", "ko"] as const) {
@@ -172,7 +177,9 @@ describe("NotificationService — body truncation", () => {
         const recovery = key.startsWith("storageRecovery.");
         const hook = (key.startsWith("be_hooks.") || key.startsWith("be_permissionRules.notice")) && (key.endsWith("Title") || key.endsWith("Body"));
         if (!recovery && !hook && !noticeTemplates[key]) continue;
-        const value = hook ? catalog[key].replace("{name}", "x".repeat(40)) : catalog[key];
+        const damaged = recovery && /Damaged(?:Title)?$/u.test(key);
+        const value = hook ? catalog[key].replace("{name}", "x".repeat(40))
+          : damaged ? catalog[key].replace("{file}", damagedFile(key)) : catalog[key];
         const label = `${locale} ${key}`;
         const title = key.endsWith("Title") || key === "alerts.pluginNotificationIdOnly";
         const preview = title ? capTitle(value) : notificationBodyPreview(value);
@@ -182,6 +189,8 @@ describe("NotificationService — body truncation", () => {
         } else {
           expect(preview, label).toBe(value);
         }
+        // A notice that names a file has both lines: each is capped by itself.
+        if (damaged) continue;
         if (recovery && title) {
           const body = catalog[key.slice(0, -5) as MessageCatalogKey] ?? catalog["storageRecovery.saved"];
           expect([...`${value} ${body}`].length, label).toBeLessThanOrEqual(NOTIFICATION_BODY_MAX_CHARS);

@@ -117,7 +117,7 @@ export function RemoteSurfacesTab({ api, sectionTarget = null, showAll = false }
   const [workDialog, setWorkDialog] = useState<"grant" | "new-key" | "reopen" | "key" | "connect" | null>(null);
   /** What the last key of this visit releases, for the one after it. */
   const [keyFolders, setKeyFolders] = useState<readonly string[]>([]);
-  const { connections, failed, refresh, change } = useConnections(api);
+  const { connections, problem, refresh, change } = useConnections(api);
   const [readings, setReadings] = useState<HostSurfaceReadings>(UNREAD);
 
   const toggleRow = useCallback((rowId: string) => {
@@ -287,7 +287,7 @@ export function RemoteSurfacesTab({ api, sectionTarget = null, showAll = false }
         />
       ))}
       {connections !== null && computers === null ? <p role="alert" className="text-body-sm ave-mark-destructive">{t("connections.unavailable")}</p> : null}
-      {failed ? <p role="alert" className="text-body-sm ave-mark-destructive">{t("ownComputers.changeFailed")}</p> : null}
+      {problem ? <p role="alert" className="text-body-sm ave-mark-destructive">{t(problem)}</p> : null}
       <Tabs value={tab} onValueChange={(next) => openTab(next as ConnectionTab)}>
         <TabsList aria-label={t("settingsContent.tabRemoteSurfaces")} className="h-auto max-w-full flex-wrap justify-start">
           {TABS.map(({ id, labelKey }) => <TabsTrigger key={id} value={id} data-testid={`connections-tab-${id}`}>{t(labelKey)}</TabsTrigger>)}

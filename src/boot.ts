@@ -1,6 +1,6 @@
 import { startChatDeletionRecovery } from "./boot/chat-deletion-recovery.js";
 import { deliverNotice, postNotice } from "./boot/desktop-loopback.js";
-import { observeStorageNotices, storageNoticeBody } from "./main/storage/feature-namespace.js";
+import { observeStorageNotices, storageNoticeBody, storageNoticeFile } from "./main/storage/feature-namespace.js";
 import { MCP_OAUTH_INDEX_KEY } from "./data/secret-document-store.js";
 import { logPermissionEvent, permissionLogId, permissionLogReasonCode } from "./lib/permission-log.js";
 import type { MainWindow } from "./main/main-window-host.js";
@@ -353,7 +353,7 @@ export async function bootstrap(
     registerShutdownHook("storage-notices", observeStorageNotices(notice => {
       void postNotice(ctx.notificationService, {
         kind: "system",
-        title: t(`storageRecovery.${notice}Title`),
+        title: t(`storageRecovery.${notice}Title`, { file: storageNoticeFile(notice) }),
         body: t(`storageRecovery.${storageNoticeBody(notice)}`),
       });
     }));

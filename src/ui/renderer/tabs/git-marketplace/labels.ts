@@ -1,3 +1,4 @@
+import { ENDED_NOT_SAVED } from "../../../../shared/ended-not-saved.js";
 import type { StudioErrorCode } from "../../../../shared/plugin-studio.js";
 /** Keep labels as literal t calls so the used-keys gate can verify the catalog. */
 import type { TranslateFn as Translate } from "../../../../i18n/translate.js";
@@ -645,7 +646,7 @@ export function failureText(t: Translate, failure: GitMarketplaceFailure, subjec
     }
     case "invalid-request": return t("gitMarketplace.error.invalidRequest");
     case "unauthorized-frame": return t("gitMarketplace.error.unauthorizedFrame");
-    case "unavailable": return t("gitMarketplace.error.unavailable");
+    case "unavailable": return t(failure.message.startsWith(`${ENDED_NOT_SAVED}:`) ? "mcpTab.endedNotSaved" : "gitMarketplace.error.unavailable");
   }
   return unhandled(code);
 }

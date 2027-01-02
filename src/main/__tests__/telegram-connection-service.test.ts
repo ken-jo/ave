@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import * as trust from "../../shared/ave-home-trust.js";
 import { createHash } from "node:crypto";
-import { mkdtempSync, readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { SecretEncryptionUnavailableError } from "../../data/secret-document-store.js";
@@ -710,6 +711,33 @@ describe("createTelegramConnectionService", () => {
     expect(snapshot.botUsername).toBeNull();
   });
 
+  it.each([
+    ["the token cannot be deleted", "secret"], ["the state cannot be saved", "state"], ["neither can", "both"],
+  ] as const)("stops the bridge and reports the failure when %s", async (_name, failing) => {
+    for (const action of ["disconnect", "pause"] as const) {
+      if (action === "pause" && failing !== "state") continue;
+      const h = await pairedHarness();
+      if (failing !== "state") h.secrets.service.deleteSecret.mockRejectedValueOnce(new Error("locked"));
+      if (failing !== "secret") writeFileSync(join(h.directory, "connection.json"), "{}");
+      expect(await h.service[action]()).toEqual({
+        ok: false, error: failing === "secret" ? "telegram-connection-unavailable" : "ended-not-saved",
+      });
+      expect(h.bridge.stop).toHaveBeenCalledExactlyOnceWith("user");
+    }
+  });
+
+  it.each(["revokePairing", "revokeApproval"] as const)("tells the screens when %s holds but was not saved", async (action) => {
+    const h = await pairedHarness();
+    expect(await h.service.approveCurrentConversation()).toEqual({ ok: true });
+    const before = await snapshotOf(h.service);
+    const id = (action === "revokePairing" ? before.pairing : before.approval)?.id ?? "";
+    const states: unknown[] = [];
+    h.service.subscribe(() => { states.push(h.store.ownerSnapshot()); });
+    writeFileSync(join(h.directory, "connection.json"), "{}");
+    expect(await h.service[action](id)).toEqual({ ok: false, error: "ended-not-saved" });
+    expect(states.at(-1)).toMatchObject(action === "revokePairing" ? { pairing: null } : { approval: null });
+  });
+
   it("cannot resume once the credential is gone", async () => {
     const h = await pairedHarness();
     expect(await h.service.disconnect()).toEqual({ ok: true });
@@ -879,6 +907,25 @@ describe("reconnecting after sleep, a network change, or an outage", () => {
     h.bot.rejectWith("unreachable");
     return { h, retries, resumeEvents, online };
   }
+
+  it.each(["pause", "disconnect"] as const)("stays ended when the machine wakes during a %s that cannot be saved", async (end) => {
+    const { h, resumeEvents } = await connectedThenOffline();
+    await h.service.resumeStoredConnection();
+    h.bot.state.getMe = { ok: true, value: { username: BOT_USERNAME } };
+    h.bridge.start.mockClear();
+    const read = vi.spyOn(trust, "readAveHomeInputSync").mockImplementationOnce(() => { throw new Error("locked"); });
+    try {
+      const ending = h.service[end]();
+      resumeEvents.fire();
+      expect(await ending).toEqual({ ok: false, error: "ended-not-saved" });
+      // A later action waits for the resume that the wake put in the queue.
+      await h.service.createPairingCode();
+    } finally {
+      read.mockRestore();
+    }
+    expect(h.bridge.start).not.toHaveBeenCalled();
+    expect((await snapshotOf(h.service)).state).toBe(end === "pause" ? "paused-by-owner" : "disconnected");
+  });
 
   it("keeps retrying a boot resume Telegram did not answer, and says so with the reason", async () => {
     const { h, retries, online } = await connectedThenOffline();

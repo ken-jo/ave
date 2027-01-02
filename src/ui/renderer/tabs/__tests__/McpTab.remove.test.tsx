@@ -83,6 +83,21 @@ describe("McpTab remove flow", () => {
 
     await waitFor(() => expect(mcp.getConfigs).toHaveBeenCalledTimes(2));
   });
+
+  it("says that the connection is closed when its removal was not saved", async () => {
+    const mcp = {
+      servers: vi.fn(async () => []),
+      getConfigs: vi.fn(async () => [{ id: "srv-a", transport: "http" as const, url: "https://example.com/mcp" }]),
+      getManagementState: vi.fn(async () => ({ policyPath: "governance/mcp-policy.json", policyStatus: "absent", userServersAllowed: true, managedServerIds: [], hasApiKey: {}, servers: {} })),
+      getConfigPath: vi.fn(async () => "/tmp/ave-test-fixture/.mcp.json"),
+      removeConfig: vi.fn(async () => { throw new Error("Error invoking remote method 'ave:mcp:config:remove': Error: ended-not-saved: EACCES: permission denied"); }),
+    };
+    vi.stubGlobal("ave", { mcp });
+    render(<McpTab />);
+    fireEvent.click(await screen.findByRole("button", { name: "제거" }));
+    expect(await screen.findByText("연결은 끊었지만 저장하지 못해 서버가 목록에 남아 있습니다. Ave를 다시 시작하면 다시 연결될 수 있습니다.")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "제거" })).toBeEnabled();
+  });
 });
 
 afterEach(() => {

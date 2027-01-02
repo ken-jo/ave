@@ -1,5 +1,6 @@
 // Persist the desktop-registered owner ID and local conversation routing hint; the latter's unkeyed digest detects inconsistency, not malicious rewriting. Actor
 // HMAC and the current-conversation check enforce authority; pairing alone grants nothing and shares bind to its epoch.
+import { EndedNotSavedError } from "../shared/ended-not-saved.js";
 import { randomUUID as nodeRandomUuid } from "node:crypto";
 import { join } from "node:path";
 import { SHA256_HEX, timingSafeEqualHexDigest } from "../lib/hex-digest-equal.js";
@@ -12,7 +13,8 @@ import {
   type TelegramConnectionErrorCode,
 } from "../shared/telegram-connection.js";
 import {
-  fileStamp,
+  SeenFile,
+  storedJsonText,
   openFeatureNamespace,
   readStoredJson,
   type FeatureNamespaceHandle,
@@ -463,7 +465,7 @@ export function createTelegramConnectionStore(
   const runExclusive = createSerialQueue();
 
   let document: StoreDocument | undefined;
-  let source: { path: string; stamp: string | undefined } | undefined;
+  let source: { path: string; file: SeenFile } | undefined;
 
   if (!FILE_NAME.test(fileName)) throw invalid();
   if (typeof deriveConversationDigest !== "function") throw invalid();
@@ -515,14 +517,14 @@ export function createTelegramConnectionStore(
     try {
       // Never carry approvals or poll state across an external replacement or deletion.
       const path = join(namespace.dir, fileName);
-      if (source.path !== path || fileStamp(path) !== source.stamp) throw invalid();
+      if (source.path !== path || !source.file.unchanged()) throw invalid();
       await namespace.writeJson(fileName, value, {
         validate: (raw) => {
           if (isRecord(raw) && "version" in raw && raw.version !== STORE_VERSION && raw.version !== 1) throw invalid();
           return validDocument(migrateDocument(raw));
         },
       });
-      source = { path, stamp: fileStamp(path) };
+      source = { path, file: SeenFile.written(path, storedJsonText(value)) };
     } catch {
       throw invalid();
     }
@@ -538,18 +540,34 @@ export function createTelegramConnectionStore(
     }
   };
 
+  // Access ended in this run that the file does not know of yet. Every later change writes it.
+  let unsaved = false;
+
+  // `ends`: the operation takes access away. That holds from now on even when it cannot be saved; the failure is still thrown.
   const mutate = async <T>(
     operation: (current: StoreDocument, now: number) => {
       readonly document: StoreDocument;
       readonly value: T;
       readonly changed: boolean;
     },
+    ends = false,
   ): Promise<T> => await runExclusive(async () => {
     const now = checkedNow();
     const pruned = prune(requireDocument(), now);
     const outcome = operation(pruned.document, now);
-    if (pruned.changed || outcome.changed) {
-      await persist(outcome.document);
+    if (pruned.changed || outcome.changed || unsaved) {
+      try {
+        await persist(outcome.document);
+      } catch (error) {
+        if (ends && outcome.changed) {
+          document = outcome.document;
+          unsaved = true;
+          emitChange();
+          throw new EndedNotSavedError(error);
+        }
+        throw error;
+      }
+      unsaved = false;
       document = outcome.document;
       emitChange();
     }
@@ -559,13 +577,12 @@ export function createTelegramConnectionStore(
   const open = async (): Promise<void> => await runExclusive(async () => {
     if (document !== undefined) return;
     const path = join(namespace.dir, fileName);
-    const stamp = fileStamp(path);
+    const file = SeenFile.read(path);
     const raw = await readStoredJson<unknown>(path, reason => {
       if (reason === "untrusted") throw invalid();
       return undefined;
-    }, value => value);
-    if (fileStamp(path) !== stamp) throw invalid();
-    source = { path, stamp };
+    }, value => value, { from: file });
+    source = { path, file };
     const parsed = migrateDocument(raw);
     if (!validDocument(parsed)) {
       document = initialDocument(nextUuid());
@@ -652,7 +669,7 @@ export function createTelegramConnectionStore(
       value: true,
       changed: true,
     };
-  });
+  }, true);
 
   const setDisconnected = async (): Promise<void> => await mutate((current) => ({
     document: {
@@ -666,7 +683,7 @@ export function createTelegramConnectionStore(
     },
     value: undefined,
     changed: true,
-  }));
+  }), true);
 
   const recordPollOffset = async (offset: number): Promise<void> => {
     if (!isNonNegativeSafeInteger(offset)) throw inputInvalid();
@@ -791,7 +808,7 @@ export function createTelegramConnectionStore(
         value: true,
         changed: true,
       };
-    });
+    }, true);
   };
 
   const createApproval = async (
@@ -862,7 +879,7 @@ export function createTelegramConnectionStore(
         value: true,
         changed: true,
       };
-    });
+    }, true);
   };
 
   // The one gate on "is this actor allowed to be asking at all". Both the egress fence and the durable binding read it, so a paused or re-paired

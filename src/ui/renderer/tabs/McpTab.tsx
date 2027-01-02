@@ -1,3 +1,4 @@
+import { ENDED_NOT_SAVED } from "../../../shared/ended-not-saved.js";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { Badge } from "../../../components/ui/badge.js";
 import { Button } from "../../../components/ui/button.js";
@@ -26,6 +27,8 @@ import { isValidOAuthClientId, MAX_OAUTH_CLIENT_ID_LEN } from "../../../mcp/safe
 
 function getMcpConfigError(error: unknown): string | undefined {
   const message = errorMessage(error);
+  // It carries the words of the failed save, so it is asked first.
+  if (message.includes(`${ENDED_NOT_SAVED}:`)) return t("mcpTab.endedNotSaved");
   if (message.includes("invalid-mcp-access:")) return t("mcpTab.invalidAccess");
   if (message.includes(`${MCP_ACCESS_AVE_HOME}:`)) return t("mcpTab.accessAveHome");
   if (message.includes(`${MCP_ACCESS_FOLDER_MISSING}:`)) return t("mcpTab.accessFolderMissing");

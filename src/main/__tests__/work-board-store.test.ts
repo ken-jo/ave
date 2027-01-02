@@ -1,5 +1,6 @@
 // Inject a temporary board path and clock so real user work-board files remain untouched.
 import { describe, it, expect, vi } from "vitest";
+import * as homeTrust from "../../shared/ave-home-trust.js";
 import { placeWindowsProjectRoots } from "../../__tests__/support/windows-project-roots.js";
 import { withTz } from "../../__tests__/test-helpers.js";
 import {
@@ -49,10 +50,10 @@ describe("WorkBoardStore — CRUD round-trip", () => {
     const { store, dir, path, cleanup } = tempBoard(fixedClock);
     const activity = join(dir, "activity.jsonl");
     const previous = '{"kind":"created","title":"prior"}\n';
-    const access = fsPromises.access;
-    const lock = vi.spyOn(fsPromises, "access").mockImplementation(async (file, mode) => {
+    const read = homeTrust.readAveHomeInputSync;
+    const lock = vi.spyOn(homeTrust, "readAveHomeInputSync").mockImplementation((file, options) => {
       if (file === activity) throw Object.assign(new Error("locked"), { code: "EACCES" });
-      return access(file, mode);
+      return read(file, options);
     });
     try {
       writeFileSync(activity, previous);

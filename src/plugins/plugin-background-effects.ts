@@ -3,7 +3,7 @@ import { resolve } from "node:path";
 import { replaceAveHomeAuthorityFileIfAsync } from "../shared/ave-home-authority.js";
 import { createLogger } from "../lib/logger.js";
 import { normalizeHost, urlHostMatchesAllowList } from "../main/host-allow-list.js";
-import { fileStamp, prepareJsonWrite } from "../main/storage/feature-namespace.js";
+import { prepareJsonWrite, SeenFile, storedJsonText } from "../main/storage/feature-namespace.js";
 import { readAveHomeInputSync } from "../shared/ave-home-trust.js";
 import { errorMessage } from "../shared/error-message.js";
 import { CAPABILITY_BACKGROUND_CALL_LLM, CAPABILITY_BACKGROUND_SPAWN_WORKER } from "./capabilities.js";
@@ -265,7 +265,7 @@ function sameInstall(record: ApprovalRecord, subject: PluginBackgroundEffectSubj
 export class PluginBackgroundEffectApprovals {
   private approvals = new Map<string, ApprovalRecord>();
   private loaded = false;
-  private stamp?: string;
+  private file?: SeenFile;
   // A lock must not turn a removal or a boot prune into a grant on the next read.
   private readonly removed = new Set<string>();
   private retained?: ReadonlyMap<string, string | null>;
@@ -285,9 +285,9 @@ export class PluginBackgroundEffectApprovals {
     const path = this.path;
     if (!path || this.loaded) return true;
     try {
-      const stamp = fileStamp(path);
-      const input = readAveHomeInputSync(path, { requireRegularFile: true });
-      if (input.status === "untrusted" || (input.status === "absent") !== (stamp === undefined) || stamp !== fileStamp(path)) {
+      const file = SeenFile.read(path);
+      const { input } = file;
+      if (input.status === "untrusted" || (input.status === "absent") === file.present) {
         throw new Error("Background effect approvals are not trusted or changed during read");
       }
       if (input.status === "trusted") {
@@ -304,7 +304,7 @@ export class PluginBackgroundEffectApprovals {
         if (!approvals) {
           log.warn({ path }, "background effect approvals are malformed; nothing is approved");
           if (!allowRepair) return false;
-          this.stamp = stamp;
+          this.file = file;
           return true;
         }
         for (const [id, record] of approvals) {
@@ -318,7 +318,7 @@ export class PluginBackgroundEffectApprovals {
       }
       this.removed.clear();
       this.retained = undefined;
-      this.stamp = stamp;
+      this.file = file;
       this.loaded = true;
       return true;
     } catch (error) {
@@ -504,17 +504,19 @@ export class PluginBackgroundEffectApprovals {
   private async persist(approvals: ReadonlyMap<string, ApprovalRecord>, canCommit: () => boolean, committed: () => void): Promise<void> {
     const path = this.path;
     if (!path) return committed();
-    const stamp = this.stamp;
+    const { file } = this;
+    if (!file) throw new Error("Background effect approvals were not read");
     if (!this.loaded) {
       // Only a fresh explicit approval can replace malformed trusted bytes.
-      if (stamp !== fileStamp(path)) throw new Error("Background effect approval changed before repair");
+      if (!file.unchanged()) throw new Error("Background effect approval changed before repair");
       await prepareJsonWrite(path, { authority: true, policy: "preserve", validate: (raw) => parseApprovals(raw) !== null });
     }
     const body: ApprovalsFile = { version: 2, approvals: [...approvals.values()] };
-    const current = () => canCommit() && stamp === fileStamp(path)
-      && readAveHomeInputSync(path, { requireRegularFile: true }).status === (stamp === undefined ? "absent" : "trusted");
-    if (!await replaceAveHomeAuthorityFileIfAsync(path, `${JSON.stringify(body, null, 2)}\n`, current, 0o600, undefined, () => {
-      this.stamp = fileStamp(path);
+    const current = () => canCommit() && file.unchanged()
+      && readAveHomeInputSync(path, { requireRegularFile: true }).status === (file.present ? "trusted" : "absent");
+    const text = storedJsonText(body);
+    if (!await replaceAveHomeAuthorityFileIfAsync(path, text, current, 0o600, undefined, () => {
+      this.file = SeenFile.written(path, text);
       this.loaded = true;
       this.removed.clear();
       this.retained = undefined;
