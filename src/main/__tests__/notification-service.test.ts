@@ -123,6 +123,7 @@ const ownWords: Record<string, MessageCatalogKey[]> = {
   "src/alerts/service.ts: rendered.title": [],
   "src/boot/conversation.ts: postNotice(notificationService, cue)": [], // hands a notice on
   "src/boot/desktop-loopback.ts: deliverNotice(service, cue)": [], // hands a notice on
+  "src/boot/desktop-loopback.ts: service.deliver(notification as unknown as FireOptions)": [], // hands a notice on
   "src/boot/steps/hook-system-wiring.ts: policy.leftOut.join(\", \")": [],
   "src/boot/steps/hook-system-wiring.ts: policy.unreadable": [],
   "src/boot/steps/routines-wiring.ts: routine.notificationBody": [],

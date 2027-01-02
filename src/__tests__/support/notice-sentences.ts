@@ -118,7 +118,8 @@ export function findNoticeSentences(files = globSync("src/**/*.{ts,tsx}").filter
     return all;
   };
   const sends = (call: ts.CallExpression): boolean => ts.isIdentifier(call.expression) ? SENDERS.has(call.expression.text)
-    : ts.isPropertyAccessExpression(call.expression) && call.expression.name.text === "fire";
+    : ts.isPropertyAccessExpression(call.expression) && (call.expression.name.text === "fire"
+      || call.expression.name.text === "deliver" && /service$/iu.test(call.expression.expression.getText()));
   const visit = (node: ts.Node): void => {
     const notice = ts.isObjectLiteralExpression(node) ? parts(node) : undefined;
     if (notice?.kind && notice.title.length > 0 && notice.body.length > 0) {
@@ -144,7 +145,7 @@ export function findNoticeSentences(files = globSync("src/**/*.{ts,tsx}").filter
     ts.forEachChild(node, visit);
   };
   for (const path of files) {
-    if (/\b(?:postNotice|deliverNotice|fire|Notification)\(|\bbody\b/u.test(readFileSync(path, "utf8"))) visit(parse(path));
+    if (/\b(?:postNotice|deliverNotice|fire|deliver|Notification)\(|\bbody\b/u.test(readFileSync(path, "utf8"))) visit(parse(path));
   }
   return found;
 }

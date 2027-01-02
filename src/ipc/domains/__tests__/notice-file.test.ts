@@ -1,5 +1,5 @@
 import { expect, it, vi } from "vitest";
-import { CHANNELS } from "../../../contract/app-contract.js";
+import { CHANNELS, isPublicChannel } from "../../../contract/app-contract.js";
 import { foreignFrameEvent, isolatedAppFrameEvent } from "../../../__tests__/test-helpers.js";
 import { makeAppIpcInvoker } from "./test-helpers.js";
 
@@ -26,6 +26,7 @@ it("shows only the file main keeps for the number, and only to the window of thi
   for (const event of [isolatedAppFrameEvent(), foreignFrameEvent("https://phone.example/")]) {
     expect(await handlers.get(channel)?.(event, "main:1")).toMatchObject({ ok: false, error: "unauthorized-frame" });
   }
+  expect(isPublicChannel(channel)).toBe(false);
   expect(noticeFile).not.toHaveBeenCalled();
   for (const unknown of ["main:9", "/fixture/home/copy.json", { id: "main:1" }, 1, undefined]) expect(await invoke(channel, unknown)).toBeNull();
   expect(await invoke(channel, "main:2")).toBe("gone");
