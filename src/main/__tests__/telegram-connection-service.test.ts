@@ -726,6 +726,18 @@ describe("createTelegramConnectionService", () => {
     }
   });
 
+  it.each(["revokePairing", "revokeApproval"] as const)("tells the screens when %s holds but was not saved", async (action) => {
+    const h = await pairedHarness();
+    expect(await h.service.approveCurrentConversation()).toEqual({ ok: true });
+    const before = await snapshotOf(h.service);
+    const id = (action === "revokePairing" ? before.pairing : before.approval)?.id ?? "";
+    const states: unknown[] = [];
+    h.service.subscribe(() => { states.push(h.store.ownerSnapshot()); });
+    writeFileSync(join(h.directory, "connection.json"), "{}");
+    expect(await h.service[action](id)).toEqual({ ok: false, error: "ended-not-saved" });
+    expect(states.at(-1)).toMatchObject(action === "revokePairing" ? { pairing: null } : { approval: null });
+  });
+
   it("cannot resume once the credential is gone", async () => {
     const h = await pairedHarness();
     expect(await h.service.disconnect()).toEqual({ ok: true });
