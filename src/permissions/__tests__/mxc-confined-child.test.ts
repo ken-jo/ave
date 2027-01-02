@@ -27,7 +27,7 @@ import { liveEgressInvocationCount } from "../egress-invocations.js";
 import * as proxyListener from "../egress-invocation-listener.js";
 import * as egressRelay from "../egress-relay/relay.js";
 import { MxcIntegrityError } from "../../../scripts/lib/mxc-sdk-integrity.mjs";
-import { MxcCapabilityUnavailableError, MxcImagePathUnverifiedError, MxcNativeEntryRequiredError, MxcProcessCleanupError, MxcProtectedNameLimitationError, MxcWritableDenyAncestorError, WorkerTransportUnsupportedError } from "../mxc-extension-errors.js";
+import { MxcCapabilityUnavailableError, MxcImagePathUnverifiedError, MxcNativeEntryRequiredError, MxcProcessCleanupError, MxcProtectedNameLimitationError, MxcSharedNameError, MxcWritableDenyAncestorError, WorkerTransportUnsupportedError } from "../mxc-extension-errors.js";
 import { mxcRequestDigest, type MxcExtensionStartEvidence } from "../mxc-extension-protocol.js";
 import { assertMxcNoWritableDenyAncestorExposure } from "../mxc-ranked-holder-filesystem.js";
 import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
@@ -2054,8 +2054,11 @@ describe("co-holder nesting and executable identity", () => {
     ["a child of the shared root that both deny", "deny", "deny", true],
     ["a child only the second denies", "open", "deny", false],
     ["a child only the first denies", "deny", "open", false],
-    ["an existing child both hold read-only", "read-only", "read-only", false],
-  ] as const)("two programs on one writable root, with %s", async (_case, firstHolds, secondHolds, admitted) => {
+    ["an existing child both hold read-only", "read-only", "read-only", true],
+    ["an existing child only the first holds read-only", "read-only", "open", false, "D:\\shared\\private"],
+    ["an existing child only the second holds read-only", "open", "read-only", false, "D:\\shared\\private"],
+    ["an existing child that another object replaced", "read-only", "read-only", false, "D:\\shared\\private", "replaced"],
+  ] as const)("two programs on one writable root, with %s", async (_case, firstHolds, secondHolds, admitted, named?: string, between?: "replaced") => {
     const start = (name: string, holds: "open" | "deny" | "read-only", shared = "D:\\shared") => {
       const stage = `D:\\${name}-stage`;
       state.admit.mockReturnValueOnce({ model: mxcPolicyModel({ allowRead: ["C:\\runtime", "C:\\Windows"], allowWrite: [shared, stage],
@@ -2065,13 +2068,19 @@ describe("co-holder nesting and executable identity", () => {
     };
     const first = await start("first", firstHolds);
     const refusal = /Container path lies inside another live holder's writable root/u;
+    if (between === "replaced") state.replacedPaths.add("D:\\shared\\private");
     if (admitted) {
       const second = await start("second", secondHolds);
       // The same denied name does not admit a holder whose own root is another one.
       await expect(start("other", "open", "D:\\shared\\private")).rejects.toThrow(refusal);
       await expect(start("outer", "open", "D:\\")).rejects.toThrow();
       await second.release();
-    } else await expect(start("second", secondHolds)).rejects.toThrow(refusal);
+    } else {
+      const error: unknown = await start("second", secondHolds).catch((cause: unknown) => cause);
+      expect(String(error)).toMatch(refusal);
+      expect(error instanceof MxcSharedNameError ? [error.denied, error.grant] : undefined)
+        .toEqual(named === undefined ? undefined : [named, "D:\\shared"]);
+    }
     await first.release();
   });
 
