@@ -4,7 +4,7 @@ import { AveHomeConfigurationUntrustedError, WindowsSessionDirectoryError } from
 
 export async function showConfigurationBootError(error: unknown): Promise<void> {
   if (error instanceof WindowsSessionDirectoryError) {
-    await showNativeError(t("homePrivacy.contentPendingTitle"), t("homePrivacy.helperUnavailableNotice"));
+    await showNativeError(t("homePrivacy.contentPendingTitle"), t("homePrivacy.sessionFolderNotice"));
     return;
   }
   if (!(error instanceof AveHomeConfigurationUntrustedError)) return;

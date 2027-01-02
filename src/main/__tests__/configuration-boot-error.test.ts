@@ -430,7 +430,7 @@ describe("configuration boot refusal", () => {
   });
   it("shows restart guidance for a private folder failure without disclosing the path", async () => {
     await showConfigurationBootError(new WindowsSessionDirectoryError("private path"));
-    expect(dialog.showErrorBox).toHaveBeenCalledExactlyOnceWith(t("homePrivacy.contentPendingTitle"), t("homePrivacy.helperUnavailableNotice"));
+    expect(dialog.showErrorBox).toHaveBeenCalledExactlyOnceWith(t("homePrivacy.contentPendingTitle"), t("homePrivacy.sessionFolderNotice"));
   });
 
   it("shows the path cause and recovery instructions in English", async () => {

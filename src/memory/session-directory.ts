@@ -20,7 +20,13 @@ export function ensureSessionDirectory(path: string, options: { recursive?: bool
       const directory = join(parent, part);
       const existing = lstatSync(directory, { throwIfNoEntry: false });
       if (existing) {
-        if (existing.isSymbolicLink() || !existing.isDirectory()) throw new Error("Invalid session directory");
+        if (existing.isSymbolicLink() && statSync(directory).isDirectory()) {
+          // A pre-existing directory link can leave the sealed tree. Keep the
+          // legacy mkdir behavior and never apply the home descriptor through it.
+          mkdirSync(path, options);
+          return;
+        }
+        if (!existing.isDirectory()) throw new Error("Invalid session directory");
         parent = directory;
         continue;
       }

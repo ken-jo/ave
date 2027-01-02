@@ -117,6 +117,26 @@ describe("SessionRepository", () => {
       expect(readFileSync(join(destination, "survivor"), "utf8")).toBe("old");
     });
 
+    it.each(["sessions", "sessions/tool-results", "sessions/.checkpoints", "search"])(
+      "preserves an existing directory junction above a missing %s child", async subpath => {
+        const create = boot(false);
+        const target = join(dir, "legacy");
+        mkdirSync(target);
+        const junction = join(dir, subpath);
+        if (subpath === "sessions") await fsPromises.rmdir(junction);
+        await fsPromises.symlink(target, junction, "junction");
+        try {
+          const child = join(junction, "new", "child");
+          ensureSessionDirectory(child, { recursive: true });
+          expect(statSync(join(target, "new", "child")).isDirectory()).toBe(true);
+          expect(statSync(junction).ino).toBe(statSync(target).ino);
+          expect(create).not.toHaveBeenCalled();
+        } finally {
+          await fsPromises.unlink(junction);
+        }
+      },
+    );
+
     it("uses the native user descriptor for a group default and distinguishes an existing child", () => {
       setFixtureOwner(temp);
       const root = join(temp, ".ave");
@@ -145,6 +165,11 @@ describe("SessionRepository", () => {
       expect(() => ensureSessionDirectory(path, { recursive: true })).toThrow(home.WindowsSessionDirectoryError);
       expect(create).toHaveBeenCalledExactlyOnceWith(path, "1:2");
       expect(existsSync(path)).toBe(false);
+      _resetAveHomePrivacyForTest();
+      boot(true);
+      ensureSessionDirectory(path, { recursive: true });
+      expect(statSync(path).isDirectory()).toBe(true);
+      expect(create).toHaveBeenCalledTimes(1);
     });
   });
 
