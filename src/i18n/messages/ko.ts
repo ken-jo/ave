@@ -5677,6 +5677,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "pluginStudio.stopUsingLocalBuild": "로컬 빌드 사용 중지",
   "pluginStudio.applyLocalExecution": "적용",
   "pluginStudio.reloadLocalContent": "로컬 콘텐츠 다시 로드",
+  "pluginStudio.reloadToReview": "연결한 폴더의 익스텐션과 구성 요소는 \"{action}\"를 선택한 뒤에 검토할 수 있습니다.",
   "pluginStudio.windowsLocalFolderHelp": "Windows에서는 감시 중인 폴더 안의 항목을 수정하거나 이름을 바꾸거나 삭제할 수 있습니다. 폴더 자체의 이름을 바꾸거나 삭제하려면 연결을 해제하거나 Ave를 종료하세요.",
   "pluginStudio.unlinkFolder": "연결 해제",
   "pluginStudio.profileScope": "이 프로필",
