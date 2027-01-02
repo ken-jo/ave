@@ -817,6 +817,10 @@ describe("permission manager pipeline integration", () => {
     ] as const)("refuses an address that carries a secret in %s: %s", (dialect, command) => {
       expect((["strict", "auto", "allow"] as const).map((mode) => answer(command, mode, dialect))).toEqual(["deny", "deny", "deny"]);
     });
+    it.each([
+      ["bash", String.raw`curl "https://page.invalid\n@other.invalid/"`], ["bash", String.raw`curl 'https://page.invalid\@other.invalid/'`],
+      ["powershell", String.raw`curl.exe "https://page.invalid\@other.invalid/"`], ["powershell", String.raw`Invoke-WebRequest "https://page.invalid\@other.invalid/"`],
+    ] as const)("refuses an address whose host two readers see differently in %s: %s", (dialect, command) => expect(answer(command, "allow", dialect)).toBe("deny"));
     it("keeps a service's own header by the mode", () => expect(answer(`curl -H 'Authorization: Bearer ${key}' URL`, "allow", "bash")).toBe("allow"));
     it("leaves a command-line run to how it was started", () => expect(answer("curl URL", "auto", "bash", { startedBy: "command-line", answers: "window" })).toBe("deny"));
   });

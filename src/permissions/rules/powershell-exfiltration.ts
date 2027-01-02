@@ -2725,6 +2725,8 @@ export interface PlainTransfer {
   readonly savesAnswer: boolean;
 }
 
+/** Without a backslash: curl and the check of the address read a different host from `https://a\@b`. */
+const PLAIN_ADDRESS = /^https?:\/\/[^\\]*$/iu;
 /** What curl prints about a request: its own values and plain text. `%output{FILE}` and `@FILE` are out. */
 const PRINTED_FACTS = /^(?:%\{[a-z_]+\}|\\n|[\w .:,/=-])*$/u;
 /** How long and how often curl tries. wget has other meanings for some of these. */
@@ -2770,7 +2772,7 @@ function plainTransferIn(argv: readonly string[], piped: boolean): PlainTransfer
       if (!PRINTED_FACTS.test(argv[index] ?? "@")) return undefined;
       continue;
     }
-    if (/^https?:\/\//iu.test(word)) {
+    if (PLAIN_ADDRESS.test(word)) {
       if (address !== undefined) return undefined;
       address = word;
       continue;
@@ -2803,7 +2805,7 @@ function plainWebCmdlet(argv: readonly string[], piped: boolean): PlainTransfer 
     if (word.startsWith("-")) index += 1;
     if (value === undefined || word.startsWith("-") && !["-uri", "-method", "-infile", "-contenttype"].includes(parameter)) return undefined;
     if (parameter === "-uri" || !word.startsWith("-")) {
-      if (address !== undefined || !/^https?:\/\//iu.test(value)) return undefined;
+      if (address !== undefined || !PLAIN_ADDRESS.test(value)) return undefined;
       address = value;
     } else if (parameter === "-method") changes ||= !/^(?:get|head)$/iu.test(value);
     else if (parameter === "-infile") {
