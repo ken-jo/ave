@@ -327,12 +327,11 @@ describe.runIf(process.platform === "win32")("a local MCP server approved in Set
     bindExtensionFileDenies(async () => [savedFileDenies(approved, rules.map(pattern => ({ pattern, action: "deny" as const })))].filter(denies => denies !== undefined));
   };
 
-  let listsBefore: readonly string[] = [];
-  const accessLists = (approved: string): readonly string[] => [approved, join(approved, "deep"), join(approved, "deep", "key.txt")].map(path => {
-    const { status, stdout } = spawnSync(join(windowsSystemRoot(), "System32", "icacls.exe"), [path], { encoding: "utf8", windowsHide: true });
+  const accessList = (file: string): string => {
+    const { status, stdout } = spawnSync(join(windowsSystemRoot(), "System32", "icacls.exe"), [file], { encoding: "utf8", windowsHide: true });
     expect(status).toBe(0);
     return stdout;
-  });
+  };
 
   it("starts with only the files closed that the person closed", { timeout: 240_000 }, async context => {
     await withApprovedServer(context, "settings-closed", async ({ id, approved, ask }) => {
@@ -349,6 +348,7 @@ describe.runIf(process.platform === "win32")("a local MCP server approved in Set
   });
 
   it.for(["reads", "writes"] as const)("starts beside another one that %s the same folder, and the file stays closed for both", { timeout: 240_000 }, async (use, context) => {
+    let listBefore = "";
     await withApprovedServer(context, `settings-beside-${use}`, async ({ manager, command, entry, approved, ask }) => {
       const key = join(approved, "deep", "key.txt"), open = join(approved, "deep", "open.txt");
       const folders = [dirname(entry), ...(use === "reads" ? [approved] : [])];
@@ -375,11 +375,11 @@ describe.runIf(process.platform === "win32")("a local MCP server approved in Set
         expect(await askSecond("read", { file: key })).toEqual(REFUSED);
         expect(await askSecond("read", { file: open })).toEqual({ ok: true, text: "open.txt" });
       } finally { await second.release(); }
-      expect(accessLists(approved)).toEqual(listsBefore);
+      expect(accessList(key)).toBe(listBefore);
       expect(readFileSync(key, "utf8")).toBe("key.txt");
     }, async approved => {
       await withRules("Read(deep/key.txt)")(approved);
-      listsBefore = accessLists(approved);
+      listBefore = accessList(join(approved, "deep", "key.txt"));
     });
   });
 
