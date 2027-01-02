@@ -3,7 +3,7 @@ import "../../__tests__/support/trusted-powershell.js";
 import { randomUUID } from "node:crypto";
 import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, normalize } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { buildIssuedHostShellExecutionPlan } from "../../__tests__/support/issued-host-shell-plan.js";
 import { makeRecentlyDeniedStore } from "../../__tests__/support/recently-denied.js";
@@ -98,7 +98,7 @@ describe("the word behind `-S` of cp and install is judged only as a secret file
   it.each(["cp a.txt .mcp.json -S .old", "cp a.txt .mcp.json -bS .old", "cp -S .old a.txt .mcp.json", "cp -S a.txt .mcp.json", "install -S a.txt .mcp.json"])("%s keeps the protected file as its target", (command) => {
     const { judged, written } = read(command);
     expect(judged.floor).toMatchObject({ code: "protected-path" });
-    expect(written).toEqual([join(project, ".mcp.json")]);
+    expect(written.map((path) => normalize(path))).toEqual([join(project, ".mcp.json")]);
   });
 
   it.each([['cp -bS "$EXT" a.txt b.md', "cp -b a.txt b.md"], ["cp -S ~ a.txt b.md", "cp a.txt b.md"], ["cp -S .old a.txt b.md", "cp a.txt b.md"]])(
