@@ -71,9 +71,9 @@ describe("Windows folder classifier launcher", () => {
     vi.stubGlobal("process", { ...process, platform: "win32", arch: "x64" });
   });
 
-  it("does not allow a runtime flag or pin to switch a packaged host to the trial", () => {
+  it.each(["1", "shared"])("does not allow a runtime flag (%s) or pin to switch a packaged host to the trial", mode => {
     vi.stubGlobal("__AVE_WINDOWS_QUERY_CORE__", { relativePath: "unused.exe", sha256: "0".repeat(64) });
-    vi.stubGlobal("process", { ...process, env: { ...process.env, AVE_NATIVE_WINDOWS_QUERIES: "1" } });
+    vi.stubGlobal("process", { ...process, env: { ...process.env, AVE_NATIVE_WINDOWS_QUERIES: mode } });
     const home = vi.fn(() => "C:\\test");
     queryService.configureWindowsQueryCore(home);
     expect(home).not.toHaveBeenCalled();

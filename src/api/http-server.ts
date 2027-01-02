@@ -20,6 +20,7 @@ export const SSE_CONTENT_TYPE = "text/event-stream; charset=utf-8";
 export const SSE_HEARTBEAT_MS = 15_000;
 export const SSE_RETRY_MS = 3_000;
 const EPHEMERAL_PORT_RETRY_LIMIT = 20;
+const MAX_PENDING_AUTHORIZATIONS = 8;
 
 export interface LoopbackRouteFamilies {
   localApi: boolean;
@@ -29,6 +30,8 @@ export interface LoopbackRouteFamilies {
 export interface LocalApiHttpServerOptions {
   api: AppCommandApi;
   secret: string;
+  /** The owner alone authenticates requests, for the lifetime of this listener. */
+  owner?: { signal: AbortSignal; authorize: (bearer: string) => Promise<boolean> };
   broadcaster: StreamEventSource;
   // A2A routes exist only when the wire feature is enabled.
   a2aRouter?: A2AHttpRouter;
@@ -171,6 +174,7 @@ async function handleDispatch(
   log?: (message: string) => void,
 ): Promise<void> {
   const raw = await readBody(req);
+  if (req.socket.destroyed) return;
   if (raw === null) {
     // Reply before destroying over-cap sockets so streaming clients cannot hold connections open.
     sendJson(res, 413, { ok: false, error: "payload-too-large" });
@@ -314,6 +318,7 @@ async function route(
   if (a2aRouter && (await a2aRouter.tryHandle(req, res, path, method))) {
     return;
   }
+  if (req.socket.destroyed) return;
 
   if (path === "/v1/dispatch") {
     if (method !== "POST") {
@@ -348,7 +353,7 @@ async function route(
 export function startLocalApiHttpServer(
   opts: LocalApiHttpServerOptions,
 ): Promise<LocalApiHttpServer> {
-  const { api, secret, broadcaster, a2aRouter, host = DEFAULT_HOST, port = DEFAULT_PORT, log } =
+  const { api, secret, owner, broadcaster, a2aRouter, host = DEFAULT_HOST, port = DEFAULT_PORT, log } =
     opts;
   const requestedRouteFamilies = opts.routeFamilies ?? {
     localApi: true,
@@ -375,8 +380,14 @@ export function startLocalApiHttpServer(
   }
 
   const liveStreams = new Set<() => void>();
+  let pendingAuthorizations = 0;
+  let closing: Promise<void> | undefined;
 
-  const server: Server = createServer((req, res) => {
+  async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    if (closing || owner?.signal.aborted) {
+      req.socket.destroy();
+      return;
+    }
     const path = (req.url ?? "").split("?")[0].split("#")[0];
     const method = req.method ?? "GET";
     if (
@@ -388,12 +399,42 @@ export function startLocalApiHttpServer(
     }
     // Only Agent Card discovery is public; all operations and local API routes authenticate.
     const isPublicAgentCard = enabledA2ARouter?.isPublicAgentCardRequest(path, method) === true;
-    if (!isPublicAgentCard && !isAuthorized(req.headers.authorization, secret)) {
-      sendJson(res, 401, { ok: false, error: "unauthorized" });
-      return;
+    if (!isPublicAgentCard) {
+      let authorized = false;
+      if (owner) {
+        const headers = req.headersDistinct.authorization;
+        const bearer = headers?.length === 1 && /^Bearer ([0-9a-f]{64})$/.exec(headers[0])?.[1];
+        if (bearer) {
+          if (pendingAuthorizations >= MAX_PENDING_AUTHORIZATIONS) {
+            sendJson(res, 503, { ok: false, error: "busy" }, { connection: "close" });
+            return;
+          }
+          // Count the outstanding owner calls, even if the peer disconnects, but never a live stream.
+          pendingAuthorizations++;
+          try {
+            authorized = (await owner.authorize(bearer)) === true;
+          } catch {
+            // A failed credential check can contain sensitive details.
+          } finally {
+            pendingAuthorizations--;
+          }
+          if (closing || owner.signal.aborted || req.socket.destroyed) return;
+        }
+      } else {
+        authorized = isAuthorized(req.headers.authorization, secret);
+      }
+      if (!authorized) {
+        sendJson(res, 401, { ok: false, error: "unauthorized" });
+        return;
+      }
     }
-    void route(req, res, api, broadcaster, liveStreams, enabledA2ARouter, log).catch((err) => {
-      log?.(`request routing error: ${errorMessage(err)}`);
+    await route(req, res, api, broadcaster, liveStreams, enabledA2ARouter, owner ? undefined : log);
+  }
+
+  const server: Server = createServer((req, res) => {
+    void handleRequest(req, res).catch((err) => {
+      if (closing || req.socket.destroyed) return;
+      log?.(owner ? "request routing error" : `request routing error: ${errorMessage(err)}`);
       if (!res.headersSent) {
         sendJson(res, 500, { ok: false, error: "internal-error" });
       } else {
@@ -401,6 +442,22 @@ export function startLocalApiHttpServer(
       }
     });
   });
+
+  const onOwnerLoss = () => { void close().catch(() => log?.("local-api listener shutdown failed")); };
+  function close(): Promise<void> {
+    if (closing) return closing;
+    owner?.signal.removeEventListener("abort", onOwnerLoss);
+    closing = new Promise<void>((resolve, reject) => {
+      server.close((error) => {
+        if (!error || (error as NodeJS.ErrnoException).code === "ERR_SERVER_NOT_RUNNING") resolve();
+        else reject(error);
+      });
+    });
+    // Stop accepting first, then end subscriptions and destroy even incomplete requests.
+    for (const endStream of [...liveStreams]) endStream();
+    server.closeAllConnections();
+    return closing;
+  }
 
   return new Promise<LocalApiHttpServer>((resolve, reject) => {
     let attempts = 0;
@@ -418,6 +475,7 @@ export function startLocalApiHttpServer(
     const listen = () => {
       try {
         opts.admitListen?.();
+        if (owner?.signal.aborted) throw new Error("local-api owner unavailable");
       } catch (error) {
         rejectOnce(error as Error);
         return;
@@ -451,27 +509,16 @@ export function startLocalApiHttpServer(
         }
 
         if (settled) return;
+        if (owner?.signal.aborted) {
+          onOwnerLoss();
+          rejectOnce(new Error("local-api owner unavailable"));
+          return;
+        }
+        owner?.signal.addEventListener("abort", onOwnerLoss, { once: true });
         settled = true;
         server.removeListener("error", onError);
         log?.(`local-api http server listening on ${host}:${boundPort}`);
-        resolve({
-          port: boundPort,
-          close: () =>
-            new Promise<void>((res, rej) => {
-              // End SSE streams before server.close() or open event streams prevent shutdown.
-              for (const endStream of [...liveStreams]) {
-                endStream();
-              }
-              server.closeAllConnections();
-              server.close((closeErr) => {
-                if (!closeErr || (closeErr as { code?: string }).code === "ERR_SERVER_NOT_RUNNING") {
-                  res();
-                  return;
-                }
-                rej(closeErr);
-              });
-            }),
-        });
+        resolve({ port: boundPort, close });
       });
     };
     listen();

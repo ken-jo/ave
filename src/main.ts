@@ -763,9 +763,10 @@ if (!gotSingleInstanceLock) {
           if (ipcLoadFailed) {
             await showNativeError(t("be_main.ipcLoadErrorTitle"), t("be_main.ipcLoadErrorDetail"));
           } else {
-            await showConfigurationBootError(error);
+            const systemLocale = app.getLocale();
+            await showConfigurationBootError(error, systemLocale);
             const { showProviderSettingsStartupError } = await import("./main/provider-settings-startup-error.js");
-            await showProviderSettingsStartupError(error, app.getPath("userData"), app.getLocale());
+            await showProviderSettingsStartupError(error, app.getPath("userData"), systemLocale);
           }
         } catch (displayError) {
           log.error({ err: bootstrapErrorForLog(displayError) }, "startup error display failed");

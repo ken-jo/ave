@@ -2,7 +2,7 @@ import { runIndexTransaction, indexTransactionsIdle } from "./session-index-queu
 import { SearchReconciliationInterrupted } from "./session-search-reconcile.js";
 import { WindowsSearchAdmission, type SearchIndexWork } from "./session-search-admission-win32.js";
 import { lstatSync, readFileSync, statSync } from "node:fs";
-import { bindWindowsActiveSession, bindWindowsCheckpointRetirement, bindWindowsDeletionMarker, bindWindowsJournal, bindWindowsMetadataOwner, bindWindowsMetadataWrite, bindWindowsSessionAppend, bindWindowsSessionDeletion, bindWindowsSessionTouch, bindWindowsSessionSearch, bindWindowsSearchRepair, bindWindowsSessionWrite, bindWindowsToolResult, hasWindowsSessionOwner, windowsJournalIdentity, withRestoredSessionOwner } from "../shared/ave-home-configuration-access.js";
+import { sessionTurnOwner, bindWindowsActiveSession, bindWindowsCheckpointRetirement, bindWindowsCheckpointSnapshot, bindWindowsDeletionMarker, bindWindowsJournal, bindWindowsMetadataOwner, bindWindowsMetadataWrite, bindWindowsSearchRepair, bindWindowsSessionAppend, bindWindowsSessionDeletion, bindWindowsSessionRecovery, bindWindowsSessionSearch, bindWindowsSessionTouch, bindWindowsSessionWrite, bindWindowsToolResult, hasWindowsSessionOwner, windowsJournalIdentity, withRestoredSessionOwner } from "../shared/ave-home-configuration-access.js";
 import { publishWindowsIndex, readWindowsSearchIndex, readWindowsSessionCatalog, type SearchOwner } from "./session-search-core-win32.js";
 import { join } from "node:path";
 import { isValidSessionId } from "../shared/session-id.js";
@@ -76,7 +76,7 @@ export class WindowsSessionRepository extends SessionRepository {
   private readonly foldedJournals = new Map<string, string>();
 
   constructor(options?: { aveDir?: string } & SessionSearchIndexPolicySource) {
-    super(options);
+    super({ ...options, turnOwner: sessionTurnOwner });
     this.getSearchIndexPolicy = options?.getSearchIndexPolicy ?? (() => "enabled");
     if (options?.refreshSearchIndexPolicy) {
       this.currentInteractiveSearchPolicy = options.currentInteractiveSearchPolicy;
@@ -906,10 +906,14 @@ export class WindowsSessionRepository extends SessionRepository {
     });
   }
 
-  protected override writeCheckpointSnapshotLocked(targetPath: string, lines: string): Promise<void> {
-    return this.withSearchSourceChange(async () => {
-      await this.replaceSessionFile(targetPath, lines);
-    });
+  protected override bindCheckpointSnapshot(id: string, number: number, path: string) {
+    const publish = bindWindowsCheckpointSnapshot(this.aveDir, id, number, path, () => this.assertSessionWritable(id))
+      ?? (async (lines: string) => { await this.replaceSessionFile(path, lines); });
+    return (lines: string) => this.withSearchSourceChange(() => publish(lines));
+  }
+
+  protected override bindSessionRecovery(id: string, kind: "session" | "metadata") {
+    return bindWindowsSessionRecovery(this.aveDir, id, kind, () => this.assertSessionWritable(id));
   }
 
   protected override bindMetadataOwner() {
@@ -950,7 +954,9 @@ export class WindowsSessionRepository extends SessionRepository {
 
   protected override saveActiveStateDocument(targetPath: string, body: string): Promise<void> {
     const save = bindWindowsActiveSession(this.aveDir, targetPath);
-    return save ? save(body) : super.saveActiveStateDocument(targetPath, body);
+    return save
+      ? save(body, publish => this.preserveActiveState(targetPath, publish))
+      : super.saveActiveStateDocument(targetPath, body);
   }
 
   protected override checkpointRetirement(sessionId: string, recovering = false) {

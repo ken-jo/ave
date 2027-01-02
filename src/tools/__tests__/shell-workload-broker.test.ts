@@ -790,6 +790,31 @@ describe("brokered workload shell execution", () => {
     expect(spawnSpy).not.toHaveBeenCalled();
   });
 
+  it("reclaims only the lost owner's executions, including late starts, without reissuing a command", async () => {
+    const previous = new AbortController();
+    const next = new AbortController();
+    const start = (executionId: string, ownerSignal: AbortSignal) => backgroundShellManager.registerBroker({
+      sessionId: SESSION_ID, ownerSignal, command: "serve", executionId,
+      capability: broker.capability as never, parent: {} as never, offset: 0,
+    });
+    broker.execute.mockImplementation(async (_capability, operation, payload) => {
+      expect(operation).toBe("shell.kill");
+      return cancelledBrokerShell((payload as { executionId: string }).executionId, "", 0);
+    });
+    const oldId = start("exec_old", previous.signal);
+    const newId = start("exec_new", next.signal);
+    previous.abort();
+    const lateId = start("exec_late", previous.signal);
+    expect(backgroundShellManager.isBrokerShell(SESSION_ID, oldId)).toBe(false);
+    expect(backgroundShellManager.isBrokerShell(SESSION_ID, lateId)).toBe(false);
+    expect(backgroundShellManager.isBrokerShell(SESSION_ID, newId)).toBe(true);
+    const report = await backgroundShellManager.waitForBrokerCleanup(SESSION_ID);
+    expect(report).toMatchObject({ state: "complete", requested: 2, settled: 2 });
+    expect(report?.outcomes.map(item => item.executionId).sort()).toEqual(["exec_late", "exec_old"]);
+    expect(broker.execute).toHaveBeenCalledTimes(2);
+    expect(spawnSpy).not.toHaveBeenCalled();
+  });
+
   it("starts cleanup for every live broker shell at process shutdown", async () => {
     backgroundShellManager.registerBroker({
       sessionId: "shutdown-a",

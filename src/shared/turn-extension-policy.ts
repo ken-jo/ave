@@ -26,6 +26,8 @@ export interface TurnExtensionPolicy {
   readonly floor?: PermissionCheckContext["floor"];
   readonly overlayTriggerOrigin?: string | null;
   readonly abortSignal?: AbortSignal;
+  /** Detached work outlives the turn, never the profile generation that admitted it. */
+  readonly ownerSignal?: AbortSignal;
   /**
    * A scheduled run that wakes an existing chat (대화에 연결). Set only by the host's routine wake path, never from model or tool
    * input. Like every routine fire it does not inherit the conversation's session-bound authority (permission tree: delegated

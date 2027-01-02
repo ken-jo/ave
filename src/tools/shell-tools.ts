@@ -1,5 +1,7 @@
 import { closedSecretNotices } from "../permissions/unattended-secret-files.js";
 import { nobodyToAsk, startedOnCommandLine } from "../shared/turn-start.js";
+import { turnExtensionPolicyContext } from "../shared/turn-extension-policy.js";
+import { isHostExitAbort } from "../shared/host-exit-abort.js";
 import { isPathAllowed } from "../permissions/allowed-directories.js";
 import { runUnattendedGitLine, type UnattendedGitRun } from "./unattended-git.js";
 import { BASH_COMMAND_HELP } from "./bash-help.js";
@@ -781,6 +783,7 @@ function backgroundShellSpill(capture: ToolOutputCapture, artifact: ToolOutputAr
 }
 
 interface BackgroundShellEntry {
+  releaseOwner?: () => void;
   shellId: string;
   sessionId: string;
   command: string;
@@ -828,6 +831,7 @@ interface ContainedBackgroundExit {
 }
 
 interface ContainedBackgroundShell {
+  ownerSignal?: AbortSignal;
   sessionId: string;
   command: string;
   cwd: string;
@@ -863,6 +867,7 @@ interface BackgroundShellReadResult {
 }
 
 interface BrokerBackgroundShellEntry {
+  releaseOwner?: () => void;
   readonly shellId: string;
   readonly sessionId: string;
   readonly command: string;
@@ -926,6 +931,7 @@ interface AdoptedBackgroundOutput {
 
 export interface BackgroundShellManager {
   register(input: {
+    ownerSignal?: AbortSignal;
     sessionId: string;
     command: string;
     child: ChildProcess;
@@ -950,6 +956,7 @@ export interface BackgroundShellManager {
   stopAllContainedBackground(signal: AbortSignal): Promise<void>;
   reconcileContainedShells(): void;
   registerBroker(input: {
+    ownerSignal?: AbortSignal;
     sessionId: string;
     command: string;
     executionId: string;
@@ -1174,6 +1181,24 @@ interface HeldShellLauncher {
   unconfirmedReported?: boolean;
 }
 
+// Normal shutdown already has a deadline and a separate cleanup protocol.
+// A delayed handoff must also retire a command whose owner was lost mid-start.
+function watchShellOwner(entry: BackgroundShellEntry | BrokerBackgroundShellEntry, signal: AbortSignal, stop: () => void): void {
+  const lost = () => {
+    entry.releaseOwner = undefined;
+    if (!isHostExitAbort(signal.reason)) stop();
+  };
+  if (signal.aborted) {
+    lost();
+    return;
+  }
+  signal.addEventListener("abort", lost, { once: true });
+  entry.releaseOwner = () => {
+    signal.removeEventListener("abort", lost);
+    entry.releaseOwner = undefined;
+  };
+}
+
 function createManager(): BackgroundShellManager {
   const shells = new Map<string, BackgroundShellEntry>();
   const heldShells = new Map<HeldWindowsRun, HeldShellLauncher>();
@@ -1346,6 +1371,25 @@ function createManager(): BackgroundShellManager {
     void request;
   };
 
+  const disposeBrokerEntry = (
+    entry: BrokerBackgroundShellEntry,
+    reason: "session-disposal" | "application-shutdown",
+    signal?: AbortSignal,
+  ): void => {
+    if (brokerShells.get(entry.shellId) !== entry) return;
+    brokerShells.delete(entry.shellId);
+    entry.releaseOwner?.();
+    entry.observation?.revoke();
+    const { sessionId } = entry;
+    let cleanup = brokerCleanup.get(sessionId);
+    if (cleanup === undefined) {
+      cleanup = { sessionId, requested: 0, pending: new Map(), outcomes: new Map() };
+      brokerCleanup.set(sessionId, cleanup);
+    }
+    cleanup.requested += 1;
+    trackBrokerCleanup(cleanup, entry, reason, signal);
+  };
+
   const disposeBrokerSession = (
     sessionId: string,
     reason: "session-disposal" | "application-shutdown",
@@ -1354,21 +1398,8 @@ function createManager(): BackgroundShellManager {
     let disposed = 0;
     for (const entry of [...brokerShells.values()]) {
       if (entry.sessionId !== sessionId) continue;
-      brokerShells.delete(entry.shellId);
-      entry.observation?.revoke();
+      disposeBrokerEntry(entry, reason, signal);
       disposed += 1;
-      let cleanup = brokerCleanup.get(sessionId);
-      if (cleanup === undefined) {
-        cleanup = {
-          sessionId,
-          requested: 0,
-          pending: new Map(),
-          outcomes: new Map(),
-        };
-        brokerCleanup.set(sessionId, cleanup);
-      }
-      cleanup.requested += 1;
-      trackBrokerCleanup(cleanup, entry, reason, signal);
     }
     return disposed;
   };
@@ -1447,6 +1478,14 @@ function createManager(): BackgroundShellManager {
     return entry;
   };
 
+  const bindLocalOwner = (entry: BackgroundShellEntry, signal?: AbortSignal): void => {
+    if (!signal) return;
+    watchShellOwner(entry, signal, () => {
+      if (shells.get(entry.shellId) !== entry || !holdsCapacity(entry)) return;
+      stopOwned(entry.sessionId, entry.shellId, "backend-lost");
+    });
+  };
+
   const applyBrokerTerminal = (
     entry: BrokerBackgroundShellEntry,
     result: WorkloadBrokerSuccessResults["shell.read"] |
@@ -1459,6 +1498,7 @@ function createManager(): BackgroundShellManager {
       entry.exitCode = result.exitCode;
       entry.signal = result.signal;
       entry.terminalReceipt = brokerTerminalReceipt(result);
+      if (entry.terminalReceipt?.ownedResourcesZero === true) entry.releaseOwner?.();
       entry.workloadStatus = result.status;
       entry.completion = workloadCompletionSentence(result);
       entry.isError = workloadTerminalIsError(result);
@@ -1467,7 +1507,7 @@ function createManager(): BackgroundShellManager {
   };
 
   return {
-    register({ sessionId, command, child, startedAt, killProcessGroup = false, captureOutput = true, initialOutput = "", initialOutputStart = 0, initialOutputTruncated = false, outputCaptureFactory, adoptedOutput, observation, control, held }): string {
+    register({ ownerSignal, sessionId, command, child, startedAt, killProcessGroup = false, captureOutput = true, initialOutput = "", initialOutputStart = 0, initialOutputTruncated = false, outputCaptureFactory, adoptedOutput, observation, control, held }): string {
       for (const entry of shells.values()) if (entry.sessionId === sessionId) reapReadEntry(entry);
       const shellId = randomUUID();
       // Held launchers belong to the hold's stop protocol, including during emergency shutdown.
@@ -1576,6 +1616,7 @@ function createManager(): BackgroundShellManager {
         else terminationRequested = true;
       });
       const settle = (code: number | null, signal: NodeJS.Signals | null, pin?: WindowsHoldVerdict): void => {
+        entry.releaseOwner?.();
         if (captureOutput) append(entry, native?.end() ?? (decoders.stdout.end() + decoders.stderr.end()));
         entry.exitCode = code;
         entry.signal = signal;
@@ -1647,10 +1688,12 @@ function createManager(): BackgroundShellManager {
           const { code, signal } = heldCommandExit(child, pin);
           settle(code, signal, pin);
         });
+        bindLocalOwner(entry, ownerSignal);
         return shellId;
       }
       child.on("close", (code, signal: NodeJS.Signals | null = null) => settle(code, signal));
       child.on("error", (err) => {
+        entry.releaseOwner?.();
         native?.dispose();
         entry.outputSettled = true;
         settled();
@@ -1661,10 +1704,11 @@ function createManager(): BackgroundShellManager {
         observation?.finish(hostProcessOutcome(child, control, { exitCode: null, status: "failed" }));
         notify(entry);
       });
+      bindLocalOwner(entry, ownerSignal);
       return shellId;
     },
 
-    registerContained(input, shellId = createDlpSafeUuid()) {
+    registerContained({ ownerSignal, ...input }, shellId = createDlpSafeUuid()) {
       for (const entry of shells.values()) if (entry.sessionId === input.sessionId) reapReadEntry(entry);
       if (shells.has(shellId)) throw new Error("Contained background shell already registered");
       const output = new ShellOutputTail(input.initialOutput, input.outputStart);
@@ -1691,6 +1735,7 @@ function createManager(): BackgroundShellManager {
           } else if (input.retryStop) {
             entry.settled = input.retryStop().then((verified) => {
               if (verified) {
+                entry.releaseOwner?.();
                 entry.nativeExitVerified = true;
                 entry.cleanupVerified = true;
               }
@@ -1710,12 +1755,14 @@ function createManager(): BackgroundShellManager {
         delivered: false,
       };
       shells.set(shellId, entry);
+      bindLocalOwner(entry, ownerSignal);
       void input.completion.catch((err: unknown): ContainedBackgroundExit => {
         shellTaskLog.warn({ err }, "contained shell completion failed");
         return { status: "failed", exitCode: null, cleanupUnverified: true,
           completion: t("sandboxPolicy.containerShellCleanupUnverified") };
       }).then((exit) => {
         if ((exit.routeChanged || exit.startRefused) && !exit.cleanupUnverified) {
+          entry.releaseOwner?.();
           shells.delete(shellId);
           settle();
           notify(entry);
@@ -1726,6 +1773,8 @@ function createManager(): BackgroundShellManager {
         const { outputArtifact, ...metadata } = exit.metadata ?? {};
         entry.terminal = { ...exit, metadata };
         entry.nativeExitVerified = exit.nativeExitVerified ?? !exit.cleanupUnverified;
+        // An unconfirmed supervisor still owns capacity and its stop handle.
+        if (entry.nativeExitVerified || !input.retryStop) entry.releaseOwner?.();
         entry.cleanupVerified = !exit.cleanupUnverified;
         entry.stopRequested = false;
         const capture = input.outputCapture?.();
@@ -1787,7 +1836,7 @@ function createManager(): BackgroundShellManager {
       }
     },
 
-    registerBroker({ sessionId, command, executionId, capability, parent, offset, observation }): string {
+    registerBroker({ ownerSignal, sessionId, command, executionId, capability, parent, offset, observation }): string {
       for (const entry of [...brokerShells.values()]) {
         if (
           entry.sessionId === sessionId &&
@@ -1798,7 +1847,7 @@ function createManager(): BackgroundShellManager {
         }
       }
       const shellId = randomUUID();
-      brokerShells.set(shellId, {
+      const entry: BrokerBackgroundShellEntry = {
         shellId,
         sessionId,
         command,
@@ -1812,6 +1861,10 @@ function createManager(): BackgroundShellManager {
         truncated: false,
         capturedChars: 0,
         observation,
+      };
+      brokerShells.set(shellId, entry);
+      if (ownerSignal) watchShellOwner(entry, ownerSignal, () => {
+        disposeBrokerEntry(entry, "session-disposal");
       });
       return shellId;
     },
@@ -2012,6 +2065,7 @@ function createManager(): BackgroundShellManager {
       for (const entry of [...shells.values()]) {
         if (entry.sessionId !== sessionId) continue;
         if (entry.contained !== undefined) continue;
+        entry.releaseOwner?.();
         entry.terminate();
         entry.abandonSpill?.();
         entry.observation?.revoke();
@@ -2099,10 +2153,14 @@ function createManager(): BackgroundShellManager {
       for (const entry of heldShells.values()) entry.terminate();
       heldShells.clear();
       for (const entry of [...shells.values()]) {
+        entry.releaseOwner?.();
         entry.stopTracking?.();
         entry.observation?.revoke();
       }
-      for (const entry of brokerShells.values()) entry.observation?.revoke();
+      for (const entry of brokerShells.values()) {
+        entry.releaseOwner?.();
+        entry.observation?.revoke();
+      }
       const entries = [...shells.values()];
       shells.clear();
       localCleanup.clear();
@@ -2921,6 +2979,7 @@ async function startBrokeredBash(
     return brokerFailureResult(new Error("workload-broker:start-correlation-receipt-missing"));
   }
   const shellId = backgroundShellManager.registerBroker({
+    ownerSignal: turnExtensionPolicyContext.getStore()?.ownerSignal,
     sessionId: sessionIdFromContext(ctx),
     command: input.command,
     executionId: result.executionId,
@@ -3018,6 +3077,7 @@ async function spawnBackground(command: string, cwd: string, sessionId: string, 
         undefined, assertNativeRelease,
       );
       return backgroundShellManager.register({
+        ownerSignal: turnExtensionPolicyContext.getStore()?.ownerSignal,
         sessionId,
         command,
         child,
@@ -3461,6 +3521,8 @@ async function runPosixContainerShell(input: {
   const lifecycle = createContainedShellLifecycle();
   const label = `tool:${input.toolName}:mxc-posix`;
   const { sessionId, signal } = input;
+  // An interactive handoff runs in the UI caller's context, outside this turn.
+  const ownerSignal = turnExtensionPolicyContext.getStore()?.ownerSignal;
   let publishHandoff!: (result: SpawnResult) => void;
   const handoff = new Promise<SpawnResult>((resolve) => { publishHandoff = resolve; });
   const callLifetime = new AbortController();
@@ -3625,7 +3687,7 @@ async function runPosixContainerShell(input: {
             return { ok: false, error: "background-unavailable" };
           }
           shellId = backgroundShellManager.registerContained({
-            sessionId, command: input.command, cwd: input.cwd, startedAt, route,
+            ownerSignal, sessionId, command: input.command, cwd: input.cwd, startedAt, route,
             stop: () => lifecycle.revoke(),
             retryStop: launch.retryStop,
             checkBackend: () => { if (!nativeSettled) launch.checkBackend(); },
@@ -3987,6 +4049,7 @@ async function spawnWithTimeout(
     };
     const taskId = randomUUID();
     const startedAt = new Date().toISOString();
+    const ownerSignal = turnExtensionPolicyContext.getStore()?.ownerSignal;
     if (sessionId !== undefined && !waitForClose) foregroundShellTasks.set(taskId, {
       sessionId,
       snapshot: (includeOutput) => ({
@@ -4003,7 +4066,7 @@ async function spawnWithTimeout(
         try {
           assertManagedChildProcessAdmissionOpen("tool:bash:background");
           shellId = backgroundShellManager.register({
-            sessionId, command, child, startedAt, killProcessGroup: true, captureOutput: false, held,
+            ownerSignal, sessionId, command, child, startedAt, killProcessGroup: true, captureOutput: false, held,
             initialOutput: outputCollector.handoff, adoptedOutput,
           });
         } catch (err) {

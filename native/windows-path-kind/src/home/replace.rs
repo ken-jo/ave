@@ -8,8 +8,9 @@ use super::{
     identity::Identity,
     inheritance::inherited_acl,
     journal,
-    recovery::{marker_matches, unique_suffix},
+    recovery::marker_matches,
     root::Root,
+    stage::StageKind,
 };
 use crate::{
     directory::{discard_home_entry, rename_home_entry},
@@ -200,6 +201,26 @@ pub(super) fn verify_sessions(
     private_acl(admission::read(sessions)?.1, user, Some((&root_acl, true)))
 }
 
+fn checkpoint_name(number: &str) -> Result<String> {
+    require(
+        number
+            .parse::<u64>()
+            .is_ok_and(|n| (1..=9_007_199_254_740_991).contains(&n) && n.to_string() == number),
+    )?;
+    Ok(format!("{number}.jsonl"))
+}
+
+fn checkpoint_folders(
+    creation: &Creation,
+    sessions: &Handle,
+    id: &str,
+) -> Result<(Handle, Handle)> {
+    require(valid_session_id(id))?;
+    let root = open_directory(creation, sessions, ".checkpoints", false)?;
+    let folder = open_directory(creation, &root, id, false)?;
+    Ok((root, folder))
+}
+
 // The archive transfer has one short interval with two names for the
 // original. Derive the only admissible second name from the session id and
 // checkpoint number. Pin both directories across the grant and publication.
@@ -212,19 +233,9 @@ struct ArchivePair {
 impl ArchivePair {
     fn pin(sessions: &Handle, name: &str, number: &str, creation: &Creation) -> Result<Self> {
         let id = name.strip_suffix(".jsonl").ok_or(REFUSED)?;
-        require(
-            valid_session_id(id)
-                && number.parse::<u64>().is_ok_and(|n| {
-                    (1..=9_007_199_254_740_991).contains(&n) && n.to_string() == number
-                }),
-        )?;
-        let root = open_directory(creation, sessions, ".checkpoints", false)?;
-        let folder = open_directory(creation, &root, id, false)?;
-        Ok(Self {
-            root,
-            folder,
-            leaf: ascii(&format!("{number}.jsonl")),
-        })
+        let leaf = ascii(&checkpoint_name(number)?);
+        let (root, folder) = checkpoint_folders(creation, sessions, id)?;
+        Ok(Self { root, folder, leaf })
     }
 
     fn verify(
@@ -366,6 +377,7 @@ enum Source<'a> {
     Staged { leaf: &'a str, id: &'a str },
     Owned(&'a [u8]),
     Stream(u64),
+    RecoveryCopy(&'a str),
 }
 
 // A touch never opens an existing transcript for data writes. The owner
@@ -454,7 +466,7 @@ fn replace(
         require(chunks.is_none())?;
         return super::session_delete::update_marker(home_hex.ok_or(REFUSED)?, message, grant);
     }
-    if message.starts_with("session-delete-v1\n") {
+    if message.starts_with("session-delete-v1\n") || message.starts_with("session-delete-v2\n") {
         require(chunks.is_none())?;
         return super::session_delete::retire_session(home_hex.ok_or(REFUSED)?, message, grant);
     }
@@ -467,17 +479,25 @@ fn replace(
         return touch(home_hex.ok_or(REFUSED)?, message, grant);
     }
     let repair = message.starts_with("search-repair-v1\n");
-    let fixed = repair || message.starts_with("active-v1\n");
+    let copy_active = message.starts_with("active-copy-v1\n");
+    let copy_metadata = message.starts_with("metadata-copy-v1\n");
+    let copy_record = copy_metadata || message.starts_with("session-copy-v1\n");
+    let recovery = copy_record || copy_active;
+    let fixed = repair || recovery || message.starts_with("active-v1\n");
+    let mut source_name = String::new();
     let streamed_journal = message.starts_with("journal-stream-v1\n");
     let streamed_metadata = message.starts_with("metadata-stream-v1\n");
     let streamed_transcript = message.starts_with("session-stream-v1\n");
-    let stream = streamed_journal || streamed_metadata || streamed_transcript;
+    let streamed_snapshot = message.starts_with("snapshot-stream-v1\n");
+    let stream = streamed_journal || streamed_metadata || streamed_transcript || streamed_snapshot;
     require(stream == chunks.is_some())?;
     let journal = streamed_journal || message.starts_with("journal-v1\n");
     let metadata = streamed_metadata || message.starts_with("metadata-v1\n");
     let transcript = streamed_transcript || message.starts_with("session-v1\n");
-    let session = transcript || metadata || journal || fixed;
-    let mut journal_proof = None;
+    let snapshot = streamed_snapshot || message.starts_with("snapshot-v1\n");
+    let session = transcript || metadata || journal || fixed || snapshot;
+    let mut snapshot_proof = None;
+    let mut folder_proof = None;
     let session_name;
     let (
         home,
@@ -494,9 +514,13 @@ fn replace(
         // Only the private core has a launch-bound home. Neither body
         // variant accepts a path or a caller-selected stage.
         let home = home_hex.ok_or(REFUSED)?;
-        let count = if journal {
+        let count = if snapshot {
+            12
+        } else if copy_record {
+            11
+        } else if journal {
             10
-        } else if fixed {
+        } else if fixed && !copy_active {
             8
         } else if session {
             9
@@ -508,13 +532,45 @@ fn replace(
         let (sid, root) = (next()?, next()?);
         let (directory, name) = if repair {
             (next()?, ".search-repair.json")
+        } else if recovery {
+            let directory = next()?;
+            let base = if copy_record {
+                let id = next()?;
+                require(valid_session_id(id))?;
+                let folder = next()?;
+                require(!folder.is_empty())?;
+                folder_proof = Some((id, folder));
+                let (extension, backup) = if copy_metadata {
+                    (".meta.json", "record.damaged.bak")
+                } else {
+                    (".jsonl", "original.damaged-jsonl")
+                };
+                require(id.len() + extension.len() <= 255)?;
+                source_name = format!("{id}{extension}");
+                backup
+            } else {
+                source_name = ".active-session.json".to_owned();
+                ".active-session.json.damaged.bak"
+            };
+            let suffix = match next()? {
+                "1" => "",
+                "2" => ".2",
+                "3" => ".3",
+                _ => return Err(REFUSED.into()),
+            };
+            session_name = format!("{base}{suffix}");
+            (directory, session_name.as_str())
         } else if fixed {
             (next()?, ".active-session.json")
         } else if session {
             let (sessions, id) = (next()?, next()?);
             require(valid_session_id(id))?;
-            if journal {
-                journal_proof = Some((id, next()?));
+            if snapshot {
+                snapshot_proof = Some((id, next()?, next()?));
+                session_name = checkpoint_name(next()?)?;
+                (sessions, session_name.as_str())
+            } else if journal {
+                folder_proof = Some((id, next()?));
                 (sessions, journal::NAME)
             } else {
                 let suffix = if metadata { ".meta.json" } else { ".jsonl" };
@@ -525,14 +581,18 @@ fn replace(
         } else {
             ("", "permissions.json")
         };
+        let original = if recovery { Some(next()?) } else { None };
         let (target, length, hash) = (next()?, next()?, next()?);
-        let source = if stream {
+        let source = if let Some(expected) = original {
+            require(!expected.is_empty() && message.len() <= 2048 && hash.len() == 44)?;
+            Source::RecoveryCopy(expected)
+        } else if stream {
             require(message.len() <= 2048 && hash.len() == 44 && fields.next().is_none())?;
             let bytes = length.parse::<u64>().map_err(|_| REFUSED)?;
             require(
                 bytes > MAX_BODY_BYTES as u64
                     && bytes <= 9_007_199_254_740_991
-                    && (transcript || bytes <= journal::MAX_BYTES as u64)
+                    && (transcript || snapshot || bytes <= journal::MAX_BYTES as u64)
                     && bytes.to_string() == length,
             )?;
             Source::Stream(bytes)
@@ -542,7 +602,7 @@ fn replace(
             require(if repair {
                 // A complete rebuild also covers legacy markers naming individual rows.
                 body == "true\n"
-            } else if transcript {
+            } else if transcript || snapshot {
                 body.ends_with('\n')
             } else {
                 body.trim().starts_with('{') && body.trim().ends_with('}')
@@ -610,7 +670,7 @@ fn replace(
         )?;
         &protected
     };
-    let journal_folder = if let Some((id, expected)) = journal_proof {
+    let session_folder = if let Some((id, expected)) = folder_proof {
         require(!target_stamp.contains('@') && (!expected.is_empty() || target_stamp.is_empty()))?;
         chain.verify()?;
         verify_sessions(root, root_stamp, boundary, directory_stamp, &user)?;
@@ -618,9 +678,19 @@ fn replace(
     } else {
         None
     };
-    let directory = journal_folder
-        .as_ref()
-        .map_or(boundary, |folder| &folder.handle);
+    let checkpoint = if let Some((id, outer, inner)) = snapshot_proof {
+        let (checkpoints, folder) = checkpoint_folders(&creation, boundary, id)?;
+        Some((checkpoints, outer, folder, inner))
+    } else {
+        None
+    };
+    let directory = if let Some((_, _, folder, _)) = &checkpoint {
+        folder
+    } else {
+        session_folder
+            .as_ref()
+            .map_or(boundary, |folder| &folder.handle)
+    };
     let (target_stamp, archive) = match target_stamp.split_once('@') {
         Some((stamp, number)) if transcript && !stamp.is_empty() => (
             stamp,
@@ -629,7 +699,7 @@ fn replace(
         Some(_) => return Err(REFUSED.into()),
         None => (target_stamp, None),
     };
-    let open_file = |leaf: &str, access, share| {
+    let open_file = |parent: &Handle, leaf: &str, access, share| {
         creation.relative(
             &HomeOpen {
                 access,
@@ -638,7 +708,7 @@ fn replace(
                 directory: false,
                 no_reparse: true,
             },
-            directory,
+            parent,
             &ascii(leaf),
             false,
             REFUSED,
@@ -647,20 +717,57 @@ fn replace(
     let marker = if marker_stamp.is_empty() {
         None
     } else {
-        let handle = open_file(".ave-config-migrated", READ_ONLY, SHARE_READ)?.ok_or(REFUSED)?;
+        let handle =
+            open_file(directory, ".ave-config-migrated", READ_ONLY, SHARE_READ)?.ok_or(REFUSED)?;
         regular(&handle)?;
         require(marker_matches(&handle)? && stamp(&handle)? == marker_stamp)?;
         Some(handle)
+    };
+    // The source always belongs directly to sessions. Its backup may live
+    // in the corresponding child folder, with a different parent ACL.
+    // Exclude writers and replacement until publication, including during grant.
+    let original = match source {
+        Source::RecoveryCopy(expected) => {
+            let file = open_file(boundary, &source_name, READ_ONLY, SHARE_READ)?.ok_or(REFUSED)?;
+            require(
+                size(file.raw())
+                    .map_err(Error::system(REFUSED))?
+                    .to_string()
+                    == length,
+            )?;
+            Some((file, expected))
+        }
+        _ => None,
     };
     let data_owner = SessionDataOwner::default();
     let verify = || -> Result<()> {
         chain.verify()?;
         let session_acl = if session {
             let acl = verify_sessions(root, root_stamp, boundary, directory_stamp, &user)?;
-            Some(match &journal_folder {
-                Some(folder) => folder.verify(&acl, &user)?,
-                None => acl,
-            })
+            if let Some((file, expected)) = &original {
+                require(stamp(file)? == *expected)?;
+                if copy_record {
+                    data_owner.verify(file, &user, &acl)?;
+                } else {
+                    regular(file)?;
+                    private_acl(read_descriptor(file)?.1, &user, Some((&acl, false)))?;
+                }
+            }
+            Some(
+                if let Some((checkpoints, outer, folder, inner)) = &checkpoint {
+                    super::checkpoint_retirement::verify_directories(
+                        &user,
+                        &acl,
+                        (checkpoints, outer),
+                        (folder, inner),
+                    )?
+                    .1
+                } else if let Some(folder) = &session_folder {
+                    folder.verify(&acl, &user)?
+                } else {
+                    acl
+                },
+            )
         } else {
             if let Some(marker) = &marker {
                 regular(marker)?;
@@ -677,7 +784,7 @@ fn replace(
             None
         };
         let access = READ_ATTRIBUTES | SYNCHRONIZE | if session { READ_CONTROL } else { 0 };
-        match open_file(name, access, SHARE_ALL)? {
+        match open_file(directory, name, access, SHARE_ALL)? {
             None => require(target_stamp.is_empty()),
             Some(handle) => {
                 if let Some(pair) = &archive {
@@ -689,6 +796,11 @@ fn replace(
                         &creation,
                         target_stamp,
                     )?;
+                } else if snapshot {
+                    // Ordinary pre-compact writes never consume a transfer link or
+                    // replace a large history archive (session-history-page.ts).
+                    let facts = regular(&handle)?;
+                    require(facts.size_high == 0 && facts.size_low < 128 * 1024 * 1024)?;
                 } else if session && !fixed {
                     // Only a transcript, its metadata or its turn journal can reach this arm.
                     data_owner.verify(&handle, &user, session_acl.as_ref().ok_or(REFUSED)?)?;
@@ -705,43 +817,39 @@ fn replace(
     };
     let stage = match source {
         Source::Staged { leaf, id } => {
-            let stage = open_file(leaf, READ_ONLY | DELETE, SHARE_READ)?.ok_or(REFUSED)?;
+            let stage =
+                open_file(directory, leaf, READ_ONLY | DELETE, SHARE_READ)?.ok_or(REFUSED)?;
             let facts = regular(&stage)?;
             let created = basic(stage.raw()).map_err(Error::system(REFUSED))?.creation;
             let birth = (i128::from(created) - 116444736000000000) * 100;
             require(format!("{}:{}:{birth}", facts.volume, facts.index()) == id)?;
             stage
         }
-        Source::Owned(_) | Source::Stream(_) => {
+        Source::Owned(_) | Source::Stream(_) | Source::RecoveryCopy(_) => {
             verify()?;
-            let prefix = if journal {
-                journal::NAME
+            let kind = if journal {
+                StageKind::Journal
             } else if session {
-                "session"
+                StageKind::Session
             } else {
-                "permissions.json"
+                StageKind::Permissions
             };
-            let leaf = ascii(&format!(".{prefix}.{}.tmp", unique_suffix()?));
             // Overlap disk writes with delivery of subsequent chunks. The
             // final flush and full same-handle readback remain mandatory.
             // Short uploads finish before overlap pays for synchronous I/O.
             let write_through = matches!(source, Source::Stream(size) if size >= 8 * 1024 * 1024);
-            creation.private_stage(directory, &leaf, write_through, REFUSED)?
+            kind.create(&creation, directory, write_through)?
         }
     };
     // Every error from this point, including a refused grant, must pass
     // through the same handle-only cleanup. A caller-owned stage stays its own.
     let owned = !matches!(source, Source::Staged { .. });
     let check_stage = || -> Result<()> {
-        regular(&stage)?;
         if owned {
-            let (_, descriptor) = read_descriptor(&stage)?;
-            require(matches!(
-                Root::classify(&descriptor, &user.sid),
-                Root::Strict
-            ))?;
+            super::stage::verify_private(&stage, &user.sid)
+        } else {
+            regular(&stage).map(|_| ())
         }
-        Ok(())
     };
     let commit = || -> Result<u8> {
         if owned {
@@ -752,6 +860,11 @@ fn replace(
                 }
                 Source::Stream(length) => {
                     write_stream(&stage, length, chunks.ok_or(REFUSED)?, journal || metadata)?
+                }
+                Source::RecoveryCopy(_) => {
+                    let (file, _) = original.as_ref().ok_or(REFUSED)?;
+                    std::io::copy(&mut *borrowed_file(file), &mut *borrowed_file(&stage))
+                        .map_err(|_| REFUSED)?;
                 }
                 Source::Staged { .. } => return Err(REFUSED.into()),
             }
@@ -846,6 +959,24 @@ mod tests {
         let direct = format!("metadata-v1\n{proof}\n2\n{hash}\n{{}}");
         let header = format!("metadata-stream-v1\n{proof}\n1048577\n{hash}");
         let denied = || panic!("unbound metadata");
+        assert!(replace(None, &direct, None, denied).is_err());
+        assert!(replace(None, &header, Some(&mut std::iter::empty()), denied).is_err());
+    }
+
+    #[test]
+    fn snapshots_are_private_to_the_core_and_use_canonical_numbers() {
+        assert_eq!(
+            checkpoint_name("9007199254740991").unwrap(),
+            "9007199254740991.jsonl"
+        );
+        for number in ["0", "+1", "01", "../1", "9007199254740992"] {
+            assert!(checkpoint_name(number).is_err());
+        }
+        let proof = "S-1\nr\nd\n12345678-1234-1234-1234-123456789abc\nouter\ninner\n1\n";
+        let hash = "AbpHGcgLb+kRsJGnwFEktk7uzpZOCcBY74+YBdrKVGs=";
+        let direct = format!("snapshot-v1\n{proof}\n1\n{hash}\n\n");
+        let header = format!("snapshot-stream-v1\n{proof}\n1048577\n{hash}");
+        let denied = || panic!("unbound snapshot");
         assert!(replace(None, &direct, None, denied).is_err());
         assert!(replace(None, &header, Some(&mut std::iter::empty()), denied).is_err());
     }
@@ -988,7 +1119,10 @@ mod tests {
         .unwrap();
         let user = Identity::current().unwrap();
         let creation = Creation::new(&user.sid).unwrap();
-        let name = format!("ave-inheritance-{}", unique_suffix().unwrap());
+        let name = format!(
+            "ave-inheritance-{}",
+            super::super::recovery::unique_suffix().unwrap()
+        );
         let root = super::super::recovery::open(
             &creation,
             &parent,
