@@ -135,7 +135,7 @@ export function DocumentSettingsContent() {
           disabled={!loaded || saving}
           aria-invalid={editorInvalid || undefined}
           aria-describedby="document-editor-command-hint"
-          className="font-mono text-micro"
+          className="font-mono"
           onChange={(event) => { setEditorDraft(event.target.value); setEditorInvalid(false); }}
           onBlur={() => void saveEditorCommand()}
           onKeyDown={(event) => {
@@ -146,9 +146,9 @@ export function DocumentSettingsContent() {
         <p id="document-editor-command-hint" className="text-micro text-muted-foreground">
           {t("documentSettings.editorCommandHint", { file: "{file}", line: "{line}" })}
         </p>
-        {editorInvalid && <p role="alert" className="text-body-sm text-destructive" data-testid="document-editor-command-invalid">{t("documentSettings.editorCommandInvalid")}</p>}
+        {editorInvalid && <p role="alert" className="text-body-sm ave-mark-destructive" data-testid="document-editor-command-invalid">{t("documentSettings.editorCommandInvalid")}</p>}
       </div>
-      {failed && <p role="alert" className="mt-2 text-body-sm text-destructive">{t("documentSettings.saveFailed")}</p>}
+      {failed && <p role="alert" className="mt-2 text-body-sm ave-mark-destructive">{t("documentSettings.saveFailed")}</p>}
     </SettingsSection>
   );
 }

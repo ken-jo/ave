@@ -188,7 +188,7 @@ test('glass tint spans bare material to opaque and preserves opaque safety surfa
       contrasts.push({ scheme: scheme.id, shell: scheme.shell, tint: 40, kind: 'body', ratio: selectedRatio });
       const settings = page.getByTestId('sidebar-settings');
       await expect(settings).not.toHaveAttribute('aria-current', 'page');
-      await expect(settings.locator('svg.text-destructive')).toBeVisible();
+      await expect(settings.locator('svg.text-destructive-fill')).toBeVisible();
       await expect(page.getByTestId('sidebar-settings-alert')).toBeVisible();
       await expect(page.getByTestId('sidebar-session-unread-e2000001-bb11-4cc2-8dd3-eeeeeeeeeeee')).toBeVisible();
       const statusColors = await page.evaluate(() => {
@@ -200,7 +200,7 @@ test('glass tint spans bare material to opaque and preserves opaque safety surfa
           return { selector, color };
         };
         return [
-          read('[data-testid="sidebar-settings"] svg.text-destructive', 'color'),
+          read('[data-testid="sidebar-settings"] svg.text-destructive-fill', 'color'),
           read('[data-testid="sidebar-settings-alert"]', 'backgroundColor'),
           read('[data-testid="sidebar-session-unread-e2000001-bb11-4cc2-8dd3-eeeeeeeeeeee"]', 'backgroundColor'),
         ];

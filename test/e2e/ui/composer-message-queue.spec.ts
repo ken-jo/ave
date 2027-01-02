@@ -25,10 +25,11 @@ test('idle: composer input-bar contains textarea only (no Send/Stop/Guide button
   await expect(buttonsInsideInputBar).toHaveCount(0);
 });
 
-test('idle: usage is below the composer and Send is the only turn control', async ({ mainWindow }) => {
+test('idle: usage is in the action row beside Send, and Send is the only turn control', async ({ mainWindow }) => {
   const row = mainWindow.locator(MAIN + '[data-testid="input-action-bar"]');
   await expect(row).toBeVisible();
-  await expect(mainWindow.locator(MAIN).getByTestId("iab-sandbox-row").getByTestId("iab-status-ring")).toBeVisible();
+  await expect(row.getByTestId("iab-status-ring").getByTestId("token-progress-ring")).toBeVisible();
+  await expect(mainWindow.locator(MAIN).getByTestId("iab-sandbox-row").getByTestId("token-progress-ring")).toHaveCount(0);
   await expect(row.getByTestId("composer-shortcuts-button")).toHaveCount(0);
 
   const sendBtn = mainWindow.locator(MAIN + '[data-testid="composer-send-button"]');

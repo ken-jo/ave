@@ -1,3 +1,4 @@
+import { Button } from "../../../components/ui/button.js";
 import { useState } from "react";
 import type { TranslateFn } from "../../../i18n/translate.js";
 import { File as FileIcon, ClipboardPaste, Database, Link2, X } from "lucide-react";
@@ -70,7 +71,7 @@ function FileThumb() {
 
 export function PasteThumb() {
   return (
-    <div className="flex h-12 w-12 items-center justify-center rounded border border-warning/(--opacity-medium) bg-warning/(--opacity-soft) text-warning">
+    <div className="flex h-12 w-12 items-center justify-center rounded border border-warning-fill bg-warning-wash text-foreground [&>svg]:text-warning-fill">
       <ClipboardPaste className="h-4 w-4" />
     </div>
   );
@@ -109,8 +110,8 @@ function removeLabel(att: Attachment, t: TranslateFn): string {
 }
 
 function badgeClass(count: number): string {
-  if (count >= ATTACH_MAX_COUNT) return "text-destructive font-bold";
-  if (count >= ATTACH_MAX_COUNT - 1) return "text-warning font-semibold";
+  if (count >= ATTACH_MAX_COUNT) return "ave-mark-destructive font-bold";
+  if (count >= ATTACH_MAX_COUNT - 1) return "ave-mark-warning font-semibold";
   return "text-muted-foreground";
 }
 
@@ -289,7 +290,7 @@ export function AttachmentChipCollapsed({
         >
           <StackVisual layers={total} />
           <span
-            className={`max-w-full truncate text-tiny font-mono ${badgeClass(slotsUsed)}`}
+            className={`max-w-full truncate text-tiny tabular-nums ${badgeClass(slotsUsed)}`}
             data-testid="chip-count-badge"
           >
             {isFull
@@ -406,8 +407,10 @@ export function AttachmentOverlay({
                 open-in-OS (only picker / redeemed-drop paths are), so it has no
                 open button rather than one that would be refused. */}
             {(att.kind === "image" || (att.kind === "file" && !att.reference)) && onOpenExternal && canOpenInDefaultApp(att.path) ? (
-              <button
+              <Button
                 type="button"
+                variant="outline"
+                size="sm"
                 onClick={() => {
                   setOpenErrors((current) => ({ ...current, [att.path]: null }));
                   void onOpenExternal(att.path).then(
@@ -415,26 +418,28 @@ export function AttachmentOverlay({
                     () => setOpenErrors((current) => ({ ...current, [att.path]: defaultAppOpenErrorKey(undefined) })),
                   );
                 }}
-                className="flex-shrink-0 rounded border border-border px-2 py-1 text-tiny hover:bg-muted"
+                className="shrink-0"
                 title={t("attachmentChip.openExternalTitle")}
               >
                 ↗ {t("attachmentChip.openExternalButton")}
-              </button>
+              </Button>
             ) : null}
             {onRemove ? (
-              <button
+              <Button
                 type="button"
+                variant="outline"
+                size="icon-sm"
                 data-testid="overlay-item-remove"
                 onClick={() => onRemove(att)}
                 aria-label={removeLabel(att, t)}
                 title={removeLabel(att, t)}
-                className="flex h-6 w-6 flex-shrink-0 items-center justify-center rounded border border-border text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                className="text-muted-foreground hover:text-foreground"
               >
-                <X aria-hidden="true" className="h-3 w-3" />
-              </button>
+                <X aria-hidden="true" />
+              </Button>
             ) : null}
             {(att.kind === "image" || att.kind === "file") && openErrors[att.path] ? (
-              <div role="alert" data-testid="overlay-open-error" className="w-full basis-full text-tiny text-destructive">
+              <div role="alert" data-testid="overlay-open-error" className="w-full basis-full text-tiny ave-mark-destructive">
                 {t(openErrors[att.path]!)}
               </div>
             ) : null}

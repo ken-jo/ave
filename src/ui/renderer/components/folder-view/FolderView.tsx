@@ -444,14 +444,14 @@ export function FolderView({ projectRoot, onOpenTerminal, onAttachText, onOpenSi
           ) : null}
           {crumbs.tail.flatMap((each, index) => [separator(`s-${each.dir}`), crumb(each, index === crumbs.tail.length - 1)])}
         </nav>
-        <Button type="button" size="icon-xs" variant="ghost" aria-label={t("folderView.refresh")} title={t("folderView.refresh")}
+        <Button type="button" size="icon-sm" variant="ghost" aria-label={t("folderView.refresh")} title={t("folderView.refresh")}
           onClick={() => notifyWorkspaceFilesChanged("manual")} data-testid="folder-refresh" className="shrink-0">
           <RefreshCw aria-hidden="true" className="h-3.5 w-3.5" />
         </Button>
         <div className="relative w-48 shrink-0">
           <Search aria-hidden="true" className="pointer-events-none absolute left-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
           <Input ref={searchInputRef} value={query} onChange={(event) => setQuery(event.target.value)} placeholder={t("folderView.searchPlaceholder")}
-            aria-label={t("folderView.searchPlaceholder")} className="h-7 pl-7 text-micro" data-testid="folder-search"
+            aria-label={t("folderView.searchPlaceholder")} className="pl-7" data-testid="folder-search"
             onKeyDown={(event) => {
               if (event.key === "Escape") { setQuery(""); setMatches(null); return; }
               if (event.key !== "ArrowDown" || event.nativeEvent.isComposing) return;

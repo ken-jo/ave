@@ -3,12 +3,13 @@
  * while the terminal has the keyboard. Enter goes to the next match and Shift+Enter to the previous one; Escape closes the
  * bar, clears the marks and gives the keyboard back to the shell.
  */
+import { Button } from "../../../components/ui/button.js";
 import { useEffect, useRef, useState } from "react";
 import { CaseSensitive, ChevronDown, ChevronUp, X } from "lucide-react";
 import { useTranslation } from "../../../i18n/react.js";
 import type { LiveTerminal, TerminalFindResult } from "./live-terminal.js";
 
-const BUTTON_CLASS = "flex h-6 w-6 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-50 disabled:hover:bg-transparent";
+const BUTTON_CLASS = "text-muted-foreground hover:text-foreground";
 
 export function TerminalFindBar({ live, onClose }: { live: LiveTerminal; onClose: () => void }) {
   const { t } = useTranslation();
@@ -50,7 +51,7 @@ export function TerminalFindBar({ live, onClose }: { live: LiveTerminal; onClose
       }}>
       <input ref={inputRef} type="text" value={query} spellCheck={false} autoComplete="off" data-testid="terminal-find-input"
         aria-label={t("ptyTerminal.findLabel")} placeholder={t("ptyTerminal.findPlaceholder")} aria-invalid={none}
-        className="h-6 w-40 min-w-0 rounded border border-input bg-background px-1.5 font-mono text-micro outline-none focus-visible:ring-1 focus-visible:ring-ring aria-invalid:border-destructive"
+        className="h-6 w-40 min-w-0 rounded border border-input bg-background px-1.5 font-mono text-micro outline-none focus-visible:ring-1 focus-visible:ring-ring aria-invalid:border-destructive-fill"
         onChange={(event) => { setQuery(event.target.value); search(event.target.value, "next", caseSensitive, true); }}
         onKeyDown={(event) => {
           if (event.key !== "Enter" || event.nativeEvent.isComposing) return;
@@ -58,22 +59,22 @@ export function TerminalFindBar({ live, onClose }: { live: LiveTerminal; onClose
           search(query, event.shiftKey ? "previous" : "next", caseSensitive, false);
         }} />
       <span className="min-w-12 shrink-0 text-center tabular-nums text-muted-foreground" aria-live="polite" data-testid="terminal-find-status">{status}</span>
-      <button type="button" className={`${BUTTON_CLASS} ${caseSensitive ? "bg-primary/(--opacity-subtle) text-primary" : ""}`} aria-pressed={caseSensitive}
+      <Button type="button" variant="ghost" size="icon-sm" className={`${BUTTON_CLASS} ${caseSensitive ? "bg-primary/(--opacity-subtle) text-primary" : ""}`} aria-pressed={caseSensitive}
         title={t("ptyTerminal.findCaseSensitive")} aria-label={t("ptyTerminal.findCaseSensitive")} data-testid="terminal-find-case"
         onClick={() => { const next = !caseSensitive; setCaseSensitive(next); search(query, "next", next, true); }}>
         <CaseSensitive className="h-3.5 w-3.5" aria-hidden="true" />
-      </button>
-      <button type="button" className={BUTTON_CLASS} disabled={query.length === 0} title={t("ptyTerminal.findPrevious")} aria-label={t("ptyTerminal.findPrevious")}
+      </Button>
+      <Button type="button" variant="ghost" size="icon-sm" className={BUTTON_CLASS} disabled={query.length === 0} title={t("ptyTerminal.findPrevious")} aria-label={t("ptyTerminal.findPrevious")}
         data-testid="terminal-find-previous" onClick={() => search(query, "previous", caseSensitive, false)}>
         <ChevronUp className="h-3.5 w-3.5" aria-hidden="true" />
-      </button>
-      <button type="button" className={BUTTON_CLASS} disabled={query.length === 0} title={t("ptyTerminal.findNext")} aria-label={t("ptyTerminal.findNext")}
+      </Button>
+      <Button type="button" variant="ghost" size="icon-sm" className={BUTTON_CLASS} disabled={query.length === 0} title={t("ptyTerminal.findNext")} aria-label={t("ptyTerminal.findNext")}
         data-testid="terminal-find-next" onClick={() => search(query, "next", caseSensitive, false)}>
         <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
-      </button>
-      <button type="button" className={BUTTON_CLASS} title={t("ptyTerminal.findClose")} aria-label={t("ptyTerminal.findClose")} data-testid="terminal-find-close" onClick={close}>
+      </Button>
+      <Button type="button" variant="ghost" size="icon-sm" className={BUTTON_CLASS} title={t("ptyTerminal.findClose")} aria-label={t("ptyTerminal.findClose")} data-testid="terminal-find-close" onClick={close}>
         <X className="h-3.5 w-3.5" aria-hidden="true" />
-      </button>
+      </Button>
     </search>
   );
 }

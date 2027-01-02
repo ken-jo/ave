@@ -790,7 +790,7 @@ describe("a turn parked on an approval, with two tiles", () => {
     await waitFor(() => expect(toast()?.textContent).toContain("third-provider"));
   });
 
-  it("calls the conversation by its title on the card, and keeps the id for the review details", async () => {
+  it("calls the conversation by its title on the card and in the review details, never by its id", async () => {
     const { container, emitApproval } = await renderApp({ hasApiKey: true });
     const [, second] = await splitIntoTwoTiles(container);
 
@@ -802,9 +802,11 @@ describe("a turn parked on an approval, with two tiles", () => {
     const label = second!.element.querySelector('[data-testid="approval-conversation"]');
     expect(label?.textContent).not.toContain(`session-${second!.chatGroupId}`);
     expect(label?.textContent?.trim().length).toBeGreaterThan(0);
-    expect(
-      second!.element.querySelector('[data-testid="approval-conversation-id"]')?.textContent,
-    ).toContain(`session-${second!.chatGroupId}`);
+    // The details name it as the card does: an id is no name a person knows a conversation by. This conversation has no
+    // title yet, so nothing stands in quotation marks either.
+    const named = second!.element.querySelector('[data-testid="approval-conversation-id"]')?.textContent ?? "";
+    expect(named).not.toContain(`session-${second!.chatGroupId}`);
+    expect(named).toBe(label?.textContent?.trim());
   });
 
   it("tells the waiting tile that its queued messages are held by the approval", async () => {
@@ -918,6 +920,26 @@ describe("a turn parked on an approval, with two tiles", () => {
       await advanceAnimationFrame();
       expect(document.activeElement).toBe(input);
     }
+  });
+
+  it("names a conversation that no tile shows and the list does not hold by the title the host reads, in quotation marks", async () => {
+    const { container, api, emitApproval } = await renderApp({ hasApiKey: true });
+    const [, second] = await splitIntoTwoTiles(container);
+    if (!second) throw new Error("Missing the second tile");
+    vi.mocked(api.chatSessionHistory).mockResolvedValueOnce({ ok: true, sessionTitle: "분기 회의록 정리", messages: [] });
+
+    await act(async () => {
+      emitApproval(request({ id: "req-closed", sessionId: "closed-chat-session" }));
+    });
+    await waitFor(() => expect(laneCard(second.element)).toHaveLength(1));
+    const [card] = laneCard(second.element);
+    if (!card) throw new Error("Missing the lane card");
+    // On the card: the window's own words. In the details: the conversation's name, and no id.
+    expect(card.querySelector('[data-testid="approval-conversation"]')?.textContent).toContain("어느 타일에도 열려 있지 않은 대화");
+    await waitFor(() => expect(card.querySelector('[data-testid="approval-conversation-id"]')?.textContent).toBe("“분기 회의록 정리”"));
+    // Each read is a whole transcript: one request, one read.
+    expect(vi.mocked(api.chatSessionHistory).mock.calls.filter(([sessionId]) => sessionId === "closed-chat-session")).toHaveLength(1);
+    expect(card.textContent).not.toContain("closed-chat-session");
   });
 
   it.each([

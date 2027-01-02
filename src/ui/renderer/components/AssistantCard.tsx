@@ -135,7 +135,7 @@ function AssistantCardImpl({
         isRestoredNotice
           ? `group relative min-w-0 w-full max-w-full overflow-visible rounded-lg border border-border/(--opacity-medium) bg-card p-3 text-body-sm${enter}`
           : isSystemNotice
-            ? `group relative min-w-0 w-full max-w-full overflow-visible rounded-lg border border-destructive/(--opacity-medium) bg-card p-3 text-body-sm shadow-e1${enter}`
+            ? `group relative min-w-0 w-full max-w-full overflow-visible rounded-lg border border-destructive-fill bg-card p-3 text-body-sm shadow-e1${enter}`
             : `group relative min-w-0 w-full max-w-full overflow-visible py-1 text-body-sm${enter}`
       }
     >
@@ -146,7 +146,7 @@ function AssistantCardImpl({
             isRestoredNotice
               ? "mb-2 flex items-center gap-1.5 rounded border-b border-border/(--opacity-light) pb-2 text-dense font-semibold uppercase tracking-wider text-muted-foreground"
               : isSystemNotice
-                ? "mb-2 flex items-center gap-1.5 rounded border-b border-destructive/(--opacity-light) pb-2 text-dense font-semibold uppercase tracking-wider text-destructive"
+                ? "mb-2 flex items-center gap-1.5 rounded border-b border-border pb-2 text-dense font-semibold uppercase tracking-wider text-foreground [&>svg]:text-destructive-fill"
                 : `mb-2 flex items-center gap-1.5 rounded pb-2 text-dense font-semibold uppercase tracking-wider text-muted-foreground${holdsMark ? " invisible" : ""}`
           }
         >
@@ -168,7 +168,7 @@ function AssistantCardImpl({
             <span
               data-testid={holdsMark ? "assistant-interrupted-place" : "assistant-interrupted-badge"}
               data-interrupted-by={entry.interruptedBy ?? "user"}
-              className="rounded-full border border-warning/(--opacity-medium) bg-warning/(--opacity-soft) px-1.5 py-px text-tiny font-medium normal-case tracking-normal text-warning"
+              className="rounded-full border border-warning-fill bg-warning-wash px-1.5 py-px text-tiny font-medium normal-case tracking-normal text-foreground [&>svg]:text-warning-fill"
             >
               {entry.interruptedBy === "host-exit"
                 ? t("assistantCard.interruptedByHostExitBadge")

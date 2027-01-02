@@ -74,6 +74,7 @@ describe.skipIf(process.platform === "win32")("secret files that are closed whil
     put(".env", "A=1"); put(".env.example", "A="); put("open.txt", "open");
     const say = (output: string, failed = true, translated = false) => closedSecretNotices(output, project, project, failed, translated).join("\n");
     expect(say("cat: .env: Operation not permitted", false)).toContain(" .env.");
+    expect(say("error: .env: can only add regular files, symbolic links or git-directories")).toBe(say("cat: .env: Operation not permitted"));
     // A folder in the name makes the rest of the message look like a path.
     for (const told of ["Error: EPERM: operation not permitted, open 'sub/.env'", "cat: cannot open 'sub/.env': Permission denied"]) {
       expect(say(told, false)).toBe(say("cat: sub/.env: Operation not permitted", false));

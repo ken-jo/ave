@@ -246,7 +246,8 @@ export function denyNames(deny: IsolatedFileDeny): (path: string) => boolean {
   };
 }
 
-const REFUSED_ACCESS = /permission denied|operation not permitted|read-only file system|device or resource busy|access (?:is denied|to the path)|\bE(?:ACCES|BUSY|PERM|ROFS)\b/iu;
+/** The last one is what Git says of a file closed on Linux, which is a mount of its own there. */
+const REFUSED_ACCESS = /permission denied|operation not permitted|read-only file system|device or resource busy|access (?:is denied|to the path)|\bE(?:ACCES|BUSY|PERM|ROFS)\b|can only add regular files/iu;
 
 /** `cat: key.txt: <reason>`, as programs report in every language. */
 const PROGRAM_ERROR = /^[^\s:][^:]*: .+: \D[^:]*$/u;

@@ -5,6 +5,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { getLocale, setLocale, t } from "../../../../i18n/runtime.js";
+import { loadAllLocaleMessages } from "../../../../i18n/messages/index.js";
 import { SHELL_ANALYSIS_LIMIT_REASON } from "../../../../permissions/decision-pipeline.js";
 import { TEST_IDS } from "../../../../shared/test-ids.js";
 import { MAX_SHELL_ANALYSIS_TOKENS } from "../../../../shared/shell-analysis-limits.js";
@@ -31,6 +32,17 @@ function request(host: boolean): ApprovalRequest {
 }
 
 describe("explicit host execution approval", () => {
+  // Both sentences about saving a rule for a shell that runs outside the container name the condition that decides it: the
+  // program lies on a disk where Ave can tell it is the same file, which is NTFS. Plainer words must not lose it.
+  it("names the disk kind a saved rule depends on, in both languages", async () => {
+    const catalogs = await loadAllLocaleMessages();
+    for (const [locale, catalog] of Object.entries(catalogs)) {
+      for (const key of ["commandRoute.approvalReason.git-bash-host", "toolApprovalDialog.gitBashExecutableUnverified"] as const) {
+        expect(catalog[key], `${locale}:${key}`).toContain("NTFS");
+      }
+    }
+  });
+
   it("shows the explicit request on both surfaces and the detailed reason on the approval card", () => {
     const plan = buildHostShellExecutionPlan({
       platform: "win32", requestedSandbox: true, shellSubstrate: "mxc", executionMode: "host",
@@ -98,7 +110,7 @@ describe("explicit host execution approval", () => {
     });
     const { container } = renderApproval({ ...request(true), executionCwd, evaluationContext }, () => undefined);
     expect(container.querySelector('[data-testid="tool-approval-execution-cwd"]')?.textContent).toContain("D:\\work\\project");
-    expect(formatEvaluationLimits(evaluationContext)).toContain("cwd=D:\\work\\project");
+    expect(formatEvaluationLimits(evaluationContext)).toBe("자동 검토 모드 · 작업 폴더 D:\\work\\project · 허용 폴더 1개");
   });
 
   it("does not derive the host execution warning from model-provided arguments", () => {

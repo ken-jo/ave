@@ -326,7 +326,7 @@ describe("transcript window", () => {
     const mounted = render(draw(""));
     try {
       const box = mounted.container.querySelector("[data-radix-scroll-area-viewport]");
-      const code = box?.querySelector("pre.font-mono.text-destructive");
+      const code = box?.querySelector("pre.font-mono.ave-mark-destructive");
       expect(code?.textContent).toContain(text.slice(0, blockEnd(text, 0)));
       mounted.rerender(draw("needle"));
       expect(box?.querySelector("[data-transcript-hit]")?.textContent).toBe("Needle");

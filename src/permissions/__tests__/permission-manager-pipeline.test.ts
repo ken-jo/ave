@@ -711,6 +711,14 @@ describe("permission manager pipeline integration", () => {
     expect(result.pipelineRequest?.tool.source).toBe("plugin");
   });
 
+  it("does not read a line of many thousand characters, and asks or refuses instead", () => {
+    manager.setMode("allow");
+    const command = `${`sh -c '"$@"' `.repeat(3_500)}npm test`;
+    const answer = (surface: object) => manager.checkDetailed("bash", "builtin", "shell", undefined, { ruleSubject: { kind: "shell", dialect: "bash", command, cwd: directory }, invocationCwd: directory, shellExecution: { runsSandboxed: true }, ...surface });
+    expect(answer({})).toMatchObject({ decision: "ask", reasonCode: "shell-analysis-limit" });
+    expect(answer({ approvalSurface: "unavailable" })).toMatchObject({ decision: "deny" });
+  });
+
   // Owner decision 2027-01-02: "모드의 연결 규칙대로", for one curl or wget that sends ordinary project files it names.
   // Owner answer 2027-01-02, "모드대로": getting an address goes by the mode as well. What changes a server or writes a file is not getting.
   describe("one plain command of a schedule that gets an address", () => {
