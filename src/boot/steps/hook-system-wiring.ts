@@ -102,7 +102,7 @@ export async function wireHookSystem(
     if (!deps.notificationService) continue;
     // The file name and the fault come first: the folder would fill the short line of a system notification.
     await deliverNotice(deps.notificationService, {
-      kind: "system", title: "Hook configuration", body: notice.replace(`${userDir}${sep}`, ""), sticky: true,
+      kind: "system", title: t("be_hooks.faultyTitle"), body: notice.replace(`${userDir}${sep}`, ""), sticky: true,
     });
   }
   log.info(

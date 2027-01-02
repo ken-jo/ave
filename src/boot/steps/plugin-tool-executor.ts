@@ -91,7 +91,7 @@ export function bootExtensionStartAsker(ctx: Pick<BootContext, "approvalGate" | 
     },
     notify: (start, why) => {
       const body = why === "plugin-unconfined" ? "extensionStart.notStartedPluginUnconfined" : EXTENSION_START_NOTICE_KEYS[start.cause];
-      postNotice(ctx.notificationService, { kind: "system", title: t("extensionStart.notStartedTitle"), body: t(body, { name: start.label }), bypassFocusGate: true });
+      postNotice(ctx.notificationService, { kind: "system", title: t("extensionStart.notStartedTitle", { name: start.label }), body: t(body), bypassFocusGate: true });
     },
     record: (outcome, start) => logPermissionEvent("extension_start_decision", { kind: start.kind, outcome }),
   });
