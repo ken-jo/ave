@@ -235,6 +235,11 @@ export function wrapperCommand(argv: readonly (string | undefined)[], maxDepth =
   return finish(index);
 }
 
+/** Whether the options and operands of this wrapper are known, so that `wrapperCommand` places its command instead of guessing. */
+export function hasWrapperGrammar(name: string): boolean {
+  return Object.hasOwn(WRAPPER_GRAMMAR, name);
+}
+
 // Shared boundary for deny/ask matching, inline-code and sink inspection.
 export function wrapperPrefixLength(argv: readonly (string | undefined)[]): number {
   return wrapperCommand(argv).index;
