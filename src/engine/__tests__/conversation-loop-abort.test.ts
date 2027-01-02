@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { hookInfluenceContext } from "../../hooks/hook-influence.js";
 import { SessionOwnerLostError } from "../../shared/host-exit-abort.js";
 import { ConversationLoop } from "../conversation-loop.js";
 import type { LLMProvider, StreamEvent } from "../llm/types.js";
@@ -559,6 +560,52 @@ describe("turn completion notification delivery", () => {
     expect(notificationFactory).toHaveBeenCalledTimes(count);
     expect(show).toHaveBeenCalledTimes(count);
     if (count) expect(notificationFactory).toHaveBeenCalledWith(expect.objectContaining({ silent: true, urgency: "normal" }));
+  });
+});
+
+describe("the first transcript receipt", () => {
+  it.each(["committed", "no-space", "unknown"] as const)("settles input before model work (%s)", async outcome => {
+    const fire = vi.fn();
+    const { loop } = makeHarness({ fire } as unknown as NotificationService);
+    const entered = deferred<void>();
+    const release = deferred<void>();
+    const events: string[] = [];
+    const save = vi.fn(async (_id: string, _rows: unknown[], hint?: string) => {
+      if (hint !== "before-journal") return;
+      events.push("saving");
+      entered.resolve();
+      await release.promise;
+      if (outcome === "unknown") throw new Error("lost receipt");
+      if (outcome === "no-space") throw Object.assign(new Error("disk full"), { code: "ENOSPC" });
+      events.push("committed");
+    });
+    const claim = vi.fn().mockReturnValueOnce(outcome !== "committed").mockReturnValue(false);
+    Object.assign(loop.deps.memoryManager.sessions, { saveSession: save, claimUnsavedNotice: claim });
+    vi.spyOn(loop, "fireUserPromptSubmit").mockImplementation(async () => {
+      hookInfluenceContext.getStore()?.context.push({ text: "hook note", origin: "outside" });
+      return { decision: "allow", reason: "" };
+    });
+    loop.provider = { vendor: "openai", async *streamTurn(): AsyncIterable<StreamEvent> {
+      events.push("model");
+      yield { type: "text_delta", text: "response" };
+      yield { type: "message_complete", stopReason: "end_turn" };
+    } };
+    const pending = loop.runTurn("private prompt", {
+      onInputAdmitted: () => events.push("receipt"),
+      onGuidanceInjected: text => events.push(text),
+    }, undefined, userKeyboardTurn());
+    await entered.promise;
+    expect(events).toEqual(["saving"]);
+    release.resolve();
+    expect((await pending).text).toBe("response");
+    expect(events).toEqual(["saving", ...(outcome === "committed" ? ["committed"] : []), "receipt", "hook note", "model"]);
+    const firstWrites = save.mock.calls.filter(call => call[2] === "before-journal");
+    expect(firstWrites).toHaveLength(1);
+    expect(firstWrites[0][1]).toContainEqual(expect.objectContaining({ content: "hook note" }));
+    expect(loop.getHistory().getMessages().filter(row => row.content === "private prompt")).toHaveLength(1);
+    const notices = fire.mock.calls.filter(([cue]) => cue.kind === "system");
+    expect(notices).toHaveLength(outcome === "committed" ? 0 : 1);
+    expect(JSON.stringify(notices)).not.toContain("private prompt");
   });
 });
 

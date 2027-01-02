@@ -160,6 +160,14 @@ function makeConversationLoop(
   };
 }
 
+// Successful sends admit the input before the model replies. Startup failures and replay use their own paths.
+function admittedTurn<T>(result: T) {
+  return async (_input: string, callbacks: Parameters<ConversationLoop["runTurn"]>[1]) => {
+    callbacks?.onInputAdmitted?.();
+    return result;
+  };
+}
+
 async function acceptReplay(...args: Parameters<ConversationLoop["runTurn"]>) {
   args[3]?.replay?.accept();
   return { text: "ok", toolCalls: [], stopReason: "end_turn" };
@@ -800,7 +808,7 @@ describe("ave:chat active main state", () => {
 
   it("marks main active after main turns but not after routine turns", async () => {
     const mainLoop = makeConversationLoop("8ce2040c-ee54-4799-8044-8683bfd037ae", [{ role: "user", content: "existing" }]);
-    mainLoop.runTurn.mockResolvedValue({ text: "ok", toolCalls: [], stopReason: "end_turn" });
+    mainLoop.runTurn.mockImplementation(admittedTurn({ text: "ok", toolCalls: [], stopReason: "end_turn" }));
     const mainDeps = await setupHandlers(mainLoop);
 
     await invokeRegisteredHandler(handlers, "ave:chat:send", {
@@ -813,7 +821,7 @@ describe("ave:chat active main state", () => {
 
     const routineLoop = makeConversationLoop("5b31b09a-de06-4171-8492-94fbff746a81", [{ role: "user", content: "existing" }]);
     routineLoop.getSessionKind.mockReturnValue("routine");
-    routineLoop.runTurn.mockResolvedValue({ text: "ok", toolCalls: [], stopReason: "end_turn" });
+    routineLoop.runTurn.mockImplementation(admittedTurn({ text: "ok", toolCalls: [], stopReason: "end_turn" }));
     const routineDeps = await setupHandlers(routineLoop);
 
     await invokeRegisteredHandler(handlers, "ave:chat:send", {
@@ -1385,7 +1393,7 @@ B${i}
 
   it("allows a turn at the resource-attachment bound", async () => {
     const loop = makeConversationLoop("f54c7bda-1854-4991-8708-8d60d079368a", []);
-    loop.runTurn.mockResolvedValue({ text: "ok", toolCalls: [], stopReason: "end_turn" });
+    loop.runTurn.mockImplementation(admittedTurn({ text: "ok", toolCalls: [], stopReason: "end_turn" }));
     await setupHandlers(loop);
 
     await invokeRegisteredHandler(handlers, "ave:chat:send", {
@@ -1444,7 +1452,7 @@ B${i}
   // Attachment limits apply to host-attached resources; user-pasted fences remain ordinary text.
   it("never refuses a turn for fences the user typed themselves", async () => {
     const loop = makeConversationLoop("f54c7bda-1854-4991-8708-8d60d079368a", []);
-    loop.runTurn.mockResolvedValue({ text: "ok", toolCalls: [], stopReason: "end_turn" });
+    loop.runTurn.mockImplementation(admittedTurn({ text: "ok", toolCalls: [], stopReason: "end_turn" }));
     await setupHandlers(loop);
 
     const pasted = Array.from({ length: 12 }, (_, i) => resourceFence(i)).join("\n\n");
@@ -1484,7 +1492,7 @@ B${i}
 
   it("accepts user-keyboard chat sends only with an active user gesture", async () => {
     const loop = makeConversationLoop("f54c7bda-1854-4991-8708-8d60d079368a", []);
-    loop.runTurn.mockResolvedValue({ text: "ok", toolCalls: [], stopReason: "end_turn" });
+    loop.runTurn.mockImplementation(admittedTurn({ text: "ok", toolCalls: [], stopReason: "end_turn" }));
     await setupHandlers(loop);
 
     await invokeRegisteredHandler(handlers, "ave:chat:send", {
@@ -1507,7 +1515,7 @@ B${i}
       ...makeConversationLoop("f54c7bda-1854-4991-8708-8d60d079368a", []),
       getSessionProjectRoot: () => workspace,
     };
-    loop.runTurn.mockResolvedValue({ text: "ok", toolCalls: [], stopReason: "end_turn" });
+    loop.runTurn.mockImplementation(admittedTurn({ text: "ok", toolCalls: [], stopReason: "end_turn" }));
     const personaPromptStore = {
       get: vi.fn(async () => ({
         id: "reviewer",
@@ -1542,7 +1550,7 @@ B${i}
 
   it("preserves package persona provenance only for keyboard sends", async () => {
     const loop = makeConversationLoop("f54c7bda-1854-4991-8708-8d60d079368a", []);
-    loop.runTurn.mockResolvedValue({ text: "ok", toolCalls: [], stopReason: "end_turn" });
+    loop.runTurn.mockImplementation(admittedTurn({ text: "ok", toolCalls: [], stopReason: "end_turn" }));
     const origin = { kind: "agent-plugin" as const, package: "writer-plugin", version: "1.0.0" };
     const personaPromptStore = { get: vi.fn(async () => ({
       id: "agent-plugin:writer-plugin:reviewer",
@@ -1644,6 +1652,7 @@ B${i}
     const sent: Array<{ channel: string; payload: unknown }> = [];
     const loop = makeConversationLoop("f54c7bda-1854-4991-8708-8d60d079368a", []);
     loop.runTurn.mockImplementation(async (_input, callbacks) => {
+      callbacks.onInputAdmitted?.();
       callbacks.onPermissionModeChanged("allow");
       return { text: "ok", toolCalls: [], stopReason: "end_turn" };
     });
@@ -1675,6 +1684,7 @@ B${i}
     const sent: Array<{ channel: string; payload: unknown }> = [];
     const loop = makeConversationLoop("f54c7bda-1854-4991-8708-8d60d079368a", []);
     loop.runTurn.mockImplementation(async (_input, callbacks) => {
+      callbacks.onInputAdmitted?.();
       callbacks.onTextDelta("before");
       callbacks.onError("permission deferred");
       return { text: "ok", toolCalls: [], stopReason: "end_turn" };
@@ -2086,12 +2096,12 @@ B${i}
 describe("sub-agent parent mailbox on manual turns", () => {
   it("joins durable child messages into the user's next parent turn and acknowledges them", async () => {
     const loop = makeConversationLoop("a1bdc27a-c758-4a74-8955-5e9188412366", []);
-    loop.runTurn.mockResolvedValue({
+    loop.runTurn.mockImplementation(admittedTurn({
       text: "parent response",
       toolCalls: [],
       route: "default",
       stopReason: "end_turn",
-    });
+    }));
     const acknowledgeParentMailbox = vi.fn(async () => 1);
     const runner = {
       peekParentMailbox: vi.fn(async () => [{
@@ -2128,12 +2138,12 @@ describe("sub-agent parent mailbox on manual turns", () => {
       { role: "user", content: "existing parent input" },
     ]);
     loop.getSessionProjectIsDefault.mockReturnValue(true);
-    loop.runTurn.mockResolvedValue({
+    loop.runTurn.mockImplementation(admittedTurn({
       text: "parent response",
       toolCalls: [],
       route: "default",
       stopReason: "end_turn",
-    });
+    }));
     const acknowledgeParentMailbox = vi.fn(async () => 1);
     const runner = {
       peekParentMailbox: vi.fn(async () => [{
@@ -2166,12 +2176,12 @@ describe("sub-agent parent mailbox on manual turns", () => {
   });
   it("holds the turn lease from mailbox peek through ACK and blocks session mutation", async () => {
     const loop = makeConversationLoop("a1bdc27a-c758-4a74-8955-5e9188412366", []);
-    loop.runTurn.mockResolvedValue({
+    loop.runTurn.mockImplementation(admittedTurn({
       text: "parent response",
       toolCalls: [],
       route: "default",
       stopReason: "end_turn",
-    });
+    }));
     const peekGate = new SessionMutationGate<Array<{ id: string; formattedText: string; approvalLabel: string }>>();
     const peekEntered = new SessionMutationGate<void>();
     const ackGate = new SessionMutationGate<number>();
@@ -2442,7 +2452,8 @@ describe("sub-agent autonomous parent wake", () => {
     const manualTurn = new SessionMutationGate<any>();
     const manualEntered = new SessionMutationGate<void>();
     loop.runTurn
-      .mockImplementationOnce(() => {
+      .mockImplementationOnce((_input, callbacks) => {
+        callbacks.onInputAdmitted?.();
         manualEntered.resolve(undefined);
         return manualTurn.promise;
       })
@@ -2963,6 +2974,10 @@ describe("keyboard attestation at chat IPC", () => {
           const result = action === "send" ? reply : (reply as { result: unknown }).result;
           expect(result).toMatchObject({ stopReason: "interrupted", ...(exit === "project revocation" ? { projectWorkRevoked: true } : {}) });
           expect(events.at(-1)).toBe("turn.completed");
+          if (exit === "project revocation" && action === "send") {
+            expect(events).not.toContain("turn.started");
+            expect(events).not.toContain("user.message");
+          }
           if (exit === "Stop") expect(events).toEqual(["turn.completed"]);
           if (exit === "Stop" && action === "edit") expect(decisions).toEqual(["refused"]);
         }
@@ -3022,7 +3037,7 @@ describe("keyboard attestation at chat IPC", () => {
       getMainWindow: () => ({ webContents: contents }),
       personaPromptStore: { get: async () => { contents.emit("destroyed"); return prompt; } },
     });
-    loop.runTurn.mockResolvedValue({ text: "ok", toolCalls: [], stopReason: "end_turn" });
+    loop.runTurn.mockImplementation(admittedTurn({ text: "ok", toolCalls: [], stopReason: "end_turn" }));
     await expect(invokeRegisteredHandler(handlers, CHANNELS.chat.send, {
       ...KEYBOARD_GESTURE, input: "hello", personaPromptId: prompt.id,
     }, "main")).resolves.toMatchObject({ text: "ok" });
@@ -3045,7 +3060,7 @@ describe("keyboard attestation at chat IPC", () => {
   it.each(["edit", "retry", "routine"])("forwards one spendable proof for %s only with activation", async action => {
     const loop = makeConversationLoop(SESSION, [...history]);
     await setupHandlers(loop, { personaPromptStore: { get: async () => prompt } });
-    loop.runTurn.mockResolvedValue({ text: "ok", toolCalls: [], stopReason: "end_turn" });
+    loop.runTurn.mockImplementation(admittedTurn({ text: "ok", toolCalls: [], stopReason: "end_turn" }));
     const send = (active: boolean) => {
       const gesture = { ...KEYBOARD_GESTURE, userActivation: active };
       if (action === "edit") return invokeRegisteredHandler(handlers, CHANNELS.chat.editResend, "question", "replacement", "main", gesture);
@@ -3223,7 +3238,8 @@ describe("shared main-conversation lease on replay commands", () => {
     const loop = makeConversationLoop("7b9c0647-fc72-47d5-8330-c8ea0a2f8274", messages);
     const turnEntered = new SessionMutationGate<void>();
     let finishTurn!: (result: { text: string; toolCalls: unknown[]; stopReason: string }) => void;
-    loop.runTurn.mockImplementation(() => {
+    loop.runTurn.mockImplementation((_input, callbacks) => {
+      callbacks.onInputAdmitted?.();
       turnEntered.resolve(undefined);
       return new Promise((resolve) => {
         finishTurn = resolve;
@@ -3261,8 +3277,9 @@ describe("an interrupt send while a turn is running", () => {
     const loop = makeConversationLoop("ad6a7bdb-a5ef-4f37-84d6-a0388b18191c", []);
     const turnEntered = new SessionMutationGate<void>();
     let finishTurn!: (result: { text: string; toolCalls: unknown[]; route: string; stopReason: string }) => void;
-    loop.runTurn.mockImplementation(async () => ({ text: "second answer", toolCalls: [], route: "llm", stopReason: "end_turn" }));
-    loop.runTurn.mockImplementationOnce(() => {
+    loop.runTurn.mockImplementation(admittedTurn({ text: "second answer", toolCalls: [], route: "llm", stopReason: "end_turn" }));
+    loop.runTurn.mockImplementationOnce((_input, callbacks) => {
+      callbacks.onInputAdmitted?.();
       turnEntered.resolve(undefined);
       return new Promise((resolve) => {
         finishTurn = resolve;
@@ -3467,7 +3484,7 @@ describe("host input queue through the main chat adapter", () => {
       hasActiveTurn: () => active && activityRuntime.activity.activeTurn() !== null,
       queueGuidanceWithDisposition: guide,
     });
-    loop.runTurn.mockResolvedValue(clean);
+    loop.runTurn.mockImplementation(admittedTurn(clean));
     const gate = {
       hasConversationInputHold: () => held,
       onConversationInputHoldChanged: (listener: () => void) => {
@@ -3657,7 +3674,11 @@ describe("host input queue through the main chat adapter", () => {
     const release = deferred<void>();
     const mutation = f.activity.trackMutation(() => release.promise);
     const order: string[] = [];
-    f.loop.runTurn.mockImplementation(async (input: string) => { order.push(input); return clean; });
+    f.loop.runTurn.mockImplementation(async (input: string, callbacks) => {
+      callbacks.onInputAdmitted?.();
+      order.push(input);
+      return clean;
+    });
     const off = f.activity.onIdle(() => order.push("background"));
     await f.add("B");
     expect((await f.readQueue()).snapshot.rows).toMatchObject([{ text: "B", delivery: { state: "pending" } }]);
@@ -3680,8 +3701,10 @@ describe("host input queue through the main chat adapter", () => {
       acknowledgeParentMailbox,
     };
     const f = await fixture({ getSubAgentRunner: () => runner });
-    f.loop.runTurn.mockImplementation(async (input: string) =>
-      input === "urgent image" ? interrupt.promise : clean);
+    f.loop.runTurn.mockImplementation(async (input: string, callbacks) => {
+      callbacks.onInputAdmitted?.();
+      return input === "urgent image" ? interrupt.promise : clean;
+    });
     const first = f.send("first");
     try {
       await vi.waitFor(() => expect(acknowledgeParentMailbox).toHaveBeenCalledOnce());

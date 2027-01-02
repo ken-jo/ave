@@ -179,6 +179,32 @@ describe("ConversationCommandPort", () => {
     expect(turnOptions(runTurn)).not.toHaveProperty("rolePrompt");
   });
 
+  it("issues a host request ID and waits for explicit bridge admission", async () => {
+    const { port, runTurn } = makeFixture();
+    const actor = createPlatformBridgeActor("b".repeat(64), {
+      bridgeBinding: bridgeBindingFixture(), bridgeGuard: { isCurrent: () => true },
+    });
+    const answer = deferred<typeof completedTurn>();
+    const ready = deferred<() => void>();
+    runTurn.mockImplementationOnce(async (_input, callbacks) => {
+      const accept = (callbacks as TurnCallbacks).onInputAdmitted;
+      if (!accept) throw new Error("expected a bridge admission callback");
+      ready.resolve(accept);
+      return answer.promise;
+    });
+    const submitted = port.submit?.(actor, { kind: "message.send", payload: { input: "test", requestId: "forged" } });
+    expect(submitted?.requestId).toMatch(/^[a-f0-9-]{36}$/);
+    const settled = vi.fn();
+    void submitted?.admission?.then(settled);
+    const accept = await ready.promise;
+    await Promise.resolve();
+    expect(settled).not.toHaveBeenCalled();
+    accept();
+    await expect(submitted?.admission).resolves.toEqual({ requestId: submitted?.requestId, status: "accepted" });
+    answer.resolve(completedTurn);
+    await submitted?.completion;
+  });
+
   it("fences a revoked platform bridge before its deferred turn can reach the model", async () => {
     const { port, runTurn } = makeFixture();
     const bridgeBinding = bridgeBindingFixture();
@@ -246,8 +272,13 @@ describe("ConversationCommandPort", () => {
     let observedSignal: AbortSignal | undefined;
     let signalStarted!: () => void;
     const turnStarted = new Promise<void>((resolve) => { signalStarted = resolve; });
-    const { port, runTurn } = makeFixture((...args) => new Promise<typeof completedTurn>((_resolve, reject) => {
-      observedSignal = args[2] as AbortSignal;
+    const { port, runTurn } = makeFixture();
+    let admit!: () => void;
+    runTurn.mockImplementationOnce((_input, callbacks, signal) => new Promise<typeof completedTurn>((_resolve, reject) => {
+      observedSignal = signal as AbortSignal;
+      const receipt = (callbacks as TurnCallbacks).onInputAdmitted;
+      if (!receipt) throw new Error("Expected an admission callback");
+      admit = receipt;
       rejectTurn = reject;
       signalStarted();
     }));
@@ -261,11 +292,15 @@ describe("ConversationCommandPort", () => {
       payload: { input: "cancellable remote request" },
       publicTurn: { turnId, abortController: new AbortController() },
     });
-    // Admission reserves the public turn synchronously; wait for asynchronous preparation before cancelling an active turn.
+    // Reservation and runTurn entry alone must not acknowledge the input.
+    const decision = vi.fn();
+    void submission?.admission?.then(decision, decision);
     await turnStarted;
-
+    await Promise.resolve();
+    expect(decision).not.toHaveBeenCalled();
     expect(submission?.publicTurnId).toBe(turnId);
-    await expect(submission?.admitted).resolves.toBe(true);
+    admit();
+    await expect(submission?.admission).resolves.toEqual({ requestId: turnId, status: "accepted" });
     expect(runTurn).toHaveBeenCalledOnce();
     expect(observedSignal).toBeInstanceOf(AbortSignal);
     await expect(port.execute(otherActor, { kind: "turn.cancel-own", turnId }))
@@ -436,7 +471,7 @@ describe("profile-bound public turns", () => {
     calls.mockResolvedValueOnce(null).mockRejectedValueOnce(new Error("peer lost"));
     for (let i = 0; i < 2; i++) {
       const submission = port.submit?.(actor, message);
-      await expect(submission?.admitted).resolves.toBe(false);
+      await expect(submission?.admission).resolves.toEqual({ requestId: message.publicTurn.turnId, status: "refused", reason: "remote-controller-revoked" });
       await expect(submission?.completion).resolves.toEqual({ ok: false, error: "remote-controller-revoked" });
       expect(port.ownTurn?.(actor)).toBeUndefined();
     }
@@ -455,7 +490,7 @@ describe("profile-bound public turns", () => {
     const stops = [port.execute(actor, cancel), port.execute(actor, cancel)];
     accept(81);
     expect(await Promise.all(stops)).toEqual(Array(2).fill({ ok: true, cancelled: true }));
-    await expect(turn?.admitted).resolves.toBe(false);
+    await expect(turn?.admission).resolves.toEqual({ requestId: message.publicTurn.turnId, status: "refused", reason: "remote-controller-revoked" });
     await turn?.completion;
     const digest = calls.mock.calls[0]?.[1];
     expect(digest).toMatch(/^[0-9a-f]{64}$/);
@@ -480,7 +515,7 @@ describe("profile-bound public turns", () => {
     });
     const submission = port.submit?.(actor, message);
     const result = submission?.completion.catch(() => null);
-    await expect(submission?.admitted).resolves.toBe(false);
+    await expect(submission?.admission).resolves.toEqual({ requestId: message.publicTurn.turnId, status: "refused", reason: "send-failed" });
     expect(await result).not.toEqual(completedTurn);
     expect(runTurn).toHaveBeenCalledOnce();
     expect(calls.mock.calls.map(([op]) => op)).toEqual(["register"]);
@@ -498,7 +533,7 @@ describe("profile-bound public turns", () => {
     await vi.waitFor(() => expect(calls).toHaveBeenCalledOnce());
     expect(runTurn).not.toHaveBeenCalled();
     ticket.resolve(81);
-    await expect(submission?.admitted).resolves.toBe(true);
+    await expect(submission?.admission).resolves.toEqual({ requestId: message.publicTurn.turnId, status: "accepted" });
     await vi.waitFor(() => expect(runTurn).toHaveBeenCalledOnce());
     expect(runtime.activity.activeTurn()).not.toBeNull();
     answer.resolve(completedTurn);
@@ -522,7 +557,7 @@ describe("profile-bound public turns", () => {
     const busy = runtime.activity.tryTrackTurn(async () => {});
     const queued = port.submit?.(actor, message);
     expect(queued?.waiting).toBe(true);
-    expect(queued).not.toHaveProperty("admitted");
+    expect(queued).not.toHaveProperty("admission");
     await busy;
     expect(calls).not.toHaveBeenCalled();
     const send = await held.promise;

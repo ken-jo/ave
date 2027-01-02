@@ -16,6 +16,9 @@ function filesNamedForGit(word: string): string[] {
   return magic?.split(",").includes("icase") ? files.flatMap((file) => [file, file.toLowerCase()]) : files;
 }
 
+/** They show names and states, never what a file holds. */
+const SHOWS_NAMES = new Set(["status", "ls-files", "ls-tree", "for-each-ref", "rev-parse", "describe"]);
+
 /** Whether a command prints a secret file that it names in git's own way, also one of an earlier state of the repository. */
 export function readsSecretOfHistory(commands: readonly (readonly string[])[], cwd: string): boolean {
   const evidenceFor = createPermissionPathEvidence(cwd);
@@ -26,7 +29,7 @@ export function readsSecretOfHistory(commands: readonly (readonly string[])[], c
     if (!/^(?:.*[\\/])?git(?:\.exe)?$/iu.test(program) || ![["x"], ["list", "x"]].some((operands) => isReadOnlyGitLeaf(["git", verb, ...operands]))) return false;
     const files = rest.flatMap(filesNamedForGit);
     // git expands a pattern itself, also a quoted one.
-    const patterns = isProjectGitRead(["git", ...argv.slice(1)])
+    const patterns = !SHOWS_NAMES.has(verb) || isProjectGitRead(["git", ...argv.slice(1)])
       ? [...files, ...gitPathWords(verb, rest).filter((word) => !word.startsWith(":"))].flatMap((word) => wildcardFilePattern(word) ?? []) : [];
     if (files.length + patterns.length === 0) return false;
     const folders = new Set([cwd]);

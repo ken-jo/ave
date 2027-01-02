@@ -234,6 +234,9 @@ export async function runIncompleteBootShutdown(host: BootHost | undefined = shu
 function stopQueriesOnAbort(signal: AbortSignal): void {
   const queries = sessionCore();
   if (!queries) return;
+  // Include outstanding turn releases and listener retirement in the same
+  // control-only wait allowance as the final process shutdown.
+  queries.beginShutdown();
   const stop = () => {
     void queries.shutdown()?.catch(() => log.warn("shutdown: session service did not confirm exit"));
   };

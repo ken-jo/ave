@@ -21,7 +21,7 @@ beforeEach(async () => {
   context = { cwd: directory, extraAllowedDirectories: [], metadata: { sessionId } };
   vi.stubEnv("AVE_HOME", join(directory, "state"));
 });
-afterEach(async () => { vi.unstubAllEnvs(); await rm(directory, { recursive: true, force: true }); });
+afterEach(async () => { vi.restoreAllMocks(); vi.unstubAllEnvs(); await rm(directory, { recursive: true, force: true }); });
 const turn = <T>(run: () => Promise<T>) => withCodeCheckpoint({ sessionId, messageId: randomUUID() }, run);
 /** A native writer: writes through its own descriptor and reports that descriptor's identity. */
 async function ownedWrite(path: string, content: string): Promise<void> {
@@ -29,8 +29,12 @@ async function ownedWrite(path: string, content: string): Promise<void> {
   try { await handle.writeFile(content); noteOwnedWrite(path, writtenFileIdentity(await handle.stat({ bigint: true }))); }
   finally { await handle.close(); }
 }
-/** The files this terminal used, after one command that runs every script these tests write. */
-const snapshot = () => terminalFileEvidence.snapshot(directory, [{ id: 1, command: "./run.sh; ./user.sh; ./new.sh; ./copied.sh; ./unreported.sh",
+let lastBlockId = 0;
+/**
+ * The files this terminal used, after one new command that runs every script these tests write. Like a real shell,
+ * each command has its own block id: what a block ran is decided once, when it is first seen, and then kept.
+ */
+const snapshot = () => terminalFileEvidence.snapshot(directory, [{ id: ++lastBlockId, command: "./run.sh; ./user.sh; ./new.sh; ./copied.sh; ./unreported.sh",
   cwd: directory, startedAt: Date.now() + 1_000, endedAt: null, exitCode: null, status: "running", source: "osc133", outputChars: 0, truncated: false }]);
 
 describe("successful native mutation provenance", () => {
@@ -108,6 +112,8 @@ describe("successful native mutation provenance", () => {
   });
 
   it("retains changed-file history across deletion and restoration", async () => {
+    // Every command below starts in the same millisecond, as on a fast machine: the clock cannot tell them apart.
+    vi.spyOn(Date, "now").mockReturnValue(Date.now());
     const path = join(directory, "run.sh");
     await turn(async () => {
       await checkpointFileMutation([{ path, content: "agent\n" }], () => ownedWrite(path, "agent\n"));

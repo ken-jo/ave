@@ -17,7 +17,7 @@ const launch = {
   },
 } as const;
 
-function pair(options: { sessionControl?: boolean | string; localApi?: boolean; remoteTurn?: boolean; turn?: boolean; profile?: boolean;
+function pair(options: { sessionControl?: boolean | string; sessionPolicy?: boolean | string; localApi?: boolean; remoteTurn?: boolean; turn?: boolean; profile?: boolean;
   windowsConfiguration?: boolean; windowsQuery?: boolean; badReceipt?: boolean; wrongId?: boolean; badReady?: boolean } = {}) {
   const [a, b] = LoopbackTransport.pair();
   const session = new CoreSession(a);
@@ -26,6 +26,7 @@ function pair(options: { sessionControl?: boolean | string; localApi?: boolean; 
   const queries: unknown[] = [];
   const capabilities: Record<string, boolean | string> = { lifecycle: true };
   if (options.sessionControl !== undefined) capabilities.sessionControl = options.sessionControl;
+  if (options.sessionPolicy !== undefined) capabilities.sessionPolicy = options.sessionPolicy;
   if (options.localApi) capabilities.windowsLocalApi = true;
   if (options.remoteTurn) capabilities.windowsRemoteTurn = true;
   if (options.turn) capabilities.windowsTurn = true;
@@ -49,6 +50,7 @@ function pair(options: { sessionControl?: boolean | string; localApi?: boolean; 
         break;
       case "core/windowsSessionIndex":
       case "core/windowsSessionSearch":
+      case "core/sessionPolicy":
       case "core/sessionLocalApi":
       case "core/sessionRemoteTurn":
       case "core/sessionTurn":
@@ -94,6 +96,41 @@ describe("session control negotiation", () => {
       expect(sent).toHaveBeenCalledTimes(1);
     }
     await expect(pair({ sessionControl: true, badReady: true }).session.start(requested)).rejects.toMatchObject(malformed);
+  });
+
+  it("admits policy only on an opted-in connection with an explicit policy capability", async () => {
+    await expect(pair({ sessionPolicy: true }).session.start(launch)).rejects.toMatchObject(malformed);
+    for (const sessionPolicy of ["true", false]) {
+      const { session } = pair({ sessionControl: true, sessionPolicy });
+      await expect(session.start(requested)).rejects.toMatchObject(malformed);
+    }
+    // An older peer can own turns but cannot decide policy, even with a Windows profile.
+    const earlier = pair({ sessionControl: true, windowsConfiguration: true, profile: true });
+    await earlier.session.start({ ...requested, windowsConfigurationRoot: "4300" });
+    await expect(earlier.session.sessionPolicy("{}", 500)).rejects.toMatchObject({ code: "channel-closed" });
+    expect(earlier.requests).toEqual([]);
+    await earlier.session.shutdown(500);
+  });
+
+  it("checks session policy evidence before writing and validates the reply shape", async () => {
+    const { session, queries, requests, peer } = pair({ sessionControl: true, sessionPolicy: true });
+    await session.start(requested);
+    await expect(session.windowsPolicy("{}", 500)).rejects.toMatchObject({ code: "channel-closed" });
+    for (const evidence of ["", "{", "[]", '{"projections":1}', "{}".padEnd(2049), "한".repeat(683)]) {
+      await expect(session.sessionPolicy(evidence, 500)).rejects.toMatchObject(malformed);
+    }
+    expect(requests).toEqual([]);
+    const evidence = "{}".padEnd(2048);
+    const decision = session.sessionPolicy(evidence, 500);
+    await Promise.resolve();
+    expect(queries).toEqual([{ evidence, deadlineMs: 500 }]);
+    peer.send({ jsonrpc: "2.0", id: requests[0], result: { decision: "invalid-evidence" } });
+    await expect(decision).resolves.toBe("invalid-evidence");
+    const invalid = session.sessionPolicy('{"projections":true}', 500);
+    await Promise.resolve();
+    peer.send({ jsonrpc: "2.0", id: requests[1], result: { decision: "allow" } });
+    await expect(invalid).rejects.toMatchObject(malformed);
+    session.close();
   });
 
   it("keeps control and Windows capabilities independent and validates requests before sending", async () => {

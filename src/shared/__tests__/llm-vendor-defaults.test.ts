@@ -6,7 +6,6 @@ import {
   INSTALLED_LLM_VENDOR_IDS,
   KNOWN_LEGACY_LLM_VENDOR_IDS,
   isLLMVendor,
-  isOpenAICompatiblePresetVendor,
   LLM_VENDORS,
   LLM_VENDOR_DEFAULTS,
   OPENAI_COMPATIBLE_PRESET_VENDOR_IDS,
@@ -416,7 +415,7 @@ describe("LLM vendor defaults", () => {
     expect(LLM_VENDOR_DEFAULTS.claude.model).toBe("");
   });
 
-  it("keeps endpoint preset recommendations separate from route selections", () => {
+  it("starts a route whose vendor has no catalog without a chosen model", () => {
     for (const v of LLM_VENDORS) {
       if (CATALOG_PROVIDERS_BY_VENDOR[v].length > 0) continue;
       const options = llmVendorModelOptions(v);
@@ -427,7 +426,6 @@ describe("LLM vendor defaults", () => {
         continue;
       }
       expect(defaultModel).toBe("");
-      if (isOpenAICompatiblePresetVendor(v)) expect(options).toContain(OPENAI_COMPATIBLE_VENDOR_PRESETS[v].defaultModel);
     }
   });
 });

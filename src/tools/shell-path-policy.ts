@@ -404,10 +404,10 @@ const NON_PATH_OPERAND_SPECS: ReadonlyMap<string, NonPathOperandSpec> = new Map<
     firstPositionalIsProgram: true,
     programSuppliedBy: new Set(["-f", "--file", "--source"]),
   }] as [string, NonPathOperandSpec]),
-  // grep's first positional is a pattern; include/exclude globs filter traversal rather than open operands.
+  // grep's first positional is a pattern; of the globs, only the file name that one looks for counts as named.
   ...(["rg", "ag", "ack"] as const).map((verb) => [verb, {
     valueOptions: new Set([
-      "-e", "--regexp", "-g", "--glob",
+      "-e", "--regexp", "-g", "--glob", "--iglob",
       "--include", "--exclude", "--include-dir", "--exclude-dir",
     ]),
     pathValueOptions: new Set(["-f", "--file"]),
@@ -646,6 +646,13 @@ function classifyProcessPatternOperandSlots(argv: readonly string[], verbIndex: 
   return { nonPathIndices, extraCandidates, nestedCommands: [], dynamicExecution: null };
 }
 
+/** The file that a search looks for by a glob (`rg -g .env`, `grep --include=.env`) is named like an operand. A glob behind `!` leaves files out. */
+function lookedForFile(option: string, value: string, index: number): ShellPathCandidate[] {
+  const name = value.replace(/^.*\//u, "");
+  if (!["-g", "--glob", "--iglob", "--include"].includes(option) || value.startsWith("!") || /^[*?]*$/u.test(name)) return [];
+  return ["", "x"].map((found) => ({ value: name.replace(/[*?]+/gu, found), index, effect: "read" }));
+}
+
 /** Pattern text never opens a file; -f and later positionals do. */
 function classifyGrepOperandSlots(argv: readonly string[], verbIndex: number): OperandSlotClassification {
   const nonPathIndices = new Set<number>();
@@ -689,7 +696,7 @@ function classifyGrepOperandSlots(argv: readonly string[], verbIndex: number): O
       if (value === undefined) return unclassified;
       nonPathIndices.add(i);
       if (!attached) nonPathIndices.add(++i);
-      if (fileValue) extraCandidates.push({ value, index: i });
+      extraCandidates.push(...fileValue ? [{ value, index: i }] : lookedForFile(option, value, i));
       if (["-e", "--regexp", "-f", "--file"].includes(option)) suppliedPattern = true;
       // A short option's attached remainder is its value, never more flags.
       break;
@@ -1384,6 +1391,7 @@ function classifyCommandOperandSlots(argv: readonly string[]): OperandSlotClassi
           extraCandidates.push(...values.map(value => ({ value, index, ...(effect ? { effect } : {}) })));
         } else {
           if (spec.nestedCommandOptions?.has(carried.option)) programIndices.add(index);
+          if (["rg", "ag", "ack"].includes(verb)) extraCandidates.push(...lookedForFile(carried.option, carried.value, index));
           if (exempts(carried.value, index, carried.option)) {
             skip.add(i);
             skip.add(index);

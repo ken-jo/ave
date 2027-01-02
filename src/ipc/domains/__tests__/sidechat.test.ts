@@ -100,6 +100,7 @@ function makeSideLoop() {
     hasActiveTurn: () => false,
     hasProvider: vi.fn(() => true),
     runTurn: vi.fn(async (_input: string, callbacks: Record<string, (...a: unknown[]) => void>) => {
+      callbacks.onInputAdmitted?.();
       callbacks.onTextDelta?.("hi");
       return { route: "chat" };
     }),
@@ -909,8 +910,9 @@ function makeSessionLoop(files: Record<string, unknown[]>, start = mintSession()
   });
   loop.getHistory.mockImplementation(() => ({ getMessages: vi.fn((): unknown[] => files[current] ?? []) }));
   const sessionOfTurn: string[] = [];
-  loop.runTurn.mockImplementation(async () => {
+  loop.runTurn.mockImplementation(async (_input, callbacks) => {
     sessionOfTurn.push(current);
+    callbacks.onInputAdmitted?.();
     return { route: "chat" };
   });
   return Object.assign(loop, { sessionOfTurn });
@@ -1533,6 +1535,8 @@ describe("host input queue through the side-chat adapter", () => {
     const first = deferred<{ route: string; stopReason: string }>();
     const queued = deferred<void>();
     loop.runTurn.mockReturnValueOnce(first.promise).mockImplementationOnce(async (_input, callbacks) => {
+      // This turn was admitted and streamed a partial answer before execution failed.
+      callbacks.onInputAdmitted?.();
       callbacks.onTextDelta?.("Partial queued answer");
       await queued.promise;
       throw new Error("Execution failed");

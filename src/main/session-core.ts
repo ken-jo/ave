@@ -7,6 +7,9 @@ import { raceWithAbort } from "../shared/abortable-deadline.js";
 import { HostExitAbortError, SessionOwnerLostError } from "../shared/host-exit-abort.js";
 import type { CoreProcess } from "./core-process.js";
 
+// Shared by the host-locked runtime and the development recovery probe.
+export const SESSION_CONTROL_DEADLINE_MS = 10_000;
+
 // Startup crosses both the desktop log and the headless stderr boundary.
 // Never retain a launch exception, which can include a path or a credential.
 export class SessionCoreStartupError extends Error {
@@ -169,6 +172,10 @@ export class SessionCore {
   // behind the outstanding receipt and any release owed for a late ticket.
   readonly #transfers = new Map<string, Promise<void>>();
 
+  pendingTurnTransfer(sessionId: string): Promise<void> | undefined {
+    return this.#transfers.get(sessionId);
+  }
+
   async #transfer<T>(sessionId: string, stop: AbortSignal | undefined, send: () => Promise<T>, discard?: (value: T) => Promise<void>): Promise<T> {
     const previous = this.#transfers.get(sessionId);
     const receipt = previous ? previous.then(send) : send();
@@ -219,18 +226,22 @@ export class SessionCore {
     };
   }
 
+  decidePolicy(evidence: string): Promise<string> {
+    return this.#profileRequest(this.profileSignal, (core, epoch) => core.sessionPolicy(epoch, evidence));
+  }
+
   localApi(operation: CoreWindowsLocalApiOperation, digest: string, signal: AbortSignal): Promise<boolean> {
-    return this.#listenerRequest(signal, (core, epoch) => core.sessionLocalApi(epoch, operation, digest));
+    return this.#profileRequest(signal, (core, epoch) => core.sessionLocalApi(epoch, operation, digest));
   }
 
   remoteTurn(operation: CoreWindowsRemoteTurnOperation, binding: string, ticket: number, signal: AbortSignal): Promise<number | null> {
-    return this.#listenerRequest(signal, (core, epoch) => core.sessionRemoteTurn(epoch, operation, binding, ticket));
+    return this.#profileRequest(signal, (core, epoch) => core.sessionRemoteTurn(epoch, operation, binding, ticket));
   }
 
-  async #listenerRequest<T>(signal: AbortSignal, send: (core: CoreProcess, epoch: number) => Promise<T>): Promise<T> {
+  async #profileRequest<T>(signal: AbortSignal, send: (core: CoreProcess, epoch: number) => Promise<T>): Promise<T> {
     const core = this.core;
     const epoch = this.#profileEpoch;
-    // A replacement owns a different listener even when it holds the same profile.
+    // A replacement cannot answer for requests issued in the previous lifetime.
     if (!core || epoch === undefined || signal !== this.profileSignal || signal.aborted) throw new Error("Session owner unavailable");
     const result = await send(core, epoch);
     if (signal !== this.profileSignal || signal.aborted) throw new Error("Session owner changed");
@@ -255,6 +266,10 @@ export class SessionCore {
       throw new SessionCoreStartupError();
     }
     return core;
+  }
+
+  beginShutdown(): void {
+    this.core?.beginShutdown();
   }
 
   shutdown(): Promise<void> | undefined {

@@ -3,6 +3,8 @@ import "../../../../../test/renderer/setup.js";
 import { describe, expect, it, vi } from "vitest";
 import { createRef } from "react";
 import { fireEvent, render, screen } from "@testing-library/react";
+import { WorkGroupWithView as WorkGroup } from "../../../../__tests__/support/transcript-controls.js";
+import { ResumeProgressNotice } from "../ResumeProgressNotice.js";
 import { ChatTranscript, type ChatTranscriptProps } from "../ChatTranscript.js";
 import { t } from "../../../../i18n/runtime.js";
 import { TooltipProvider } from "../../../../components/ui/tooltip.js";
@@ -44,6 +46,30 @@ describe("ChatTranscript accessibility", () => {
     // A new turn clears the previous notice so the next completion is announced again.
     rerender(<ChatTranscript {...props(true)} />);
     expect(screen.getByTestId("chat-transcript-status").textContent).toBe("");
+  });
+
+  it.each(["stopped", "restored"])("uses the thinking line for a reconnection and announces its outcome (%s)", outcome => {
+    const chat = (streaming: boolean, reconnecting = false) => {
+      const progress = reconnecting ? { stage: "reconnecting" as const } : undefined;
+      return <>
+        <ChatTranscript {...props(streaming)} resumeProgress={progress}
+          transcriptEntries={<WorkGroup stepCount={0} streaming={streaming} revision="start">{null}</WorkGroup>} />
+        <ResumeProgressNotice opening={false} progress={progress} />
+      </>;
+    };
+    const { rerender } = render(chat(true));
+    const header = screen.getByText(t("workGroup.working"));
+    rerender(chat(true, true));
+    expect(header).toHaveTextContent(t("chatView.reconnecting"));
+    expect(screen.queryByTestId("chat-resume-progress")).toBeNull();
+    expect(screen.getByRole("status")).toHaveTextContent(t("chatView.reconnecting"));
+    if (outcome === "restored") {
+      rerender(chat(true));
+      expect(header).toHaveTextContent(t("workGroup.working"));
+    }
+    rerender(chat(false));
+    expect(screen.getByRole("status")).toHaveTextContent(t(outcome === "stopped"
+      ? "formatIpcError.turnStoppedBeforeStart" : "chatView.responseComplete"));
   });
 
   it("only loads in the direction of motion at a page edge and leaves newer-message retry manual", () => {

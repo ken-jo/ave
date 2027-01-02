@@ -260,6 +260,7 @@ fn initialize(frame: Frame<'_>, key: [u8; 32], out: &mut impl Write) -> io::Resu
     let mut capabilities = json!({"lifecycle": true, "windowsQuery": cfg!(windows)});
     if params.session_control {
         capabilities["sessionControl"] = json!(true);
+        capabilities["sessionPolicy"] = json!(true);
     }
     if params.windows_configuration_root.is_some() {
         capabilities["windowsConfiguration"] = json!(true);
@@ -323,6 +324,7 @@ enum SessionMethod {
     Turn,
     RemoteTurn,
     LocalApi,
+    Policy,
 }
 
 impl SessionMethod {
@@ -331,12 +333,15 @@ impl SessionMethod {
             "core/sessionTurn" if enabled => Some(Self::Turn),
             "core/sessionRemoteTurn" if enabled => Some(Self::RemoteTurn),
             "core/sessionLocalApi" if enabled => Some(Self::LocalApi),
+            "core/sessionPolicy" if enabled => Some(Self::Policy),
             #[cfg(windows)]
             "core/windowsTurn" => Some(Self::Turn),
             #[cfg(windows)]
             "core/windowsRemoteTurn" => Some(Self::RemoteTurn),
             #[cfg(windows)]
             "core/windowsLocalApi" => Some(Self::LocalApi),
+            #[cfg(windows)]
+            "core/windowsPolicy" => Some(Self::Policy),
             _ => None,
         }
     }
@@ -365,6 +370,20 @@ impl SessionMethod {
                     control.and_then(|owner| owner.remote_turn(operation, binding, request.ticket));
                 Ok(json!({"ticket":ticket}))
             }
+            Self::Policy => {
+                let request: PolicyRequest = object(params)?;
+                if control.is_none()
+                    || !(1..=0x7fff_ffff).contains(&request.deadline_ms)
+                    || request.evidence.len() > 2048
+                {
+                    return Err(InvalidData.into());
+                }
+                // A mismatched evidence schema refuses this operation without
+                // dropping the lease or unrelated storage transactions.
+                let decision = crate::policy::decide(&request.evidence)
+                    .unwrap_or_else(|| "invalid-evidence".into());
+                Ok(json!({"decision":decision}))
+            }
             Self::LocalApi => {
                 let request: LocalApiRequest<'_> = object(params).map_err(|_| InvalidData)?;
                 let operation = match request.operation {
@@ -379,6 +398,29 @@ impl SessionMethod {
             }
         }
     }
+}
+
+#[test]
+fn policy_rejects_malformed_envelopes_and_preserves_denials() {
+    let mut owner = SessionControl::default();
+    let mut apply =
+        |params: Value| SessionMethod::Policy.apply(&params.to_string(), Some(&mut owner));
+    let valid = json!({"evidence":include_str!("../tests/policy-evidence.json"), "deadlineMs":100});
+    let input = valid["evidence"].as_str().unwrap();
+    for bad in [
+        json!({"evidence":input, "deadlineMs":0}),
+        json!({"evidence":input, "deadlineMs":2147483648u64}),
+        json!({"evidence":input, "deadlineMs":1, "extra":true}),
+        json!({"evidence":"한".repeat(683), "deadlineMs":1}),
+    ] {
+        assert!(apply(bad).is_err());
+    }
+    let mismatch = json!({"evidence":"{}", "deadlineMs":1});
+    assert_eq!(apply(mismatch).unwrap()["decision"], "invalid-evidence");
+    let denied = input.replace("\"deny\":false", "\"deny\":true");
+    let denied = json!({"evidence":denied, "deadlineMs":1});
+    assert_eq!(apply(denied).unwrap()["decision"], "rule-deny");
+    assert_eq!(apply(valid).unwrap()["decision"], "reviewer-allow");
 }
 
 #[cfg(windows)]
@@ -398,7 +440,6 @@ enum ProfileOperation {
     Confirm,
 }
 
-#[cfg(windows)]
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct PolicyRequest {
@@ -705,25 +746,6 @@ pub(crate) fn dispatch<R: BufRead>(
                 reply["result"]["response"] = json!("null");
                 send(&mut out, reply)?;
             }
-            continue;
-        }
-        #[cfg(windows)]
-        if frame.method == "core/windowsPolicy" {
-            let request: PolicyRequest = object(frame.params.get())?;
-            if !(1..=0x7fff_ffff).contains(&request.deadline_ms)
-                || !attached
-                || request.evidence.len() > 2048
-            {
-                return Err(InvalidData.into());
-            }
-            // A mismatched evidence schema refuses this operation. Keep the
-            // profile lease and unrelated storage transactions alive.
-            let decision = crate::policy::decide(&request.evidence)
-                .unwrap_or_else(|| "invalid-evidence".into());
-            send(
-                &mut out,
-                json!({"jsonrpc":"2.0","id":frame.id,"result":{"decision":decision}}),
-            )?;
             continue;
         }
         #[cfg(windows)]

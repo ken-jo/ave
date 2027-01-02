@@ -11,6 +11,8 @@ const MAX_TRACKED_KEYS = 128;
 export type TelegramControlNotice =
   | "conversation-not-shared"
   | "commands-not-supported"
+  | "input-refused"
+  | "receipt-unavailable"
   // Sent once to the account that just redeemed a live pairing code, so the phone learns the pairing took instead of seeing a code vanish into a silent
   // bot. It confirms nothing a stranger could not already learn: only the holder of the one-time code can trigger it.
   | "paired";
@@ -42,18 +44,21 @@ export function createTelegramControlReplySender(
 
   return Object.freeze({
     async notify(chatId: string, notice: TelegramControlNotice): Promise<boolean> {
-      const at = now();
-      // Keyed by notice as well as chat: "nothing is shared" and "commands are not supported" are different problems, and one must not silence the other for ten minutes.
-      const key = `${chatId}:${notice}`;
-      const previous = lastSentAt.get(key);
-      if (previous !== undefined && at - previous < cooldownMs) return false;
+      // A refusal is the only result for that message. The poller deduplicates updates.
+      if (notice !== "input-refused" && notice !== "receipt-unavailable") {
+        const at = now();
+        // Keyed by notice as well as chat: "nothing is shared" and "commands are not supported" are different problems, and one must not silence the other for ten minutes.
+        const key = `${chatId}:${notice}`;
+        const previous = lastSentAt.get(key);
+        if (previous !== undefined && at - previous < cooldownMs) return false;
 
-      // Record before sending: a provider failure must still hold the cooldown, or a persistently failing send would retry on every inbound message.
-      if (lastSentAt.size >= MAX_TRACKED_KEYS && !lastSentAt.has(key)) {
-        const oldest = [...lastSentAt.entries()].sort((a, b) => a[1] - b[1])[0];
-        if (oldest !== undefined) lastSentAt.delete(oldest[0]);
+        // Record before sending: a provider failure must still hold the cooldown, or a persistently failing send would retry on every inbound message.
+        if (lastSentAt.size >= MAX_TRACKED_KEYS && !lastSentAt.has(key)) {
+          const oldest = [...lastSentAt.entries()].sort((a, b) => a[1] - b[1])[0];
+          if (oldest !== undefined) lastSentAt.delete(oldest[0]);
+        }
+        lastSentAt.set(key, at);
       }
-      lastSentAt.set(key, at);
 
       try {
         await options.client.sendMessage(chatId, noticeText(notice));
@@ -72,6 +77,10 @@ function noticeText(notice: TelegramControlNotice): string {
       return t("be_telegramBridge.conversationNotShared");
     case "commands-not-supported":
       return t("be_telegramBridge.commandsNotSupported");
+    case "input-refused":
+      return t("be_telegramBridge.inputRefused");
+    case "receipt-unavailable":
+      return t("be_telegramBridge.receiptUnavailable");
     case "paired":
       return t("be_telegramBridge.paired");
   }

@@ -352,8 +352,9 @@ describe("ave:chat:* with chat groups", () => {
       removeRoutine: async () => false,
     });
     main.hasProvider.mockReturnValue(true);
-    const runTurn = vi.fn(async () => {
+    const runTurn = vi.fn(async (_input: string, callbacks: TurnCallbacks) => {
       await new Promise<void>((resolve) => setImmediate(resolve));
+      callbacks.onInputAdmitted?.();
       const outcome = await tool.execute({ execution: "llm-session", schedule: { at: futureIso() }, prePrompt: "Check the build" },
         { ...toolExecutionContext(), metadata: { sessionId } });
       expect(outcome.isError).toBe(false);
@@ -390,7 +391,8 @@ describe("ave:chat:* with chat groups", () => {
     Object.assign(memoryManager.sessions, { updateSessionMetadata: update });
     main.hasProvider.mockReturnValue(true);
     const tool = vi.fn(async () => "Done");
-    Object.assign(main, { runTurn: async () => {
+    Object.assign(main, { runTurn: async (_input: string, callbacks: TurnCallbacks) => {
+      callbacks.onInputAdmitted?.();
       const text = await tool();
       await sessions.saveSession(id, [{ role: "assistant", content: text }]);
       return { text, toolCalls: [], route: "llm", stopReason: "end_turn" };
@@ -430,9 +432,8 @@ describe("ave:chat:* with chat groups", () => {
       });
       const port = createConversationCommandPort(deps, surfaceRuntime);
       const turns: { input: string; options: Record<string, unknown>; end: () => void }[] = [];
-      Object.assign(main, { runTurn: (input: string, ...args: unknown[]) => new Promise((resolve) => {
-        const options = args.find((arg) => typeof arg === "object" && arg !== null && "inputOrigin" in arg) as Record<string, unknown>;
-        (args.find((arg) => typeof arg === "object" && arg !== null && "onEvent" in arg) as { onEvent?: (event: unknown) => void } | undefined)?.onEvent?.({ kind: "turn.started" });
+      Object.assign(main, { runTurn: (input: string, callbacks: TurnCallbacks, _signal: AbortSignal | undefined, options: Record<string, unknown>) => new Promise((resolve) => {
+        callbacks.onInputAdmitted?.();
         turns.push({ input, options, end: () => { resolve({ text: "", toolCalls: [], route: "default", stopReason: "end_turn" }); } });
       }) });
       const queue = async (command: object) => await invoke(CHANNELS.chat.queueInput, command, MAIN_CHAT_GROUP_ID) as Extract<ConversationInputReply, { ok: true }>;
@@ -507,8 +508,9 @@ describe("ave:chat:* with chat groups", () => {
     securitySettingsGestures.observe(nativeChatFrameEvent().sender);
     const verified: boolean[] = [];
     main.hasProvider.mockReturnValue(true);
-    Object.assign(main, { runTurn: async (input: string) => {
+    Object.assign(main, { runTurn: async (input: string, callbacks: TurnCallbacks) => {
       await new Promise<void>(resolve => setImmediate(resolve));
+      callbacks.onInputAdmitted?.();
       verified.push(isDirectSkillMemoryOwnerInput(input));
       return { text: "Done", toolCalls: [], route: "llm", stopReason: "end_turn" };
     } });
@@ -584,9 +586,10 @@ describe("ave:chat:* with chat groups", () => {
     const fixture = await registerWithGroups();
     const sessionId = fixture.main.getSessionId();
     const inputs: string[] = [];
-    Object.assign(fixture.main, { runTurn: async (input: string, _callbacks: TurnCallbacks, direct: AbortSignal | undefined, options?: { abortSignal?: AbortSignal }) => {
+    Object.assign(fixture.main, { runTurn: async (input: string, callbacks: TurnCallbacks, direct: AbortSignal | undefined, options?: { abortSignal?: AbortSignal }) => {
       const signal = direct ?? options?.abortSignal;
       if (!signal) throw new Error("the turn has no signal");
+      callbacks.onInputAdmitted?.();
       inputs.push(input === "look at this first" ? "person" : "goal");
       if (inputs.at(-1) === "goal") await new Promise<void>((resolve) => { signal.addEventListener("abort", () => { resolve(); }, { once: true }); });
       return { text: "", toolCalls: [], route: "default", stopReason: signal.aborted ? "interrupted" : "end_turn" };
@@ -1703,7 +1706,10 @@ describe("ave:chat:* across several main windows", () => {
       await call(CHANNELS.chat.getHistory, MAIN_CHAT_GROUP_ID);
       const loop = setup.groups.get("window-20:main");
       if (!loop) throw new Error("Missing remote group");
-      const runTurn = vi.fn(async (..._args: unknown[]) => ({ text: "", toolCalls: [], route: "default", stopReason: "end" }));
+      const runTurn = vi.fn(async (_input: string, callbacks: TurnCallbacks, ..._args: unknown[]) => {
+        callbacks.onInputAdmitted?.();
+        return { text: "", toolCalls: [], route: "default", stopReason: "end" };
+      });
       Object.assign(loop, { runTurn });
       const turnOptions = () => runTurn.mock.calls[0]?.find((arg) => typeof arg === "object" && arg !== null && "inputOrigin" in arg);
       const deskSender = desk.window.webContents;
@@ -1917,7 +1923,10 @@ describe("ave:chat:* across several main windows", () => {
     it("stops a turn it started when the pairing is cut, also after the office took the conversation", async () => {
       const { call, atDesk, cut, loop, runTurn } = await pairedComputer();
       const answer = deferred<{ text: string; toolCalls: never[]; route: string; stopReason: string }>();
-      runTurn.mockImplementation(() => answer.promise);
+      runTurn.mockImplementation((_input, callbacks) => {
+        callbacks.onInputAdmitted?.();
+        return answer.promise;
+      });
       const sent = call(CHANNELS.chat.send, { ...KEYBOARD_GESTURE, input: "hello" }, MAIN_CHAT_GROUP_ID);
       await vi.waitFor(() => expect(runTurn).toHaveBeenCalledOnce());
       await expect(atDesk(CHANNELS.chat.sessionResume, loop.sessionId, MAIN_CHAT_GROUP_ID, { take: true })).resolves.toMatchObject({ moved: true });
