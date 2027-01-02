@@ -338,7 +338,7 @@ describe.runIf(process.platform === "win32")("variable reads in the enclosing re
   });
 
   it.each([
-    "$env:ProgramData\\b.md", "${env:ProgramData}\\b.md", "\"$env:ProgramData\\b.md\"", "$env:ProgramData\\b.md | Select-Object -First 1",
+    "$env:ProgramData\\b.md", "$" + "{env:ProgramData}\\b.md", "\"$env:ProgramData\\b.md\"", "$env:ProgramData\\b.md | Select-Object -First 1",
   ])("asks for the folder where the settings hold reads in the working folders: %s", async named => {
     vi.stubEnv("ProgramData", join(base, "beside"));
     await run(`Get-Content ${named}`, [], "asked", true);
