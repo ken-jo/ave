@@ -1272,6 +1272,7 @@ export async function queryLoop(
               keepShellWaiting({
                 sessionId: effectiveSessionId, cwd: self.getSessionExecutionCwd(), additionalDirectories: self.getTurnAdditionalDirectories(),
                 route: () => self.deps.permissionManager?.selectConversationShellRoute(effectiveSessionId),
+                savedFileDenies: () => self.deps.permissionManager?.savedFileDenies(self.getSessionExecutionCwd()),
               });
             }
             // A prefill ends in a partial answer, so repeating it would not be a prefix of the conversation.

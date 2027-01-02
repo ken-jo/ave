@@ -2,10 +2,12 @@
 import "../../../../../../test/renderer/setup.js";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { expect, it, vi } from "vitest";
+import { t } from "../../../../../i18n/runtime.js";
 import { requiredValue } from "../../../../../__tests__/support/required-value.js";
 import type { RoutineRecord } from "../../../../../shared/routines-types.js";
 import type { AveApi } from "../../../types.js";
 import { AttachWorkflowScheduleDialog } from "../AttachWorkflowScheduleDialog.js";
+import { ScheduleFilesSwitch } from "../ScheduleFilesSwitch.js";
 
 function open(writePaths: string[], scope: { kind: "project"; projectRoot: string } | { kind: "all" }, routine?: RoutineRecord) {
   const template = { id: "t1", name: "Weekly notes", currentVersion: 1, scope };
@@ -57,4 +59,12 @@ it.each([[undefined, false], [true, true]] as const)("starts from the answer an 
   open(["out/**"], { kind: "project", projectRoot: "/work/notes" }, { id: "daily", ...(changesProjectFiles ? { changesProjectFiles } : {}) } as RoutineRecord);
   await choose();
   expect(screen.getByRole("switch").getAttribute("aria-checked")).toBe(String(on));
+});
+
+it.each([["darwin", "scheduleFiles.hintWithBuilds"], ["linux", "scheduleFiles.hintWithBuilds"], ["win32", "scheduleFiles.hint"]] as const)("says at the switch what runs may do on %s", (platform, text) => {
+  vi.stubGlobal("avePlatform", { platform });
+  try {
+    render(<ScheduleFilesSwitch project="Notes" checked onChange={vi.fn()} />);
+    expect(screen.getByText(t(text, { project: "Notes" }))).toBeVisible();
+  } finally { vi.unstubAllGlobals(); }
 });
