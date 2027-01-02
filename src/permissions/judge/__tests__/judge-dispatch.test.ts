@@ -5,12 +5,9 @@ import { setReviewerForTest } from "../../../__tests__/support/reviewer-judge.js
 import { ApprovalGate, type ApprovalRequest } from "../../approval-gate.js";
 import { sentApprovalCards } from "../../../__tests__/test-helpers.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { withSourceHostResources } from "../../../__tests__/support/source-host-resources.js";
 
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-
-withSourceHostResources();
 
 import { PermissionManager, type PermissionCheckContext } from "../../permission-manager.js";
 import { readJudgeSettings } from "../../permission-settings-store.js";

@@ -7,7 +7,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { buildIssuedHostShellExecutionPlan } from "../../__tests__/support/issued-host-shell-plan.js";
 import { makeRecentlyDeniedStore } from "../../__tests__/support/recently-denied.js";
 import { setReviewerForTest } from "../../__tests__/support/reviewer-judge.js";
-import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { BashAstValidator } from "../../main/bash-ast-validator.js";
 import { runWithToolExecutionCwd } from "../../tools/execution-context.js";
@@ -21,8 +20,6 @@ import { inspectShellPermissionPaths } from "../rules/literal-shell-inspection.j
 import * as sandboxCapability from "../sandbox-capability.js";
 import { judgeTouches } from "../touches.js";
 import { __resetSessionStoreForTest, setApprovalConversationRootResolver } from "../user-approval-store.js";
-
-withSourceHostResources();
 
 let root: string;
 let project: string;

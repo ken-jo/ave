@@ -3,7 +3,6 @@ import { appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { withSourceHostResources } from "../../../__tests__/support/source-host-resources.js";
 import { aveHome } from "../../../shared/ave-home.js";
 import { createHostGit, type HostGit, HostGitError } from "../host-git.js";
 import { createStageWorkspaceProvider } from "../stage-workspaces.js";
@@ -11,11 +10,9 @@ import { JOIN_DIR, RUN_FILE, runBranch } from "../workspace-layout.js";
 import { removeLink, removeTree, stageOf, writeUnder as write } from "./stage-fixtures.js";
 import { type GitFixture, gitFixture, sealed, stageRoot, seedGitFixtures } from "./stage-git-fixture.js";
 
-withSourceHostResources();
 let fx: GitFixture;
 let base: string;
 let repo: string;
-withSourceHostResources();
 const createFixture = seedGitFixtures();
 const userGit = (cwd: string, ...args: string[]): string => fx.userGit(cwd, ...args);
 const commitAll = (message: string): string => fx.commitAll(message);

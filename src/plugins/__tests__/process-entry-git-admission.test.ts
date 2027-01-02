@@ -11,7 +11,6 @@ import { basename, isAbsolute, join, relative } from "node:path";
 import { afterAll, afterEach, aroundAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { afterQueuedCallbacks, deferred } from "../../__tests__/support/deferred.js";
 import { cleanupAfterClosing } from "../../__tests__/support/fixture-cleanup.js";
-import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { _resetForTest, setIsPackaged } from "../../boot/dev-flags.js";
 import {
   createFixtureRepo,
@@ -45,8 +44,6 @@ import {
 import { nodeFolders } from "../../marketplace/__tests__/fixtures/folder-fs.js";
 import { gitAccess } from "../../marketplace/sources/source-tree.js";
 import { UNREACHABLE_OFFICIAL } from "../../marketplace/__tests__/fixtures/official.js";
-
-withSourceHostResources();
 
 interface PhaseTrace {
   id: number;

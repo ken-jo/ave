@@ -1,5 +1,4 @@
 import { testSurface } from "../../__tests__/support/approval-surface.js";
-import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { ApprovalGate } from "../../permissions/approval-gate.js";
 import { PermissionManager } from "../../permissions/permission-manager.js";
 import * as shellPolicy from "../../permissions/shell-policy-handoff.js";
@@ -61,8 +60,6 @@ vi.mock("../../shared/verified-executable.js", () => ({ resolveVerifiedExecutabl
 vi.mock("../../shared/powershell-startup-policy.js", async original => ({
   ...await original<typeof import("../../shared/powershell-startup-policy.js")>(), isPowerShellStartupPinned: () => true,
 }));
-
-withSourceHostResources();
 
 const ORIGINAL_PLATFORM = process.platform;
 const nativeChildProcess = await vi.importActual<typeof import("node:child_process")>("node:child_process");

@@ -4,7 +4,6 @@ vi.mock("../../shared/windows-configuration-handles.js", async original => (awai
 vi.mock("node:fs", async original => (await import("../../__tests__/support/simulated-win32-drive.js")).simulatedConfigurationFs(await original()));
 
 import { afterEach, beforeEach, describe, expect, it, vi, onTestFinished } from "vitest";
-import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -27,8 +26,6 @@ import { createDynamicTool } from "../../tools/base.js";
 import { bindRemoteControllerToSession } from "../../shared/chat-origin.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { answeredApprovalDecision, answeringRequestAndWait } from "../../__tests__/support/answering-approval-gate.js";
-
-withSourceHostResources();
 
 let directory: string;
 let project: string;

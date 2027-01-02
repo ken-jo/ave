@@ -2,7 +2,8 @@
 import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { unregisterHostResources } from "../../__tests__/support/source-host-resources.js";
 import { getConfiguredHostResources } from "../../main/host-resources.js";
 import { windowsPathKindHelperUnavailable } from "../../main/windows-paths/path-kind-launcher.js";
 import { physicalReadTarget, pinSandboxLookups } from "../../sandbox/path-validator.js";
@@ -19,6 +20,7 @@ describe.runIf(process.platform === "win32")("admitObligations pin failures", ()
     mkdirSync(join(root, "b"));
   });
   afterAll(() => rmSync(root, { recursive: true, force: true }));
+  beforeEach(async () => { await unregisterHostResources(); });
   afterEach(() => vi.restoreAllMocks());
 
   it("throws a missing host-resources configuration instead of reporting an incomplete walk", () => {

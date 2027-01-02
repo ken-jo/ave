@@ -4,7 +4,6 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useVerifiedAveHomePrivacy as installVerifiedAveHomePrivacy } from "../../__tests__/support/ave-home-privacy.js";
 import { setProcessPlatform } from "../../__tests__/support/process-platform.js";
-import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { matchReadPatterns, rankMxcFilesystem, type MxcMatchedFolder } from "../../permissions/mxc-windows.js";
 import { initializeOsSandbox, resetOsSandbox } from "../../permissions/os-sandbox.js";
 import { registerSavedWriteFolderSource } from "../../permissions/saved-write-folders.js";
@@ -13,7 +12,6 @@ import { observeMxcShellFilesystem, shellPolicyModel } from "../../tools/mxc-she
 import { resolveShellPathRuntimes } from "../contained-path-runtime.js";
 
 installVerifiedAveHomePrivacy();
-withSourceHostResources();
 
 describe.runIf(process.platform === "win32")("read rules of the person in an installed runtime's folder", () => {
   let root: string;

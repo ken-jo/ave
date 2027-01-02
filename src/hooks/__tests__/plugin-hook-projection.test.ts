@@ -3,16 +3,12 @@ import { mkdirSync, mkdtempSync, realpathSync, renameSync, unlinkSync, writeFile
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it, vi } from "vitest";
-import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import type { ActivePluginGeneration } from "../../plugins/plugin-generation-coordinator.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { setHookTrustListener, type HookTrustEvent } from "../hook-discovery.js";
 import { ScriptHookManager } from "../script-hook-manager.js";
 import { filterRegistryByEventAndTool } from "../hook-registry.js";
 import { pluginHookRuns, PluginHookTrustStore, preparePluginHookGeneration as prepareWithDigests } from "../plugin-hook-projection.js";
-
-// Windows path admission pins through the shipped path-kind helper; boot configures its resources first.
-withSourceHostResources();
 
 // Prepare with an approval digest per hook that follows its fingerprint, as `extensionComponentDigests` gives for changed bytes.
 function preparePluginHookGeneration(generation: ActivePluginGeneration, root: string, dataDir: string) {

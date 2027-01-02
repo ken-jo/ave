@@ -5,7 +5,6 @@ import { useConfigurationOwner as registerConfigurationOwner } from "./configura
 import { mkdtemp, rm } from "node:fs/promises";
 import { promises as fs } from "node:fs";
 import { setFixtureOwner } from "./fixture-owner.js";
-import { withSourceHostResources } from "./source-host-resources.js";
 import { migrateAveHomeConfiguration } from "../../shared/ave-home-configuration.js";
 import { _resetAveHomeTrustForTest, evaluateAveHomeTrustAtBoot } from "../../shared/ave-home-trust.js";
 import { tmpdir } from "node:os";
@@ -50,7 +49,6 @@ export function stagedMessaging(version = "1.0.0", commit = "a", connectionId = 
 }
 
 export function registerMutationAdmissionFixture() {
-  withSourceHostResources();
   registerConfigurationOwner();
   let root: string;
   let fixtureRoot: string;

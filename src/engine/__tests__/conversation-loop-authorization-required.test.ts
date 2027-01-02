@@ -27,9 +27,6 @@ import { ConversationLoop } from "../conversation-loop.js";
 import type { LLMProvider, StreamEvent } from "../llm/types.js";
 import { makeBasicConversationLoopDeps, said, ScriptedTurnProvider, toolCallRound } from "./support/conversation-loop-fixtures.js";
 import { userKeyboardTurn } from "../../__tests__/support/user-keyboard-turn.js";
-import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
-
-withSourceHostResources();
 
 let temporaryDirectory: string | undefined;
 

@@ -51,7 +51,6 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, symlinkSy
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { afterQueuedCallbacks, deferred } from "../../../__tests__/support/deferred.js";
-import { withSourceHostResources } from "../../../__tests__/support/source-host-resources.js";
 import { cleanupTmpDir, removeLinksUnder } from "../../../__tests__/support/tmp-dir-teardown.js";
 import { descriptorText } from "../../__tests__/fixtures/package-files.js";
 import type { PackagePlan } from "../../resolve/descriptor.js";
@@ -115,8 +114,6 @@ function createTrackedHandle(
 }
 
 describe("installed content bounded parallel reads", () => {
-  withSourceHostResources();
-
   let root: string;
 
   beforeEach(() => {

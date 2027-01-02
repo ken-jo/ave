@@ -33,7 +33,6 @@ import { HEADLESS_HOST_RULE_REQUIRED_CODE, HEADLESS_HOST_RULE_REQUIRED_MESSAGE, 
 import { SHELL_RULE_CANONICAL_VERSION } from "../../shared/shell-rule-version.js";
 import { reviewerJudgeOutcomeForTest, setReviewerForTest, wireJudgeForTest } from "../../__tests__/support/reviewer-judge.js";
 import { afterEach, beforeEach, describe, expect, it, vi, onTestFinished } from "vitest";
-import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { stabilizeFixtureAncestorStats } from "../../__tests__/support/fixture-ancestor-stats.js";
 import * as nodeFs from "node:fs";
@@ -127,8 +126,6 @@ import { makePlatformBridgeAuthority } from "../../permissions/__tests__/test-he
 import * as hostGitProbe from "../../shared/host-git-probe.js";
 
 const invocationCorrelationId = trackInvocationCorrelations();
-
-withSourceHostResources();
 
 const ORIGINAL_PLATFORM = process.platform;
 let testRoot: string;

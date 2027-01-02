@@ -6,7 +6,6 @@ import { chmod, link, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, s
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { withSourceHostResources } from "../../../__tests__/support/source-host-resources.js";
 import { deferred } from "../../../__tests__/support/deferred.js";
 import { setProcessPlatform } from "../../../__tests__/support/process-platform.js";
 import { captureLocalCandidate, captureLocalExtensionBuild, openLocalFolder } from "../local-content-capture.js";
@@ -54,8 +53,6 @@ vi.mock("node:fs", async (original) => {
 });
 
 let fixture: string;
-
-withSourceHostResources();
 
 beforeEach(async () => {
   fixture = await realpath(await mkdtemp(join(tmpdir(), "ave-local-content-")));

@@ -11,7 +11,6 @@ import { makeAppIpcInvoker } from "./test-helpers.js";
 import { useTempPaths } from "../../../__tests__/test-helpers.js";
 import { setFixtureOwner } from "../../../__tests__/support/fixture-owner.js";
 import { initializeAveHomeFixture } from "../../../__tests__/support/ave-home-privacy.js";
-import { withSourceHostResources } from "../../../__tests__/support/source-host-resources.js";
 import { DEFAULT_SETTINGS } from "../../../data/settings-defaults.js";
 import { systemSubagentRouteIdentity } from "../../../shared/system-subagent-model.js";
 import { getLlmVendorSettings } from "../../../shared/llm-vendor-defaults.js";
@@ -19,7 +18,6 @@ import { llmModelListCacheKey, type LlmModelListCache } from "../../../shared/ll
 import type { MarketplaceInstalledProviderPreset } from "../../../shared/marketplace-package-assets.js";
 
 const homePath = useTempPaths("settings-broadcast-", ".ave");
-withSourceHostResources();
 
 async function createSettingsHome(): Promise<string> {
   const home = homePath();

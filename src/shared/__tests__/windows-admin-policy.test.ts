@@ -4,6 +4,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setProcessPlatform } from "../../__tests__/support/process-platform.js";
+import { unregisterHostResources } from "../../__tests__/support/source-host-resources.js";
 import { readWindowsAdminPolicy, windowsPolicyTrustFailure, type WindowsPolicyDescriptor } from "../windows-admin-policy.js";
 
 const ADMINISTRATORS = "S-1-5-32-544";
@@ -20,6 +21,7 @@ function descriptor(ownerSid = ADMINISTRATORS, sid = ADMINISTRATORS, mask = 0x1f
 describe("Windows policy descriptor trust", () => {
   it("retains the snapshot failure as its cause without exposing it in the public message", async () => {
     setProcessPlatform("win32");
+    const restoreResources = await unregisterHostResources();
     const directory = mkdtempSync(join(tmpdir(), "policy-read-error-"));
     // A file parent fails the simulated snapshot; the native one fails before its helper starts.
     const path = join(directory, "parent", "policy.json");
@@ -32,6 +34,7 @@ describe("Windows policy descriptor trust", () => {
       });
       expect((error as Error).message).not.toContain(((error as Error).cause as Error).message);
     } finally {
+      restoreResources();
       rmSync(directory, { recursive: true, force: true });
     }
   });

@@ -4,7 +4,6 @@ import { isAbsolute, join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AgentPluginComponents } from "../../marketplace/catalog/types.js";
 import { setProcessPlatform } from "../../__tests__/support/process-platform.js";
-import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { simulateWindowsRoutes } from "../../__tests__/support/simulated-mcp-routes.js";
 import * as directoryHandles from "../../shared/windows-home-effect.js";
 import * as pathFacts from "../../shared/windows-path-facts.js";
@@ -19,7 +18,6 @@ vi.mock("../../shared/windows-path-facts.js", async original =>
 
 const SCHEMA = "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json";
 const roots: string[] = [];
-withSourceHostResources();
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
 
 function fixture(command: string, args: string[] = [], cwd?: string, env?: Record<string, string>) {

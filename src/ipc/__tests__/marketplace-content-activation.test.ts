@@ -1,9 +1,7 @@
 import { useConfigurationOwner } from "../../__tests__/support/configuration-owner.js";
 import { wirePackageGenerations } from "../../__tests__/support/package-generations.js";
-import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 
 useConfigurationOwner();
-withSourceHostResources();
 
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";

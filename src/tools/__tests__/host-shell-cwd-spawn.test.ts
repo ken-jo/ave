@@ -7,7 +7,6 @@ vi.mock("../../shared/windows-path-facts.js", async (original) =>
 
 import { SHELL_RULE_CANONICAL_VERSION } from "../../shared/shell-rule-version.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { execFileSync } from "node:child_process";
 import type { ChildProcess } from "node:child_process";
 import { EventEmitter } from "node:events";
@@ -78,8 +77,6 @@ import * as windowsJob from "../../main/windows-job-launcher.js";
 import * as childProcess from "node:child_process";
 import * as terminalObservation from "../agent-terminal-observation.js";
 import * as executionRouter from "../../permissions/execution-router.js";
-
-withSourceHostResources();
 
 let directory: string;
 beforeEach(() => {

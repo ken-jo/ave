@@ -5,7 +5,6 @@ import { mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, symlinkSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 
 const probe = vi.hoisted(() => ({
@@ -41,8 +40,6 @@ vi.mock("node:fs", async (importOriginal) => {
 import { admitLocalPath, localFs, withLocalityDecision } from "../../shared/local-path-io.js";
 import type { getBuiltinShellReadPolicy } from "../../permissions/os-sandbox.js";
 import { _powerShellMxcFilesystemForTest } from "../shell-tools.js";
-
-withSourceHostResources();
 
 describe.runIf(process.platform === "win32")("the rules of one Windows shell container", () => {
   let base: string;

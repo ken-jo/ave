@@ -5,7 +5,6 @@ import { join, sep, win32 } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { deferred } from "../../../__tests__/support/deferred.js";
 import { setProcessPlatform } from "../../../__tests__/support/process-platform.js";
-import { withSourceHostResources } from "../../../__tests__/support/source-host-resources.js";
 import { createConversationActivityCoordinator } from "../../../engine/conversation-activity-coordinator.js";
 import { AgentProfileStore } from "../../../main/agent-profile-store.js";
 import { PersonaPromptStore } from "../../../main/persona-prompt-store.js";
@@ -175,8 +174,6 @@ function createRuntime(activity = createConversationActivityCoordinator(), skill
 }
 
 describe.skipIf(originalPlatform === "win32")("local content on a Windows drive", () => {
-  withSourceHostResources();
-
   beforeEach(async () => {
     fixture = await fs.realpath(await fs.mkdtemp(join(tmpdir(), "ave-win-local-")));
     vi.stubEnv("AVE_HOME", join(fixture, "profile"));

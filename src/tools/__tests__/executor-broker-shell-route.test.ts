@@ -14,7 +14,6 @@ import {
   setShellSandboxRequestedAtBoot,
 } from "../../permissions/sandbox-capability.js";
 import type { ApprovalRequestInput } from "../../permissions/approval-gate.js";
-import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { runWithAgentObservationTurn } from "../agent-observation-context.js";
 import { setAgentTerminalObservationSink, type AgentTerminalObservationSink } from "../agent-terminal-observation.js";
 import { ToolExecutor } from "../executor.js";
@@ -126,8 +125,6 @@ afterEach(async () => {
   __resetSandboxRequestedAtBootForTest();
   await cleanupTmpDir(root);
 });
-
-withSourceHostResources();
 
 describe("executor broker shell route", () => {
   it.each(["allow-once", "deny-once"] as const)("uses the guest card selection for the block after %s", async (choice) => {

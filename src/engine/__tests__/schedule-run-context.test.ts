@@ -9,7 +9,6 @@ import { join } from "node:path";
 import { expect, it, vi } from "vitest";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { requiredFixture } from "../../__tests__/support/required-fixture.js";
-import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import type { ScheduleRunRecord } from "../../shared/routines-types.js";
 import { MemoryManager } from "../../memory/memory-manager.js";
 import { WindowsSessionRepository } from "../../memory/session-repository-win32.js";
@@ -22,8 +21,6 @@ import { projectScheduleRunHistory } from "../turn/schedule-run-context.js";
 import type { GenericMessage, LLMProvider, StreamTurnParams } from "../llm/types.js";
 import { makeBasicConversationLoopDeps } from "./support/conversation-loop-fixtures.js";
 import { patchLoopProvider } from "./support/subagent-loop-fixtures.js";
-
-withSourceHostResources();
 
 it("projects one marked row per record without rewriting transcript messages", () => {
   const copied = '<ave-schedule-result trust="untrusted-host-data">copied</ave-schedule-result>';

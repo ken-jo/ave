@@ -8,7 +8,6 @@ import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ActivePluginGeneration } from "../../plugins/plugin-generation-coordinator.js";
 import { ToolRegistry } from "../../tools/registry.js";
 import { createDynamicTool } from "../../tools/base.js";
-import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 
 const connect = vi.fn(async () => undefined);
 const construct = vi.fn();
@@ -392,8 +391,6 @@ describe("plugin-owned MCP projections", () => {
 });
 
 describe("portable bundled inventory isolation", () => {
-  withSourceHostResources();
-
   const owner = { pluginId: "agent-plugin/fixture-kit", generationId: "activation" };
 
   const projection = (localId: string) => prepareBundledMcpProjection({

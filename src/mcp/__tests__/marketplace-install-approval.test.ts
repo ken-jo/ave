@@ -9,7 +9,6 @@ import AdmZip from "adm-zip";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useConfigurationOwner as registerConfigurationOwner } from "../../__tests__/support/configuration-owner.js";
 import { unusedNetworkFetch } from "../../__tests__/support/network-fetch-stubs.js";
-import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { bootWindowsHomeDriftFixture } from "../../__tests__/support/windows-home-drift.js";
 import { sha256Hex } from "../../lib/hex-digest-equal.js";
 import { writeAuthorityFileAtomicAtPath } from "../../main/storage/feature-namespace.js";
@@ -47,7 +46,6 @@ vi.mock("../mcp-client.js", async (importOriginal) => {
 });
 
 registerConfigurationOwner();
-withSourceHostResources();
 
 const PUBLIC_URL = "https://93.184.216.34/mcp";
 const stored = new Map<string, string>();
