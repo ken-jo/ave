@@ -466,7 +466,7 @@ function startedByOtherShells(shown: readonly ShellRuleCommand[], values: readon
     const cmd = isCmd(stage[0]?.text);
     const texts = stage.map(({ text }) => cmd ? text.replace(/%\w+(?::[^%\s]*)?%/gu, OPEN_SIGN) : text);
     const shownAs = stage.map((word) => word.written ?? word.text).find((word, index) => texts[index]?.includes(OPEN_SIGN) && !word.includes(OPEN_SIGN)) ?? around;
-    const named = nameShownStage(texts.map((text) => ({ known: "fixed", text })), source, 0, undefined, true);
+    const named = nameShownStage(texts.map((text) => ({ known: "fixed", text })), source, 0, undefined, "bash");
     if (named.kind !== "program") continue;
     for (const { words, written, unread } of named.started) {
       const last = stage.at(-1), word = shownAs || (unread === undefined || unread.includes("$open") ? last?.written ?? last?.text ?? "" : unread);

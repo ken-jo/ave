@@ -288,7 +288,7 @@ function restrictedForms(argv: readonly (string | null)[]): (string | null)[][] 
  */
 function startedRestriction(parsed: ParsedPowerShellCommand, rules: readonly PowerShellRuleInput[]): { pattern: string; word?: string } | undefined {
   if (rules.length === 0) return undefined;
-  const started = (powerShellStartedCommands(parsed) ?? []).map(({ words, unread }) => ({ forms: restrictedForms(words), unread }));
+  const started = (powerShellStartedCommands(parsed, 0, parsed.command, undefined, "powershell") ?? []).map(({ words, unread }) => ({ forms: restrictedForms(words), unread }));
   const met = rules.find((rule) => started.some(({ forms }) => forms.some((argv) => matchesPowerShellRule(rule.restriction, argv))));
   if (met) return { pattern: met.pattern };
   for (const rule of rules) for (const { forms, unread } of started) {

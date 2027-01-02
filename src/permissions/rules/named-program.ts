@@ -22,14 +22,17 @@ export interface StartedCommand { readonly words: readonly (string | null)[]; re
 export type NamedStage = { readonly kind: "unknown" }
   | { readonly kind: "program"; readonly words: readonly (string | null)[]; readonly openFolder: boolean; readonly started: readonly StartedCommand[]; readonly more: boolean };
 
-interface TextReading {
+export interface TextReading {
   /** The line that the stage stands in, with every text around it. */
   readonly source: string;
   readonly depth: number;
   /** The commands of a PowerShell text, or undefined where it cannot be read. */
   readonly readPowerShell: (text: string, depth: number) => readonly StartedCommand[] | undefined;
-  /** For the saved rules of a Bash line: reads `powershell "text"` and `-cwa text` too, and what stays open gets the answer that `bash` gets. */
-  readonly forBash?: boolean;
+  /**
+   * For the saved deny and ask rules of this tool, where other checks judge the line by its own words: `Start-Process` is read with its switches and quotes. For those of
+   * Bash also `powershell "text"` and `-cwa text`, and what stays open gets the answer that `bash` gets.
+   */
+  readonly rulesOf?: "bash" | "powershell" | undefined;
 }
 
 // Commands whose argument is itself the program or the code to run.
@@ -66,11 +69,11 @@ export function startsItsArgument(word: StageWord | undefined): boolean {
 const START_SWITCHES = POWERSHELL_COMMAND_POLICIES["start-process"]?.parameters?.filter((name) => name.endsWith("?")) ?? [];
 const isStartSwitch = ({ known, text }: StageWord): boolean => known === "fixed" && /^-[a-z]{2}/iu.test(text) && START_SWITCHES.some((name) => name.startsWith(text.slice(1).toLowerCase()));
 
-/** Where `Start-Process` names the program it starts, when nothing in front can change what that word is. */
-function startedProgramAt(name: string, words: readonly StageWord[]): number {
+/** Where `Start-Process` names the program it starts, when nothing in front can change what that word is. `behindSwitches`: also without `-FilePath`. */
+function startedProgramAt(name: string, words: readonly StageWord[], behindSwitches = false): number {
   if (name !== "start-process") return -1;
   const first = words.findIndex((word, index) => index > 0 && !isStartSwitch(word)), option = words.findIndex((word) => word.known === "fixed" && /^-f[a-z]*$/iu.test(word.text));
-  return option < 0 ? first : option === first ? option + 1 : -1;
+  return option < 0 ? behindSwitches ? first : 1 : option === first ? option + 1 : -1;
 }
 
 /** The one way to name the program of a stage and the commands it starts from a text it gets: for the decision and for saved rules. */
@@ -84,7 +87,7 @@ export function nameStage(stage: readonly StageWord[], reading: TextReading): Na
   // `pwsh -File x.ps1 $a` names its program; `iex $x` does not.
   const file = words.findIndex((word, index) => index > 1 && word !== null && /^-f(?:ile(?:path)?)?$/iu.test(words[index - 1] ?? ""));
   return { kind: "program", words, openFolder: head.known === "ending", started: startedFromWords(name, stage, reading),
-    more: !reading.forBash && STARTS_ITS_ARGUMENT.has(name) && open > 0 && (file < 0 || open < file) };
+    more: reading.rulesOf !== "bash" && STARTS_ITS_ARGUMENT.has(name) && open > 0 && (file < 0 || open < file) };
 }
 
 /** The commands that a command starts from a text it gets: `iex 'x'`, `pwsh -Command x`, `cmd /c x`, `bash -c x`, `Start-Process x y`. */
@@ -93,7 +96,7 @@ function startedFromWords(name: string, stage: readonly StageWord[], reading: Te
   const at = (option: RegExp): number => args.findIndex((word) => word.known === "fixed" && option.test(word.text));
   const after = (option: RegExp): readonly StageWord[] | undefined => at(option) < 0 ? undefined : args.slice(at(option) + 1);
   const joined = (words: readonly StageWord[]): string => words.map(({ text }) => text).join(" ");
-  const text = (words: readonly StageWord[]): readonly StartedCommand[] => !(reading.forBash && words[0]?.known === "open" && signedWord(joined(words)) === OPEN_SIGN) && depth < MAX_STARTED_TEXTS && reading.readPowerShell(joined(words), depth + 1) || [unreadStart(joined(words))];
+  const text = (words: readonly StageWord[]): readonly StartedCommand[] => !(reading.rulesOf === "bash" && words[0]?.known === "open" && signedWord(joined(words)) === OPEN_SIGN) && depth < MAX_STARTED_TEXTS && reading.readPowerShell(joined(words), depth + 1) || [unreadStart(joined(words))];
   const command = (words: readonly StageWord[]): StartedCommand[] => {
     const [first] = words;
     if (first === undefined) return [];
@@ -104,7 +107,7 @@ function startedFromWords(name: string, stage: readonly StageWord[], reading: Te
   };
   if (name === "invoke-expression") return args.length === 0 ? [] : [...text(after(/^-c/iu) ?? args)];
   if (name === "powershell" || name === "pwsh") {
-    const flag = args.findIndex((word) => word.known === "fixed" && isEncodedPowerShellParameter(word.text)), command = at(reading.forBash ? /^[-/]c(?:o[a-z]*|wa)?$/iu : /^[-/]c(?:o[a-z]*)?$/iu);
+    const flag = args.findIndex((word) => word.known === "fixed" && isEncodedPowerShellParameter(word.text)), command = at(reading.rulesOf === "bash" ? /^[-/]c(?:o[a-z]*|wa)?$/iu : /^[-/]c(?:o[a-z]*)?$/iu);
     const encoded = flag < 0 || command >= 0 && command < flag ? undefined : args[flag + 1];
     if (encoded) {
       // PowerShell takes no base64 without its padding.
@@ -112,10 +115,10 @@ function startedFromWords(name: string, stage: readonly StageWord[], reading: Te
       return decoded === null ? [unreadStart(encoded.text)] : [...text([{ known: "fixed", text: decoded }])];
     }
     // Windows PowerShell takes a bare word as the text, pwsh as a file.
-    const bare = reading.forBash && name === "powershell" ? powerShellTextPosition(args.map((word) => word.known === "fixed" ? word.text : "")) : -1;
+    const bare = reading.rulesOf === "bash" && name === "powershell" ? powerShellTextPosition(args.map((word) => word.known === "fixed" ? word.text : "")) : -1;
     const given = bare >= 0 ? args.slice(bare) : command < 0 ? [] : args.slice(command + 1);
     // `-` stands for the text on standard input.
-    return given.length === 0 ? [] : given.length === 1 && given[0]?.text === "-" ? reading.forBash ? [] : [unreadStart("-")] : [...text(given)];
+    return given.length === 0 ? [] : given.length === 1 && given[0]?.text === "-" ? reading.rulesOf === "bash" ? [] : [unreadStart("-")] : [...text(given)];
   }
   if (name === "cmd") {
     const run = cmdRunText(args.map((word) => word.known === "fixed" ? word.text : word.text.replace(OPEN_PART, OPEN_SIGN)))?.words ?? [];
@@ -129,11 +132,11 @@ function startedFromWords(name: string, stage: readonly StageWord[], reading: Te
   }
   if (name === "start-process") {
     const given = after(/^-a[a-z]*$/iu), place = after(/^-f[a-z]*$/iu);
-    const first = args[startedProgramAt(name, stage) - 1], file = place?.[0] ?? (first?.text.startsWith("-") ? undefined : first);
+    const first = args[startedProgramAt(name, stage, reading.rulesOf !== undefined) - 1], file = place?.[0] ?? (first?.text.startsWith("-") ? undefined : first);
     if (file === undefined) return [];
     const words = given ?? args.slice(args.indexOf(file) + 1);
     const end = words.findIndex((word) => word.known === "fixed" && /^-(?:no|wait|pass|work|win|verb|red|cred|load|use|env)[a-z]*$/iu.test(word.text));
-    return command([file, ...(end < 0 ? words : words.slice(0, end)).flatMap((word): StageWord[] => (word.text.match(/(?:"[^"]*"?|[^\s,"])+/gu) ?? []).map((part) => part.replaceAll('"', ""))
+    return command([file, ...(end < 0 ? words : words.slice(0, end)).flatMap((word): StageWord[] => (reading.rulesOf ? (word.text.match(/(?:"[^"]*"?|[^\s,"])+/gu) ?? []).map((part) => part.replaceAll('"', "")) : word.text.split(/[\s,]+/u).filter(Boolean))
       .map((part) => ({ known: word.known !== "fixed" && part.includes("$") ? "open" : "fixed", text: part })))]);
   }
   if (!SHELLS.includes(name) && name !== "wsl") return [];

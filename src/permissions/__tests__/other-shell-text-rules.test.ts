@@ -142,7 +142,7 @@ describe.runIf(process.platform === "win32")("text that a Bash line gives to cmd
     expect(denied(line).analysisRefused).toBeUndefined();
   });
 
-  it.each(TWINS)("%s gets the answer of %s", (line, bash, pattern) => {
+  it.each(TWINS)("%s gets the answer of %s", (line = "", bash = "", pattern) => {
     expect([denied(line), asked(line)]).toEqual([pattern ? { pattern } : {}, pattern]);
     expect([denied(bash), asked(bash)]).toEqual([denied(line), asked(line)]);
   });
@@ -188,6 +188,9 @@ describe("text that a PowerShell line gives to another PowerShell", () => {
   it("is read behind every short form of -EncodedCommand", () => {
     expect(answer(`pwsh -en ${encoded("git push")}`).pattern).toBe("PowerShell(git push *)");
     expect(answer(`pwsh -en ${encoded("git status")}`)).not.toMatchObject({ pattern: expect.anything() });
+  });
+  it.each(["Start-Process -Wait git -ArgumentList push", "Start-Process git -ArgumentList '-C \"C:\\my dir\" push'", "Start-Process powershell -Verb RunAs -ArgumentList '-Command \"git push\"'"])("%s is read with its switches and quotes", (command) => {
+    expect(answer(command).pattern).toBe("PowerShell(git push *)");
   });
   it.each([["pwsh -EncodedCommand abc", "abc"], ["'git status' | pwsh -c -", "-"]])("%s keeps open whether a rule is met", (command, word) => {
     expect(answer(command)).toEqual({ analysisRefused: true, undecided: { word, pattern: "PowerShell(git push *)" } });
