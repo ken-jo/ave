@@ -225,6 +225,8 @@ export interface RunTurnOptions {
   /** Caller-chosen id for the turn's host-injected input row (initial guidance or an agent message), so the caller can
    * ask afterwards whether the row stayed: committed, or kept by a failed turn that sent it. */
   hostInjectionId?: string;
+  /** The host goes on with the goal of the chat. For the transcript only: the row is not shown or summarized as typed. */
+  continuesGoal?: true;
   a2aCausalContext?: A2AAgentCausalContext;
   inputOrigin: ChatInputOrigin;
   /** Required with `inputOrigin: "user-keyboard"` and spent by the turn; nothing else makes a turn the user's own. */

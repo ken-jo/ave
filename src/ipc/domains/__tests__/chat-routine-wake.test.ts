@@ -6,6 +6,8 @@ import { createConversationSurfaceRuntime } from "../../../engine/conversation-s
 import { fakeLlmSettings } from "../../../shared/__tests__/fake-llm-settings.js";
 import { sessionAuthorityWithheld } from "../../../shared/turn-extension-policy.js";
 import { inScheduledWake as wake } from "../../../__tests__/support/scheduled-wake.js";
+import { makeSessionGoalStore } from "../../../__tests__/test-helpers.js";
+import type { SessionGoalStore } from "../../../main/session-goal-store.js";
 import type { ConversationStreamEventSink } from "../../handlers/chat-stream.js";
 
 vi.mock("electron", () => ({ ipcMain: { handle: vi.fn() } }));
@@ -31,7 +33,7 @@ vi.mock("../../handlers/chat-stream.js", async (original) => ({
 
 const SESSION = "33333333-3333-4333-8333-333333333333";
 
-async function setup(activeTurn = false) {
+async function setup(activeTurn = false, sessionGoalStore?: SessionGoalStore) {
   streamed.length = 0;
   const { registerChatHandlers } = await import("../chat.js");
   const { wakeRoutineChat } = await import("../../../main/app-state.js");
@@ -46,6 +48,7 @@ async function setup(activeTurn = false) {
       getHistory: () => ({ length: 0, getMessages: () => [] }),
     },
     conversationSurfaceRuntime: createConversationSurfaceRuntime(),
+    sessionGoalStore,
     settingsService: { get: vi.fn((key?: string) => (key === "llm" ? fakeLlmSettings() : {})), patch: vi.fn(async () => undefined) },
     memoryManager: {
       sessions: {
@@ -93,6 +96,17 @@ describe("waking a chat for a connected schedule", () => {
     (await import("../../../main/app-state.js")).resetMainWindowsForTests();
     refusal = toolRefusal;
     expect(await wake(() => wakeRoutineChat(SESSION, turn))).toEqual({ status: "failed", reason });
+  });
+
+  it("does not go on with a goal that a run set while no window shows its chat", async () => {
+    const { store } = makeSessionGoalStore();
+    const wakeRoutineChat = await setup(false, store);
+    (await import("../../../main/app-state.js")).resetMainWindowsForTests();
+    const withheld = <T>(run: () => Promise<T>): Promise<T> => wake(async () => { await store.set(SESSION, "finish it"); return run(); });
+    expect(await wakeRoutineChat(SESSION, { ...turn, withheld })).toEqual({ status: "ran" });
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(store.get(SESSION)).toMatchObject({ status: "running", round: 0 });
+    expect(streamed).toHaveLength(1);
   });
 
   it("answers not-open for a chat no tile holds", async () => {

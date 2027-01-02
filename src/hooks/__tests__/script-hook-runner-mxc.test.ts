@@ -366,7 +366,7 @@ describe("plugin hook under a selected container backend", () => {
       expect(settled).toBe(false);
       await vi.advanceTimersByTimeAsync(200);
       const result = await pending;
-      expect(result).toMatchObject({ decision: "deny", timedOut: true });
+      expect(result).toMatchObject({ decision: "deny", timedOut: true, failure: "timeout" });
       expect(result.reason).toBe(t("be_scriptHookRunner.containedSettleDeadline", { ms: 20 + TOOL_TIMEOUT_POLICY.windowsProcessTreeKillMs, code: "hook-settle-deadline" }));
       expect(stuck.holder.release).toHaveBeenCalled();
     } finally {
@@ -379,7 +379,7 @@ describe("plugin hook under a selected container backend", () => {
     fake.holder.release.mockRejectedValue(new MxcProcessCleanupError("death unverified"));
     state.holderSpawn.mockResolvedValue(fake.holder);
     const result = await runOneHookScript(pluginHook(), PAYLOAD);
-    expect(result.decision).toBe("deny");
+    expect(result).toMatchObject({ decision: "deny", failure: "host-error", timedOut: false });
     expect(result.reason).toBe(t("be_scriptHookRunner.containedTerminationUnverified", { detail: "death unverified", code: "hook-termination-unverified" }));
   });
 
