@@ -978,6 +978,32 @@ describe("a sub-agent gets its model by its task", () => {
     expect(llm).toEqual(saved);
   });
 
+  it.each([
+    [429, "TASK_STATE_FAILED"],
+    [503, "TASK_STATE_INPUT_REQUIRED"],
+  ] as const)("keeps the easy model's %i in the turn when the hard model returns 503", async (status, expected) => {
+    const { models, runner, spawn, sessions, callTool, script } = await delegating();
+    callTool("a");
+    const { childSessionId } = await spawn({ maxRounds: 1 });
+    expect(models).toEqual([EASY]);
+    const failure = (statusCode: number): StreamEvent => {
+      const error = statusCode === 429 ? "Too many requests" : "Service unavailable";
+      return { type: "error", error, providerError: { origin: "provider", statusCode, isRetryable: true, messagePreview: error } };
+    };
+    for (const code of [status, 503]) {
+      for (let i = 0; i < 5; i++) script.push([failure(code)]);
+    }
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"], shouldAdvanceTime: true, advanceTimeDelta: 100 });
+    try {
+      const result = await runner.resume(childSessionId, "Continue.", "Search", undefined, ORIGIN, "two");
+      expect(result).toMatchObject({ ok: false, stopReason: "stream-error", toolCallCount: 0 });
+      expect(models.slice(1)).toEqual([EASY, EASY, EASY, EASY, EASY, HARD, HARD, HARD, HARD, HARD]);
+      expect(sessions.loadSessionMetadata(childSessionId)?.subAgentTaskState).toBe(expected);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("offers the same tools on either model", async () => {
     const { offered, spawn } = await delegating();
     await spawn();

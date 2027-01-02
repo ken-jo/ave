@@ -211,6 +211,31 @@ export class SessionSearchIndex {
     }
   }
 
+  // Use the integer primary key. Looking up each sessionId individually would
+  // scan the whole (unindexed) content table once per conversation.
+  sessionIdsAfter(afterRowId: string): unknown {
+    const start = afterRowId === "0" ? -0x8000_0000_0000_0000n : BigInt(afterRowId) + 1n;
+    if (start > 0x7fff_ffff_ffff_ffffn) return [];
+    return this.db?.prepare("SELECT CAST(rowid AS TEXT), sessionId FROM sessions_fts WHERE rowid >= ? ORDER BY rowid LIMIT 128")
+      .raw().all(start);
+  }
+
+  // Take the write lock before checking that the inventory is still valid.
+  // A second sessionId scan inside this transaction would block the UI.
+  insertMissingSessions(rows: readonly IndexedSessionInput[], assertCurrent: () => void): void {
+    const db = this.db;
+    if (!db || rows.length === 0 || rows.length > 128) throw new Error("Session index unavailable");
+    db.transaction(() => {
+      assertCurrent();
+      const insert = db.prepare(INSERT_SESSION_ROW);
+      const removeGap = db.prepare("DELETE FROM session_search_gaps WHERE sessionId = ?");
+      for (const row of rows) {
+        removeGap.run(row.sessionId);
+        insertSessionRow(db, insert, row);
+      }
+    }).immediate();
+  }
+
   hasSession(sessionId: string): boolean {
     if (!this.db) return false;
     try {

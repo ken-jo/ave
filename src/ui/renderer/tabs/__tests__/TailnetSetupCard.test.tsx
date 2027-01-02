@@ -579,6 +579,17 @@ describe("TailnetSetupCard", () => {
       expect(screen.queryByTestId("tailnet-own-device-admission-error")).toBeNull();
     });
 
+    it.each([true, null])("says that switching off was not saved, with the saved state read as %s", async (ownDeviceAdmission) => {
+      const { api, setOwnDeviceAdmission } = makeApi({
+        snapshots: [configuredSnapshot({ ownDeviceAdmission: true }), configuredSnapshot({ ownDeviceAdmission })],
+      });
+      setOwnDeviceAdmission.mockResolvedValueOnce({ ok: false, error: "ended-not-saved" });
+      render(<TailnetSetupCard api={api} onCreateInvitation={() => undefined} />);
+      fireEvent.click(await screen.findByTestId("tailnet-own-device-admission-release"));
+      expect(await screen.findByTestId("tailnet-own-device-admission-error")).toHaveTextContent("Disconnected for now, but this could not be saved.");
+      expect(screen.getByTestId("tailnet-own-device-admission-release")).toBeInTheDocument();
+    });
+
     it("offers only withdrawal when the initial automatic approval status is unreadable", async () => {
       const { api } = makeApi({ snapshot: configuredSnapshot({ ownDeviceAdmission: null }) });
       render(<TailnetSetupCard api={api} onCreateInvitation={() => undefined} />);

@@ -1,4 +1,5 @@
 /** Pairing identifies an account but grants no access; sharing requires a separate owner action. Snapshots exclude raw logins, conversation IDs, pairing bindings, and invitation codes. */
+import { ENDED_NOT_SAVED } from "./ended-not-saved.js";
 import { hasUserKeyboardIntent, type UserKeyboardIntent } from "./chat-origin.js";
 import { UUID_PATTERN } from "./uuid.js";
 import { hasExactKeys, isRecord } from "./is-record.js";
@@ -25,6 +26,7 @@ const TAILNET_SHARING_ERROR_CODES = [
   "tailnet-sharing-input-invalid",
   "tailnet-sharing-operation-rejected",
   "tailnet-sharing-unavailable",
+  ENDED_NOT_SAVED,
 ] as const;
 export type TailnetSharingErrorCode = (typeof TAILNET_SHARING_ERROR_CODES)[number];
 

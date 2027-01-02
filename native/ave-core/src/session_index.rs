@@ -76,6 +76,7 @@ enum Command {
     Begin {
         token: String,
         rebuild: bool,
+        generation: Option<String>,
     },
     Rows {
         token: String,
@@ -221,9 +222,17 @@ struct Batch {
 }
 
 impl Batch {
-    fn start(home: &Path, token: String, rebuild: bool, stop: Arc<AtomicBool>) -> Option<Self> {
+    fn start(
+        home: &Path,
+        token: String,
+        rebuild: bool,
+        generation: Option<String>,
+        stop: Arc<AtomicBool>,
+    ) -> Option<Self> {
         let path: Vec<u16> = home.as_os_str().encode_wide().collect();
-        let stage = SearchStage::begin(&path, rebuild, &|| !stop.load(Ordering::Relaxed))?;
+        let stage = SearchStage::begin(&path, rebuild, generation.as_deref(), &|| {
+            !stop.load(Ordering::Relaxed)
+        })?;
         let db = open(&home.join("search").join(stage.name()), true)?;
         unsafe {
             sqlite3_progress_handler(db.0, 1000, stopped, Arc::as_ptr(&stop).cast_mut().cast());
@@ -579,14 +588,19 @@ impl IndexWriter {
                     Command::Discard => {
                         self.receipt = Some(SearchStage::discard(&path, live)?);
                     }
-                    Command::Begin { token, rebuild } => {
+                    Command::Begin {
+                        token,
+                        rebuild,
+                        generation,
+                    } => {
                         if token.len() != 32 || !token.bytes().all(|v| v.is_ascii_hexdigit()) {
                             return None;
                         }
                         let stop = Arc::new(AtomicBool::new(false));
                         let (home, id, flag) = (home.to_owned(), token.clone(), stop.clone());
-                        return self
-                            .run(token, stop, move || Batch::start(&home, id, rebuild, flag));
+                        return self.run(token, stop, move || {
+                            Batch::start(&home, id, rebuild, generation, flag)
+                        });
                     }
                     _ => unreachable!(),
                 }

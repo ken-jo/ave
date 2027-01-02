@@ -62,6 +62,8 @@ const adapterImports = new Map([
   ["jsonl-record-file.js", new Set(["parseJsonlLines", "parseJsonlRecords", "serializeJsonlRecords"])],
   ["feature-namespace.js", new Set([
     "fileStamp", "observeStorageNotices", "reportRoutineReadFailure", "storageNoticeBody",
+    // None of these writes: a read snapshot, the text of a record, an error, and the fixed place a notice names.
+    "SeenFile", "storedJsonText", "DamagedStoreError", "storageNoticeFile",
     // Damage handling binds the lock, each rotation slot and cleanup to the source authority.
     "prepareJsonWrite", "readStoredJson", "removeDamageCopy",
     "openFeatureNamespace", "prepareAuthorityFileDirectory", "quarantineAuthorityJson", "readJsonFileOrEmpty", "writeAuthorityFileAtomicAtPath", "writeAuthorityFileAtomicAtPathIf", "writeNewNamespaceFile"])],

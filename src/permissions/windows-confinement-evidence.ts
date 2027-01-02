@@ -1,10 +1,13 @@
 import { windowsExtensionPlan, type SandboxWindowsSubstrateInfo } from "../shared/sandbox-capability-info.js";
+import { createLogger } from "../lib/logger.js";
 import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
 import { getWindowsConfinementRoute } from "./os-sandbox.js";
-import { checkBootStart } from "./mxc-start-watch.js";
+import { checkBootStart, mxcQuitSignal } from "./mxc-start-watch.js";
 import { onWindowsExtensionIntegrityLoss } from "./windows-extension-integrity-loss.js";
-import { detectHostMxcPrerequisites, getHostWxcExecIdentity, isSharedMxcStartLoss, probeHostMxcPowerShellStart, resolveHostWxcExecPath, type WindowsPlatformIncompatibilityCode } from "./mxc-windows.js";
+import { detectHostMxcPrerequisites, getHostWxcExecIdentity, isSharedMxcStartLoss, probeHostMxcPowerShellStart, probeHostMxcStartWithoutProxy, resolveHostWxcExecPath, type WindowsPlatformIncompatibilityCode } from "./mxc-windows.js";
 import { detectMxcShellCapability, getExtensionBackendPlan, getWindowsConfinementIntentEpoch, getWindowsSandboxSubstrate, withdrawWindowsContainerRoutes } from "./sandbox-capability.js";
+
+const log = createLogger("windows-confinement-evidence");
 
 export type WindowsBackendState = "operational" | "absent" | "unavailable";
 
@@ -152,10 +155,34 @@ export class WindowsBackendEvidenceOwner {
   }
 }
 
-async function probeContainerPowerShellStart(check?: "availability") {
-  const launcher = getHostWxcExecIdentity();
-  await resolveHostWxcExecPath(launcher);
-  return await probeHostMxcPowerShellStart(launcher, check);
+/** Every start of this file after boot's own goes through here: none begins after a quit, and a quit ends the running one. */
+async function startUntilQuit<T>(start: (quit: AbortSignal) => Promise<T>): Promise<T> {
+  mxcQuitSignal.throwIfAborted();
+  const result = await start(mxcQuitSignal);
+  mxcQuitSignal.throwIfAborted();
+  return result;
+}
+
+function probeContainerPowerShellStart(check?: "availability") {
+  return startUntilQuit(async quit => {
+    const launcher = getHostWxcExecIdentity();
+    await resolveHostWxcExecPath(launcher);
+    return await probeHostMxcPowerShellStart(launcher, check, quit);
+  });
+}
+
+/** Spacing between the fixed checks that commands can trigger: it doubles while they find nothing and starts over after a loss. */
+function checkPause() {
+  const { windowsContainerConfirmationMinIntervalMs: min, windowsContainerConfirmationMaxIntervalMs: max } = TOOL_TIMEOUT_POLICY;
+  let intervalMs = 0;
+  let notBefore = Number.NEGATIVE_INFINITY;
+  return {
+    running: () => performance.now() < notBefore,
+    begin(lost: boolean): void {
+      intervalMs = lost ? min : Math.min(max, Math.max(min, intervalMs * 2));
+      notBefore = performance.now() + intervalMs;
+    },
+  };
 }
 
 const containerEvidenceListeners = new Set<() => void>();
@@ -245,6 +272,48 @@ export async function probeWindowsBootContainer(launcher: string) {
   }
 }
 
+/**
+ * Whether PowerShell was seen to start in a container without a proxy entry. Only a parser asks: until this is proven, and
+ * once a fixed start did not pass, the parser keeps the form of every other shell. Only a fixed check writes it. A parser
+ * that ended without an answer causes a check, whose result no parsed text can choose.
+ */
+let parserStart: { readonly launcher: string; proven: boolean } | undefined;
+let parserStartCheck: Promise<void> | undefined;
+const parserStartPause = checkPause();
+
+export function parserStartsWithoutProxy(launcher: string): boolean {
+  return parserStart?.proven === true && parserStart.launcher === launcher;
+}
+
+async function judgeParserStart(record: NonNullable<typeof parserStart>): Promise<void> {
+  const before = record.proven;
+  const reason = await startUntilQuit(quit => probeHostMxcStartWithoutProxy(record.launcher, quit))
+    .then(result => result.state === "available" ? undefined : result.reason, () => "launch-rejected");
+  if (mxcQuitSignal.aborted || parserStart !== record) return;
+  record.proven = reason === undefined;
+  if (reason !== undefined) log.warn({ reason }, "the PowerShell parser keeps its proxy entry until restart");
+  else if (!before) log.info("the PowerShell parser starts without a proxy entry");
+}
+
+/** Boot's own check, after the shell route is published. Nothing waits for it. */
+export async function checkParserStart(launcher: string): Promise<void> {
+  parserStart = { launcher, proven: false };
+  await judgeParserStart(parserStart);
+}
+
+/** After a parser without a proxy entry ended without an answer: any fixed start that does not pass takes the form back. */
+export function recheckParserStart(): Promise<void> {
+  const record = parserStart;
+  if (record?.proven !== true) return Promise.resolve();
+  if (parserStartCheck !== undefined) return parserStartCheck;
+  if (parserStartPause.running()) return Promise.resolve();
+  parserStartCheck = judgeParserStart(record).finally(() => {
+    parserStartPause.begin(!record.proven);
+    parserStartCheck = undefined;
+  });
+  return parserStartCheck;
+}
+
 /** Voids the named evidence now. Asynchronous failure observers report through `reportWindowsBackendLoss` instead. */
 export function invalidateWindowsBackendEvidence(_backend?: WindowsBackend): void {
   containerBackendLossEpoch += 1;
@@ -299,8 +368,7 @@ function applyWindowsBackendLoss(observed: ObservedWindowsBackend): boolean {
 }
 
 let confirmation: Promise<void> | undefined;
-let confirmationIntervalMs = 0;
-let confirmationNotBefore = Number.NEGATIVE_INFINITY;
+const confirmationPause = checkPause();
 
 /**
  * Tests the shared backend with a fixed command after an ambiguous shell completion. One confirmation runs at a time and
@@ -313,7 +381,7 @@ export function recheckWindowsContainerBackendAfterShellFailure(dispatch?: Windo
     if (dispatch.backend !== "container" || observed === undefined || !containerBackend.isObserved(observed.measured)) return Promise.resolve();
   }
   if (confirmation !== undefined) return confirmation;
-  if (performance.now() < confirmationNotBefore) return Promise.resolve();
+  if (confirmationPause.running()) return Promise.resolve();
   const route = extensionRoute();
   const flight: Promise<void> = (async () => {
     let lossReason: "probe-failed" | "runtime-root-unproved" | undefined;
@@ -328,9 +396,7 @@ export function recheckWindowsContainerBackendAfterShellFailure(dispatch?: Windo
       withdrawWindowsContainerRoutes(lossReason);
       invalidateWindowsBackendEvidence("container");
     }
-    const { windowsContainerConfirmationMinIntervalMs: min, windowsContainerConfirmationMaxIntervalMs: max } = TOOL_TIMEOUT_POLICY;
-    confirmationIntervalMs = lossReason !== undefined ? min : Math.min(max, Math.max(min, confirmationIntervalMs * 2));
-    confirmationNotBefore = performance.now() + confirmationIntervalMs;
+    confirmationPause.begin(lossReason !== undefined);
   })().finally(() => {
     if (confirmation === flight) confirmation = undefined;
   });

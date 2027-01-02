@@ -7,7 +7,7 @@ import type { ModelPick } from "../../shared/orchestrator.js";
 import type { ChatRouteRef } from "../../shared/chat-route.js";
 import type { GenericMessage } from "../llm/types.js";
 import type { TurnCallbacks, WorkspaceRootRevocationOptions } from "./types.js";
-import { SessionTranscriptCorruptError } from "../../memory/session-repository.js";
+import { SessionTranscriptCorruptError, type SessionMetadata } from "../../memory/session-repository.js";
 import { normalizeToolPairInvariant } from "../conversation-history.js";
 import { endShellSession } from "../../tools/shell-tools.js";
 import { disposeSessionFileReads } from "../../tools/file-read-state.js";
@@ -343,9 +343,13 @@ export async function loadSession(
   self: ConversationLoop,
   sessionId: string,
   lease?: SessionTransitionLease,
+  childMetadata?: SessionMetadata,
 ): Promise<boolean> {
     if (lease === undefined) throw new Error("conversation-loop:session-transition-lease-required");
     self.assertSessionTransitionLease(lease);
+    if (self.sessionKind === "subagent") {
+      if (childMetadata?.sessionKind !== "subagent" || self.sessionId !== sessionId) return false;
+    } else if (childMetadata) return false;
     const outgoingSessionId = lease.sessionId;
     const leavingStartFiredFor = self.sessionStartFiredFor;
     const leavingSessionMeta = self.sessionMetaForLifecycle();
@@ -361,7 +365,7 @@ export async function loadSession(
     // window must already see this one.
     self.sessionLoadTarget = sessionId;
     try {
-      return await loadHeldSession(self, sessionId, outgoingSessionId, leavingStartFiredFor, leavingSessionMeta, lease);
+      return await loadHeldSession(self, sessionId, outgoingSessionId, leavingStartFiredFor, leavingSessionMeta, lease, childMetadata);
     } finally {
       self.sessionLoadTarget = null;
     }
@@ -374,11 +378,12 @@ async function loadHeldSession(
   leavingStartFiredFor: string | null,
   leavingSessionMeta: ReturnType<ConversationLoop["sessionMetaForLifecycle"]>,
   lease: SessionTransitionLease,
+  childMetadata?: SessionMetadata,
 ): Promise<boolean> {
     const sessions = self.deps.memoryManager.sessions;
     const source = sessions.largeResumeSource?.(sessionId);
-    const messages = source ? [] : self.sessionKind === "subagent"
-      ? await sessions.loadChildForResume(sessionId)
+    const messages = source ? [] : childMetadata
+      ? await sessions.loadChildForResume(sessionId, childMetadata)
       : sessions.loadSession(sessionId);
     if (!messages) return false;
 
@@ -415,7 +420,9 @@ async function loadHeldSession(
     self.replaceSessionIdentity(sessionId);
     self.sessionStartFiredFor = null;
     self.sessionSource = "resume";
-    const sessionMeta = self.deps.memoryManager.sessions.loadSessionMetadata(sessionId);
+    // Rehydrate from the snapshot that authorized this child. The transition to
+    // WORKING still checks the current binding under the metadata write lock.
+    const sessionMeta = childMetadata ?? sessions.loadSessionMetadata(sessionId);
     self.sessionKind = sessionMeta?.sessionKind ?? "main";
     self.sessionToolHelp = self.sessionKind === "main" ? sessionMeta?.toolHelp : undefined;
     self.sessionRoutineId = sessionMeta?.routineId ?? null;
@@ -436,7 +443,7 @@ async function loadHeldSession(
       self.history.clear();
       self.history.clearUserQuoteEvidence();
     }
-    if (source) pendingResume.set(self, { epoch: self.sessionEpoch, source });
+    if (source) pendingResume.set(self, { epoch: self.sessionEpoch, source, childMetadata });
     else pendingResume.delete(self);
     self.history.restore(source ? [] : withSummaryBoundary(normalized.messages, {
       compactNum: sessionMeta?.branchedFromCompactNum ?? 0,
@@ -472,7 +479,7 @@ async function loadHeldSession(
   }
 
 type LargeResume = NonNullable<ReturnType<ConversationLoop["deps"]["memoryManager"]["sessions"]["largeResumeSource"]>>;
-const pendingResume = new WeakMap<ConversationLoop, { epoch: number; source: LargeResume }>();
+const pendingResume = new WeakMap<ConversationLoop, { epoch: number; source: LargeResume; childMetadata?: SessionMetadata }>();
 
 /** A display page conveys no model authority. Prepare only after the submitted prompt is admitted. */
 export async function prepareLargeResume(self: ConversationLoop, target: string, signal: AbortSignal, callbacks?: TurnCallbacks) {
@@ -501,7 +508,7 @@ export async function prepareLargeResume(self: ConversationLoop, target: string,
   const draft = draftLargeResume(self, onPlanning);
   const { messages, replay, count, commit, schedules, recentTurnStarts } = await pending.source(signal, draft.preview);
   check();
-  const metadata = self.deps.memoryManager.sessions.loadSessionMetadata(target);
+  const metadata = pending.childMetadata ?? self.deps.memoryManager.sessions.loadSessionMetadata(target);
   let rows: GenericMessage[];
   if (messages) {
     rows = withSummaryBoundary(messages as GenericMessage[], {

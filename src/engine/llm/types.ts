@@ -72,6 +72,8 @@ export interface MessageMeta {
    * so it stays in history (the next request repeats the last one); a row that was never sent is removed instead.
    */
   failedTurn?: true;
+  /** Local mailbox entries already carried by this retained, failed sub-agent guidance row. */
+  resumeGuidanceReceipts?: readonly string[];
   /**
    * What a host-injected user row is, stamped where it is written, so a reload renders it as the live view did:
    * `guidance` (queued or initial guidance, hook context), `agent-message` (the input of a turn an agent started), or
@@ -597,6 +599,8 @@ export type StreamEvent =
       classification?: string;
       /** Billed usage of a response that completed but is not an answer (a provider decline). */
       usage?: TokenUsage;
+      /** A previous attempt in this call was not a verified, unbilled 503. Never sent to the provider. */
+      uncertainPriorAttempt?: true;
       providerError?: ProviderErrorDiagnostics;
     };
 

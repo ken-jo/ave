@@ -77,6 +77,46 @@ function makeCtx(): { ctx: BootContext; registry: InstanceType<typeof ToolRegist
 }
 
 describe("setupWorkflowStores — tool and idle-scheduler wiring", () => {
+  it("retries unreadable task and goal sidecars without replacing saved steps or refunding goal rounds", async () => {
+    const { ctx } = makeCtx();
+    const { SessionRepository } = await import("../../../memory/session-repository.js");
+    const id = "5b2e9248-42cd-4c68-87eb-c4f3cb940613";
+    const fresh = "f0f9dcf5-c2c6-4789-804b-6edf7b0e7a86";
+    const sessions = new SessionRepository({ aveDir: TEST_HOME });
+    const previous = { id: "first", status: "completed" as const, content: "saved task" };
+    const spent = { round: 39, ceiling: 100, createdAt: "2026-01-01T00:00:00Z" };
+    try {
+      await sessions.saveSessionMetadata(id, {
+        tasks: [previous],
+        goal: { ...spent, text: "saved goal", status: "running", updatedAt: spent.createdAt },
+      });
+      await setupWorkflowStores(ctx, [{ sessions } as never]);
+      const { sessionTasksStore: tasks, sessionGoalStore: goals } = ctx;
+      const changed = vi.fn();
+      tasks.onChange(changed);
+      goals.onChange(changed);
+      const unavailable = vi.spyOn(sessions, "readSessionMetadataStrict").mockReturnValue({ failure: "locked" });
+      expect(() => tasks.list(id)).toThrow(/locked/);
+      expect(() => goals.get(id)).toThrow(/locked/);
+      expect(() => tasks.add(id, ["unsafe"])).toThrow(/locked/);
+      expect(() => goals.set(id, "unsafe")).toThrow(/locked/);
+      expect(changed).not.toHaveBeenCalled();
+      unavailable.mockRestore();
+      expect(sessions.loadSessionMetadata(id)).toMatchObject({ tasks: [previous], goal: { ...spent, text: "saved goal" } });
+      await tasks.add(id, ["next"]);
+      await goals.set(id, "updated");
+      expect(sessions.loadSessionMetadata(id)).toMatchObject({
+        tasks: [previous, { content: "next", status: "pending" }],
+        goal: { ...spent, text: "updated" },
+      });
+      expect(tasks.list(fresh)).toEqual([]);
+      expect(goals.get(fresh)).toBeNull();
+    } finally {
+      ctx.idleScheduler?.stop();
+      sessions.closeSearchIndex();
+    }
+  });
+
   it("names a child approval from its owning root conversation", async () => {
     const { ctx } = makeCtx();
     const rootSessionId = "5b2e9248-42cd-4c68-87eb-c4f3cb940613";

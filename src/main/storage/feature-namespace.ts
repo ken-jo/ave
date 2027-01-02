@@ -1,11 +1,11 @@
 /** Private feature storage; Windows boundary creation belongs to boot. */
 import { randomBytes } from "node:crypto";
 import { constants, lstatSync, promises as fs } from "node:fs";
-import { join, dirname, isAbsolute, relative, resolve, sep } from "node:path";
+import { basename, join, dirname, isAbsolute, relative, resolve, sep } from "node:path";
 import type { FileHandle } from "node:fs/promises";
 import { platform } from "node:process";
-import { aveHome, AVE_HOME_PROTECTED_DIRECTORIES } from "../../shared/ave-home.js";
-import { readAveHomeInputSync } from "../../shared/ave-home-trust.js";
+import { aveHome, defaultAveHome, AVE_HOME_PROTECTED_DIRECTORIES } from "../../shared/ave-home.js";
+import { readAveHomeInputSync, type AveHomeInput } from "../../shared/ave-home-trust.js";
 import { admitWindowsReparse, pinWindowsPaths } from "../../shared/windows-path-facts.js";
 import { createLogger } from "../../lib/logger.js";
 import { preserveRecoveryCopy, removeRecoveryCopies } from "../../lib/recovery-copy.js";
@@ -90,7 +90,16 @@ async function createExclusiveChild(parent: string, name: string, assertStillVal
 
 const savedFeatures = ["alerts", "work-board", "subagent-messaging", "telegram-bridge",
   "local-models", "permissions", "plugins", "a2a-remote"] as const;
-type StorageNotice = "device" | "replay" | "blocked" | "saved" | "remote" | "skills" | "routines"
+/** Stores that stop rather than start new. Each has two notices: the file cannot be read now, or its content is damaged. */
+const stoppedStores = {
+  routines: ["routine", "routines.json"],
+  skills: ["skills", "approvals.json"],
+  replay: ["a2a-remote", "exact-send-replay.json"],
+  remote: ["a2a-remote", "client-state.json"],
+  device: ["tailnet", "own-device-admission.json"],
+} as const;
+type StoppedStore = keyof typeof stoppedStores;
+type StorageNotice = StoppedStore | `${StoppedStore}Damaged` | "blocked" | "saved"
   | "transcript" | "boardEmpty" | "boardPartial" | "stars" | typeof savedFeatures[number];
 
 // Only fixed product names may appear in the relative recovery hint. Keep
@@ -128,6 +137,16 @@ export function storageNoticeBody(notice: StorageNotice) {
   return isSavedFeature(notice) ? "saved" : notice;
 }
 
+/** Where a person finds the damaged file, in the form the system's own file window takes. The file name is fixed and the account is not named. */
+export function storageNoticeFile(notice: StorageNotice): string {
+  const store = (Object.keys(stoppedStores) as StoppedStore[]).find(name => notice === `${name}Damaged`);
+  if (!store) return "";
+  const home = aveHome();
+  const windows = platform === "win32";
+  const folder = home === defaultAveHome() ? [windows ? "%USERPROFILE%" : "~", basename(home)] : [basename(home)];
+  return [...folder, ...stoppedStores[store]].join(windows ? "\\" : "/");
+}
+
 let onStorageNotice: ((notice: StorageNotice) => void) | undefined;
 
 /** Only a category may leave the store. Never send paths, account IDs or payloads. */
@@ -145,11 +164,13 @@ export function observeStorageNotices(deliver: (notice: StorageNotice) => void):
 export interface StoredJsonOptions {
   /** Optional read ceiling for stored data outside the home trust manifest. */
   uncoveredMaxBytes?: number;
-  blockedNotice?: "device" | "replay" | "routines" | "skills" | "remote";
+  blockedNotice?: StoppedStore;
   savedNotice?: "stars";
   policy?: "preserve" | "block" | "cache";
   authority?: boolean;
   validate?: (raw: unknown) => boolean;
+  /** Judge the bytes the caller already holds, so that what it read is what it compares later. */
+  from?: SeenFile;
 }
 
 type StoredJson =
@@ -157,8 +178,25 @@ type StoredJson =
   | { state: "intact"; value: unknown }
   | { state: "damaged"; bytes: Buffer; value?: unknown };
 
+function readInput(path: string, options: StoredJsonOptions): AveHomeInput {
+  try {
+    const input = readAveHomeInputSync(path, { requireRegularFile: true, uncoveredMaxBytes: options.uncoveredMaxBytes ?? Infinity });
+    if (input.status !== "untrusted" || input.reason !== "unreadable") return input;
+  } catch (error) {
+    reportUnreadable(options);
+    throw error;
+  }
+  reportUnreadable(options);
+  throw new Error("Stored data cannot be read");
+}
+
+/** The file is there and cannot be read now. Each of these stores reads it again on its next use. */
+function reportUnreadable({ blockedNotice }: StoredJsonOptions): void {
+  if (blockedNotice) onStorageNotice?.(blockedNotice);
+}
+
 async function inspectJson(path: string, options: StoredJsonOptions): Promise<StoredJson> {
-  const input = readAveHomeInputSync(path, { requireRegularFile: true, uncoveredMaxBytes: options.uncoveredMaxBytes ?? Infinity });
+  const input = options.from?.input ?? readInput(path, options);
   if (input.status === "untrusted" && input.reason === "unreadable") throw new Error("Stored data cannot be read");
   if (input.status === "absent") return { state: "missing" };
   if (input.status === "untrusted") return { state: "untrusted" };
@@ -181,6 +219,43 @@ export function fileStamp(path: string): string | undefined {
   return [file.dev, file.ino, file.ctimeNs, file.mtimeNs, file.size].join(":");
 }
 
+const fileIdentity = (stamp: string): string => stamp.split(":", 2).join(":");
+
+/**
+ * A file as a store last read or wrote it. A backup, a virus scan or a changed attribute moves the stamp and leaves the file as it was,
+ * so a moved stamp is settled by reading again: the same file with the same bytes is unchanged. A file put in its place is not,
+ * whatever it holds.
+ */
+export class SeenFile {
+  private constructor(private readonly path: string, private stamp: string | undefined, readonly input: AveHomeInput) {}
+
+  static read(path: string, options: StoredJsonOptions = {}): SeenFile {
+    const stamp = fileStamp(path);
+    const input = readInput(path, options);
+    if (fileStamp(path) !== stamp) throw new Error("Stored data changed during read");
+    return new SeenFile(path, stamp, input);
+  }
+
+  /** What this process has just written, without reading it back. */
+  static written(path: string, text: string): SeenFile {
+    return new SeenFile(path, fileStamp(path), { status: "trusted", bytes: Buffer.from(text) });
+  }
+
+  get present(): boolean {
+    return this.stamp !== undefined;
+  }
+
+  unchanged(): boolean {
+    const now = fileStamp(this.path);
+    if (now === this.stamp) return true;
+    if (!now || !this.stamp || fileIdentity(now) !== fileIdentity(this.stamp) || this.input.status !== "trusted") return false;
+    const again = readAveHomeInputSync(this.path, { requireRegularFile: true, uncoveredMaxBytes: Infinity });
+    if (again.status !== "trusted" || !again.bytes.equals(this.input.bytes) || fileStamp(this.path) !== now) return false;
+    this.stamp = now;
+    return true;
+  }
+}
+
 export async function preserveDamagedFile(filePath: string, original: Uint8Array, notice: StorageNotice | null = "saved"): Promise<void> {
   const backup = `${filePath}.damaged.bak`;
   const created = await preserveRecoveryCopy(backup, original, preparePrivateFileDirectory, bindAveHomeAuthority(filePath));
@@ -195,13 +270,21 @@ export async function removeDamageCopy(filePath: string): Promise<void> {
   await removeRecoveryCopies(`${filePath}.damaged.bak`, path => files.remove(path, { force: true }), bindAveHomeAuthority(filePath));
 }
 
+export class DamagedStoreError extends Error {}
+
 async function blockedJson(path: string, input: StoredJson, options: StoredJsonOptions): Promise<void> {
   if (options.policy !== "block") return;
   if (input.state === "untrusted") throw new Error("Stored data is not trusted");
   if (input.state === "damaged") {
-    onStorageNotice?.(options.blockedNotice ?? "blocked");
-    await preserveDamagedFile(path, input.bytes, null);
-    throw new Error("Stored data is damaged and requires recovery");
+    let notice: StorageNotice = "blocked";
+    try {
+      await preserveDamagedFile(path, input.bytes, null);
+      // This notice says that there is a copy.
+      if (options.blockedNotice) notice = `${options.blockedNotice}Damaged`;
+    } finally {
+      onStorageNotice?.(notice);
+    }
+    throw new DamagedStoreError("Stored data is damaged and requires recovery");
   }
 }
 
@@ -216,17 +299,17 @@ export async function readStoredJson<T>(
 // Inspect the actual destination inside the caller's write queue. A missing
 // path is the only state in which creation can proceed without an old value.
 export async function prepareJsonWrite(path: string, options: StoredJsonOptions = {}): Promise<() => boolean> {
-  const version = fileStamp(path);
-  const input = await inspectJson(path, options);
+  const file = SeenFile.read(path, options);
+  const input = await inspectJson(path, { ...options, from: file });
   if (input.state === "untrusted") throw new Error("Stored data is not trusted");
   if (input.state === "damaged" && options.policy !== "cache") {
     await blockedJson(path, input, options);
     await preserveDamagedFile(path, input.bytes, options.savedNotice);
   }
-  if ((input.state === "missing") !== (version === undefined) || fileStamp(path) !== version) {
+  if ((input.state === "missing") === file.present || !file.unchanged()) {
     throw new Error("Stored data changed during read");
   }
-  return () => fileStamp(path) === version;
+  return () => file.unchanged();
 }
 
 /** Move a damaged JSON file aside to `<file>.corrupt-<ms>-<hex>.bak`. False when the move failed, which is logged: the file is still there. */
@@ -282,11 +365,13 @@ export function writeAuthorityFileAtomicAtPath(filePath: string, body: string | 
     : writeFileAtomicAtPath(filePath, body));
 }
 
+export const storedJsonText = (value: unknown): string => `${JSON.stringify(value, null, 2)}\n`;
+
 /** Atomically write `value` (serialized as pretty JSON + trailing newline) to `<dir>/<name>`, under the contract {@link writeFileAtomicAtPath} states. */
 export async function writeJsonAtomic<T>(dir: string, name: string, value: T, options: StoredJsonOptions = {}): Promise<void> {
   const path = join(dir, name);
   const current = await prepareJsonWrite(path, options);
-  const body = `${JSON.stringify(value, null, 2)}\n`;
+  const body = storedJsonText(value);
   // Stage, sync and close off the main thread. Keep only the final freshness
   // check and rename together, including on each transient Windows retry.
   const validate = () => {

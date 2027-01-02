@@ -263,6 +263,22 @@ describe("AskUserQuestionCard — multi-question", () => {
 });
 
 describe("SessionTasksPanel", () => {
+  it("lets the user retry a failed initial task read without clearing the plan", async () => {
+    const listSessionTasks = vi.fn<AveApi["listSessionTasks"]>()
+      .mockRejectedValueOnce(new Error("private path"))
+      .mockResolvedValueOnce([{ id: "a", content: "check the saved task", status: "pending" }]);
+    const clearSessionTasks = vi.fn<AveApi["clearSessionTasks"]>();
+    const api = fakeApi({ listSessionTasks, clearSessionTasks });
+    render(<SessionTasksPanel api={api} sessionId="tasks" />);
+    const retry = await screen.findByRole("button", { name: `${t("sessionTasksPanel.readFailed")} ${t("common.retry")}` });
+    expect(screen.queryByText("private path")).toBeNull();
+    fireEvent.click(retry);
+    await screen.findByTestId("session-tasks-panel");
+    expect(listSessionTasks.mock.calls).toEqual([["tasks"], ["tasks"]]);
+    expect(screen.queryByText(t("sessionTasksPanel.readFailed"))).toBeNull();
+    expect(clearSessionTasks).not.toHaveBeenCalled();
+  });
+
   // The chip is the trigger; the list opens in a popover (portalled to body,
   // so assertions on the list go through `document.body` / screen queries).
   // Requires the chip to be rendered already (items loaded), so callers await
@@ -595,7 +611,7 @@ describe("SessionTasksPanel", () => {
     expect(queryByTestId("session-tasks-panel")).toBeNull();
   });
 
-  it("ignores malformed initial session-tasks snapshots", async () => {
+  it("offers another retry if both task snapshots are malformed", async () => {
     const api = fakeApi({
       listSessionTasks: () => Promise.resolve(null) as never,
     });
@@ -606,6 +622,10 @@ describe("SessionTasksPanel", () => {
       await Promise.resolve();
     });
     expect(queryByTestId("session-tasks-panel")).toBeNull();
+    const retry = screen.getByRole("button");
+    await act(async () => { fireEvent.click(retry); });
+    expect(screen.getByRole("button").hasAttribute("disabled")).toBe(false);
+    expect(screen.getByText(t("sessionTasksPanel.readFailed"))).toBeTruthy();
   });
 
   it("clears the panel when the store emits an empty list, then repopulates on the next plan", async () => {
@@ -747,6 +767,34 @@ describe("SessionGoalPanel", () => {
     });
     return rendered;
   }
+
+  it("retries a failed goal read for the current session", async () => {
+    const getSessionGoal = vi.fn<AveApi["getSessionGoal"]>()
+      .mockRejectedValueOnce(new Error("private goal"))
+      .mockResolvedValueOnce(GOAL);
+    await mount(fakeApi({ getSessionGoal }));
+    const retry = screen.getByRole("button", { name: `${t("sessionGoalPanel.readFailed")} ${t("common.retry")}` });
+    fireEvent.click(retry);
+    await screen.findByText(GOAL.text);
+    expect(getSessionGoal.mock.calls).toEqual([["session-goal"], ["session-goal"]]);
+    expect(screen.queryByText(t("sessionGoalPanel.readFailed"))).toBeNull();
+  });
+
+  it("keeps a live goal when the retry fails late", async () => {
+    let push!: Parameters<AveApi["onSessionGoalChanged"]>[0];
+    let reject!: (reason: Error) => void;
+    const getSessionGoal = vi.fn<AveApi["getSessionGoal"]>()
+      .mockRejectedValueOnce(new Error("locked"))
+      .mockImplementationOnce(() => new Promise((_resolve, fail) => { reject = fail; }));
+    await mount(fakeApi({ getSessionGoal, onSessionGoalChanged: listener => { push = listener; return () => {}; } }));
+    const retry = screen.getByRole("button");
+    fireEvent.click(retry);
+    expect(retry.hasAttribute("disabled")).toBe(true);
+    await act(async () => { push({ sessionId: "session-goal", goal: GOAL }); });
+    await act(async () => { reject(new Error("late failure")); });
+    expect(screen.getByTestId("session-goal-text").textContent).toBe(GOAL.text);
+    expect(screen.queryByText(t("sessionGoalPanel.readFailed"))).toBeNull();
+  });
 
   it("hides when the session has no goal", async () => {
     const { container } = await mount(fakeApi());

@@ -1,5 +1,6 @@
 /** Keep setup reachable when sharing is unavailable; main validates and persists the complete proposed observer
  * configuration. */
+import { ENDED_NOT_SAVED } from "../../../shared/ended-not-saved.js";
 import { useCallback, useEffect, useState } from "react";
 import { useTranslation } from "../../../i18n/react.js";
 import type { TranslateFn } from "../../../i18n/translate.js";
@@ -113,6 +114,8 @@ export function tailnetObserverErrorText(code: string, t: (key: string) => strin
       return t("tailnetObserver.errorKeyboardIntent");
     case "tailnet-observer-unavailable":
       return t("tailnetObserver.errorUnavailable");
+    case ENDED_NOT_SAVED:
+      return t("formatIpcError.endedNotSaved");
     default:
       return t("tailnetObserver.errorGeneric");
   }
