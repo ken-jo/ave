@@ -116,7 +116,7 @@ export const TAILNET_WORK_REVIEW_STYLE = `
   #output-execution-cards pre { max-block-size: min(45vh, 25rem); overflow: auto; }
   #approval-cards { display: grid; gap: 14px; min-inline-size: 0; overflow-wrap: anywhere; }
   #approval-cards:empty { display: none; }
-  #approval-cards article { min-inline-size: 0; overflow: hidden; border-radius: 14px; background: hsl(var(--surface)); box-shadow: 0 0 0 1px hsl(var(--border)), 0 0 18px 2px hsl(var(--signal-fill) / .26); }
+  #approval-cards article { min-inline-size: 0; overflow: hidden; border-radius: 14px; background: hsl(var(--surface)); box-shadow: 0 0 0 1px hsl(var(--border)), var(--signal-halo); }
   #approval-cards article[data-settled] { box-shadow: 0 0 0 1px hsl(var(--border)); color: hsl(var(--muted-foreground)); }
   #approval-cards article > header { display: flex; align-items: center; gap: 8px; padding: 11px 14px; border-block-end: 1px solid hsl(var(--border)); }
   #approval-cards h3 { flex: 1; margin: 0; font-size: 14px; font-weight: 600; }

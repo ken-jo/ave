@@ -6,9 +6,12 @@ const ROLES = [
   "background", "foreground", "muted", "muted-foreground", "border", "primary", "primary-foreground", "destructive-fill", "signal-fill",
 ] as const satisfies readonly (keyof ThemeTokens)[];
 
+/** As in the app's stylesheet, which a page outside its windows cannot load. */
+const HALO = "--signal-halo: 0 0 18px 2px hsl(var(--signal-fill) / 0.26);";
+
 function roles(dark: boolean): string {
   const { tokens, surfaces } = resolveTheme(resolveAppearanceScheme({ ...DEFAULT_APPEARANCE, mode: "system" }, dark));
-  return [`--surface: ${surfaces.surface};`, ...ROLES.map((role) => `--${role}: ${tokens[role]};`)].join(" ");
+  return [HALO, `--surface: ${surfaces.surface};`, ...ROLES.map((role) => `--${role}: ${tokens[role]};`)].join(" ");
 }
 
 /** The colour roles of Ave's own light and dark themes under their own names, for a page outside the app's windows. */

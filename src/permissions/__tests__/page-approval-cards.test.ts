@@ -284,7 +284,7 @@ describe("a host without a window (--serve)", () => {
   it("refuses at once what only the computer allows, for nobody is there", async () => {
     const gate = serve();
     gate.listRequestedOutputCards(phone().page);
-    await expect(gate.requestAndWait(ask({ toolName: "write_file", source: "builtin", reasonDetail: { protectedEntry: "application-home" } as never }))).resolves.toMatchObject({ choice: "deny-once" });
+    await expect(gate.requestAndWait(ask({ toolName: "write_file", source: "builtin", protectedWrite: { entries: ["application-home"] } }))).resolves.toMatchObject({ choice: "deny-once" });
   });
 
   it("knows at each question whether the sender is there", () => {

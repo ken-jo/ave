@@ -108,6 +108,8 @@ function isMissingWindowsRevisionPath(cwd: string, revision: string): boolean {
 
 // How a protected-write reason starts; the approval card tells the reasons apart by these.
 export const POSSIBLY_PROTECTED_WRITE = "The write target may be protected: ";
+/** Stands where the text of a write target is not known. */
+export const UNNAMED_OPERAND = "unresolved operand";
 export const UNRESOLVED_WRITE = "The write target's identity is unresolved: ";
 export const CLONES_REPOSITORY = "Clones ";
 export const CREATES_REPOSITORY = "Creates a git repository (.git) at ";
@@ -3051,7 +3053,7 @@ function findShellPathPolicyViolationInDecision(
       if (targetProof && words.some((word, index) => argv[index] === undefined && (isTransferData(word, projectedSlots.transferValues?.get(index))
         || ["curl", "wget"].includes(verb) && isQuotedRemoteUrl(word) && word.parts.some((part) => part.kind === "substitution")))) targetProof.composedTransfer = true;
       for (const unknown of unknowns) {
-        if (isUnknownWriteTarget(verb, unknown, argv, knownArgv, projectedSlots, words[unknown])) onUnknownWrite?.(`${POSSIBLY_PROTECTED_WRITE}${words[unknown]?.source.raw ?? "unresolved operand"}`);
+        if (isUnknownWriteTarget(verb, unknown, argv, knownArgv, projectedSlots, words[unknown])) onUnknownWrite?.(`${POSSIBLY_PROTECTED_WRITE}${words[unknown]?.source.raw ?? UNNAMED_OPERAND}`);
         else if (evidence && words[unknown]?.source.raw.startsWith("~/")) {
           for (const candidate of expandShellTildePaths(words[unknown]!.source.raw)) checkPath(candidate, words[unknown]!.source.raw, projectedCwd, "read");
         }
