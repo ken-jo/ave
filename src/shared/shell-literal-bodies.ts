@@ -4,7 +4,7 @@ import { wrapperCommand } from "../permissions/rules/shell-prefix-policy.js";
 import { isEncodedPowerShellParameter } from "../permissions/rules/powershell-encoded-command.js";
 import { stripCommandPath } from "./shell-effective-command.js";
 import { parseShellSyntax } from "./shell-parser.js";
-import { separateCmdPrograms } from "./windows-native-command-operands.js";
+import { bareCmdText } from "./windows-native-command-operands.js";
 import { sep } from "node:path";
 
 interface LiteralShellBody {
@@ -26,16 +26,6 @@ function executableName(value: string): string {
 
 const NPM_VALUE_OPTION = /^(?:-[a-z]*[pw]|--(?:before|cache|cafile|globalconfig|https?-proxy|include|location|loglevel|node-options|noproxy|omit|otp|package|prefix|proxy|registry|scope|script-shell|tag|userconfig|workspace))$/u;
 
-/** cmd text with each command bare: without the `(`, `@` and `call` before it and the `)` that closes such a group. */
-function bareCmdText(text: string): string {
-  let open = 0;
-  return text.replace(/"[^"]*"|(^\s*|[&|]\s*)((?:[@(]\s*|call\s+)+)|\)[\s)]*/giu, (found, before: string | undefined, lead: string | undefined, at: number) => {
-    if (lead !== undefined) { open += lead.split("(").length - 1; return before ?? ""; }
-    if (!found.startsWith(")") || !/^(?:$|[&|<>]|\d>)/u.test(text.slice(at + found.length, at + found.length + 2))) return found;
-    return found.replace(/\)/gu, (close) => { if (open === 0) return close; open -= 1; return ""; });
-  });
-}
-
 /** The command text of `npx -c`, `npx --call` and `npm exec -c`. On Windows cmd runs it: the text is read as that of `cmd /c`, and also as Bash where it parses. */
 export function packageCallBodies(argv: readonly LiteralShellArgument[]): LiteralShellBody[] {
   const name = typeof argv[0] === "string" ? executableName(argv[0]).replace(/\.cmd$/u, "") : "";
@@ -51,7 +41,7 @@ export function packageCallBodies(argv: readonly LiteralShellArgument[]): Litera
       if (sep !== "\\") return [{ text, dialect: "posix", index: at, packageCall: true }];
       // Both readings follow cmd's `cd /d` as a plain `cd`.
       const entered = bareCmdText(text).replace(/(^|[&|]\s*)(?:cd|chdir)\s*\/d\s+(?=[^\s&|])/giu, "$1cd ");
-      const command: LiteralShellBody = { text: separateCmdPrograms(entered), dialect: "powershell", index: at, packageCall: true };
+      const command: LiteralShellBody = { text: entered, dialect: "powershell", index: at, packageCall: true };
       // cmd's `set NAME=value` is no Bash `set`; it does nothing to a path.
       const slashed = entered.replace(/\\(?!")/gu, "/").replace(/(^|[&|]\s*)set\s+\w+=[^&|<>"'$`]*/giu, "$1: ");
       try { parseShellSyntax(slashed); } catch { return [command]; }
@@ -182,7 +172,7 @@ export function literalShellBodies(
     if (shellOption?.[1]) return [{ text: shellOption[1], dialect: name === "bash" ? "bash" : "posix", index }];
     const start = index + 1;
     const values = strings(powerShell || commandShell ? argv.slice(start) : argv.slice(start, start + 1));
-    return values?.length ? [{ text: commandShell ? separateCmdPrograms(bareCmdText(values.join(" "))) : values.join(" "), dialect: powerShell || commandShell ? "powershell" : name === "bash" ? "bash" : "posix", index: start }] : [];
+    return values?.length ? [{ text: commandShell ? bareCmdText(values.join(" ")) : values.join(" "), dialect: powerShell || commandShell ? "powershell" : name === "bash" ? "bash" : "posix", index: start }] : [];
   }
   const stdinSelected = argv.length === 1 || argv[1] === "-"
     || argv.slice(1).some(value => typeof value === "string" && /^-[A-Za-z]*s[A-Za-z]*$/u.test(value))

@@ -66,20 +66,76 @@ const SPACED_PROGRAM_WITH_SLASH = new RegExp(String.raw`${CMD_LEAD}(?=[^\s"&|()<
 
 /** Text for cmd with a space where cmd ends a program's name: `node/temp/x.js` starts `node` with `/temp/x.js`. A path stays as it is:
  * cmd starts all of `C:\bin/tool` when that file exists, and `C:\bin` when not. */
-export function separateCmdPrograms(text: string): string {
+function separateCmdPrograms(text: string): string {
   return text.replace(COMMAND_IN_CMD_TEXT, (found, before: string | undefined, lead: string, name: string) =>
     before === undefined ? found : `${before}${lead.replace(/cmd(?:\.(?:exe|com))?(?=\/)/giu, "$& ")}${name} `);
+}
+
+const CMD_BUILTIN_NAMES = "type|copy|move|ren|rename|del|erase|dir|md|mkdir|rd|rmdir|cd|chdir|pushd|echo|call|start|mklink";
+const CMD_BUILTIN = new RegExp(String.raw`^(${CMD_BUILTIN_NAMES})(?=[.\\/:,;=\s]|$)[\s,;=]*`, "iu");
+const NESTED_CMD_BUILTIN = new RegExp(String.raw`(/c\s[\s@,;=]*)(${CMD_BUILTIN_NAMES})(?=[.\\/:])`, "giu");
+
+/** The one split of cmd text: every command without quotes and without what cmd skips in front of a name, the name cut at its slash. */
+function splitCmdText(text: string): string[] {
+  return separateCmdPrograms(text).replaceAll('"', "").split(/[&|()\r\n]+/u)
+    // cmd needs no space behind its own commands: `type..\x`, `dir/b`.
+    .map((command) => command.replace(/^[\s@,;=]+/u, "").replace(CMD_BUILTIN, "$1 ")
+      .replace(NESTED_CMD_BUILTIN, "$1$2 ").trim()).filter(Boolean);
 }
 
 /** The commands in text for cmd as their words, every part that could name a path a word of its own; undefined where cmd itself would still change them. */
 export function cmdTextCommands(text: string): string[][] | undefined {
   if (/[%^]/u.test(text)) return undefined;
-  const commands = separateCmdPrograms(text).replaceAll('"', "").split(/[&|()\r\n]+/u);
+  const commands = splitCmdText(text);
   // Behind a redirect in front, the program is not the first word. A quoted program name with a space and a slash may end at either.
-  if (SPACED_PROGRAM_WITH_SLASH.test(text) || commands.some((command) => /^[\s@,;=]*\d?[<>]/u.test(command))) return undefined;
-  return commands
-    // cmd needs no space behind its own commands: `type..\x`, `dir/b`.
-    .map((command) => command.replace(/(^|[\s@])(type|copy|move|ren|rename|del|erase|dir|md|mkdir|rd|rmdir|cd|chdir|pushd|echo|call|start|mklink)(?=[.\\/:])/giu, "$1$2 ")
-      .split(/[\s<>,;=+]+/u).map((word, index) => index === 0 ? word.replace(/^@+/u, "") : word).filter(Boolean))
-    .filter((words) => words.length > 0);
+  if (SPACED_PROGRAM_WITH_SLASH.test(text) || commands.some((command) => /^\d?[<>]/u.test(command))) return undefined;
+  return commands.map((command) => command.split(/[\s<>,;=+]+/u).filter(Boolean)
+    .map((word, index, words) => /^\/[ck]$/iu.test(words[index - 1] ?? "") ? word.replace(/^@+/u, "") : word));
+}
+
+const CMD_REDIRECT = /"[^"]*"|(?:(?<![^\s&|(])\d)?[<>]{1,2}(?:&\d?|[\s,;=]*(?:"[^"]*"|[^\s"&|()<>,;=])+)/gu;
+const NESTED_CMD = /^(?:cmd(?:\.(?:exe|com))?(?:\s*\/{1,2}[a-z](?=[\s/]))*\s*\/{1,2}[ck](?=\s)|call(?=[\s,;=]))[\s@,;=]*/iu;
+const RUNS_A_LATER_WORD = /^(?:if|else|for|do|start)$/iu;
+const READS_A_COMMAND = /(?:^|[\\/])(?:cmd|powershell|pwsh|bash|sh|wsl|call|if|for|start)(?:\.(?:exe|com))?$/iu;
+const MAX_LATER_WORDS = 16;
+const FIRST_NAME = new RegExp(String.raw`${CMD_LEAD}((?:"[^"]*"|[^\s"&|()<>,;=])+)|"[^"]*"`, "giu");
+const LATER_SPACED_PATH = /(?:^|[\s&|(@,;=])(?:if|else|for|do|start)[\s,;=][^&|]*"(?=[^"]*\s)(?=[^"]*\\)[^"]*"/iu;
+
+/** A program's path with a space in quotes as its last part alone: `"C:\a b\git.exe" push` starts `git.exe`. */
+const withoutSpacedFolders = (text: string): string => text.replace(FIRST_NAME, (found, before: string | undefined, lead: string, name: string) => {
+  const last = name?.includes("\\") && /\s/u.test(name) ? name.replaceAll('"', "").split("\\").at(-1) ?? "" : "";
+  return before === undefined || last === "" ? found : `${before}${lead}${last}`;
+});
+
+/**
+ * The programs that text for cmd starts, each with its arguments as spelled. Redirects, `call` and a cmd inside the text are left out.
+ * Behind `if`, `for` and `start` every later word may be the program, so each is one. `exact` is false where another program than these may start.
+ */
+export function cmdTextPrograms(text: string): { commands: string[][]; exact: boolean } {
+  let exact = !/[%^]/u.test(text) && !SPACED_PROGRAM_WITH_SLASH.test(text) && !LATER_SPACED_PATH.test(text);
+  const plain = text.replaceAll("^", "").replace(CMD_REDIRECT, (found) => found.startsWith('"') ? found : " ");
+  const commands = splitCmdText(withoutSpacedFolders(plain)).flatMap((command) => {
+    let run = command;
+    for (let inner = NESTED_CMD.exec(run); inner !== null; inner = NESTED_CMD.exec(run)) run = run.slice(inner[0].length).replace(CMD_BUILTIN, "$1 ");
+    const builtin = CMD_BUILTIN.test(run);
+    const [, name = "", rest = ""] = /^([^\s,;=]*)([\s\S]*)$/u.exec(run) ?? [];
+    const words = [name, ...rest.split(builtin ? /[\s,;=]+/u : /\s+/u).map((word, index) => index < 2 ? word.replace(/^[,;=]+/u, "") : word)].filter(Boolean);
+    if (/[/<>]/u.test(name)) exact = false;
+    if (!RUNS_A_LATER_WORD.test(name)) return words.length > 0 ? [words] : [];
+    const later = words.slice(1);
+    if (later.length > MAX_LATER_WORDS || later.some((word) => READS_A_COMMAND.test(word))) { exact = false; return [words]; }
+    return [words, ...later.map((_, index) => later.slice(index))];
+  });
+  return { commands, exact };
+}
+
+/** cmd text with each command bare, its quotes and order kept: without what stands before a name, the quotes around a plain one and the `)` that closes a group. */
+export function bareCmdText(text: string): string {
+  let open = 0;
+  const bare = text.replace(/"[^"]*"|(^\s*|[&|]\s*)((?:[@(,;=]\s*|call[\s,;=]+)+)|\)[\s)]*/giu, (found, before: string | undefined, lead: string | undefined, at: number) => {
+    if (lead !== undefined) { open += lead.split("(").length - 1; return before ?? ""; }
+    if (!found.startsWith(")") || !/^(?:$|[&|<>]|\d>)/u.test(text.slice(at + found.length, at + found.length + 2))) return found;
+    return found.replace(/\)/gu, (close) => { if (open === 0) return close; open -= 1; return ""; });
+  });
+  return separateCmdPrograms(bare.replace(/(^\s*|[&|]\s*)"([\w.-]+)"(?=[\s/&|]|$)|"[^"]*"/gu, (found, before: string | undefined, name: string) => before === undefined ? found : before + name));
 }

@@ -207,3 +207,21 @@ describe.each([
     );
   });
 });
+
+describe("a saved deny rule and the program that cmd starts", () => {
+  const deny = (text: string, quote = "'") => shellDenyOnBoundedPrefix({ command: `cmd /c ${quote}${text}${quote}`, dialect: "powershell", cwd,
+    ruleScopes: [[{ pattern: "PowerShell(git push *)", action: "deny", shellRuleVersion: SHELL_RULE_CANONICAL_VERSION }]] });
+
+  it.each([
+    "git push", "\"git\" push", "\"git.exe\" push", "g\"it\" push", "\"C:\\a b\\git.exe\" push", "a\" \"b\\git.exe push", ",git push", ";git push", "=git push", "(git push)", "(;git push)", "@git push",
+    ";@git push", "echo a&;git push", "echo a & \"git\" push", "call git push", "call;git push", "cmd /c ;git push", "cmd /c \"git\" push", "cmd /s/c git push", ">x git push", "2>nul git push",
+    "<nul git push", "git >x push", ">\"a b\" \"git\" push", "if 1==1 git push", "if exist a (echo a) else git push", "for %i in (1) do git push", "start git push", "start \"my title\" /b git push",
+    "git push %x%", "g^it push", "git\tpush --force", "start cmd /c git push", "C:\\tools/git push", "start \"\" \"C:\\a b\\git.exe\" push",
+  ])("denies cmd /c '%s'", (text) => expect(deny(text)).toEqual({ pattern: "PowerShell(git push *)" }));
+
+  it.each(["start a b c d e f g h i j k l m n o p git push", "%x% push"])("does not pass cmd /c '%s', whose program it cannot name", (text) =>
+    expect(deny(text)).toEqual({ analysisRefused: true }));
+
+  it.each(["git status", "\"git\" status", ";git status", ">x git status", "if exist a git status", "echo git push", "npm run \"git push\"", "git commit -m \"git push\"", "start \"\" npm run dev", "git log --format=push", "dir/b src"])(
+    "leaves cmd /c '%s' alone", (text) => expect(deny(text)).toEqual({ unreadable: true }));
+});
