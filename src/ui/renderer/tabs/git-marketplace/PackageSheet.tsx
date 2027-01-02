@@ -24,6 +24,7 @@ import type {
   SourceWarning,
   UpdatePlanView,
 } from "../../../../shared/git-marketplace.js";
+import { hookRunLine, serverRunLine } from "../../../../shared/git-marketplace.js";
 import { BackgroundWorkList } from "../../components/BackgroundWorkList.js";
 import type { PluginBackgroundWork } from "../../../../shared/plugin-background-work.js";
 import { ComponentStartNotice } from "./ComponentStartNotice.js";
@@ -632,7 +633,7 @@ export function PackageSheet({ api, alertsApi, onOpenPluginSettings, onOpenModel
                           onCheckedChange={(checked) => setApprovedMcpServers((current) => ({ ...current, [name]: checked === true }))} />
                         <span className="space-y-1">
                           <span className="block font-medium">{t("gitMarketplace.review.mcpConsent", { name })}</span>
-                          <code className="block break-all">{server.transport === "stdio" ? [server.command, ...(server.args ?? [])].join(" ") : server.url}</code>
+                          <code className="block break-all">{serverRunLine(server)}</code>
                           {server.transport === "stdio" && <span className="block">{t("gitMarketplace.review.mcpCwd", { cwd: server.cwd })}</span>}
                           {server.auth === "api-key" && <span className="block">{t("gitMarketplace.review.mcpCredential")}</span>}
                         </span>
@@ -651,7 +652,7 @@ export function PackageSheet({ api, alertsApi, onOpenPluginSettings, onOpenModel
                           onCheckedChange={(checked) => setApprovedHooks((current) => ({ ...current, [index]: checked === true }))} />
                         <span className="space-y-1">
                           <span className="block font-medium">{t("gitMarketplace.review.hookConsent", { event: hook.event })}</span>
-                          <code className="block break-all">{hook.command.join(" ")}</code>
+                          <code className="block break-all">{hookRunLine(hook)}</code>
                           {hook.matcher && <span className="block">{hook.matcher}</span>}
                           <span className="block">{t("gitMarketplace.review.hookTimeout", { timeout: hook.timeoutMs })}</span>
                         </span>

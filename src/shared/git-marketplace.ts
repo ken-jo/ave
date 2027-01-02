@@ -364,13 +364,26 @@ export type ComponentStartConfinement = "off" | "contained" | "contained-or-ask"
 
 export type ConsentJson = null | boolean | number | string | ConsentJson[] | { [key: string]: ConsentJson };
 
-/** Checkpoint distinguishes catalog and staged-byte evidence; null after means removal, added means a new component. Changed paths are display-only. */
+/** Checkpoint distinguishes catalog and staged-byte evidence; null after means removal, added means a new component. Changed paths are display-only.
+ * `runs` is display-only too: what a server or hook ran in the installed version and runs in this one, one command line
+ * or address to an item, read from the two versions' own declarations. The approval binds the digest alone. */
 export interface ConsentDeltaEntry {
   field: string;
   checkpoint: "catalog" | "staged";
   before: ConsentJson | "unknown";
   after: ConsentJson;
   changedFiles?: { code: string[]; nonCode: string[] };
+  runs?: { before?: string[]; after?: string[] };
+}
+
+/** What a bundled server runs, as the review shows it: its command line, or the address it calls. */
+export function serverRunLine(server: { transport: "stdio"; command: string; args?: readonly string[] } | { transport: "http"; url: string }): string {
+  return server.transport === "stdio" ? [server.command, ...(server.args ?? [])].join(" ") : server.url;
+}
+
+/** What a bundled hook runs, as the review shows it: its command line, or the address it calls. */
+export function hookRunLine(hook: { command: readonly string[]; handlerType?: "http"; http?: { url: string } }): string {
+  return hook.handlerType === "http" && hook.http ? hook.http.url : hook.command.join(" ");
 }
 
 export type ConsentDelta = ConsentDeltaEntry[];

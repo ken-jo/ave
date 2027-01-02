@@ -4,14 +4,18 @@ import type { AgentPluginComponents, IndexVersion } from "../../catalog/types.js
 import { payloadFile as file } from "../../__tests__/fixtures/package-files.js";
 import {
   agentPluginConsent,
+  agentPluginRuns,
   catalogDelta,
   contentConsent,
+  extensionRuns,
+  installedExtensionRuns,
   mcpConsent,
   parseConsentFingerprint,
   pluginConsent,
   requireConsentEqual,
   stagedDelta,
   unknownConsent,
+  withRuns,
   type ConsentFingerprint,
 } from "../consent.js";
 
@@ -271,5 +275,64 @@ describe("storage", () => {
     expect(parseConsentFingerprint(JSON.parse(JSON.stringify(print)), "consent")).toEqual(print);
     expect(() => parseConsentFingerprint({ ...print, extra: 1 }, "consent")).toThrow(/unknown field/u);
     expect(() => parseConsentFingerprint({ ...print, kind: "widget" }, "consent")).toThrow(/package kind/u);
+  });
+});
+
+describe("what a changed server or hook ran and runs: shown, never decided on", () => {
+  const D1 = "1".repeat(64), D2 = "2".repeat(64);
+
+  it("reads an agent plugin's command lines and addresses by consent field", () => {
+    const runs = agentPluginRuns(components({
+      mcpServers: {
+        notes: { transport: "stdio", command: "node", args: ["dist/server.js"], cwd: "dist", digest: D1 },
+        remote: { transport: "http", url: "https://mcp.example.com/notes", digest: D2 },
+      },
+      hooks: [
+        { event: "PreToolUse", command: ["node", "dist/hook.js"], timeoutMs: 5000, digest: D1 },
+        { event: "Stop", command: [], handlerType: "http", http: { url: "https://hooks.example.com/stop", method: "POST" }, timeoutMs: 5000, digest: D2 },
+      ],
+    }));
+    expect(Object.fromEntries(runs)).toEqual({
+      "mcpServer:notes": ["node dist/server.js"],
+      "mcpServer:remote": ["https://mcp.example.com/notes"],
+      "hook:0": ["node dist/hook.js"],
+      "hook:1": ["https://hooks.example.com/stop"],
+    });
+  });
+
+  it("reads an extension's command lines from the files that declare them, and nothing from a file it cannot read", () => {
+    const { document, files } = pluginPayload();
+    expect(Object.fromEntries(extensionRuns(document, files))).toEqual({
+      "mcpServer:notes": ["node ../dist/server.js"],
+      "hook:audit": [expect.stringMatching(/^node \S+\/hooks\/audit\.js$/u)],
+    });
+    expect(Object.fromEntries(installedExtensionRuns(files) ?? [])).toEqual(Object.fromEntries(extensionRuns(document, files)));
+    const damaged = files.map((item) => item.path === "mcp/notes.json" ? file("mcp/notes.json", "{") : item);
+    expect([...extensionRuns(document, damaged).keys()]).toEqual(["hook:audit"]);
+    expect(installedExtensionRuns(files.filter((item) => item.path !== "plugin.json"))).toBeNull();
+    expect(installedExtensionRuns([file("plugin.json", "{")])).toBeNull();
+  });
+
+  it("puts each side on its row only where the consent record knows that side", () => {
+    const installed = new Map([["hook:0", ["node old.js"]], ["mcpServer:notes", ["node server.js"]], ["hook:2", ["node gone.js"]]]);
+    const next = new Map([["hook:0", ["node new.js"]], ["mcpServer:notes", ["node server.js"]], ["hook:1", ["node added.js"]]]);
+    const delta = withRuns([
+      { field: "hook:0", checkpoint: "staged", before: D1, after: D2 },
+      { field: "mcpServer:notes", checkpoint: "staged", before: "unknown", after: D2 },
+      { field: "hook:1", checkpoint: "staged", before: null, after: D2 },
+      { field: "hook:2", checkpoint: "staged", before: D1, after: null },
+      { field: "hook:9", checkpoint: "staged", before: D1, after: D2 },
+      { field: "capabilities", checkpoint: "catalog", before: ["a"], after: ["a", "b"] },
+    ], installed, next);
+    expect(delta.map((entry) => entry.runs)).toEqual([
+      { before: ["node old.js"], after: ["node new.js"] },
+      { after: ["node server.js"] },
+      { after: ["node added.js"] },
+      { before: ["node gone.js"] },
+      undefined,
+      undefined,
+    ]);
+    // The digests the approval binds are the ones the delta had.
+    expect(delta.map(({ before, after }) => [before, after])).toEqual([[D1, D2], ["unknown", D2], [null, D2], [D1, null], [D1, D2], [["a"], ["a", "b"]]]);
   });
 });

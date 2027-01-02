@@ -426,7 +426,8 @@ describe("the update review (§18.7.3)", () => {
     expect(stage).toHaveBeenCalledTimes(1);
     expect(review.consentDelta).toEqual(expect.arrayContaining([
       expect.objectContaining({ field: "authority.capabilities", checkpoint: "catalog", before: ["notes:read"], after: ["notes:read", "notes:write"] }),
-      expect.objectContaining({ field: "hook:audit", checkpoint: "staged", before: null }),
+      // A new hook's row carries what it runs, read from the staged bytes; nothing of the installed version stands beside it.
+      expect.objectContaining({ field: "hook:audit", checkpoint: "staged", before: null, runs: { after: [expect.stringMatching(/^node \S+\/dist\/hooks\/audit\.js$/u)] } }),
     ]));
     expect(review.codeFreeChange).toBe(false);
     const hook = review.reviewComponents.find((component) => component.field === "hook:audit");
@@ -494,6 +495,10 @@ describe("the update review (§18.7.3)", () => {
     await edit({ "plugins/alpha/dist/README.md": "# alpha\n\nBetter words.\n" });
     const review = await harness.service.planUpdate(KEY);
     expect(review.consentDelta).toEqual([expect.objectContaining({ field: "hook:audit", changedFiles: { code: [], nonCode: ["dist/README.md"] } })]);
+    // Both versions' command lines travel with the row; they are the same here, and the one-row review is unchanged by them.
+    const runs = review.consentDelta[0]?.runs;
+    expect(runs?.before).toEqual([expect.stringMatching(/^node \S+\/dist\/hooks\/audit\.js$/u)]);
+    expect(runs?.after).toEqual(runs?.before);
     expect(review.codeFreeChange).toBe(true);
   });
 });

@@ -613,7 +613,7 @@ describe("component approval of an approval-pending agent plugin (§18.7.5)", ()
     state: "approval-pending",
     pendingApproval: {
       installId,
-      consentDelta: [{ field: "mcpServer:search", checkpoint: "staged", before: "a".repeat(64), after: "b".repeat(64) }],
+      consentDelta: [{ field: "mcpServer:search", checkpoint: "staged", before: null, after: "b".repeat(64), runs: { after: ["node dist/search.js"] } }],
       components: [{ name: "search", digest: "c".repeat(64), approvalDigest: "b".repeat(64) }],
     },
   });
@@ -625,6 +625,9 @@ describe("component approval of an approval-pending agent plugin (§18.7.5)", ()
     const dialog = await screen.findByTestId("git-marketplace:approval");
     const approve = within(dialog).getByTestId("git-marketplace:approval:approve");
     expect(approve).toBeDisabled();
+    // The box the person checks stands beside what the server runs, not beside a digest.
+    expect(within(dialog).getByTestId("git-marketplace:consent-runs:mcpServer:search")).toHaveTextContent("실행node dist/search.js");
+    expect(dialog.textContent).not.toMatch(/[0-9a-f]{12}/u);
     fireEvent.click(within(dialog).getByTestId("git-marketplace:consent-approve:mcpServer:search"));
     fireEvent.click(approve);
     await waitFor(() => expect(fake.market.approveComponents).toHaveBeenCalledWith(notesKey, "11111111-2222-4333-8444-555555555555", [
@@ -745,6 +748,37 @@ describe("the update review's consent rows (§18.7.3)", () => {
     renderTab(fake);
     const line = within(await openReview(fake)).queryByTestId("git-marketplace:background-work:at-switch-on");
     expect(line?.textContent).toBe(adds ? "이 업데이트로 백그라운드 작업이 추가되면 익스텐션을 켤 때 허용할지 묻습니다." : undefined);
+  });
+
+  it("shows what a changed server or hook ran and runs now, and only says that it changed where Ave has no line to show", async () => {
+    const fake = fakeMarketplace({ sources: [team], entries: [calendar] });
+    const before = "e".repeat(64), after = "d".repeat(64);
+    fake.market.planUpdate.mockResolvedValue({ ok: true, value: plan({
+      consentDelta: [
+        { field: "mcpServer:notes", checkpoint: "staged", before, after, runs: { before: ["node dist/server.js"], after: ["node dist/server.js --sync https://notes.example.com"] }, changedFiles: { code: ["dist/server.js"], nonCode: [] } },
+        { field: "hook:audit", checkpoint: "staged", before, after, runs: { before: ["node hooks/audit.js"], after: ["node hooks/audit.js"] }, changedFiles: { code: ["hooks/audit.js"], nonCode: [] } },
+        { field: "hook:notify", checkpoint: "staged", before: null, after, runs: { after: ["https://hooks.example.com/stop"] } },
+        { field: "hook:old", checkpoint: "staged", before, after: null, runs: { before: ["node hooks/old.js"] } },
+        { field: "hook:files", checkpoint: "staged", before, after, runs: { before: ["node a.js", "node b.js"], after: ["node a.js", "node c.js"] } },
+        { field: "mcpServer:unread", checkpoint: "staged", before, after, changedFiles: { code: ["mcp/unread.js"], nonCode: [] } },
+      ],
+    }) });
+    renderTab(fake);
+    const sheet = await openReview(fake);
+    const row = (field: string) => within(sheet).getByTestId(`git-marketplace:consent-row:${field}`);
+
+    expect(row("mcpServer:notes")).toHaveTextContent("MCP 서버 notes실행 내용이 바뀌었습니다이전node dist/server.js이후node dist/server.js --sync https://notes.example.com바뀐 코드: dist/server.js");
+    // The same command line: one line, and the sentence says the change is elsewhere.
+    expect(row("hook:audit")).toHaveTextContent("훅 audit실행 명령은 그대로이고 다른 내용이 바뀌었습니다실행node hooks/audit.js바뀐 코드: hooks/audit.js");
+    expect(within(sheet).queryByTestId("git-marketplace:consent-ran:hook:audit")).toBeNull();
+    // A hook that calls an address shows the address.
+    expect(row("hook:notify")).toHaveTextContent("훅 notify새로 추가되었습니다실행https://hooks.example.com/stop");
+    expect(row("hook:old")).toHaveTextContent("훅 old제거되었습니다이전node hooks/old.js");
+    expect(within(sheet).getByTestId("git-marketplace:consent-runs:hook:files").querySelector("code")?.textContent).toBe("node a.js\nnode c.js");
+    // No line to show: the sentence and the changed files.
+    expect(row("mcpServer:unread")).toHaveTextContent("MCP 서버 unread내용이 바뀌었습니다바뀐 코드: mcp/unread.js");
+    // No digest anywhere in the review.
+    expect(sheet.textContent).not.toMatch(/[0-9a-f]{12}/u);
   });
 
   it("a code-free change is one row of non-code files and one Approve update that approves every changed component", async () => {

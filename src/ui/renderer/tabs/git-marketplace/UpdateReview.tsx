@@ -1,6 +1,7 @@
 /** Consent changes need explicit approval; component approval is bound to the installed generation. Keep labels literal for
  * catalog-key validation. */
 import { useState } from "react";
+import { revealHiddenCharacters } from "../../../../shared/display-safe-text.js";
 import { Button } from "../../../../components/ui/button.js";
 import { Checkbox } from "../../../../components/ui/checkbox.js";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "../../../../components/ui/dialog.js";
@@ -73,14 +74,37 @@ function consentValue(t: Translate, value: ConsentJson | "unknown"): string {
   return fields.length === 0 ? t("gitMarketplace.consent.none") : fields.map(([key, item]) => `${key}: ${consentValue(t, item)}`).join(" · ");
 }
 
+/** The command lines or addresses of a server or hook, whole: each wraps on its own line, and past a few lines the box scrolls inside. */
+function RunLines({ label, lines, testId }: { label: string; lines: readonly string[]; testId: string }) {
+  return (
+    <span className="flex items-start gap-2" data-testid={testId}>
+      <span className="shrink-0 whitespace-nowrap text-muted-foreground">{label}</span>
+      <code className="block max-h-24 min-w-0 flex-1 overflow-y-auto whitespace-pre-wrap break-all">
+        {lines.map((line) => revealHiddenCharacters(line, { lineBreaks: true })).join("\n")}
+      </code>
+    </span>
+  );
+}
+
 function DeltaRow({ entry, approve }: { entry: ConsentDeltaEntry; approve?: { checked: boolean; onChange: (checked: boolean) => void; disabled?: boolean } }) {
   const { t } = useTranslation();
+  const known = contentChange(t, entry.before, entry.after);
+  const ran = entry.runs?.before, runs = entry.runs?.after;
+  const sameRun = ran !== undefined && runs !== undefined && ran.length === runs.length && ran.every((line, index) => line === runs[index]);
+  // A server or hook says what it ran and what it runs now. Where both are the same line, something else it reads changed.
+  const sentence = known === null ? t("gitMarketplace.consent.change", { before: consentValue(t, entry.before), after: consentValue(t, entry.after) })
+    : ran !== undefined && runs !== undefined ? t(sameRun ? "gitMarketplace.consent.runSame" : "gitMarketplace.consent.runChanged")
+    : known;
   const body = (
-    <span className="min-w-0 space-y-0.5">
+    <span className="min-w-0 flex-1 space-y-0.5">
       <span className="block font-medium">{consentFieldLabel(t, entry.field)}</span>
-      <span className="block break-all text-muted-foreground">
-        {contentChange(t, entry.before, entry.after) ?? t("gitMarketplace.consent.change", { before: consentValue(t, entry.before), after: consentValue(t, entry.after) })}
-      </span>
+      <span className="block break-all text-muted-foreground">{sentence}</span>
+      {known !== null && ran !== undefined && !sameRun && (
+        <RunLines label={t("gitMarketplace.consent.runBefore")} lines={ran} testId={`git-marketplace:consent-ran:${entry.field}`} />
+      )}
+      {known !== null && runs !== undefined && (
+        <RunLines label={t(ran !== undefined && !sameRun ? "gitMarketplace.consent.runAfter" : "gitMarketplace.consent.runs")} lines={runs} testId={`git-marketplace:consent-runs:${entry.field}`} />
+      )}
       {entry.changedFiles && entry.changedFiles.code.length > 0 && (
         <span className="block break-all text-muted-foreground">{t("gitMarketplace.consent.changedCode", { files: entry.changedFiles.code.join(", ") })}</span>
       )}

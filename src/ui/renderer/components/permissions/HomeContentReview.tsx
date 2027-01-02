@@ -24,7 +24,7 @@ const isAccessReason = (reason: AveHomeTrustReason) => reason === "foreign-acces
 
 /**
  * The home content review (slice 3): items in the Ave folder that Ave did not write or the user has not approved stay unloaded,
- * and extensions run confined when a confinement backend is available, until each is approved or removed here. Approval records the hash this card showed; the item
+ * and extensions run confined when a confinement backend is available, until each is approved or removed here. Pressing Use records the content this card showed (by its hash, which stays inside Ave); the item
  * loads after a restart. "Approve all" appears only when the host offers it (a clean folder from an earlier Ave version).
  */
 export function HomeContentReview() {
