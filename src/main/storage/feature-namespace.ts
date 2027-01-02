@@ -284,8 +284,18 @@ export function writeAuthorityFileAtomicAtPath(filePath: string, body: string | 
 export async function writeJsonAtomic<T>(dir: string, name: string, value: T, options: StoredJsonOptions = {}): Promise<void> {
   const path = join(dir, name);
   const current = await prepareJsonWrite(path, options);
-  const write = options.authority ? writeAuthorityFileAtomicAtPathIf : writeFileAtomicAtPathIf;
-  if (!await write(path, `${JSON.stringify(value, null, 2)}\n`, current)) throw new Error("Stored data changed before commit");
+  const body = `${JSON.stringify(value, null, 2)}\n`;
+  // Stage, sync and close off the main thread. Keep only the final freshness
+  // check and rename together, including on each transient Windows retry.
+  const validate = () => {
+    if (!current()) throw new Error("Stored data changed before commit");
+  };
+  if (options.authority) {
+    await writeAuthorityFileAtomicAtPath(path, body, { validate, publish: () => {} });
+  } else {
+    await writeFileAtomic(path, body, preparePrivateFileDirectory, stagedName, staged =>
+      replaceStagedFileAsync(staged, path, undefined, validate));
+  }
 }
 
 /** Prepare a private parent directory before the caller's guarded commit. */
