@@ -555,7 +555,7 @@ function checkArm64PathKindJob(jobs) {
   if (arm64?.["runs-on"] !== "windows-11-arm" || !isDeepStrictEqual(arm64.needs, ["build", PREPARATION_JOB])
     || arm64.if !== "always() && needs.build.result == 'success' && needs.build.outputs.windows_arm64_path_kind == 'true'" || arm64["continue-on-error"] !== undefined
     || jobs.build?.outputs?.windows_arm64_path_kind !==
-      "${{ (github.event_name == 'pull_request' && steps.jobs.outputs.windows_arm64_path_kind == 'true') || " +
+      "${{ (github.event_name == 'pull_request' && !github.event.pull_request.draft && steps.jobs.outputs.windows_arm64_path_kind == 'true') || " +
       "(github.event_name == 'push' && github.ref == 'refs/heads/main') || " +
       "github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}") {
     throw new Error(`${ARM64_JOB}: expected the hosted arm64 runner and the path-kind selection`);
@@ -661,7 +661,7 @@ function checkJobRootProbeProvisioning(jobs) {
 const TIER_SELECTION = "needs.build.outputs.windows_tier_tests == 'true'";
 // The native capture UI job restores the prepared helpers, so its selection (which covers renderer-only browser UI changes) also prepares.
 const NATIVE_CAPTURE_SELECTION = "needs.build.outputs.windows_native_capture_ui == 'true'";
-const TIER_SELECTION_OUTPUT = "${{ steps.docs-impact.outputs.docs_only != 'true' && steps.tiers.outputs.windows_tiers != '' }}";
+const TIER_SELECTION_OUTPUT = "${{ !github.event.pull_request.draft && steps.docs-impact.outputs.docs_only != 'true' && steps.tiers.outputs.windows_tiers != '' }}";
 const PLAN_UPLOAD_CONDITION = "steps.docs-impact.outputs.docs_only != 'true' && "
   + "(steps.plan.outputs.platform_checks == 'true' || steps.tiers.outputs.windows_tiers != '')";
 const TIER_AGGREGATE = 'case "$WINDOWS_TIER_TESTS:$WINDOWS_TIER_RESULT" in\n  true:success|false:skipped) ;;';

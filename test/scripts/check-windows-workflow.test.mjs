@@ -60,11 +60,28 @@ function runAggregate(step, env) {
   } });
 }
 
+it("gives a draft pull request the short run only, and never a green final job", () => {
+  const { jobs, on } = parse(workflow);
+  assert.deepEqual(on.pull_request.types, ["opened", "synchronize", "reopened", "ready_for_review"]);
+  // Every job but these waits for a plan output that a draft turns off.
+  const short = ["build", "compile", "vitest", "vitest-tiers", "gate-core", "mxc-pins", "build-and-test"];
+  for (const [name, job] of Object.entries(jobs)) {
+    const outputs = [...String(job.if ?? "").matchAll(/needs\.build\.outputs\.(\w+)/gu)].map(match => match[1]);
+    const off = outputs.length > 0 && outputs.every(output => String(jobs.build.outputs[output]).includes("github.event.pull_request.draft"));
+    assert.equal(off, !short.includes(name), name);
+  }
+  const refuse = jobs["build-and-test"].steps.at(-1);
+  assert.equal(refuse.if, "always() && github.event.pull_request.draft");
+  const result = spawnWorkflow("bash", ["-e", "-c", refuse.run], { encoding: "utf8", windowsHide: true });
+  assert.equal(result.status, 1);
+  assert.match(result.stdout, /This is a draft/u);
+});
+
 it("requires the hosted NSIS result exactly when selected", () => {
   const { jobs } = parse(workflow);
   assert.equal(jobs.build.outputs.windows_nsis_smoke.trim(),
     "${{ github.event_name != 'pull_request' || " +
-    "(steps.docs-impact.outputs.docs_only != 'true' && steps.jobs.outputs.windows_nsis_smoke != 'false') }}");
+    "(!github.event.pull_request.draft && steps.docs-impact.outputs.docs_only != 'true' && steps.jobs.outputs.windows_nsis_smoke != 'false') }}");
   const job = jobs["windows-nsis-smoke"];
   const step = jobs["build-and-test"].steps[0];
   assert.equal(job.if, "needs.build.outputs.windows_nsis_smoke == 'true'");
@@ -452,7 +469,7 @@ it("runs Linux packaged smoke alongside tests and requires the planned result", 
   assert.equal(job.if, "needs.build.outputs.packaged_smoke_linux == 'true'");
   assert.ok(!jobs.vitest.needs.includes("packaged-smoke-linux"));
   assert.ok(on.pull_request && on.push.branches.includes("main") && on.schedule.length > 0);
-  assert.match(jobs.build.outputs.packaged_smoke_linux, /github\.event_name == 'pull_request' && steps\.docs-impact\.outputs\.docs_only != 'true' && steps\.jobs\.outputs\.packaged_smoke_linux != 'false'/u);
+  assert.match(jobs.build.outputs.packaged_smoke_linux, /github\.event_name == 'pull_request' && !github\.event\.pull_request\.draft && steps\.docs-impact\.outputs\.docs_only != 'true' && steps\.jobs\.outputs\.packaged_smoke_linux != 'false'/u);
   assert.match(jobs.build.outputs.packaged_smoke_linux, /github\.event_name == 'push' && github\.ref == 'refs\/heads\/main'\) \|\| github\.event_name == 'schedule'/u);
   assert.equal(step.env.PACKAGED_SMOKE_LINUX, ghExpr("needs.build.outputs.packaged_smoke_linux"));
   assert.equal(step.env.PACKAGED_SMOKE_LINUX_RESULT, ghExpr("needs.packaged-smoke-linux.result"));
