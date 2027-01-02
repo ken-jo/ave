@@ -1391,8 +1391,8 @@ export function PluginConfigTab({ api, initialPluginId, onInitialPluginApplied, 
                               <p className="truncate font-mono text-dense font-semibold">
                                 {row.kind === "hook" ? "Hook" : "MCP"} · {row.localId}
                               </p>
-                              <p className="truncate font-mono text-tiny text-muted-foreground" title={row.fingerprint}>
-                                {row.fingerprint.slice(0, 12)} · v{row.pluginVersion}
+                              <p className="truncate font-mono text-tiny text-muted-foreground">
+                                v{row.pluginVersion}
                               </p>
                             </div>
                             <Button

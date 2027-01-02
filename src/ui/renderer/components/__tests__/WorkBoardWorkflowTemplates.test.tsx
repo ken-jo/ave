@@ -132,7 +132,10 @@ it("confirms an edited graph at its saved revision and starts the marked current
   fireEvent.click(library.getByRole("button", { name: /Summarize/ }));
   fireEvent.change(library.getByLabelText(t("workflowTemplates.gate")), { target: { value: "human" } });
   fireEvent.click(library.getByRole("button", { name: t("workflowTemplates.reviewVersion") }));
-  expect(await library.findByText(graphHash)).toBeVisible();
+  expect(await library.findByRole("heading", { name: t("workflowTemplates.graphChanges", { version: 2 }) })).toBeVisible();
+  expect(library.getByText(t("workflowTemplates.stageEdited", { stage: "Summarize" }))).toBeVisible();
+  expect(library.queryByText(t("workflowTemplates.stageEdited", { stage: "Gather sources" }))).toBeNull();
+  expect(screen.getByRole("dialog", { name: t("workflowTemplates.library") })).not.toHaveTextContent(graphHash);
   expect(api.draftWorkflowTemplate).toHaveBeenCalledWith(template.id, expect.objectContaining({
     basedOn: 2,
     stages: expect.arrayContaining([expect.objectContaining({ id: "summarize", gate: { type: "human" } })]),

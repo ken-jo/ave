@@ -7,7 +7,8 @@ import { flattenAgentPluginsManifest } from "../../plugins/public-contract.js";
 import type { McpRuntimeSpec } from "../../plugins/types.js";
 import { type AgentPluginComponents, type IndexVersion, type PackageKind, type PluginAuthority } from "../catalog/types.js";
 import { manifestAuthority } from "../resolve/manifest-rules.js";
-import type { ConsentDelta, ConsentJson } from "../../shared/git-marketplace.js";
+import { hookRunLine, serverRunLine, type ConsentDelta, type ConsentJson } from "../../shared/git-marketplace.js";
+import { parseHookConfig } from "../../hooks/hook-config.js";
 import { isSemver } from "../../shared/semver-compare.js";
 import { parseConsentFingerprint, type ConsentFingerprint } from "./consent-record.js";
 
@@ -223,6 +224,90 @@ export function withChangedFiles(delta: ConsentDelta, installed: readonly Payloa
   return delta.map((entry) => isComponentField(entry.field) && entry.before !== "unknown" && entry.before !== null && entry.after !== null
     ? { ...entry, changedFiles }
     : entry);
+}
+
+/** What each server and hook of an agent plugin runs, by consent field. */
+export function agentPluginRuns(components: Pick<AgentPluginComponents, "mcpServers" | "hooks">, whole = false): Map<string, string[]> {
+  const runs = new Map<string, string[]>();
+  for (const [name, server] of Object.entries(components.mcpServers)) runs.set(`mcpServer:${name}`, [serverRunLine(server, whole)]);
+  for (const [index, hook] of components.hooks.entries()) runs.set(`hook:${index}`, [hookRunLine(hook, whole)]);
+  return runs;
+}
+
+/** The same for an extension, read from the files that declare its servers and hooks; a hook file has one line for
+ * each entry. A file that is missing or cannot be read has no line, and the review then says only that it changed. */
+export function extensionRuns(manifestDocument: unknown, files: readonly PayloadFile[], whole = false): Map<string, string[]> {
+  const runs = new Map<string, string[]>();
+  const byPath = new Map(files.map((file) => [file.path, file]));
+  for (const declaration of resolvePluginContributionDeclarations(flattenAgentPluginsManifest(manifestDocument))) {
+    if (declaration.kind !== "hook" && declaration.kind !== "mcpServer") continue;
+    const file = byPath.get(declaration.path);
+    if (!file) continue;
+    let raw: unknown;
+    try {
+      raw = JSON.parse(file.data.toString("utf8"));
+    } catch {
+      continue;
+    }
+    if (declaration.kind === "hook") {
+      const parsed = parseHookConfig(raw, { bundled: true });
+      if (parsed.errors.length === 0 && parsed.entries.length > 0) runs.set(`hook:${declaration.localId}`, parsed.entries.map((entry) => hookRunLine(entry, whole)));
+      continue;
+    }
+    if (typeof raw !== "object" || raw === null) continue;
+    const config = raw as { transport?: unknown; command?: unknown; args?: unknown; env?: unknown; url?: unknown };
+    if (config.transport === "stdio" && typeof config.command === "string") {
+      const args = Array.isArray(config.args) ? config.args.filter((arg): arg is string => typeof arg === "string") : [];
+      const env = typeof config.env === "object" && config.env !== null && !Array.isArray(config.env)
+        ? Object.fromEntries(Object.entries(config.env).filter((pair): pair is [string, string] => typeof pair[1] === "string")) : undefined;
+      runs.set(`mcpServer:${declaration.localId}`, [serverRunLine({ transport: "stdio", command: config.command, args, ...(env ? { env } : {}) })]);
+    } else if (config.transport === "http" && typeof config.url === "string") {
+      runs.set(`mcpServer:${declaration.localId}`, [serverRunLine({ transport: "http", url: config.url }, whole)]);
+    }
+  }
+  return runs;
+}
+
+/** `extensionRuns` of an installed extension, from its own `plugin.json`; null when that file is missing or is not JSON. */
+export function installedExtensionRuns(files: readonly PayloadFile[], whole = false): Map<string, string[]> | null {
+  const manifest = files.find(({ path }) => path === "plugin.json");
+  if (!manifest) return null;
+  let document: unknown;
+  try {
+    document = JSON.parse(manifest.data.toString("utf8"));
+  } catch {
+    return null;
+  }
+  return extensionRuns(document, files, whole);
+}
+
+/** The event each hook of an agent plugin runs at, by consent field. */
+export function agentPluginHookEvents(...versions: ReadonlyArray<Pick<AgentPluginComponents, "hooks"> | null | undefined>): Map<string, string> {
+  const events = new Map<string, string>();
+  for (const components of versions) for (const [index, hook] of (components?.hooks ?? []).entries()) events.set(`hook:${index}`, hook.event);
+  return events;
+}
+
+/** Put on each server and hook row what it ran and what it runs now, and on a hook row the event it runs at. A side
+ * the consent record does not know (`unknown`, or absent) gets no line. */
+export function withRuns(delta: ConsentDelta, installed: ReadonlyMap<string, string[]> | null, next: ReadonlyMap<string, string[]> | null,
+  events?: ReadonlyMap<string, string>,
+  // The same lines with their addresses uncut, compared and never put on a row: lines that read the same may still differ there.
+  whole?: { installed: ReadonlyMap<string, string[]> | null; next: ReadonlyMap<string, string[]> | null }): ConsentDelta {
+  return delta.map((entry) => {
+    if (!isComponentField(entry.field)) return entry;
+    const before = entry.before !== "unknown" && entry.before !== null ? installed?.get(entry.field) : undefined;
+    const after = entry.after !== null ? next?.get(entry.field) : undefined;
+    const event = events?.get(entry.field);
+    if (before === undefined && after === undefined && event === undefined) return entry;
+    return {
+      ...entry,
+      ...(before !== undefined || after !== undefined ? { runs: { ...(before !== undefined ? { before } : {}), ...(after !== undefined ? { after } : {}),
+        ...(before !== undefined && after !== undefined && before.join("\n") === after.join("\n")
+          && whole?.installed?.get(entry.field)?.join("\n") !== whole?.next?.get(entry.field)?.join("\n") ? { hiddenChanged: true as const } : {}) } } : {}),
+      ...(event !== undefined ? { event } : {}),
+    };
+  });
 }
 
 /** Data-only component changes can shorten review but never decide eligibility. */

@@ -391,8 +391,8 @@ export function TelegramConnectionContent({ api, onCompleted }: TelegramConnecti
             ) : null}
 
             {snapshot.pairing !== null ? (
-              <p className="font-mono text-micro" data-testid="telegram-connection-pairing">
-                {t("telegramConnection.pairedAccount")} · {snapshot.pairing.accountFingerprint}
+              <p className="text-micro" data-testid="telegram-connection-pairing">
+                {t("telegramConnection.pairedAccount")}
               </p>
             ) : null}
 

@@ -368,6 +368,20 @@ describe("TailnetAccessContent", () => {
     expect(warning).toHaveTextContent(t(messageKey));
   });
 
+  // A paired device is shown by its name. Its fingerprint is Ave's own handle for it and says nothing to a person.
+  it("names a paired device and the device a conversation is shared with, never by a fingerprint", async () => {
+    const { api, snapshot } = makeApi();
+    const [pairing] = SAFE_SNAPSHOT.pairings;
+    snapshot.mockResolvedValue({ ok: true, snapshot: {
+      ...SAFE_SNAPSHOT, pairings: [{ ...pairing, label: "거실 노트북" }],
+      shares: [{ id: "33333333-3333-4333-8333-333333333333", pairingId: PAIRING_ID, actorFingerprint: pairing.actorFingerprint, permission: "observe", expiresAt: INVITATION_EXPIRES_AT, isCurrentConversation: true }],
+    } });
+    const { container } = render(<TailnetAccessContent api={api} />);
+    await screen.findByTestId("tailnet-access-active-pairings");
+    expect(screen.getAllByText("거실 노트북").length).toBeGreaterThanOrEqual(2);
+    expect(container.textContent).not.toContain(pairing.actorFingerprint);
+  });
+
   it("allows releasing saved own-device admission while owner verification is unavailable", async () => {
     const { api, snapshot } = makeApi();
     const observer = configuredObserver();

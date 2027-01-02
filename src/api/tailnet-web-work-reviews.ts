@@ -37,7 +37,6 @@ const REVIEW_MESSAGE_KEYS = new Set([
   "workflowTemplates.declaredTools",
   "workflowTemplates.goal",
   "workflowTemplates.graphDetails",
-  "workflowTemplates.graphHash",
   "workflowTemplates.humanGate",
   "workflowTemplates.joinConflict",
   "workflowTemplates.keepsInputsLocal",
@@ -558,7 +557,6 @@ export const TAILNET_WORK_REVIEW_SCRIPT = String.raw`
       return [
         [workText("templateId"), pin.templateId],
         [workText("version"), pin.version],
-        [message("workflowTemplates.graphHash"), pin.graphHash],
       ];
     }
     function bindingRows(item) {
@@ -568,17 +566,12 @@ export const TAILNET_WORK_REVIEW_SCRIPT = String.raw`
         [workText("runId"), binding.runId],
         [workText("stageId"), binding.stageId],
         [workText("attempt"), binding.attempt],
-        [workText("planHash"), binding.planHash],
-        [workText("resultHash"), binding.resultHash],
-        [workText("outputHash"), binding.outputHash],
         [workText("joinId"), binding.joinId],
         [workText("generation"), binding.generation],
-        [workText("conflictHash"), binding.conflictHash],
         [message("workflowSchedule.template"), item.kind === "schedule-attachment" ? item.review.name : undefined],
         [workText("templateId"), item.binding.templateId ?? binding.templateId],
         [workText("draftRevision"), binding.expectedDraftRevision],
         [workText("version"), binding.version],
-        [message("workflowTemplates.graphHash"), binding.graphHash ?? binding.expectedGraphHash],
         [workText("scheduleId"), binding.scheduleId],
       ];
     }
@@ -644,7 +637,7 @@ export const TAILNET_WORK_REVIEW_SCRIPT = String.raw`
         ]);
         for (const file of output.files ?? []) {
           facts(card, [
-            [workText("file"), file.path], [workText("fileHash"), file.sha256], [workText("fileSize"), file.size],
+            [workText("file"), file.path], [workText("fileSize"), file.size],
           ]);
         }
       }

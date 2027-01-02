@@ -217,7 +217,9 @@ describe("TelegramConnectionContent", () => {
       approval: { id: APPROVAL_ID, expiresAt: 1_800_000_000_000, matchesCurrentConversation: true },
     }));
     const first = render(<TelegramConnectionContent api={paired.api} />);
-    expect(await screen.findByTestId("telegram-connection-pairing")).toHaveTextContent("abc123def456");
+    // The bridge admits only the registered owner's own account, so the line names it and shows no fingerprint.
+    expect((await screen.findByTestId("telegram-connection-pairing")).textContent).toBe("My Telegram account");
+    expect(screen.getByTestId("telegram-connection-state")).not.toHaveTextContent("abc123def456");
     expect(screen.queryByTestId("telegram-connection-pairing-unrecognized")).toBeNull();
     first.unmount();
 
@@ -244,7 +246,7 @@ describe("TelegramConnectionContent", () => {
     render(<TelegramConnectionContent api={harness.api} />);
 
     // Paired but nothing shared: the pairing summary is visible and the share action is a separate, still-unclicked control.
-    expect(await screen.findByTestId("telegram-connection-pairing")).toHaveTextContent("abc123def456");
+    expect(await screen.findByTestId("telegram-connection-pairing")).toHaveTextContent("My Telegram account");
     expect(harness.approveCurrentConversation).not.toHaveBeenCalled();
 
     fireEvent.click(screen.getByTestId("telegram-connection-approve"));

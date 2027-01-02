@@ -3505,10 +3505,11 @@ describe("phone work reviews", () => {
         for (const element of [style, ...document.scripts]) expect(session.csp).toContain(`'nonce-${element?.nonce}'`);
         for (const view of views) expect(section?.querySelector(`[data-work-kind="${view.kind}"]`)).not.toBeNull();
         for (const evidence of [
-          '<img src="review-content">', "A complete plan", "The stage result", stageBinding.resultHash, stageBinding.outputHash,
-          "reports/join.txt", "Conflict excerpt", joinBinding.conflictHash, "draft-revision", "Draft description", "prepare report",
-          pin.graphHash, "Existing schedule", "f".repeat(64), "send_report", "reports/output.txt",
+          '<img src="review-content">', "A complete plan", "The stage result",
+          "reports/join.txt", "Conflict excerpt", "draft-revision", "Draft description", "prepare report",
+          "Existing schedule", "send_report", "reports/output.txt",
         ]) expect(section?.textContent).toContain(evidence);
+        expect(section?.textContent).not.toMatch(/[0-9a-f]{64}/);
         expect(section?.querySelector("textarea[maxlength=\"16384\"]")).toHaveProperty("value", "Run details");
         expect(section?.querySelector("img")).toBeNull();
         expect(section?.textContent).not.toContain("report-review");
@@ -3883,7 +3884,7 @@ describe("phone work reviews", () => {
             const pinLabel = locale === "en" ? "Currently attached version" : "현재 연결된 버전";
             const activePin = Array.from(card?.querySelectorAll("h4") ?? []).find(heading => heading.textContent === pinLabel)?.nextElementSibling;
             expect(Array.from(activePin?.querySelectorAll("dd") ?? [], value => value.textContent)).toEqual([
-              prior.templateId, String(prior.version), prior.graphHash,
+              prior.templateId, String(prior.version),
             ]);
           }
         } finally {
@@ -3921,19 +3922,19 @@ describe("phone work reviews", () => {
   const refreshedOutputHash = "5".repeat(64);
   const refreshCases = [
     [views[0], { ...views[0], binding: { ...views[0].binding, input: { runId, planHash: refreshedPlanHash } },
-      review: { ...views[0].review, plan: "A revised plan", planHash: refreshedPlanHash, revision: 1, planNumber: 2 } }, refreshedPlanHash, "plan_mismatch", "The plan changed in the meantime. Check the current one."],
+      review: { ...views[0].review, plan: "A revised plan", planHash: refreshedPlanHash, revision: 1, planNumber: 2 } }, "A revised plan", "plan_mismatch", "The plan changed in the meantime. Check the current one."],
     [views[1], { ...views[1], binding: { ...views[1].binding, input: refreshedStageBinding },
-      review: { ...views[1].review, binding: refreshedStageBinding, outputs: [] } }, refreshedStageBinding.resultHash, "result_mismatch", "The result changed."],
+      review: { ...views[1].review, binding: refreshedStageBinding, outputs: [] } }, `Attempt${refreshedStageBinding.attempt}`, "result_mismatch", "The result changed."],
     [views[2], { ...views[2], binding: { ...views[2].binding, input: refreshedJoinBinding },
-      review: { ...views[2].review, binding: refreshedJoinBinding } }, refreshedJoinBinding.conflictHash, "conflict_mismatch", "The conflict changed."],
+      review: { ...views[2].review, binding: refreshedJoinBinding } }, `Conflict generation${refreshedJoinBinding.generation}`, "conflict_mismatch", "The conflict changed."],
     [views[3], { ...views[3], binding: { ...views[3].binding, input: { expectedDraftRevision: "next-draft", expectedGraphHash: refreshedGraphHash } } },
-      refreshedGraphHash, "graph-mismatch", "The stored template no longer matches"],
+      "next-draft", "graph-mismatch", "The stored template no longer matches"],
     [views[4], { ...views[4], binding: { input: { ...views[4].binding.input, version: pin.version + 1, graphHash: refreshedGraphHash } } },
-      refreshedGraphHash, "pin-mismatch", "The template version differs"],
+      `Version${pin.version + 1}`, "pin-mismatch", "The template version differs"],
     [views[5], { ...views[5], binding: { input: { ...views[5].binding.input, version: pin.version + 1, graphHash: refreshedGraphHash } } },
-      refreshedGraphHash, "pin-mismatch", "The template version differs"],
+      `Version${pin.version + 1}`, "pin-mismatch", "The template version differs"],
     [views[6], { ...views[6], binding: { input: { ...views[6].binding.input, attempt: stageBinding.attempt + 1, outputHash: refreshedOutputHash } } },
-      refreshedOutputHash, "output_mismatch", "The requested outputs changed."],
+      `Attempt${stageBinding.attempt + 1}`, "output_mismatch", "The requested outputs changed."],
   ] satisfies Array<[TailnetWorkReview, TailnetWorkReview, string, string, string]>;
 
   describe.each(refreshCases.map(([original, ...rest]) => [original.kind, original, ...rest] as const))("%s refresh orderings", (kind, original, revised, marker, error, refusal) => {
@@ -4326,7 +4327,7 @@ describe("phone work reviews", () => {
       for (const [index, target] of [[0, pin.templateId], [1, secondPin.templateId]] as const) {
         expect(action(index, "approve").disabled).toBe(false);
         action(index, "approve").click();
-        await waitForPhoneDom(browser, () => expect(activePin()).toEqual([target, String(pin.version), pin.graphHash]));
+        await waitForPhoneDom(browser, () => expect(activePin()).toEqual([target, String(pin.version)]));
         expect(reviewStatus(browser, "schedule-attachment", index)).toBe("Decision submitted.");
         expect(action(index, "approve").disabled).toBe(true);
       }
@@ -4336,7 +4337,7 @@ describe("phone work reviews", () => {
       expect(card(0)?.querySelector('[role="status"]')?.textContent).toBe("");
       expect(action(0, "approve").disabled).toBe(false);
       action(0, "approve").click();
-      await waitForPhoneDom(browser, () => expect(activePin()).toEqual([pin.templateId, String(pin.version), pin.graphHash]));
+      await waitForPhoneDom(browser, () => expect(activePin()).toEqual([pin.templateId, String(pin.version)]));
       expect(received.map(decision => decision.kind === "schedule-attachment" && decision.input.templateId))
         .toEqual([pin.templateId, secondPin.templateId, pin.templateId]);
       expect(received[2]?.id).not.toBe(received[0]?.id);
