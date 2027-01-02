@@ -253,7 +253,7 @@ describe("remote authorization lifecycle", () => {
     expect(harness.sessions[0].dispose).toHaveBeenCalled();
   });
 
-  it("keeps an authenticated session and runtime intact when remove persistence fails", async () => {
+  it.each([true, false])("keeps the sign-in when a removal cannot be saved, and closes only what the person ended (%s)", async (ended) => {
     const owner = manager();
     await owner.authenticate(config.id);
     const before = await readFile(path, "utf8");
@@ -263,12 +263,29 @@ describe("remote authorization lifecycle", () => {
     const writer = owner as unknown as { saveConfigs(configs: unknown[]): Promise<void> };
     const spy = vi.spyOn(writer, "saveConfigs").mockRejectedValueOnce(new Error("Configuration write refused"));
     try {
-      await expect(owner.removeConfig(config.id)).rejects.toThrow("Configuration write refused");
+      await expect(owner.removeConfig(config.id, undefined, { ended })).rejects.toThrow(ended ? "ended-not-saved: Configuration write refused" : /^Configuration write refused$/u);
       expect(await readFile(path, "utf8")).toBe(before);
       expect(session.dispose).toHaveBeenCalledTimes(disposals);
-      expect(harness.clients[0].disconnect).toHaveBeenCalledTimes(disconnects);
-      expect(owner.listServers()).toMatchObject([{ id: config.id, status: "connected", authStatus: "authenticated" }]);
+      expect(harness.clients[0].disconnect).toHaveBeenCalledTimes(disconnects + (ended ? 1 : 0));
+      expect(owner.listServers()).toMatchObject([{ id: config.id, status: ended ? "disconnected" : "connected", authStatus: "authenticated" }]);
     } finally { spy.mockRestore(); }
+  });
+
+  it("turns away a connection still being made when the person's removal cannot be saved", async () => {
+    let finish!: () => void;
+    harness.connect = () => new Promise<void>((resolve) => { finish = resolve; });
+    const owner = manager();
+    const authentication = owner.authenticate(config.id);
+    await vi.waitFor(() => expect(harness.clients).toHaveLength(1));
+    const writer = owner as unknown as { saveConfigs(configs: unknown[]): Promise<void> };
+    const spy = vi.spyOn(writer, "saveConfigs").mockRejectedValueOnce(new Error("Configuration write refused"));
+    try {
+      await expect(owner.removeConfig(config.id, undefined, { ended: true })).rejects.toThrow("Configuration write refused");
+    } finally { spy.mockRestore(); }
+    finish();
+    expect((await authentication).connected).toBe(false);
+    expect(harness.clients[0].disconnect).toHaveBeenCalled();
+    expect(owner.listServers().filter(({ status }) => status === "connected")).toEqual([]);
   });
 
   it.each(["remove", "kill", "shutdown"])("does not publish a late authenticated connection after %s", async (retirement) => {

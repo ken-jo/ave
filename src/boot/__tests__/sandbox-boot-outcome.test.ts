@@ -51,6 +51,7 @@ vi.mock("../../permissions/mxc-windows.js", async original => ({
   assertHostWxcExecPin: () => {},
   detectHostMxcPrerequisites: async () => ({ state: "unavailable", reason: "container-unavailable", windowsBuild: null, detail: "test host" }),
   probeHostMxcPowerShellStart: h.startProbe,
+  probeHostMxcStartWithoutProxy: h.startProbe,
 }));
 
 vi.mock("../../permissions/mxc-runtime-root.js", async (original) => {

@@ -1,3 +1,4 @@
+import { ENDED_NOT_SAVED } from "../../../shared/ended-not-saved.js";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { useTranslation } from "../../../i18n/react.js";
 import { Button } from "../../../components/ui/button.js";
@@ -72,6 +73,8 @@ function errorText(error: TailnetSharingErrorCode, t: (key: string) => string): 
       return t("tailnetAccessTab.errorOwnerIdentityMismatch");
     case "tailnet-sharing-operation-rejected":
       return t("tailnetAccessTab.errorOperationRejected");
+    case ENDED_NOT_SAVED:
+      return t("formatIpcError.endedNotSaved");
   }
 
   return t("tailnetAccessTab.operationFailed");
@@ -114,6 +117,11 @@ const PHONE_PREVIEW = {
   connected: "tailnetAccessTab.awaitShare",
   visit: "tailnetAccessTab.awaitVisit",
 } as const;
+
+/** The page is long and its buttons stand far below the message, so an error is brought into view. */
+function showFeedback(element: HTMLElement | null): void {
+  element?.scrollIntoView?.({ block: "center" });
+}
 
 function formatCountdown(ms: number): string {
   const seconds = Math.ceil(ms / 1000);
@@ -365,7 +373,7 @@ export function TailnetAccessContent({ api, onCompleted }: TailnetAccessContentP
           {t("tailnetAccessTab.refresh")}
         </Button>
       </div>
-      {feedback ? <p role={feedback.tone === "error" ? "alert" : "status"} data-testid="tailnet-access-feedback" className={feedback.tone === "error" ? "text-body-sm ave-mark-destructive" : "text-body-sm"}>{feedback.text}</p> : null}
+      {feedback ? <p ref={feedback.tone === "error" ? showFeedback : undefined} role={feedback.tone === "error" ? "alert" : "status"} data-testid="tailnet-access-feedback" className={feedback.tone === "error" ? "text-body-sm ave-mark-destructive" : "text-body-sm"}>{feedback.text}</p> : null}
       {identityError ? <p role="alert" data-testid="tailnet-access-identity-warning" className="text-body-sm ave-mark-destructive">{errorText(identityError, t)}</p> : null}
       <div className="flex flex-wrap items-start gap-4">
         <ol className="min-w-0 flex-[3_1_26rem] space-y-2" aria-label={t("tailnetAccessTab.stepsLabel")}>

@@ -16,7 +16,7 @@ import { holdWindowsDirectory, pinWindowsPaths, windowsPathKey, type WindowsPath
 import { appOwnedSandboxPrivateRoots, aveHomeReadBoundaryCovering, getProtectedReadDenyFloor, getUserReadDenies, getUserWriteDenies, insideOwnWindowsSandboxHome, protectedReadDenyMatcher } from "../permissions/os-sandbox.js";
 import { assertWriteGrantsOutsideConfinementState, declaredConfinementStatePaths } from "../permissions/confinement-state-paths.js";
 import { detectMxcShellCapability } from "../permissions/sandbox-capability.js";
-import { observeWindowsBackend, reportWindowsBackendLoss, type WindowsBackendObservation } from "../permissions/windows-confinement-evidence.js";
+import { observeWindowsBackend, parserStartsWithoutProxy, reportWindowsBackendLoss, type WindowsBackendObservation } from "../permissions/windows-confinement-evidence.js";
 import {
   buildMxcShellRequest,
   getHostWxcExecIdentity,
@@ -51,6 +51,7 @@ const log = createLogger("mxc-shell-launch");
 export interface MxcShellLaunch extends Pick<MxcRequestTransport, "bindChild" | "bindHeldPolicy"> {
   /** `wxc-exec.exe` followed by its arguments; spawn with `shell: false`. */
   readonly argv: readonly string[];
+  /** 0 for a parser whose container starts without a proxy entry. */
   readonly proxyPort: number;
   readonly watchedNotice?: string | undefined;
   /** Admit connections after the final shell admission checks, immediately before spawn. */
@@ -469,7 +470,8 @@ export async function prepareMxcShellLaunch(input: PrepareMxcShellLaunchInput, l
     : input.enclosingRepository ?? await discoverEnclosingRepository(input.gitDiscovery.project, input.cwd, lifecycle.signal);
   assertAdmission();
   markTiming?.("sandbox-prep");
-  const listener = await egress.openProxy();
+  // A parser connects to nothing. Where its container is known to start without a proxy entry, it gets none.
+  const listener = input.rowScope !== undefined && parserStartsWithoutProxy(launcherIdentity) ? undefined : await egress.openProxy();
   markTiming?.("egress-prep");
   const systemRoot = windowsSystemRoot();
   const requestFor = (policy: typeof baseline, enclosing?: EnclosingRepositoryGrant) => {
@@ -483,7 +485,7 @@ export async function prepareMxcShellLaunch(input: PrepareMxcShellLaunchInput, l
       grants, env,
       ...(gitDiscovery === undefined || winPath.dirname(gitDiscovery.project) === gitDiscovery.project
         ? {} : { gitDiscovery: { ceiling: gitCeiling } }),
-      proxyUrl: listener.url,
+      proxyUrl: listener?.url,
       timeoutMs: input.timeoutMs + MXC_TIMEOUT_MARGIN_MS,
     });
   };
@@ -581,7 +583,7 @@ export async function prepareMxcShellLaunch(input: PrepareMxcShellLaunchInput, l
   const bindHeldPolicy = transport.bindHeldPolicy;
   return {
     argv: [wxcExec, ...transport.args],
-    proxyPort: listener.port,
+    proxyPort: listener?.port ?? 0,
     get watchedNotice() { return watchedNotice; },
     activate: (assertSpawnDirectory) => {
       const assertStillValid = (): void => {

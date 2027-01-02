@@ -1,10 +1,12 @@
 // Revalidate renderer proposals with the boot resolver and persist in the tailnet namespace; settings cannot grant this authority.
+import { EndedNotSavedError } from "../shared/ended-not-saved.js";
 import { resolveTailnetObserverApply } from "./tailnet-observer-apply.js";
 import { assertTailnetListenerPortAllowed } from "../permissions/tailnet-listener-policy.js";
 import {
   chooseObserverPort,
   configureTailscaleServe,
   getTailnetObserverRuntimeState,
+  closeTailnetObserverListener,
   IMPLICIT_TAILNET_OBSERVER_PORT,
   isTailnetOwnDeviceAdmissionEnabled,
   loadTailnetObserverConfig,
@@ -57,6 +59,8 @@ export interface TailnetObserverConfigServiceOptions {
   readonly probeEnvironment?: () => Promise<TailscaleEnvironment>;
   // @internal deterministic injection for tests.
   readonly restartListener?: (mode?: "apply") => Promise<unknown>;
+  // @internal deterministic injection for tests.
+  readonly closeListener?: () => Promise<void>;
   // @internal deterministic injection for tests.
   readonly runServe?: typeof configureTailscaleServe;
   // @internal deterministic injection for tests.
@@ -178,6 +182,7 @@ export function createTailnetObserverConfigService(
   const runtimeState = options.runtimeState ?? getTailnetObserverRuntimeState;
   const probeEnvironment = options.probeEnvironment ?? (() => probeTailscaleEnvironment());
   const restartListener = options.restartListener ?? restartTailnetObserverServer;
+  const closeListener = options.closeListener ?? closeTailnetObserverListener;
   const runServe = options.runServe ?? configureTailscaleServe;
   const choosePort = options.choosePort ?? chooseObserverPort;
   const readOwnDeviceAdmission = options.readOwnDeviceAdmission
@@ -193,7 +198,14 @@ export function createTailnetObserverConfigService(
     const { config } = await loadTailnetObserverConfig({ env, readConfigFile: async () => file });
     const reduceOnly = mode === "apply" && config !== null && file.enabled !== true && enableOverride === true;
     if (config && !reduceOnly) await assertTailnetListenerPortAllowed(config.port);
-    await writeConfigFile(file);
+    try {
+      await writeConfigFile(file);
+    } catch (error) {
+      // Switching it off holds for this run even when it cannot be saved; the failure is still the answer.
+      if (config !== null) throw error;
+      await closeListener();
+      throw new EndedNotSavedError(error);
+    }
     let startupFailed = false;
     if (reduceOnly) await reduceTailnetObserverCapabilities(config);
     else startupFailed = await restartListener(mode === "apply" ? "apply" : undefined) === "startup-failed";

@@ -1,4 +1,5 @@
 /** Guided setup applies one host-owned configuration after readiness; advanced listener controls remain separate. */
+import { ENDED_NOT_SAVED } from "../../../shared/ended-not-saved.js";
 import { Loader } from "../../../components/ui/loader.js";
 import { createPortal } from "react-dom";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -269,7 +270,8 @@ export function TailnetSetupCard({ api, onCreateInvitation, onSetupClosed, onSna
    * is no pairing to waive an approval for, and a control that cannot act is
    * worse than an absent one.
    */
-  const admissionWarning = admissionError?.enabling === false ? t("tailnetSetup.ownDeviceAdmissionReleaseFailed")
+  const admissionWarning = admissionError?.code === ENDED_NOT_SAVED ? t("formatIpcError.endedNotSaved")
+    : admissionError?.enabling === false ? t("tailnetSetup.ownDeviceAdmissionReleaseFailed")
     : snapshot.ownDeviceAdmission === null ? t("tailnetSetup.ownDeviceAdmissionUnavailable")
     : admissionError ? tailnetObserverErrorText(admissionError.code, t) : null;
   const ownDeviceAdmissionControl = snapshot.effective.pairedSharingEnabled ? (
