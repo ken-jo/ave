@@ -228,14 +228,15 @@ function assertNoLinkBelow(home: string, path: string): Stats | undefined {
 }
 
 /** The bytes of one regular file read through a no-follow handle whose identity matches its pinned entry, or undefined when absent. */
-function readRegularFile(path: string, pinned?: Stats): { bytes: Buffer; uid: number } {
+function readRegularFile(path: string, pinned?: Stats, maxBytes = AVE_HOME_INPUT_MAX_BYTES): { bytes: Buffer; uid: number } {
   if (pinned && !pinned.isFile()) throw new LinkedInputError(path);
   const flags = process.platform === "win32" ? 0 : constants.O_NONBLOCK | (pinned ? constants.O_NOFOLLOW : 0);
   const descriptor = openSync(path, constants.O_RDONLY | flags);
   try {
     const opened = fstatSync(descriptor);
     if (!opened.isFile() || (pinned && (opened.ino !== pinned.ino || opened.dev !== pinned.dev))) throw new Error(`${path} changed while it was opened`);
-    if (opened.size > AVE_HOME_INPUT_MAX_BYTES) throw new AveHomeInputSizeLimitError(`${path} exceeds the size limit`);
+    if (maxBytes === Infinity) return { bytes: readFileSync(descriptor), uid: opened.uid };
+    if (opened.size > maxBytes) throw new AveHomeInputSizeLimitError(`${path} exceeds the size limit`);
     const bytes = Buffer.alloc(opened.size);
     let filled = 0;
     while (filled < bytes.length) {
@@ -356,13 +357,17 @@ function verdict(trust: ActiveTrust, key: string, hash: string, uids: Iterable<n
  * under test behaves as before; a home refused at boot still reads untrusted.
  */
 /** @authorityBoundary */
-export function readAveHomeInputSync(path: string, { requireRegularFile = false, reuseUnchanged = false } = {}): AveHomeInput {
+export function readAveHomeInputSync(path: string, {
+  requireRegularFile = false, reuseUnchanged = false, uncoveredMaxBytes = AVE_HOME_INPUT_MAX_BYTES,
+} = {}): AveHomeInput {
   const gate = gateFor(path);
   // A file that is (or sits inside) a first-level item of skills/, agents/ or commands/ is vouched for by that whole item.
   if (gate !== undefined && gate.kind !== "file" && gate.kind !== "note") return readThroughEntry(gate.trust.home, gate.key, path);
   if (gate === undefined) {
     if (isInRefusedAveHome(path)) return readRefusedInput(path);
-    try { return { status: "trusted", bytes: requireRegularFile ? readRegularFile(path).bytes : readFileSync(path) }; }
+    // Only ordinary stores can opt out of the manifest limit. The refused-home
+    // and covered-input paths always use the original limit.
+    try { return { status: "trusted", bytes: requireRegularFile ? readRegularFile(path, undefined, uncoveredMaxBytes).bytes : readFileSync(path) }; }
     catch (error) {
       if (isMissingPathError(error) && (!requireRegularFile || isRegularInputAbsent(path))) return { status: "absent" };
       throw error;
