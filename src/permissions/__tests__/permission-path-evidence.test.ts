@@ -799,6 +799,23 @@ describe("shell target operand roles", () => {
     expect(facts.paths.some((path) => path.effect === "write")).toBe(true);
   });
 
+  it.each(["cat r.txt | xargs -n1 git clone", "cat r.txt | xargs -I{} git clone {}", "find . -name '*.git' -exec git clone {} ';'", "cat r.txt | xargs git init"])("marks repository creation for %s, where a runner completes the command", (command) => {
+    expect(inspectShellPermissionPaths(command, project).createsRepository).toBe(true);
+  });
+
+  it("names every write that a command behind a runner leaves open", () => {
+    const open = (command: string) => inspectShellPermissionPaths(command, project);
+    for (const command of ['cp a "$D"; cp b "$E"', "git clone x y; cp a \"$D\""]) {
+      const [bare, behind] = [open(command), open(`flock f bash -c '${command}'`)];
+      expect([...behind.openWrites ?? [behind.unknownProtectedWrite]], command).toEqual([...bare.openWrites ?? [bare.unknownProtectedWrite]]);
+      expect(bare.unknownProtectedWrite, command).toBeDefined();
+    }
+  });
+
+  it("names the working folder when a runner clones into it", () => {
+    expect(inspectShellPermissionPaths("cat r.txt | xargs -I{} git clone {} .", project).clonedInto).toEqual(inspectShellPermissionPaths("git clone x .", project).clonedInto);
+  });
+
   it.each(["git init \"$d\"", "git -C \"$d\" init", "bash -c 'git init'", "sh -c 'git clone https://example.test/repository.git'",
     "pwsh -Command 'git init'", "git clone --re x https://example.test/repository.git y"])("marks repository creation for %s even when its target is unresolved", (command) => {
     const facts = inspectShellPermissionPaths(command, project);

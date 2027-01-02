@@ -1,3 +1,4 @@
+import { requireExtensionGeneration } from "../../plugins/plugin-host-generation.js";
 import { postNotice } from "../desktop-loopback.js";
 import type { ApprovalPort } from "../../permissions/approval-gate.js";
 import { configureWindowsExtensionDesktop } from "../../permissions/windows-extension-launch.js";
@@ -88,7 +89,7 @@ export function bootExtensionStartAsker(ctx: Pick<BootContext, "approvalGate" | 
       return only.cause === "readiness-deadline" ? t("extensionStart.cardReadinessDeadline", { question }) : question;
     },
     notify: (start, why) => {
-      const body = EXTENSION_START_NOTICE_KEYS[start.cause][why];
+      const body = why === "plugin-unconfined" ? "extensionStart.notStartedPluginUnconfined" : EXTENSION_START_NOTICE_KEYS[start.cause][why];
       postNotice(ctx.notificationService, { kind: "system", title: t("extensionStart.notStartedTitle"), body: t(body, { name: start.label }), bypassFocusGate: true });
     },
     record: (outcome, start) => logPermissionEvent("extension_start_decision", { kind: start.kind, outcome }),
@@ -112,6 +113,9 @@ export async function setupPluginToolExecutor(ctx: BootContext): Promise<void> {
   // New or changed hooks are quarantined at boot without a renderer prompt.
   const hookSystem = await wireHookSystem({ notificationService: ctx.notificationService,
     authorizeCommand: createHookCommandAuthorizer({ permissionManager, approvalGate }) });
+  if (ctx.notificationService && permissionManager.getRulesLoadError()) {
+    void postNotice(ctx.notificationService, { kind: "system", title: t("be_permissionRules.noticeTitle"), body: t("be_permissionRules.noticeBody"), sticky: true, bypassFocusGate: true });
+  }
   const scriptHookManager = hookSystem.manager;
   scriptHookManager.setHttpHookRuntime({
     transport: ctx.singleHopNetworkFetch,
@@ -655,7 +659,7 @@ export async function setupPluginToolExecutor(ctx: BootContext): Promise<void> {
         throw new Error("[plugin-operation-policy] active plugin generation is missing");
       }
       const generationLease = expectedGenerationId
-        ? await lifecycle.acquireExact(pluginId, expectedGenerationId)
+        ? requireExtensionGeneration(await lifecycle.acquireExact(pluginId, expectedGenerationId))
         : await lifecycle.acquire(pluginId);
       try {
         return await lifecycle.runWithLease(generationLease, async () => {

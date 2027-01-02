@@ -1,4 +1,4 @@
-import { DEFAULT_TAILNET_OBSERVER_PORT, TAILNET_OBSERVER_PORT_BLOCKED } from "../../shared/tailnet-observer-config.js";
+import { DEFAULT_TAILNET_OBSERVER_PORT, parseTailnetObserverSnapshot, TAILNET_OBSERVER_PORT_BLOCKED } from "../../shared/tailnet-observer-config.js";
 import { describe, expect, it, vi } from "vitest";
 import * as sandbox from "../../permissions/os-sandbox.js";
 import { createTailnetObserverConfigService } from "../tailnet-observer-config-service.js";
@@ -53,10 +53,11 @@ function service(options: {
   environment?: TailscaleEnvironment;
   probeEnvironment?: () => Promise<TailscaleEnvironment>;
   restartListener?: () => Promise<unknown>;
+  closeListener?: () => Promise<void>;
   choosePort?: (preferred: number) => Promise<number | null>;
   runServe?: (input: { cliPath: string; port: number }) => Promise<TailscaleServeOutcome>;
   ownDeviceAdmission?: boolean;
-  readOwnDeviceAdmission?: () => Promise<boolean>;
+  readOwnDeviceAdmission?: () => Promise<boolean | null>;
   writeOwnDeviceAdmission?: (enabled: boolean) => Promise<void>;
 } = {}) {
   return createTailnetObserverConfigService({
@@ -74,6 +75,7 @@ function service(options: {
     // running it happens to have Tailscale installed and a listener bound.
     probeEnvironment: options.probeEnvironment ?? (async () => options.environment ?? readyEnvironment()),
     restartListener: options.restartListener ?? (async () => undefined),
+    closeListener: options.closeListener ?? (async () => undefined),
     // Injected for the same reason: the admission record is real host state, and reading it would make this matrix depend on the developer's own.
     readOwnDeviceAdmission: options.readOwnDeviceAdmission ?? (async () => options.ownDeviceAdmission === true),
     writeOwnDeviceAdmission: options.writeOwnDeviceAdmission ?? (async () => undefined),
@@ -273,6 +275,16 @@ describe("Tailnet observer configuration service", () => {
       }).apply(OFF_VIEW);
 
       expect(order).toEqual(["write", "restart"]);
+    });
+
+    it.each([["off", false], ["changed", true]] as const)("closes the listener when it cannot save that it is %s only if that means off", async (_name, enabled) => {
+      const closeListener = vi.fn(async () => undefined);
+      const restartListener = vi.fn(async () => undefined);
+      await expect(service({
+        writeConfigFile: async () => { throw new Error("locked"); }, closeListener, restartListener,
+      }).apply({ ...OFF_VIEW, enabled })).rejects.toThrow(enabled ? "locked" : "ended-not-saved");
+      expect(closeListener).toHaveBeenCalledTimes(enabled ? 0 : 1);
+      expect(restartListener).not.toHaveBeenCalled();
     });
 
     it("surfaces a restart failure rather than reporting a save that did nothing", async () => {
@@ -514,6 +526,14 @@ describe("Tailnet observer configuration service", () => {
       await expect(service().snapshot()).resolves.toMatchObject({ ownDeviceAdmission: false });
       await expect(service({ ownDeviceAdmission: true }).snapshot())
         .resolves.toMatchObject({ ownDeviceAdmission: true });
+    });
+
+    it("keeps verified on/off and unreadable distinct across the snapshot boundary", async () => {
+      for (const state of [false, true, null]) {
+        const snapshot = await service({ readOwnDeviceAdmission: async () => state }).snapshot();
+        expect(parseTailnetObserverSnapshot(snapshot)?.ownDeviceAdmission).toBe(state);
+        expect(parseTailnetObserverSnapshot({ ...snapshot, ownDeviceAdmission: "off" })).toBeNull();
+      }
     });
 
     it("passes the direction to the host and never restarts the listener for it", async () => {

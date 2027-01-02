@@ -1,3 +1,4 @@
+import type { SavedFileDenies } from "../permissions/rules/scoped-rule-matcher.js";
 import { createLogger } from "../lib/logger.js";
 import { isAppShutdownStarted } from "../main/app-state.js";
 import { buildRuntimeAllowedDirectories } from "../permissions/allowed-directories.js";
@@ -46,6 +47,8 @@ export interface WaitingShellRequest {
   readonly additionalDirectories: readonly string[];
   /** The route an ordinary command of this conversation would get now. */
   readonly route: () => ConversationShellRouteSelection | undefined;
+  /** The saved rules for files such a command would get now. */
+  readonly savedFileDenies: () => Promise<SavedFileDenies | undefined> | undefined;
 }
 
 /** No shell waits through the computer's sleep, nor while the system calls its heat critical. */
@@ -144,6 +147,8 @@ async function start(request: WaitingShellRequest, prepared: PreparedShellInvoca
   const programReads = preparedShellExecutableReadPaths(prepared);
   await othersFirst();
   lifecycle.signal.throwIfAborted();
+  const savedFileDenies = await request.savedFileDenies();
+  lifecycle.signal.throwIfAborted();
   const allowedDirectories = [cwd, ...buildRuntimeAllowedDirectories(request.additionalDirectories, cwd)];
   const writePaths = [...deriveSandboxWritePaths({ allowedDirectories }, sessionId), homePath];
   const boundary = createAveHomeBoundarySnapshot(sessionId);
@@ -154,6 +159,7 @@ async function start(request: WaitingShellRequest, prepared: PreparedShellInvoca
   lifecycle.signal.throwIfAborted();
   return boundary.run(() => startWaitingPosixShell({
     cwd, project: cwd, env: environment, allowRead: read.allowRead, allowWrite: writePaths, denyRead: read.denyRead, floorPierces: read.floorPierces,
+    ownHome: homePath, savedFileDenies, secretsClosedIn: undefined,
   }, lifecycle));
 }
 

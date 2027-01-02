@@ -4,7 +4,9 @@ import type { BootHost } from "./host-runtime.js";
 import { isAveHomeConfigurationOwner } from "../shared/ave-home-configuration-access.js";
 /** Create core services before loading plugins. */
 
-import { SettingsService } from "../data/settings-store.js";
+import type { SettingsService } from "../data/settings-store.js";
+import { unreadSettingsPath } from "../data/settings-read-state.js";
+import { openSettings } from "./open-settings.js";
 import { initPiiRedactionPolicy } from "../audit/dlp-filter.js";
 import { getIsPackaged } from "./dev-flags.js";
 import { installBootModelCatalog } from "../core/model-catalog/bundled.js";
@@ -129,7 +131,7 @@ export async function bootstrapCoreServices(mainWindow: MainWindow | null, host:
 
 
   // Seed fresh installs from supported OS language preferences; query only after app readiness.
-  const settingsService = new SettingsService({
+  const settingsService = await openSettings({
     userDataPath: host.userDataPath,
     sealLegacyMarketplace: true,
     systemLocale: host.systemLocale,
@@ -197,7 +199,7 @@ export async function bootstrapCoreServices(mainWindow: MainWindow | null, host:
   });
 
   configureSeatbeltLocalPorts(() => settingsService.get("features")?.isolatedCommandLocalPorts === true);
-  configureEnclosingRepository(() => settingsService.get("features")?.includeEnclosingRepository !== false);
+  configureEnclosingRepository(() => unreadSettingsPath() === undefined && settingsService.get("features")?.includeEnclosingRepository !== false);
   const toolRegistry = new ToolRegistry();
   // Register shell tools with canonical permission metadata so approval and AST validation apply.
   toolRegistry.register(new BashTool());

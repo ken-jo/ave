@@ -114,7 +114,7 @@ export function ModelCatalogRefreshSection() {
       )}
       {inForce && (
         <p className="mt-2 text-micro text-muted-foreground" data-testid="llm-model-catalog-in-force">
-          {t("llmTab.modelCatalogInForce", { date: inForce.fetchedAt.slice(0, 10), sha: inForce.sha256.slice(0, 12) })}
+          {t("llmTab.modelCatalogInForce", { date: inForce.fetchedAt.slice(0, 10) })}
         </p>
       )}
     </SettingsSection>

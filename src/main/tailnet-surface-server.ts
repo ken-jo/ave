@@ -1,3 +1,4 @@
+import { EndedNotSavedError } from "../shared/ended-not-saved.js";
 import { isTailnetWebOrigin } from "../shared/tailnet-web-origin.js";
 import { getTailnetPairingDisplayStore } from "./tailnet-pairing-display-store.js";
 import { createLogger } from "../lib/logger.js";
@@ -160,6 +161,7 @@ export interface StartTailnetObserverServerOptions {
   readonly getCurrentConversationId: () => string;
   readonly workDecisions?: Pick<TailnetWorkDecisions, "decide" | "list">;
   readonly isConversationBusy: () => boolean;
+  readonly waitingMessages?: Parameters<typeof startTailnetSurfaceServer>[0]["waitingMessages"];
   // Present only in main-process composition; controller stays OFF without it.
   readonly conversationCommandPort?: ConversationCommandPort;
   // Host-owned durable controller receipt store; injectable only for lifecycle tests.
@@ -469,14 +471,32 @@ type TailnetOwnDeviceAdmissionAudit = (
   pairingId: string,
 ) => void;
 
-// The account currently admitted, or null. A damaged record reads as `null`, which is the off state: an unreadable policy must not admit anybody. It is
-// not a fallback in the sense the repo bans — there is no second code path here, only the absence of a grant.
+const admissionPolicy = {
+  blockedNotice: "device",
+  policy: "block",
+  validate: (raw: unknown): raw is TailnetOwnDeviceAdmissionRecord =>
+    isRecord(raw) && raw.version === 1 && (raw.admittedActorId === null || isTailnetShareActorId(raw.admittedActorId)),
+} as const;
+
+// null is a confirmed absence of a grant. undefined blocks changes without
+// disabling the manual pairing path or the rest of the observer settings.
 async function readOwnDeviceAdmission(
   namespace: FeatureNamespaceHandle,
-): Promise<TailnetShareActorId | null> {
-  const raw = await namespace.readJson<unknown>(TAILNET_OWN_DEVICE_ADMISSION_FILE, null);
-  if (!isRecord(raw) || raw.version !== 1) return null;
-  return isTailnetShareActorId(raw.admittedActorId) ? raw.admittedActorId : null;
+): Promise<TailnetShareActorId | null | undefined> {
+  try {
+    const raw = await namespace.readJson<unknown>(TAILNET_OWN_DEVICE_ADMISSION_FILE, { version: 1, admittedActorId: null }, admissionPolicy);
+    return admissionPolicy.validate(raw) ? raw.admittedActorId : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+async function writeOwnDeviceAdmission(namespace: FeatureNamespaceHandle, admittedActorId: TailnetShareActorId | null): Promise<void> {
+  try {
+    await namespace.writeJson<TailnetOwnDeviceAdmissionRecord>(TAILNET_OWN_DEVICE_ADMISSION_FILE, { version: 1, admittedActorId }, admissionPolicy);
+  } catch {
+    throw new Error("tailnet-own-device-admission-unavailable");
+  }
 }
 
 // Revoke the previous account before recording the next grant so partial failure leaves less access.
@@ -497,14 +517,12 @@ async function applyOwnDeviceAdmission(input: {
     }
   }
   if (changed) {
-    const record: TailnetOwnDeviceAdmissionRecord = {
-      version: 1,
-      admittedActorId: input.nextActorId,
-    };
+    // The record moves only after the revocation is on disk, so a failure leaves something to try again.
+    await input.store.saveEndings();
     input.assertIdentity?.();
-    await input.namespace.writeJson(TAILNET_OWN_DEVICE_ADMISSION_FILE, record);
+    await writeOwnDeviceAdmission(input.namespace, input.nextActorId);
     try { input.assertIdentity?.(); } catch (error) {
-      await input.namespace.writeJson(TAILNET_OWN_DEVICE_ADMISSION_FILE, { version: 1, admittedActorId: input.previousActorId });
+      await writeOwnDeviceAdmission(input.namespace, input.previousActorId);
       throw error;
     }
   }
@@ -545,7 +563,7 @@ async function resolveTailnetDeviceStatus(input: {
   }
   const admitted = await readOwnDeviceAdmission(input.namespace);
   // If the desktop account changed, revoke the old automatic grant before moving admission; disabled admission leaves pairing pending.
-  if (admitted !== null) {
+  if (admitted !== null && admitted !== undefined && !endedOwnDeviceAdmission.has(input.store)) {
     await applyOwnDeviceAdmission({
       store: input.store,
       namespace: input.namespace,
@@ -569,6 +587,9 @@ function pairingDeviceStatus(
   });
 }
 
+// Switched off in this run, whatever the saved record says.
+const endedOwnDeviceAdmission = new WeakSet<TailnetPairingShareStore>();
+
 // Enabling requires a readable current login and approves its pending device; disabling revokes both pairing and all dependent shares.
 export async function setTailnetOwnDeviceAdmission(
   enabled: boolean,
@@ -580,7 +601,9 @@ export async function setTailnetOwnDeviceAdmission(
   const runtime = overrides.runtime === undefined ? activePairedSharingRuntime : overrides.runtime;
   if (runtime === null) throw new Error("tailnet-own-device-admission-unavailable");
   const namespace = overrides.namespace ?? openFeatureNamespace(TAILNET_FEATURE_NAMESPACE, undefined, { role: "authority" });
+  if (!enabled) endedOwnDeviceAdmission.add(runtime.store);
   const previousActorId = await readOwnDeviceAdmission(namespace);
+  if (previousActorId === undefined) throw new Error("tailnet-own-device-admission-unavailable");
   let nextActorId: TailnetShareActorId | null = null;
   const proof = enabled ? await probeTailnetOwnerIdentityGuard(runtime.authorizer) : undefined;
   if (enabled) {
@@ -595,14 +618,17 @@ export async function setTailnetOwnDeviceAdmission(
     previousActorId,
     nextActorId,
   });
-  if (proof) { await runtime.store.withOwnerIdentityGuard(proof.assertCurrent, apply); proof.assertCurrent(); } else await apply();
+  if (proof) { await runtime.store.withOwnerIdentityGuard(proof.assertCurrent, apply); proof.assertCurrent(); }
+  else await apply().catch((error: unknown) => { throw new EndedNotSavedError(error); });
+  if (enabled) endedOwnDeviceAdmission.delete(runtime.store);
 }
 
-// Whether this desktop currently admits its own devices without approval.
+// A missing record confirms the default off state. An unreadable record cannot confirm a revocation.
 export async function isTailnetOwnDeviceAdmissionEnabled(
   namespace: FeatureNamespaceHandle = openFeatureNamespace(TAILNET_FEATURE_NAMESPACE, undefined, { role: "authority" }),
-): Promise<boolean> {
-  return await readOwnDeviceAdmission(namespace) !== null;
+): Promise<boolean | null> {
+  const grant = await readOwnDeviceAdmission(namespace);
+  return grant === undefined ? null : isTailnetShareActorId(grant);
 }
 
 // Write automatic grants and revocations to the same audit log the IPC layer uses, so a grant nobody clicked for is not the one event with no record.
@@ -672,6 +698,7 @@ async function startForBoot(
     projectionStore: options.conversationSurfaceRuntime.sharedProjection,
     getCurrentConversationId: options.getCurrentConversationId,
     isConversationBusy: options.isConversationBusy,
+    ...(options.waitingMessages && { waitingMessages: options.waitingMessages }),
     ...(pairedSharingRuntime === undefined ? {} : { pairedSharing: {
       ...pairedSharingRuntime.authorizer,
       authorize: (...args) => {
@@ -844,6 +871,20 @@ export function reduceTailnetObserverCapabilities(config: TailnetObserverConfig)
     if (!pairedSharingEnabled) activePairedSharingRuntime = null;
   };
   const next = lifecycleChain.then(reduce, reduce);
+  lifecycleChain = next.then(() => undefined, () => undefined);
+  return next;
+}
+
+/** Close the listener for this run without reading the saved configuration, which may still say that it is on. */
+export function closeTailnetObserverListener(): Promise<void> {
+  const close = async (): Promise<void> => {
+    if (startPromise) await startPromise.catch(() => undefined);
+    lifecycleGeneration += 1;
+    activeConfig = null;
+    activePairedSharingRuntime = null;
+    await takeActiveServer()?.close();
+  };
+  const next = lifecycleChain.then(close, close);
   lifecycleChain = next.then(() => undefined, () => undefined);
   return next;
 }

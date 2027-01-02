@@ -29,7 +29,7 @@ import {
   type SpawnConfinement,
 } from "../../permissions/confined-child.js";
 import { liveMxcPluginChildHolder } from "../../permissions/mxc-holder-lifetime.js";
-import { delegateWindowsWorker } from "../../permissions/worker-spawn.js";
+import { delegateWindowsWorker, runAsUnconfinedPlugin } from "../../permissions/worker-spawn.js";
 import type { ManagedPythonBinding } from "../../permissions/managed-python-worker.js";
 import { createSandboxProcessHome } from "../../permissions/sandbox-process-home.js";
 import {
@@ -47,6 +47,7 @@ import {
 } from "../plugin-storage-layout.js";
 import { buildSafeChildEnv } from "../../tools/safe-env.js";
 import { terminateChildProcess } from "../../tools/terminate-child-process.js";
+import { programSearchPathPending } from "../../main/program-search-path.js";
 import { terminateManagedProcessGroup } from "../../main/managed-child-processes.js";
 import {
   isPathAllowed,
@@ -89,7 +90,7 @@ import { prepareMxcPluginChildLaunch } from "./mxc-plugin-child-launch.js";
 import { isMxcExtensionBackendSelected } from "../../sandbox/wrap-bundled-command.js";
 import { attachMxcPluginChild, spawnMxcPluginChild, type MxcPluginChild, type MxcPluginChildLaunch } from "./mxc-plugin-child.js";
 import { nativePluginChildFactoryBudgetMs, nativePluginChildStopBudgetMs, pluginChildTerminationBudgetMs, TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
-import { MxcProcessContractError } from "../../permissions/mxc-extension-errors.js";
+import { ManagedPythonUnverifiedError, MxcProcessContractError } from "../../permissions/mxc-extension-errors.js";
 import { assertConfiguredLauncherEnvironment } from "../../permissions/launcher-environment.js";
 import { resolvePosixHolderLaunch } from "../../sandbox/wrap-bundled-command.js";
 import { killChild } from "../../shared/process-signal.js";
@@ -616,6 +617,8 @@ export async function spawnConfinedPluginChild(
 
 export interface OutOfProcessPluginSpec {
   readonly managedPython?: ManagedPythonBinding;
+  /** The plugin declares host-managed Python and was prepared before a container was selected. */
+  readonly managedPythonMissing?: true;
   readonly manifest: PluginManifest;
   readonly auditLog?: (level: "info" | "warn" | "error", message: string, data?: unknown) => void;
   /** How the plugin's process is produced, and so what construct's `entryPath` says (decision 33): the resolved, real path of the plugin's JS module (not
@@ -725,6 +728,8 @@ export function createOutOfProcessPluginFactory(
   }
 
   const factory = async (context: PluginRuntimeContext): Promise<RuntimePlugin> => {
+    const searchPath = programSearchPathPending();
+    if (searchPath) await searchPath;
     const directoryReadGrants = spec.captureDirectoryReadGrants?.();
     const hasDirectoryReadGrants = (directoryReadGrants?.grants.length ?? 0) > 0;
     const attempt = openWindowsExtensionAttempt(key);
@@ -855,6 +860,8 @@ export function createOutOfProcessPluginFactory(
           mxc: async admission => {
             const prepare = spec.prepareMxcChild ?? (isMxcExtensionBackendSelected() ? prepareMxcPluginChildLaunch : undefined);
             if (!prepare) throw new MxcProcessContractError("Container plugin launch plan is unavailable");
+            // Prepared before the container was selected: the runtime prepares and starts again.
+            if (spec.managedPythonMissing) throw new ManagedPythonUnverifiedError();
             attempt.assertPrepare("mxc");
             const launch = await prepare({ ...intent, pluginDataDir: context.pluginDataDir, envelope });
             // Admission can await an incumbent's exit, so recheck its registration before and after spawn.
@@ -973,6 +980,9 @@ export function createOutOfProcessPluginFactory(
       ...hostApi,
       spawnWorker: (worker: Parameters<typeof delegateWorker>[0]) => delegateWindowsWorker(workerParent?.holder, worker,
         effective => delegateWorker.call(hostApi, effective), spec.managedPython, directoryReadGrants),
+    } : process.platform === "win32" && !startManaged && delegateWorker ? {
+      ...hostApi,
+      spawnWorker: (worker: Parameters<typeof delegateWorker>[0]) => runAsUnconfinedPlugin(() => delegateWorker.call(hostApi, worker)),
     } : hostApi;
     const table = createBoundHostApiDispatchTable(
       boundHostApi,

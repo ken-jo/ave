@@ -1,3 +1,4 @@
+import { SHELL_FLOOR_INPUT_LIMIT } from "../rules/shell-floor-policy.js";
 import "../../__tests__/support/trusted-powershell.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { analysisLimitAnswer, checkShellPermission, distinctPathArguments } from "../../__tests__/support/permission-lane.js";
@@ -18,7 +19,7 @@ import { normalizeRuleSpecifierInput } from "../rules/rule-specifier.js";
 import { __resetSessionStoreForTest } from "../user-approval-store.js";
 
 const LITERAL_INPUT_LIMIT = 2_000;
-const FLOOR_INPUT_LIMIT = 8_000;
+const FLOOR_INPUT_LIMIT = SHELL_FLOOR_INPUT_LIMIT;
 const SESSION_ID = "11111111-1111-4111-8111-111111111111";
 let cwd: string;
 let stateRoot: string;
@@ -42,7 +43,7 @@ afterEach(() => {
 
 
 const TIMING_CASES = (["bash", "powershell"] as const).flatMap((dialect) =>
-  [false, true].flatMap((runsSandboxed) => [10_000, 100_000].map((length) => ({ dialect, runsSandboxed, length }))),
+  [false, true].flatMap((runsSandboxed) => [70_000, 200_000].map((length) => ({ dialect, runsSandboxed, length }))),
 );
 
 describe("complete manager timing", () => {

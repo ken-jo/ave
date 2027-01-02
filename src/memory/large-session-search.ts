@@ -78,7 +78,7 @@ interface HistorySearch {
   matches: SessionSearchEntry[];
   large: Set<string>;
   archives: ArchivedSearchSources;
-  metadata: (id: string) => SessionMetadata | null;
+  metadata: (id: string) => SessionMetadata | null | undefined;
   allowed: (metadata: SessionMetadata | null, id: string) => boolean;
   latestArchive: (id: string) => Archive | undefined;
   text: (row: unknown) => string;
@@ -141,8 +141,15 @@ export async function searchLargeHistory(request: HistorySearch): Promise<Sessio
   try {
     check();
     if (matches.length >= SESSION_SEARCH_LIMIT) return matches;
-    const archived = await archives.list(request.checkpoints, check, id =>
-      !!metadata(id)?.checkpoints?.some(c => c.archivedHistory)
+    const namesArchive = (id: string): boolean => {
+      try {
+        return !!metadata(id)?.checkpoints?.some(c => c.archivedHistory);
+      } catch {
+        // Kept, so the search below counts as incomplete for this one chat.
+        return true;
+      }
+    };
+    const archived = await archives.list(request.checkpoints, check, id => namesArchive(id)
       || !!lstatSync(join(request.checkpoints, id, "history-pending.json"), { throwIfNoEntry: false }));
     const matched = new Set(matches.map(hit => hit.sessionId));
     for (const id of new Set([...large, ...archived])) {
@@ -150,7 +157,7 @@ export async function searchLargeHistory(request: HistorySearch): Promise<Sessio
       if (matched.has(id) || !isValidSessionId(id)) continue;
       try {
         const scope = metadata(id);
-        if (!request.allowed(scope, id)) continue;
+        if (scope === undefined || !request.allowed(scope, id)) continue;
         const path = join(request.sessions, `${id}.jsonl`);
         if (!large.has(id) && !lstatSync(path, { throwIfNoEntry: false })) {
           archived.delete(id);
@@ -174,7 +181,9 @@ export async function searchLargeHistory(request: HistorySearch): Promise<Sessio
         }
         checkVersion(version, regularTranscript(path));
         if (!matchedMessage) continue;
-        if (!request.allowed(metadata(id), id)) return { unanswered: "busy" };
+        const current = metadata(id);
+        if (current === undefined) continue;
+        if (!request.allowed(current, id)) return { unanswered: "busy" };
         matches.push({ sessionId: id, sessionKind: scope?.sessionKind ?? "main",
           timestamp: version.mtime.toISOString(), matchedMessage });
         if (matches.length >= SESSION_SEARCH_LIMIT) break;

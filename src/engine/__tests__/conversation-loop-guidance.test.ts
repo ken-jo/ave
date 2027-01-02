@@ -280,6 +280,24 @@ describe("ConversationLoop guidance queue + boundary inject", () => {
     });
   });
 
+  it("names the report's own row when the report comes with a goal that goes on", async () => {
+    const provider = new FakeProvider(endTurnScript("reviewed"));
+    const loop = makeLoop(provider);
+    const injected = vi.fn();
+    const report = "[Sub-Agent: worker]\nDone";
+    await loop.runTurn("go on with the goal", { onGuidanceInjected: injected }, undefined, {
+      inputOrigin: "queue-auto", continuesGoal: true, hostInjectionId: "report-1", subAgentReport: { title: "worker" },
+      initialGuidance: wrapChildReportForParentJudgment(report), initialGuidanceDisplayText: report,
+    });
+    const rows = loop.getHistory().getMessages();
+    const goalRow = rows.find((row) => row.meta?.continuesGoal);
+    const reportRow = rows.find((row) => row.meta?.subAgentReport);
+    expect(reportRow?.meta?.hostInjectionId).toBe("report-1");
+    expect(goalRow?.meta?.hostInjectionId).toEqual(expect.any(String));
+    expect(goalRow?.meta?.hostInjectionId).not.toBe("report-1");
+    expect(injected).toHaveBeenCalledWith(report, { messageId: reportRow?.meta?.messageId, source: { kind: "sub-agent", title: "worker" } });
+  });
+
   it("queues guide text and injects it at the next round boundary (between tool rounds)", async () => {
     const provider = new FakeProvider([
       [

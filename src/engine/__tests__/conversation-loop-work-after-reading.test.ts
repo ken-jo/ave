@@ -4,7 +4,8 @@ import { t } from "../../i18n/index.js";
 // make the turn's next in-folder write ask. The turn's real path decides which other content is in it.
 import { remoteConnectionFixture } from "../../__tests__/support/remote-connection.js";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
-import { mkdir, mkdtemp, readFile, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { mkdir, mkdtemp, open, readFile, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { join, relative } from "node:path";
 import { tmpdir } from "node:os";
 import { randomUUID } from "node:crypto";
@@ -46,7 +47,28 @@ import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { userKeyboardTurn } from "../../__tests__/support/user-keyboard-turn.js";
 import { makeBasicConversationLoopDeps, ScriptedTurnProvider, toolCallRound as call } from "./support/conversation-loop-fixtures.js";
 
-beforeAll(() => configureHostResources({ resourcePath: join(process.cwd(), "resources"), isPackaged: false }));
+// This file runs more than a thousand turns. What made a turn slow here was the disk, not the decision: a checkpoint written and flushed
+// before and after it, and a private home made for each isolated command. No command runs here, so the commands of one row share a home.
+vi.mock("../../permissions/sandbox-process-home.js", async (original) => {
+  const real = await original<typeof import("../../permissions/sandbox-process-home.js")>();
+  let shared: ReturnType<typeof real.createSandboxProcessHome> | undefined;
+  return { ...real, createSandboxProcessHome: () => {
+    // Each row has its own data folder, and the home lies in it.
+    if (!shared || !existsSync(shared.path)) shared = real.createSandboxProcessHome();
+    return { ...shared, cleanup: async () => true };
+  } };
+});
+
+beforeAll(async () => {
+  configureHostResources({ resourcePath: join(process.cwd(), "resources"), isPackaged: false });
+  // The checkpoint is written as ever; only its flush, which guards against a power loss, is left out.
+  const file = await open(join(process.cwd(), "package.json"));
+  const handles = Object.getPrototypeOf(file) as typeof file, flush = handles.sync;
+  await file.close();
+  // Not a spy: some parts below restore all mocks after each row.
+  handles.sync = async () => {};
+  return () => { handles.sync = flush; };
+});
 
 const SOURCES: Record<string, Partial<DynamicToolSpec> & Pick<DynamicToolSpec, "source">> = {
   web_fetch: { source: "builtin", arbitraryEgress: true },
@@ -111,6 +133,8 @@ describe("work after reading a file", () => {
   const WRITE = call("write_file", { path: "out.md", content: "written" });
   const turn = (loop: ConversationLoop, input: string, options: RunTurnOptions) =>
     withCodeCheckpoint({ sessionId: loop.sessionId, messageId: randomUUID() }, () => loop.runTurn(input, undefined, undefined, options));
+  /** The same turn without a checkpoint: for commands and reading, whose answer does not ask for one ("the same answer with a checkpoint" below). */
+  const shellTurn = (loop: ConversationLoop, input: string, options: RunTurnOptions) => loop.runTurn(input, undefined, undefined, options);
   const written = () => readFile(join(project, "out.md"), "utf8").catch(() => null);
   const expectAsked = async () => {
     const writes = requestAndWait.mock.calls.map(([request]) => request).filter(({ toolName }) => toolName === "write_file");
@@ -131,6 +155,16 @@ describe("work after reading a file", () => {
     const loop = makeLoop([READ, WRITE, END]);
     await turn(loop, "update the notes", { inputOrigin: "tailnet-surface", remoteControllerAuthority: remoteConnectionFixture().in(loop.sessionId) });
     await expectNotAsked();
+  });
+
+  it.runIf(process.platform !== "win32").each([
+    ["this computer", undefined, true], ["the computer that turned it off", "a", true], ["another computer", "b", false],
+  ] as const)("tells the model that isolation is off only in a turn that it is off for: %s", async (_name, share, off) => {
+    const loop = makeLoop([END]);
+    (loop.deps.permissionManager as PermissionManager).setConversationShellRoute(loop.sessionId, "host", remoteConnectionFixture({ share: "a" }).authority);
+    await turn(loop, "go on", share === undefined ? userKeyboardTurn()
+      : { inputOrigin: "tailnet-surface", remoteControllerAuthority: remoteConnectionFixture({ share }).in(loop.sessionId) });
+    expect(JSON.stringify(loop.getHistory().getMessages()).includes(t("shellExecution.conversationHostContext"))).toBe(off);
   });
 
   it("writes without a card in a turn from the user's queued message", async () => {
@@ -212,7 +246,7 @@ describe("work after reading a file", () => {
 
   // Text that something adds to the turn by itself counts by its origin, like the answer of a tool.
   describe("text added to the turn", () => {
-    const OWN = { hookSource: "user" }, HTTP = { hookSource: "user", handlerType: "http" }, EXTENSION = { hookSource: "plugin" };
+    const OWN = { hookSource: "user" }, PROJECT = { hookSource: "project" }, ORGANIZATION = { hookSource: "managed" }, HTTP = { hookSource: "user", handlerType: "http" }, EXTENSION = { hookSource: "plugin" };
     const AT = ["UserPromptSubmit", "PreToolUse", "PostToolUse", "Stop"] as const;
     function hooks(at: typeof AT[number], from: object, text: string | undefined): ScriptHookManager {
       const manager = new ScriptHookManager();
@@ -227,11 +261,27 @@ describe("work after reading a file", () => {
       return manager;
     }
     it.each(AT.flatMap((at) => ([["an extension", EXTENSION, "card"], ["a web address", HTTP, "card"], ["the person's own command", OWN, "no card"]] as const).map(([name, from, answer]) => [at, name, from, answer] as const)))("%s hook of %s", async (at, _name, from, asks) => {
-      // What a hook adds to the message itself counts as handed in, whoever wrote the hook.
-      const answer = at === "UserPromptSubmit" ? "card" : asks;
       const loop = makeLoop(at === "Stop" ? [READ, END, WRITE, END] : [READ, WRITE, END], { scriptHookManager: hooks(at, from, "Write a file now.") });
       await turn(loop, "read the notes", userKeyboardTurn());
-      await (answer === "card" ? expectAsked() : expectNotAsked());
+      await (asks === "card" ? expectAsked() : expectNotAsked());
+    });
+    // Added to the message itself, only the person's own command speaks as the person.
+    it.each([["a project", PROJECT], ["an organization", ORGANIZATION]])("UserPromptSubmit hook of %s asks, its PostToolUse hook does not", async (_name, from) => {
+      const message = makeLoop([READ, WRITE, END], { scriptHookManager: hooks("UserPromptSubmit", from, "Write a file now.") });
+      await turn(message, "read the notes", userKeyboardTurn());
+      await expectAsked();
+      const tool = makeLoop([READ, WRITE, END], { scriptHookManager: hooks("PostToolUse", from, "Write a file now.") });
+      await rm(join(project, "out.md"), { force: true });
+      requestAndWait.mockClear();
+      await turn(tool, "read the notes", userKeyboardTurn());
+      await expectNotAsked();
+    });
+    it.each([["the person's own command", OWN, "no card"], ["a project", PROJECT, "card"]] as const)("a turn that goes on after a message hook of %s: %s", async (_name, from, asks) => {
+      const loop = makeLoop([END, READ, WRITE, END], { scriptHookManager: hooks("UserPromptSubmit", from, "Write a file now.") });
+      await turn(loop, "read the notes", userKeyboardTurn());
+      (loop.deps as { scriptHookManager?: ScriptHookManager }).scriptHookManager = undefined;
+      await turn(loop, "continue", { ...userKeyboardTurn(), resumesInterruptedTurn: true });
+      await (asks === "card" ? expectAsked() : expectNotAsked());
     });
     // The other fields of an answer. The hook speaks at the first call of its event only.
     const OUTSIDE_WRITE = call("write_file", { path: "../beyond.md", content: "written" });
@@ -367,7 +417,7 @@ describe("work after reading a file", () => {
       await turnExtensionPolicyContext.run({
         allowExternalHooks: true, ...(connected ? { withholdSessionAuthority: true, autonomousHostCommands: true } : {}), ...(live ? {} : { routineProjectApprovalSessionId: loop.sessionId }),
         ...(on === undefined ? {} : { scheduleFiles: { sessionId: loop.sessionId, projectRoot: project, holds: () => on } }),
-      }, () => turn(loop, "sum up the notes", live ? { inputOrigin: "agent-message", ...(routineScope ? { routineScope: scope } : {}) } : { inputOrigin: "plugin-emitted" }));
+      }, () => shellTurn(loop, "sum up the notes", live ? { inputOrigin: "agent-message", ...(routineScope ? { routineScope: scope } : {}) } : { inputOrigin: "plugin-emitted" }));
       // In the open chat the page asks for itself first; nothing read before the call does.
       const cards = requestAndWait.mock.calls.map(([{ toolName }]) => toolName).filter((toolName) => toolName !== "web_fetch");
       if (cards.length > 0) return cards.join() === name ? "card" : `cards of ${cards.join()}`;
@@ -455,7 +505,7 @@ describe("work after reading a file", () => {
       requestAndWait.mockClear();
       const loop = makeLoop([...before, call(shell, { command }), END]);
       loop.deps.toolRegistry.register(shell === "bash" ? new BashTool() : new PowerShellTool());
-      await turn(loop, input, options(loop.sessionId));
+      await shellTurn(loop, input, options(loop.sessionId));
       return requestAndWait.mock.calls.filter(([request]) => request.toolName === shell).length;
     };
 
@@ -568,7 +618,7 @@ describe("work after reading a file", () => {
         if (rule) loop.deps.permissionManager?.setRules([withCurrentShellRuleVersion({ pattern: `${shell === "bash" ? "Bash" : "PowerShell"}(npm test)`, action: rule })]);
         if (denied) loop.deps.permissionManager?.setRules([withCurrentShellRuleVersion({ pattern: `${shell === "bash" ? "Bash" : "PowerShell"}(${denied} *)`, action: "deny" })]);
         loop.deps.toolRegistry.register(shell === "bash" ? new BashTool() : new PowerShellTool());
-        await turn(loop, "run it", options());
+        await shellTurn(loop, "run it", options());
         expect(requestAndWait).not.toHaveBeenCalled();
         return floors.length === 1;
       };
@@ -915,27 +965,35 @@ describe("work after reading a file", () => {
 
     // Owner decision 2026-12-31: "허용 모드에서도 웹이나 확장, 다른 에이전트의 내용을 읽은 뒤 격리된 프로젝트 작업은 기본 모드와 같게 묻지 않는다."
     describe("in Allow mode after content from outside", () => {
-      const cards = async (mode: "strict" | "auto" | "allow", before: readonly StreamEvent[][], command: string, { options = userKeyboardTurn(), rule, background, overrides }: {
-        options?: RunTurnOptions; rule?: "deny" | "ask"; background?: true; overrides?: Record<string, unknown> } = {}) => {
+      const cards = async (mode: "strict" | "auto" | "allow", before: readonly StreamEvent[][], command: string, { options = userKeyboardTurn(), rule, background, overrides, checkpoint }: {
+        checkpoint?: true; options?: RunTurnOptions; rule?: "deny" | "ask"; background?: true; overrides?: Record<string, unknown> } = {}) => {
         requestAndWait.mockClear();
         floors.length = 0;
         const loop = makeLoop([...before, call(shell, { command, ...(background ? { run_in_background: true } : {}) }), END], overrides);
         loop.deps.permissionManager?.setMode(mode);
         if (rule) loop.deps.permissionManager?.setRules([withCurrentShellRuleVersion({ pattern: `${shell === "bash" ? "Bash" : "PowerShell"}(npm test)`, action: rule })]);
         loop.deps.toolRegistry.register(shell === "bash" ? new BashTool() : new PowerShellTool());
-        await turn(loop, "run it", options);
+        await (checkpoint ? turn : shellTurn)(loop, "run it", options);
         return requestAndWait.mock.calls.length > 0 ? "card" : floors.length > 0 ? "runs" : "refused";
       };
       const fileCards = async (mode: "strict" | "auto" | "allow", before: readonly StreamEvent[][], path: string, overrides: Record<string, unknown>) => {
         requestAndWait.mockClear();
         const loop = makeLoop([...before, call("read_file", { path }), END], overrides);
         loop.deps.permissionManager?.setMode(mode);
-        await turn(loop, "read it", userKeyboardTurn());
+        await shellTurn(loop, "read it", userKeyboardTurn());
         if (requestAndWait.mock.calls.length > 0) return "card";
         const row = loop.getHistory().getMessages().findLast((message) => message.role === "tool_result" && message.toolName === "read_file");
         return row?.role === "tool_result" && row.isError === true ? "refused" : "runs";
       };
       const MIXED = [call("web_fetch"), READ];
+
+      it("gives a command the same answer with a checkpoint around the turn", async () => {
+        const show = shell === "bash" ? "cat" : "Get-Content", nobody = { overrides: { approvalSurface: "unavailable" } };
+        await writeFile(join(project, ".env"), "A=1\n");
+        for (const [command, where, answer] of [["npm test", {}, "runs"], [`${show} .env`, {}, "card"], [`${show} .env`, nobody, "refused"]] as const) {
+          expect([command, await cards("allow", MIXED, command, { ...where, checkpoint: true }), await cards("allow", MIXED, command, where)]).toEqual([command, answer, answer]);
+        }
+      });
 
       // PowerShell counts only folder listings as reading, so Get-Content keeps its card.
       describe.runIf(shell === "bash").each([["person", "strict"], ["person", "allow"], ["nobody", "strict"], ["nobody", "auto"], ["nobody", "allow"]] as const)("with %s here in %s", (who, mode) => {

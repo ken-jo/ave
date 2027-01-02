@@ -1,3 +1,4 @@
+import { readFileSync, writeFileSync } from "node:fs";
 import { testSurface } from "../../__tests__/support/approval-surface.js";
 // Plugin skill loading uses the same turn authority as plugin tools (docs/development/README.md#skill-loading-policy).
 import { RULE_PROVENANCE } from "../../permissions/decision-provenance.js";
@@ -30,7 +31,7 @@ const serverSkill = { ...skillFixture(SERVER_SKILL), mcpOwner: { serverId: "serv
 const serverStore = { load: async () => serverSkill, isMcpSkillCurrent: () => true };
 
 // Pre-satisfy tool-owned gates so only turn scope can refuse.
-function skillLoadHarness() {
+function skillLoadHarness(approvals?: SkillApprovalsStore) {
   const acquirePluginGeneration = vi.fn(async () => ({
     generation: { pluginId: "x" } as never,
     release: () => undefined,
@@ -42,7 +43,7 @@ function skillLoadHarness() {
   const deps = {
     store: store as unknown as SkillLoadToolDeps["store"],
     overlay: { register: vi.fn(), unregister: vi.fn() } as unknown as SkillLoadToolDeps["overlay"],
-    approvals: { isApproved: async () => false } as unknown as
+    approvals: approvals ?? { isApproved: async () => false } as unknown as
       SkillLoadToolDeps["approvals"],
     // A throwing approval gate ensures scope tests cannot pass through an unrelated approval denial.
     approvalGate: {
@@ -117,6 +118,18 @@ describe("skill_load — plugin skills obey the turn's plugin scope", () => {
       pluginId: IN_SCOPE,
       localId: "helper",
     });
+  });
+
+  it("loads installed local skills without consulting a damaged MCP approval ledger", async () => {
+    const file = approvalPath();
+    writeFileSync(file, "{");
+    const approvals = new SkillApprovalsStore(file);
+    const consult = vi.spyOn(approvals, "isApproved");
+    const harness = skillLoadHarness(approvals);
+    expect((await loadSkill(harness, "my-user-skill", new Set())).is_error).toBeFalsy();
+    expect((await loadSkill(harness, `plugin:${IN_SCOPE}:helper`, new Set([IN_SCOPE]))).is_error).toBeFalsy();
+    expect(consult).not.toHaveBeenCalled();
+    expect(readFileSync(file, "utf8")).toBe("{");
   });
 
   it("leaves USER skills alone — they have no plugin owner and are not turn-scoped", async () => {

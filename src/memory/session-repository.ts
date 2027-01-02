@@ -3,9 +3,9 @@ import { preserveRecoveryCopy } from "../lib/recovery-copy.js";
 import { isValidStoredRun } from "../routines/run-shape.js";
 import { mergeScheduleRunRecords, scheduleRunKey, type RoutineRun, type ScheduleRunRecord } from "../shared/routines-types.js";
 import { hash } from "node:crypto";
-import { type BigIntStats, closeSync, constants, fchmodSync, fstatSync, lstatSync, openSync, readFileSync, readdirSync, realpathSync, statSync, utimesSync, writeFileSync, unlinkSync, rmSync } from "node:fs";
-import { open, readFile, rm, stat } from "node:fs/promises";
-import { basename, join, resolve } from "node:path";
+import { type BigIntStats, type Stats, stat as statFile, watch, closeSync, constants, fchmodSync, fstatSync, lstatSync, openSync, readFileSync, readdirSync, realpathSync, statSync, utimesSync, writeFileSync, unlinkSync, rmSync } from "node:fs";
+import { open, readFile, readdir, rm, stat } from "node:fs/promises";
+import { basename, join, resolve, sep } from "node:path";
 import { resolveConversationTitle, transcriptConversationTitle, unwrapStagedText } from "../shared/conversation-title.js";
 import { stripStagedEnvelopeTags } from "../shared/staged-origins.js";
 import { readBoundedTextWindow } from "../shared/bounded-tool-output.js";
@@ -51,10 +51,13 @@ import {
 import { countLines } from "../shared/tool-result-trim.js";
 import { budgetTokens } from "../shared/token-estimate.js";
 import { SessionSearchIndex, type IndexedSessionInput, type SessionSearchIndexHit } from "./session-search-index.js";
+import { hasExcessiveSearchRows, missingSessionIds, readSearchSource, SearchReconciliationInterrupted } from "./session-search-reconcile.js";
+import { setImmediate as yieldToHost } from "node:timers/promises";
 import { ArchivedSearchSources, searchLargeHistory } from "./large-session-search.js";
 import type { SessionSearchUnanswered } from "../shared/session-search.js";
 import { InvalidSessionFilenameError, isSessionIoError } from "./session-read-error.js";
 import { isRecord } from "../shared/is-record.js";
+import { parseStrictJsonText } from "../shared/strict-json.js";
 import { dlpSafeCandidate, isSafeStructuralId } from "../shared/dlp-safe-id.js";
 import { sha256Hex } from "../lib/hex-digest-equal.js";
 import { parseJsonlLines } from "../lib/jsonl-record-file.js";
@@ -79,8 +82,10 @@ import {
 } from "./session-turn-journal.js";
 
 import { isSuggestionsSession } from "../shared/suggestions-session.js";
-import { openFeatureNamespace, preparePrivateFileDirectory } from "../main/storage/feature-namespace.js";
+import { openFeatureNamespace, preparePrivateFileDirectory, preserveDamagedFile, reportTranscriptRecovery } from "../main/storage/feature-namespace.js";
 import { platformHost } from "../main/platform-host.js";
+import { SESSION_DAMAGED } from "../shared/session-unreadable.js";
+import { SessionMetadataUnreadableError, knownMetadata, metadataIfReadable, unreadableCode, type SessionMetadataRead } from "./session-metadata-read.js";
 
 const log = createLogger("memory");
 const SCHEDULE_RUN_MARKER = '"schedule-run"';
@@ -102,25 +107,45 @@ function* transcriptRows(bytes: Buffer, tail?: { torn: boolean }): Generator<unk
   const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
   for (let start = 0; start < bytes.length;) {
     const next = bytes.indexOf(0x0a, start);
-    const line = decoder.decode(bytes.subarray(start, next < 0 ? bytes.length : next));
+    // A crash can split the last UTF-8 code point. The fatal decoder still
+    // rejects bad bytes anywhere else, including the rest of this same row.
+    const finalAppend = tail && next < 0;
+    const line = decoder.decode(bytes.subarray(start, next < 0 ? bytes.length : next), { stream: finalAppend });
     start = next < 0 ? bytes.length : next + 1;
-    if (!line.trim()) continue;
+    if (!line.trim()) {
+      if (finalAppend) decoder.decode();
+      continue;
+    }
+    let row: unknown;
     try {
-      yield JSON.parse(line);
+      row = JSON.parse(line);
     } catch (error) {
-      // Only an unterminated final object can be a crashed append. Never
-      // discard a complete row, a schema failure or an interior gap.
-      if (!tail || next >= 0 || !(error instanceof SyntaxError)
+      if (!finalAppend || !(error instanceof SyntaxError)
         || !line.trimStart().startsWith("{") || line.trimEnd().endsWith("}")) throw error;
       tail.torn = true;
+      return;
     }
+    // Do not accept stray partial bytes following an otherwise complete row.
+    if (finalAppend) decoder.decode();
+    yield row;
   }
+}
+
+// The ordinary loader and the backup decision must agree on every skipped row.
+// Older tool calls only carried an id. Attachment policy still runs on restore.
+function isTranscriptMessage(row: unknown): boolean {
+  if (!isRecord(row)) return false;
+  if (row.role === "user") return typeof row.content === "string" || Array.isArray(row.content);
+  if (typeof row.content !== "string") return false;
+  if (row.role === "tool_result") return typeof row.toolUseId === "string" && row.toolUseId.length > 0;
+  return row.role === "assistant" && (row.toolCalls == null || (Array.isArray(row.toolCalls)
+    && row.toolCalls.every(call => isRecord(call) && typeof call.id === "string" && call.id.length > 0)));
 }
 
 function needsSalvage(bytes: Buffer): boolean {
   try {
     for (const row of transcriptRows(bytes)) {
-      if (!isRecord(row)) return true;
+      if (isScheduleRunRecord(row) ? !storedSchedule(row) : !isTranscriptMessage(row)) return true;
     }
     return false;
   } catch (error) {
@@ -143,13 +168,7 @@ function readChildTranscript(bytes: Buffer, messages?: unknown[]) {
         records.push(record);
         continue;
       }
-      if (!isRecord(row) || typeof row.role !== "string" || !["assistant", "user", "tool_result"].includes(row.role)
-        || (row.role === "tool_result" && (typeof row.toolUseId !== "string" || !row.toolUseId))
-        || (row.role === "assistant" && row.toolCalls != null && (!Array.isArray(row.toolCalls)
-          || row.toolCalls.some(call => !isRecord(call) || typeof call.id !== "string" || !call.id)))
-        || !(typeof row.content === "string" || (row.role === "user" && Array.isArray(row.content)))) {
-        throw new TypeError();
-      }
+      if (!isTranscriptMessage(row)) throw new TypeError();
       hasMessage = true;
       messages?.push(row);
     }
@@ -234,7 +253,7 @@ export interface FileSnapshot {
   tooLarge: boolean;
 }
 
-export function statPathIfPresent(path: string): Omit<FileSnapshot, "content" | "tooLarge"> | null {
+function statPathIfPresent(path: string): Omit<FileSnapshot, "content" | "tooLarge"> | null {
   let fd: number | null = null;
   try {
     fd = openSync(path, "r");
@@ -760,7 +779,7 @@ const VALID_CHECKPOINT_TRIGGERS = new Set<CheckpointTrigger>([
   "manual",
 ]);
 
-export function normalizeSessionKind(value: unknown): SessionKind {
+function normalizeSessionKind(value: unknown): SessionKind {
   if (value === "main" || value === "routine" || value === "subagent") return value;
   return "main";
 }
@@ -908,6 +927,7 @@ export function normalizeSessionMetadata(raw: Record<string, unknown>): SessionM
     : undefined;
   const subAgentSuspensionReason = raw.subAgentSuspensionReason === "budget"
     || raw.subAgentSuspensionReason === "question"
+    || raw.subAgentSuspensionReason === "provider"
     ? raw.subAgentSuspensionReason
     : undefined;
   const subAgentSuspensionPrompt = normalizeMetadataString(
@@ -926,6 +946,7 @@ export function normalizeSessionMetadata(raw: Record<string, unknown>): SessionM
     ? {
         text: raw.goal.text,
         status: raw.goal.status,
+        ...(raw.goal.pausedBecause === undefined ? {} : { pausedBecause: raw.goal.pausedBecause }),
         round: raw.goal.round,
         ceiling: raw.goal.ceiling,
         createdAt: raw.goal.createdAt,
@@ -988,6 +1009,38 @@ export class SessionMetadataCorruptError extends SyntaxError {
 }
 export class SessionTranscriptCorruptError extends SyntaxError {}
 
+const SESSION_METADATA_FORBIDDEN_KEYS: ReadonlySet<string> = new Set();
+
+export function parseCheckedSessionMetadata(raw: string): Record<string, unknown> {
+  const parsed = parseStrictJsonText(raw, {
+    maxDepth: 32,
+    forbiddenKeys: SESSION_METADATA_FORBIDDEN_KEYS,
+    nullPrototypeObjects: true,
+    rejectNonFiniteNumbers: true,
+    fail: reason => {
+      // Only syntax failures identify a damaged file. Do not reparse over a
+      // duplicate key, numeric constraint, or nesting limit.
+      const syntax = reason.startsWith("expected ") || [
+        "invalid string", "control character in string", "unterminated string", "unexpected token", "trailing content",
+      ].includes(reason);
+      throw new SessionMetadataCorruptError("invalid session metadata", syntax);
+    },
+  });
+  if (!isRecord(parsed)) {
+    throw new SessionMetadataCorruptError("session metadata must be an object");
+  }
+  return parsed;
+}
+
+function isDamagedActiveState(raw: string): boolean {
+  try {
+    const mode = (JSON.parse(raw) as Record<string, unknown>).mainActiveMode;
+    return mode !== "resume" && mode !== "fresh";
+  } catch {
+    return true;
+  }
+}
+
 function parseSessionMetadataObject(raw: string): Record<string, unknown> {
   let parsed: Record<string, unknown>;
   try {
@@ -1028,6 +1081,12 @@ interface SessionFile {
   modifiedAt: Date;
   size: number;
 }
+
+function compareSessionFiles(a: SessionFile, b: SessionFile): number {
+  return b.modifiedAt.getTime() - a.modifiedAt.getTime() || b.id.localeCompare(a.id);
+}
+
+type SessionOrder = { directory: string; files: SessionFile[]; partial?: boolean; current?: () => void };
 
 // Windows can coalesce two updates into a single change-time tick. A
 // metadata-only check cannot prove that an unchanged save still owns the
@@ -1172,6 +1231,7 @@ export class SessionRepository {
   }
 
   closeSearchIndex(): void {
+    this.cancelSearchReconciliation();
     this.writeOwedSearchRows();
     this.lastProjection = undefined;
     this.searchIndex.close();
@@ -1406,7 +1466,7 @@ export class SessionRepository {
     const path = join(this.sessionsDir, id, "original.damaged-jsonl");
     const saved = await preserveRecoveryCopy(path, bytes, target =>
       preparePrivateFileDirectory(target, () => this.assertSessionWritable(id)));
-    if (saved) log.warn({ sessionId: id }, "Saved a recovery copy of a damaged transcript");
+    if (saved) reportTranscriptRecovery(saved);
   }
 
   protected async writeSessionTranscriptLocked(sessionId: string, targetPath: string, messages: unknown[], schedules?: ScheduleRunRecord[], archiveNumber?: number): Promise<void> {
@@ -1633,7 +1693,7 @@ export class SessionRepository {
   }
 
   // Empty searchable content removes the index row; derive timestamps from transcript mtime, not indexing time.
-  protected buildIndexInput(sessionId: string, messages: unknown[], metadata = this.loadSessionMetadata(sessionId)): IndexedSessionInput | null {
+  protected buildIndexInput(sessionId: string, messages: unknown[], metadata: SessionMetadata | null): IndexedSessionInput | null {
     const content = extractSearchableContent(messages);
     if (!content) return null;
     const summary = this.deriveSessionSummary(sessionId, messages);
@@ -1650,14 +1710,28 @@ export class SessionRepository {
     };
   }
 
-  protected readSessionMetadataForSearch(sessionId: string): SessionMetadata | null {
-    return this.loadSessionMetadata(sessionId);
+  protected normalizeSearchMetadata(metadata: Record<string, unknown>): SessionMetadata {
+    const { sessionKind, routineId, projectRoot } = metadata;
+    if (sessionKind !== undefined && sessionKind !== normalizeSessionKind(sessionKind)
+      || routineId !== undefined && (typeof routineId !== "string" || routineId.trim().length === 0)
+      || projectRoot !== undefined && (
+        typeof projectRoot !== "string" || projectRoot.includes("\0")
+        || projectRoot.trim().length === 0 || projectRoot.trim().length > MAX_PROJECT_ROOT_CHARS
+      )) {
+      throw new SessionMetadataCorruptError("invalid search scope");
+    }
+    return normalizeSessionMetadata(metadata);
+  }
+
+  // null is an absent sidecar. undefined means that its scope could not be verified.
+  protected readSessionMetadataForSearch(sessionId: string, _projecting = false): SessionMetadata | null | undefined {
+    return knownMetadata(this.readSessionMetadataStrict(sessionId));
   }
 
   // One index row requires a single text value. Never scan a paged source in a
   // synchronous rebuild or let an old full-text row stand in for it.
-  protected sessionSearchInput(sessionId: string, metadata: SessionMetadata | null, messages?: unknown[]) {
-    if (this.isIsolatedChild(sessionId)) return null;
+  protected sessionSearchInput(sessionId: string, metadata: SessionMetadata | null | undefined, messages?: unknown[]) {
+    if (metadata === undefined || this.isIsolatedChild(sessionId)) return null;
     if (metadata?.checkpoints?.some(entry => entry.archivedHistory)) this.archivedSearchSources.add(sessionId);
     if (this.isLargeSession(sessionId)) {
       this.archivedSearchSources.add(sessionId);
@@ -1672,9 +1746,16 @@ export class SessionRepository {
 
   // Only persisted rows can be reused on rename. Live tool output may have been stripped on disk.
   protected writeSessionSearchRow(sessionId: string, messages?: unknown[]): boolean {
-    const metadata = this.readSessionMetadataForSearch(sessionId);
+    let metadata: SessionMetadata | null | undefined;
+    try {
+      metadata = this.readSessionMetadataForSearch(sessionId, true);
+    } catch (error) {
+      // The row it has names the right kind and project; a new one could not.
+      if (error instanceof SessionMetadataUnreadableError) return false;
+      throw error;
+    }
     const version = messages ? undefined : fileVersion(join(this.sessionsDir, `${sessionId}.jsonl`));
-    const projection = version && !metadata?.checkpoints && !fileVersion(turnInflightPath(this.sessionsDir, sessionId))
+    const projection = metadata !== undefined && version && !metadata?.checkpoints && !fileVersion(turnInflightPath(this.sessionsDir, sessionId))
       ? JSON.stringify([sessionId, version, metadata?.sessionKind ?? "main", metadata?.routineId, metadata?.projectRoot])
       : undefined;
     // The index may have been replaced between operations while the transcript stayed unchanged.
@@ -1859,7 +1940,15 @@ export class SessionRepository {
     for (const file of files) {
       const sessionId = file.slice(0, -".jsonl".length);
       if (!isValidSessionId(sessionId)) continue;
-      const metadata = this.readSessionMetadataForSearch(sessionId);
+      let metadata: SessionMetadata | null | undefined;
+      try {
+        metadata = this.readSessionMetadataForSearch(sessionId, true);
+      } catch (error) {
+        if (!(error instanceof SessionMetadataUnreadableError)) throw error;
+        // One chat of unknown kind and project waits for its row; the others stay searchable.
+        this.owedSearchRows.set(sessionId, undefined);
+        continue;
+      }
       // A missing sidecar must not turn a child transcript into a primary search hit.
       if (metadata?.sessionKind !== "subagent" && SESSION_ID_NAMESPACE_KINDS.some(kind => sessionId.startsWith(`${kind}-`))) continue;
       const input = this.sessionSearchInput(sessionId, metadata);
@@ -1905,7 +1994,10 @@ export class SessionRepository {
         for (const id of owed) if (!this.owedSearchRows.has(id)) this.owedSearchRows.set(id, undefined);
         this.writeOwedSearchRows();
       }
-      if (owed || !pending) return;
+      if (owed || !pending) {
+        this.scheduleSearchReconciliation();
+        return;
+      }
     }
     const sessionFiles = this.listSessionJsonlFiles();
     if (rows !== undefined && this.reuseIndex) this.searchIndex.close();
@@ -1926,6 +2018,151 @@ export class SessionRepository {
     } finally {
       this.searchIndex.close();
     }
+  }
+
+  private cancelReconciliation?: () => void;
+
+  protected cancelSearchReconciliation(): void {
+    this.cancelReconciliation?.();
+    this.cancelReconciliation = undefined;
+  }
+
+  // A restored, older database can pass the ordinary boot check even when
+  // there is no crash marker. Do not enumerate transcripts on the startup path.
+  protected scheduleSearchReconciliation(): void {
+    this.cancelSearchReconciliation();
+    const controller = new AbortController();
+    const idleMs = 15_000;
+    let interruptions = 0;
+    // Arm only after the previous pass settled, and always reacquire admission
+    // and inventory. Keep neither transcript bytes nor a write grant between runs.
+    const run = async () => {
+      let delay = 0;
+      try {
+        if (await this.reconcileMissingSearchRows(controller.signal)) {
+          interruptions = 0;
+          delay = idleMs;
+        }
+      } catch (error) {
+        if (controller.signal.aborted) return;
+        if (error instanceof SearchReconciliationInterrupted && interruptions < 5) {
+          delay = idleMs * 2 ** interruptions;
+          interruptions++;
+        } else log.debug("Deferred session index reconciliation stopped");
+      }
+      if (controller.signal.aborted) return;
+      if (delay) timer = setTimeout(run, delay).unref();
+      else this.cancelReconciliation = undefined;
+    };
+    let timer = setTimeout(run, idleMs).unref();
+    this.cancelReconciliation = () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }
+
+  protected reconcileMissingSearchRows(signal: AbortSignal): Promise<boolean> {
+    return this.reconcileAdmittedRows(() => signal.throwIfAborted());
+  }
+
+  protected async reconcileAdmittedRows(assertLive: () => void, owner?: {
+    page(afterRowId: string): Promise<unknown>;
+    publish(rows: IndexedSessionInput[], validate: () => void): Promise<void>;
+  }): Promise<boolean> {
+    // The host never opens the index alongside an attached owner. Locally,
+    // check both database and WAL across yields, including under the final
+    // write lock. Opening a read connection can create an empty WAL.
+    const generation = () => {
+      const path = this.searchIndex.getDbPath();
+      const db = regularTranscript(path);
+      const wal = lstatSync(`${path}-wal`, { bigint: true, throwIfNoEntry: false });
+      if (wal && (!wal.isFile() || wal.nlink !== 1n)) throw new Error("Invalid session index WAL");
+      // Opening applies private mode bits again and can update ctime.
+      return `${db.dev}:${db.ino}:${db.birthtimeNs}:${db.size}:${db.mtimeNs}|${wal?.size ? versionOf(wal) : ""}`;
+    };
+    assertLive();
+    // A cached POSIX connection can still point to an unlinked predecessor.
+    // Open against the observed path, and drop a handle if the pass loses it.
+    if (!owner && this.reuseIndex) this.searchIndex.close();
+    try {
+      // Each successful publication changes the generation. Start a new
+      // inventory for further rows, never retry a refused or interrupted one.
+      for (let batch = 0; batch < 3; batch++) {
+        const local = owner ? undefined : generation();
+        const current = () => {
+          assertLive();
+          if (local !== undefined && local !== generation()) throw new SearchReconciliationInterrupted("Session index changed");
+          if (this.hasSearchRepairIntent() || this.savingSearchRows.size || this.owedSearchRows.size) {
+            throw new SearchReconciliationInterrupted("Session source changed");
+          }
+          if (realpathSync(this.sessionsDir) !== this.sessionDirectoryIdentity) throw new Error("Session source changed");
+        };
+        const ids = await missingSessionIds(this.sessionsDir, current, after => owner
+          ? owner.page(after) : this.withOpenIndex(index => index.sessionIdsAfter(after)));
+        const pending: Array<{ row: IndexedSessionInput; validate: () => void }> = [];
+        let size = 0;
+        let inspected = 0;
+        for (const id of ids) {
+          await yieldToHost();
+          current();
+          inspected++;
+          let candidate: (typeof pending)[number] | undefined;
+          try { candidate = this.missingSearchRow(id); }
+          catch { continue; } // Never classify an unreadable source as unscoped.
+          if (!candidate) continue;
+          pending.push(candidate);
+          size += candidate.row.content.length;
+          if (pending.length === 128 || size >= 512 * 1024) break;
+        }
+        if (!pending.length) return false;
+        const rows = pending.map(item => item.row);
+        const validate = () => {
+          current();
+          for (const item of pending) item.validate();
+        };
+        current();
+        if (owner) await owner.publish(rows, validate);
+        else if (!this.withOpenIndex(index => {
+          index.insertMissingSessions(rows, validate);
+          return true;
+        })) throw new Error("Session index unavailable");
+        if (inspected === ids.size) return false;
+      }
+      return true;
+    } catch (error) {
+      if (!owner && this.reuseIndex) this.searchIndex.close();
+      throw error;
+    }
+  }
+
+  private missingSearchRow(sessionId: string) {
+    const path = join(this.sessionsDir, `${sessionId}.jsonl`);
+    const sidecar = join(this.sessionsDir, `${sessionId}.meta.json`);
+    const journal = turnInflightPath(this.sessionsDir, sessionId);
+    const source = regularTranscript(path);
+    const metadataFile = lstatSync(sidecar, { bigint: true, throwIfNoEntry: false });
+    if (metadataFile && (!metadataFile.isFile() || metadataFile.nlink !== 1n || metadataFile.size > 512n * 1024n)) return;
+    const validate = () => {
+      const meta = lstatSync(sidecar, { bigint: true, throwIfNoEntry: false });
+      if (this.isTurnJournalLive(sessionId) || this.isSessionDeletionActive(sessionId)
+        || this.isSessionDeletionPending?.(sessionId) || this.isIsolatedChild(sessionId)
+        || lstatSync(journal, { throwIfNoEntry: false }) || lstatSync(this.deletionMarkerPath(sessionId), { throwIfNoEntry: false })
+        || versionOf(regularTranscript(path)) !== versionOf(source)
+        || (meta && versionOf(meta)) !== (metadataFile && versionOf(metadataFile))) throw new Error("Session source changed");
+    };
+    validate();
+    const metadata = metadataFile ? this.normalizeSearchMetadata(parseCheckedSessionMetadata(readSearchSource(sidecar, metadataFile))) : null;
+    if (metadata?.sessionKind !== "subagent" && SESSION_ID_NAMESPACE_KINDS.some(kind => sessionId.startsWith(`${kind}-`))) return;
+    // History searches already stream uncovered sources. Avoid synchronous
+    // multi-MiB parses and checkpoint recovery in a background maintenance job.
+    const raw = source.size > 512n * 1024n || metadata?.checkpoints?.length ? undefined : readSearchSource(path, source);
+    // Even a small file can contain hundreds of thousands of broken records.
+    // Never decode or warn for each one on the foreground thread.
+    const row: IndexedSessionInput | null = raw === undefined || hasExcessiveSearchRows(raw)
+      ? { sessionId, unavailable: true, content: "", timestamp: "", sessionKind: metadata?.sessionKind ?? "main",
+        routineId: metadata?.routineId, projectRoot: metadata?.projectRoot }
+      : this.buildIndexInput(sessionId, this.decodeSession(sessionId, raw, () => metadata).messages, metadata);
+    if (row) return { row, validate };
   }
 
   protected listSessionJsonlFiles(): string[] {
@@ -2050,7 +2287,8 @@ export class SessionRepository {
 
   archivedHistoryCheckpoint(sessionId: string) {
     if (!isValidSessionId(sessionId) || this.unavailableArchives.has(sessionId)) return;
-    const last = this.loadSessionMetadata(sessionId)?.checkpoints?.at(-1);
+    const metadata = metadataIfReadable(this.readSessionMetadataStrict(sessionId));
+    const last = metadata?.checkpoints?.at(-1);
     const pending = pendingArchiveLink(this.checkpointsDir, sessionId, join(this.sessionsDir, `${sessionId}.jsonl`), last?.compactNum ?? 0);
     if (pending) return pending;
     if (last?.archivedHistory && last.compactNum !== undefined && Number.isSafeInteger(last.compactNum)) {
@@ -2212,7 +2450,7 @@ export class SessionRepository {
     return this.loadSessionWithSource(sessionId)?.messages ?? null;
   }
 
-  async loadChildForResume(sessionId: string): Promise<unknown[] | null> {
+  async loadChildForResume(sessionId: string, metadata: SessionMetadata): Promise<unknown[] | null> {
     if (!isValidSessionId(sessionId) || this.isIsolatedChild(sessionId)) return null;
     if (this.isLargeSession(sessionId)) throw new RangeError("Large session requires paged history or verified resume");
     let bytes: Buffer;
@@ -2224,7 +2462,7 @@ export class SessionRepository {
     }
     const messages: unknown[] = [];
     if (readChildTranscript(bytes, messages).torn) await this.keepDamagedOriginal(sessionId, bytes);
-    return this.recoverSessionRows(sessionId, messages).messages;
+    return this.recoverSessionRows(sessionId, messages, () => metadata).messages;
   }
 
   loadSessionForUsage(sessionId: string, previousVersion?: string):
@@ -2266,10 +2504,13 @@ export class SessionRepository {
 
   private decodeSession(sessionId: string, raw: string, readMetadata?: MetadataReader) {
     const messages: unknown[] = [];
+    const child = sessionId.startsWith("sub-");
     for (const line of parseJsonlLines(raw)) {
       try {
         const row: unknown = JSON.parse(line);
-        if (!isScheduleRunRecord(row)) messages.push(row);
+        if (isScheduleRunRecord(row)) continue;
+        if (child || isTranscriptMessage(row)) messages.push(row);
+        else log.warn({ sessionId }, "skipping invalid session message");
       } catch {
         log.warn({ sessionId }, "skipping malformed session line");
       }
@@ -2289,7 +2530,7 @@ export class SessionRepository {
 
   private recoverLatestCheckpointUserIfMissing(sessionId: string, messages: unknown[], readMetadata?: MetadataReader): unknown[] | null {
     if (messages.some(isRenderableUserRecord)) return null;
-    const metadata = readMetadata ? readMetadata(sessionId) : this.loadSessionMetadata(sessionId);
+    const metadata = readMetadata ? readMetadata(sessionId) : this.metadataForLists(sessionId);
     const checkpoints = metadata?.checkpoints ?? [];
     const latestCompactNum = checkpoints
       .map((checkpoint) => checkpoint.compactNum)
@@ -2429,7 +2670,7 @@ export class SessionRepository {
    * its name does not move to a later message at each compaction. A stored or sub-agent title already names it and is kept. */
   async keepTranscriptTitle(sessionId: string, messagesBefore: readonly unknown[]): Promise<void> {
     if (isSuggestionsSession(sessionId)) return;
-    const existing = this.loadSessionMetadata(sessionId);
+    const existing = metadataIfReadable(this.readSessionMetadataStrict(sessionId));
     if (existing?.title || existing?.subAgentTitle) return;
     const title = transcriptConversationTitle(messagesBefore, t);
     if (title) await this.updateSessionMetadata(sessionId, current =>
@@ -2539,11 +2780,33 @@ export class SessionRepository {
     return this.writeMetadata(sessionId, edit, options.projectRoot, options.hint);
   }
 
+  /** For a chat the person opens: keeps a copy of its damaged record and puts a plain one in its place, so that the chat works again.
+   * Returns where the copy is, or undefined when the record is not damaged any more. Throws, with the record untouched, without a copy. */
+  async replaceDamagedMetadata(sessionId: string): Promise<string | undefined> {
+    // A helper's record also says who owns it. Only its own store decides about that.
+    if (SESSION_ID_NAMESPACE_KINDS.some(kind => sessionId.startsWith(`${kind}-`))) throw new SessionMetadataUnreadableError(true);
+    let copy: string | undefined;
+    try {
+      await this.writeMetadata(sessionId, () => copy === undefined ? undefined : { sessionKind: "main" }, undefined, undefined,
+        async (targetPath) => {
+          // The chat's own folder goes with the chat when it is deleted.
+          const first = join(this.sessionsDir, sessionId, "record.damaged.bak");
+          copy = await preserveRecoveryCopy(first, await readFile(targetPath), target =>
+            preparePrivateFileDirectory(target, () => this.assertSessionWritable(sessionId))) ?? first;
+        });
+    } catch (error) {
+      log.warn({ sessionId, error }, "Damaged session record was not replaced");
+      throw new SessionMetadataUnreadableError();
+    }
+    return copy;
+  }
+
   private async writeMetadata(
     sessionId: string,
     change: SessionMetadata | ((current: SessionMetadata | null) => SessionMetadata | undefined),
     projectRoot?: string,
     hint?: "before-journal",
+    keepDamaged?: (targetPath: string) => Promise<void>,
   ): Promise<void> {
     const targetPath = join(this.sessionsDir, `${sessionId}.meta.json`);
     // Detach followed by re-add must still invalidate a binding requested before the lock.
@@ -2556,7 +2819,9 @@ export class SessionRepository {
       let safe: SessionMetadata;
       const source = typeof change === "function" ? fileVersion(targetPath) : undefined;
       // Even fresh-id creation must not replace an unreadable sidecar.
-      const raw = this.readMetadataForUpdate(targetPath);
+      const damaged = keepDamaged && unreadableCode(this.readSessionMetadataStrict(sessionId)) === SESSION_DAMAGED;
+      if (damaged) await keepDamaged(targetPath);
+      const raw = damaged ? null : this.readMetadataObject(targetPath);
       if (typeof change === "function") {
         const current = raw === null ? null : normalizeSessionMetadata(raw);
         // Keep fields written by newer clients opaque. toolHelp is a known,
@@ -2690,7 +2955,7 @@ export class SessionRepository {
     }
     const before = marker ? lstatSync(targetPath, { bigint: true, throwIfNoEntry: false }) : undefined;
     try {
-      return this.readMetadataForUpdate(targetPath);
+      return this.readMetadataObject(targetPath);
     } catch (error) {
       if (!marker || !(error instanceof SessionMetadataCorruptError) || !error.malformedJson
         || !before?.isFile() || before.nlink !== 1n || versionOf(before) !== fileVersion(targetPath)
@@ -2722,7 +2987,7 @@ export class SessionRepository {
     return count;
   }
 
-  protected readMetadataForUpdate(targetPath: string): Record<string, unknown> | null {
+  protected readMetadataObject(targetPath: string): Record<string, unknown> | null {
     const raw = readUtf8FileIfPresent(targetPath);
     return raw === null ? null : parseSessionMetadataObject(raw);
   }
@@ -2874,27 +3139,31 @@ export class SessionRepository {
     return readUtf8FileIfPresent(path) !== null;
   }
 
-  loadSessionMetadata(sessionId: string): SessionMetadata | null {
-    if (this.isIsolatedChild(sessionId)) return null;
-    if (!isValidSessionId(sessionId)) {
-      throw new Error(`loadSessionMetadata: invalid sessionId "${sessionId}"`);
-    }
-    const path = join(this.sessionsDir, `${sessionId}.meta.json`);
+  // Consumers must distinguish a retryable read failure from missing or invalid metadata.
+  // Read through the platform parser used for locked updates, without logging file contents.
+  readSessionMetadataStrict(sessionId: string): SessionMetadataRead {
+    if (!isValidSessionId(sessionId)) throw new Error("Invalid session ID");
+    let raw: Record<string, unknown> | null;
     try {
-      const raw = readUtf8FileIfPresent(path);
-      if (raw === null) return null;
-      return normalizeSessionMetadata(parseSessionMetadataObject(raw));
+      if (this.isIsolatedChild(sessionId)) return { failure: "isolated" };
+      raw = this.readMetadataObject(join(this.sessionsDir, sessionId + ".meta.json"));
+    } catch (error) {
+      if (error instanceof SessionMetadataCorruptError) return { failure: "damaged" };
+      return { failure: (error as NodeJS.ErrnoException)?.code === "EBUSY" ? "locked" : "unreadable" };
+    }
+    if (raw === null) return { failure: "missing" };
+    try {
+      return { metadata: normalizeSessionMetadata(raw) };
     } catch {
-      log.warn({ sessionId }, "Could not read session metadata");
-      return null;
+      return { failure: "damaged" };
     }
   }
 
+  /** Null without a stored state or with a damaged one. Throws while the file cannot be read: another chat was open then, or none. */
   loadMainActiveSessionState(): MainActiveSessionState | null {
-    const path = join(this.sessionsDir, ACTIVE_SESSION_STATE_FILE);
+    const raw = readUtf8FileIfPresent(join(this.sessionsDir, ACTIVE_SESSION_STATE_FILE));
+    if (raw === null) return null;
     try {
-      const raw = readUtf8FileIfPresent(path);
-      if (raw === null) return null;
       const parsed = JSON.parse(raw) as Record<string, unknown>;
       const mode = parsed.mainActiveMode;
       if (mode !== "resume" && mode !== "fresh") return null;
@@ -2902,7 +3171,8 @@ export class SessionRepository {
       const updatedAt = typeof parsed.updatedAt === "string" ? parsed.updatedAt : new Date(0).toISOString();
       const mainActiveSessionId = isValidSessionId(id) ? id : null;
       if (mode === "resume" && mainActiveSessionId) {
-        const metadata = this.loadSessionMetadata(mainActiveSessionId);
+        // A chat of unknown kind stays named: opening it is refused until its record can be read.
+        const metadata = metadataIfReadable(this.readSessionMetadataStrict(mainActiveSessionId));
         if (metadata?.sessionKind === "routine") {
           return {
             mainActiveMode: "fresh",
@@ -2934,12 +3204,16 @@ export class SessionRepository {
             : null,
       updatedAt: state.updatedAt,
     };
+    const stored = await readFile(targetPath).catch((error: unknown) => {
+      if (!isMissingPathError(error)) throw error;
+    });
+    if (stored && isDamagedActiveState(stored.toString("utf8"))) await preserveDamagedFile(targetPath, stored);
     await this.saveActiveStateDocument(targetPath, JSON.stringify(safe, null, 2));
   }
 
   protected saveActiveStateDocument(targetPath: string, body: string): Promise<void> {
     return withFileLock(targetPath, async () => {
-      writeFileSync(targetPath, body, "utf-8");
+      await writeUtf8FileAtomic(targetPath, body);
     });
   }
 
@@ -2979,15 +3253,25 @@ export class SessionRepository {
     return newest?.id;
   }
 
+  private metadataForLists(sessionId: string): SessionMetadata | null {
+    return metadataIfReadable(this.readSessionMetadataStrict(sessionId));
+  }
+
   private paneSessionIndex(): Map<string, Set<string>> {
     if (this.paneSessions) return this.paneSessions.byTab;
     const byTab = new Map<string, Set<string>>();
+    let complete = true;
     this.paneSessions = { byTab, bySession: new Map() };
     for (const file of readdirIfPresent(this.sessionsDir)) {
       if (!file.endsWith(".meta.json")) continue;
       const id = file.slice(0, -".meta.json".length);
-      if (isValidSessionId(id)) this.notePaneSession(id, this.loadSessionMetadata(id));
+      if (!isValidSessionId(id)) continue;
+      const read = this.readSessionMetadataStrict(id);
+      if ("metadata" in read) this.notePaneSession(id, read.metadata);
+      else if (read.failure === "locked" || read.failure === "unreadable") complete = false;
     }
+    // Read again next time, or the chat would stay without its pane for the whole run.
+    if (!complete) this.paneSessions = null;
     return byTab;
   }
 
@@ -3027,7 +3311,7 @@ export class SessionRepository {
       }
       const stat = statPathIfPresent(join(this.sessionsDir, file));
       if (!stat) continue;
-      const metadata = this.loadSessionMetadata(id);
+      const metadata = this.metadataForLists(id);
       const origin = metadata?.sessionKind === "subagent" && metadata.spawnId ? metadata.originSessionId : undefined;
       // Never index a failed read or attribute metadata to a replacement file.
       if (metadata && version && version === metadataVersion(path)) next.set(id, { origin, version });
@@ -3055,7 +3339,7 @@ export class SessionRepository {
       const version = metadataVersion(path);
       const cached = cache.get(id);
       if (cached && cached.version === version) return cached.metadata;
-      const metadata = this.loadSessionMetadata(id);
+      const metadata = this.metadataForLists(id);
       if (metadata && version) cache.set(id, { version, metadata });
       else cache.delete(id);
       return metadata;
@@ -3083,21 +3367,111 @@ export class SessionRepository {
     });
   }
 
+  private ranking?: Promise<SessionOrder | undefined>;
+
+  // Share only an in-flight ranking, never a page, project decision or transcript.
+  // The caller resolves project authority after the await, before consuming it.
+  prepareSessionListPage(limit: number): Promise<((options: ListSessionsOptions) => SessionListEntry[]) | undefined> {
+    this.ranking ??= this.rankSessionFiles(limit).finally(() => { this.ranking = undefined; });
+    return this.ranking.then(order => order && ((options: ListSessionsOptions) => {
+      order.current?.();
+      if (this.listDirectoryVersion() !== order.directory) return this.listSessionsPage(options);
+      const page = this.readSessionPage(options, id => this.metadataForLists(id), order.files, order.partial);
+      // A cursor, project or kind filter can exhaust the native prefix.
+      if (order.partial && page.length < (options.limit ?? Infinity)) return this.listSessionsPage(options);
+      return page;
+    }));
+  }
+
+  private listDirectoryVersion(): string {
+    if (realpathSync(this.sessionsDir) !== this.sessionDirectoryIdentity) throw new Error("Session directory changed");
+    return versionOf(statSync(this.sessionsDir, { bigint: true }));
+  }
+
+  protected sessionCatalog(_names: string[]): { read: () => Promise<SessionFile[] | undefined>; current: () => void } | undefined {
+    return undefined;
+  }
+
+  private async rankSessionFiles(limit: number, retry = true): Promise<SessionOrder | undefined> {
+    const directory = this.listDirectoryVersion();
+    const names = (await readdir(this.sessionsDir)).filter(name => name.endsWith(".jsonl"));
+    if (names.length <= 2 * limit) return;
+    // A rewrite need not change the parent timestamp. An observed change
+    // invalidates this hint, even when the edited row was outside the page.
+    let changed = false;
+    const invalidate = () => { changed = true; };
+    let watcher: ReturnType<typeof watch>;
+    try {
+      watcher = watch(this.sessionsDir, { persistent: false }, (_event, name) => {
+        if (!name || name.endsWith(".jsonl")) invalidate();
+      });
+    } catch { return; }
+    watcher.on("error", invalidate);
+    try {
+      const catalog = this.sessionCatalog(names);
+      const ranked = await catalog?.read();
+      // Only valid transcript names participate in a local fallback. A sync
+      // copy can cause a native decline even when the profile is unchanged.
+      const candidates = catalog && !ranked ? names.filter(name => isValidSessionId(name.slice(0, -6))) : names;
+      const files = ranked ?? await this.statSessionFiles(candidates, () => changed, invalidate);
+      catalog?.current();
+      if (!changed && this.listDirectoryVersion() === directory) {
+        // Resolve ties with the same locale for both native and local pages.
+        return { directory, files: files.sort(compareSessionFiles), partial: files.length < candidates.length, current: catalog?.current };
+      }
+    } finally {
+      watcher.close();
+    }
+    // At most one more async pass for an overlapping save. Under sustained
+    // churn leave the decision to the existing checked synchronous reader.
+    if (retry) return this.rankSessionFiles(limit, false);
+  }
+
+  private async statSessionFiles(names: string[], changed: () => boolean, invalidate: () => void) {
+    const files: SessionFile[] = [];
+    // Each lane reuses one callback and owns one outstanding stat. The
+    // directory supplies the leaf names, not caller-controlled paths.
+    const prefix = this.sessionsDir + sep;
+    let next = 0;
+    const lane = () => new Promise<void>((done, reject) => {
+      let name: string;
+      const request = () => {
+        if (changed() || next >= names.length) return done();
+        name = names[next++];
+        try { statFile(prefix + name, received); }
+        catch (error) { invalidate(); reject(error); }
+      };
+      const received = (error: NodeJS.ErrnoException | null, file: Stats) => {
+        if (error) {
+          invalidate();
+          if (isMissingPathError(error)) done();
+          else reject(error);
+          return;
+        }
+        files.push({ id: name.slice(0, -6), size: file.size, modifiedAt: file.mtime });
+        request();
+      };
+      request();
+    });
+    await Promise.all(Array.from({ length: Math.min(32, names.length) }, lane));
+    return files;
+  }
+
   listSessionsPage(options: ListSessionsOptions = {}): SessionListEntry[] {
-    return this.readSessionPage(options, (id) => this.loadSessionMetadata(id));
+    return this.readSessionPage(options, (id) => this.metadataForLists(id));
   }
 
   /** The ids `listSessions` lists, in its order, without reading a transcript. */
   listSessionIds(options: ListSessionsOptions = {}): string[] {
-    return this.readScopedPage(options, (id) => this.loadSessionMetadata(id), ({ id }) => id);
+    return this.readScopedPage(options, (id) => this.metadataForLists(id), ({ id }) => id);
   }
 
-  private readSessionPage(options: ListSessionsOptions, readMetadata: MetadataReader): SessionListEntry[] {
-    return this.readScopedPage(options, readMetadata, (session) => this.toSessionListEntry(session, readMetadata));
+  private readSessionPage(options: ListSessionsOptions, readMetadata: MetadataReader, order?: SessionFile[], partial = false): SessionListEntry[] {
+    return this.readScopedPage(options, readMetadata, (session) => this.toSessionListEntry(session, readMetadata), false, order, partial);
   }
 
   private readScopedPage<T>(options: ListSessionsOptions, readMetadata: MetadataReader,
-    toRow: (session: SessionFile & { metadata: SessionMetadata | null }) => T, verifyAll = false): T[] {
+    toRow: (session: SessionFile & { metadata: SessionMetadata | null }) => T, verifyAll = false, order?: SessionFile[], partial = false): T[] {
     const limit = Number.isFinite(options.limit)
       ? Math.max(0, Math.floor(options.limit ?? 0))
       : Number.POSITIVE_INFINITY;
@@ -3106,40 +3480,37 @@ export class SessionRepository {
     const beforeId = options.beforeId;
     const afterTime = options.after?.getTime();
     // Reconcile external deletions against the full directory, before filtering by cursor or scope.
-    const missing = new Set(this.sessionSummaries.keys());
-    const files = readdirIfPresent(this.sessionsDir).filter((f) => f.endsWith(".jsonl"));
+    const missing = new Set(partial ? [] : this.sessionSummaries.keys());
+    const files = order ? [] : readdirIfPresent(this.sessionsDir).filter((f) => f.endsWith(".jsonl"));
     // Rank large directories without opening every transcript. Path stats never authorize
     // a summary or sidecar read. Confirm each candidate by descriptor before using it.
-    const deferOpen = !verifyAll && files.length > 2 * limit;
-    const candidates = files
+    const deferOpen = !!order || (!verifyAll && files.length > 2 * limit);
+    const ranked = order ?? files
       .flatMap((f) => {
         const path = join(this.sessionsDir, f);
         const stat = deferOpen ? statSync(path, { throwIfNoEntry: false }) : statPathIfPresent(path);
         if (!stat) return [];
         const id = f.replace(".jsonl", "");
-        missing.delete(id);
         return {
           id,
           modifiedAt: stat.mtime,
           size: stat.size,
         };
-      })
-      .filter((session) => {
-        const t = session.modifiedAt.getTime();
-        if (afterTime !== undefined && !Number.isNaN(afterTime) && t < afterTime) return false;
-        if (beforeTime === undefined || Number.isNaN(beforeTime)) return true;
-        if (t < beforeTime) return true;
-        return t === beforeTime && beforeId !== undefined && session.id < beforeId;
-      })
-      .sort((a, b) => {
-        const timeDelta = b.modifiedAt.getTime() - a.modifiedAt.getTime();
-        return timeDelta !== 0 ? timeDelta : b.id.localeCompare(a.id);
       });
+    const candidates = ranked.filter((session) => {
+      missing.delete(session.id);
+      const t = session.modifiedAt.getTime();
+      if (afterTime !== undefined && !Number.isNaN(afterTime) && t < afterTime) return false;
+      if (beforeTime === undefined || Number.isNaN(beforeTime)) return true;
+      if (t < beforeTime) return true;
+      return t === beforeTime && beforeId !== undefined && session.id < beforeId;
+    });
+    if (!order) candidates.sort(compareSessionFiles);
     for (const id of missing) this.sessionSummaries.delete(id);
     const page: T[] = [];
     for (const session of candidates) {
       if (!isValidSessionId(session.id)) {
-        throw new InvalidSessionFilenameError(`loadSessionMetadata: invalid sessionId "${session.id}"`);
+        throw new InvalidSessionFilenameError(`session list: invalid sessionId "${session.id}"`);
       }
       if (deferOpen) {
         const stat = statPathIfPresent(join(this.sessionsDir, `${session.id}.jsonl`));
@@ -3159,7 +3530,7 @@ export class SessionRepository {
 
   /** Read one row without enumerating unrelated histories. */
   getSessionListEntry(sessionId: string): SessionListEntry | null {
-    return this.readSessionListEntry(sessionId, (id) => this.loadSessionMetadata(id));
+    return this.readSessionListEntry(sessionId, (id) => this.metadataForLists(id));
   }
 
   private readSessionListEntry(sessionId: string, readMetadata: MetadataReader): SessionListEntry | null {
@@ -3427,6 +3798,10 @@ export class SessionRepository {
       }
       throw error;
     }
+    // The undo ledger is shared across sessions. Retire its originals only
+    // after confirmed deletion, outside the marker rollback path. A failed
+    // cleanup leaves the intent in place for deletion recovery to retry.
+    await deleteCodeCheckpoints(sessionId);
   }
 
   protected prepareSessionDeletion(_sessionId: string): (() => Promise<void>) | undefined {
@@ -3437,7 +3812,6 @@ export class SessionRepository {
   protected async deleteSessionArtifacts(sessionId: string): Promise<void> {
     await withFileLock(this.sessionMetadataLockPath(sessionId), async () => {
       const removeFiles = this.prepareSessionDeletion(sessionId);
-      await deleteCodeCheckpoints(sessionId);
       await deleteHeldResults(sessionId);
       for (const dir of [join(this.sessionsDir, sessionId), join(this.checkpointsDir, sessionId), join(this.aveDir, "diff-cache", sessionId)]) {
         const remove = () => rm(dir, { recursive: true, force: true });

@@ -10,6 +10,10 @@ import { isRecord } from "../shared/is-record.js";
 
 const DIRECTIVE_FILE = "parent-directives.json";
 const DIRECTIVE_VERSION = 1 as const;
+const mailboxStorage = {
+  policy: "preserve",
+  validate: (raw: unknown) => !normalizeState(raw).requiresCleanup,
+} as const;
 
 export interface ParentDirectiveEntry {
   id: string;
@@ -77,6 +81,9 @@ function normalizeState(raw: unknown): {
   state: PersistedParentDirectives;
   requiresCleanup: boolean;
 } {
+  if (isRecord(raw) && raw.version !== undefined && raw.version !== DIRECTIVE_VERSION) {
+    throw new Error("parent-directives-unsupported-version");
+  }
   if (!isRecord(raw) || raw.version !== DIRECTIVE_VERSION || !Array.isArray(raw.entries)) {
     return {
       state: { version: DIRECTIVE_VERSION, entries: [] },
@@ -113,12 +120,12 @@ export class ParentDirectiveMailbox {
   private load(): Promise<PersistedParentDirectives> {
     if (this.statePromise) return this.statePromise;
     const promise = this.namespace
-      .readJson<unknown>(DIRECTIVE_FILE, { version: DIRECTIVE_VERSION, entries: [] })
+      .readJson<unknown>(DIRECTIVE_FILE, { version: DIRECTIVE_VERSION, entries: [] }, mailboxStorage)
       .then(async (raw) => {
         const normalized = normalizeState(raw);
         // Persist repairs immediately and propagate failures so later writes cannot reuse rejected bytes.
         if (normalized.requiresCleanup) {
-          await this.namespace.writeJson(DIRECTIVE_FILE, normalized.state);
+          await this.namespace.writeJson(DIRECTIVE_FILE, normalized.state, mailboxStorage);
         }
         return normalized.state;
       });
@@ -137,7 +144,7 @@ export class ParentDirectiveMailbox {
       const draft = structuredClone(loaded);
       const { value, changed } = operation(draft);
       if (changed) {
-        await this.namespace.writeJson(DIRECTIVE_FILE, draft);
+        await this.namespace.writeJson(DIRECTIVE_FILE, draft, mailboxStorage);
         this.statePromise = Promise.resolve(draft);
       }
       return value;

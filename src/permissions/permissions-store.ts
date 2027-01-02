@@ -5,8 +5,7 @@ import { assertAveHomeAuthorityEffect, aveHome, AveHomeConfigurationRefusedWrite
 import type { PermissionRule } from "./permission-manager.js";
 import { DEFAULT_EXECUTION_MODE, migrateStoredExecutionMode, type ExecutionMode } from "../shared/permission-mode.js";
 import { withAveHomeAuthorityLock, writeAveHomeAuthorityFileAsync } from "../shared/ave-home-authority.js";
-import { PermissionRulesFileCorruptError, inertRulePatterns, invalidJsonDetail, unverifiedDenyRules, validateRuleList } from "./rules/rule-files.js";
-import { readAveHomeInput } from "../shared/ave-home-trust.js";
+import { PermissionRulesFileCorruptError, inertRulePatterns, invalidJsonDetail, parseUnverifiedRules, readRulesInput, unverifiedDenyRules, validateRuleList } from "./rules/rule-files.js";
 import { withShellPolicyMutation } from "./shell-policy-handoff.js";
 
 import { bindWindowsPermissionsWrite } from "../shared/ave-home-configuration-access.js";
@@ -42,12 +41,12 @@ async function withPermissionsLock<T>(
 
 // Read
 
-// Missing or empty lock placeholders return null; corrupt data throws so read-before-write cannot erase saved rules.
+// A missing file, and an empty one that never held rules, return null; corrupt data throws so read-before-write cannot erase saved rules.
 // In a home refused at boot the file is unverified, so it reads as absent apart from its deny rules (R2 restriction overlay).
 // The same holds while the file is pending review in the home content trust manifest: it was changed outside Ave or cannot be vouched for.
 export async function readPermissionsFile(filePath: string): Promise<PermissionsFile | null> {
-  const input = await readAveHomeInput(filePath);
-  if (input.status === "untrusted") return readUnverifiedPermissionsFile(input.bytes);
+  const input = await readRulesInput(filePath);
+  if (input.status === "untrusted") return readUnverifiedPermissionsFile(filePath, input.bytes);
   if (input.status === "absent") return null;
   const raw = input.bytes.toString("utf-8");
   if (!raw.trim()) return null;
@@ -80,16 +79,10 @@ export function permissionsFileModeMigrated(file: PermissionsFile): boolean {
   return migratedModeFiles.has(file);
 }
 
-// The overlay view of an unverified file: its deny rules and nothing else. The mode is the default, and bytes that do not
-// parse read as absent instead of a corrupt store, so planted content can neither widen authority nor stop the boot.
-function readUnverifiedPermissionsFile(bytes: Buffer): PermissionsFile | null {
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(bytes.toString("utf-8"));
-  } catch {
-    return null;
-  }
-  const rules = unverifiedDenyRules(parsed && typeof parsed === "object" && !Array.isArray(parsed) ? (parsed as { rules?: unknown }).rules : undefined);
+// The overlay view of an unverified file: its deny rules and nothing else, with the default mode, so planted content cannot widen
+// authority. Bytes that do not parse may have held deny rules: they are corrupt, and the boot goes on refusing until they are resolved.
+function readUnverifiedPermissionsFile(filePath: string, bytes: Buffer): PermissionsFile | null {
+  const rules = unverifiedDenyRules(parseUnverifiedRules(filePath, bytes).rules);
   return rules.length === 0 ? null : { version: 1, rules, mode: DEFAULT_EXECUTION_MODE, updatedAt: "" };
 }
 
@@ -134,6 +127,7 @@ export async function updatePermissionsFile(
       } else {
         await writeAveHomeAuthorityFileAsync(filePath, body, 0o600);
       }
-    }, { createTarget: authority === undefined && !isWindowsHomeStore });
+      // An empty file would read as damaged once rules were saved, so the lock must not leave one.
+    }, { createTarget: false });
   }));
 }

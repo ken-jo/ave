@@ -9,6 +9,8 @@ import { ConversationLoop, type ConversationLoopDeps } from "../conversation-loo
 import { makeConversationLoopDeps, makeConversationLoopMemoryManager } from "./conversation-loop-test-helpers.js";
 import type { GenericMessage, LLMProvider, StreamEvent, StreamTurnParams } from "../llm/types.js";
 import { userKeyboardTurn } from "../../__tests__/support/user-keyboard-turn.js";
+import { metadataIfReadable } from "../../memory/session-metadata-read.js";
+import { storedMetadata } from "../../__tests__/support/stored-metadata.js";
 
 function makeLoop(
   memoryManager: ConversationLoopDeps["memoryManager"],
@@ -20,7 +22,7 @@ describe("ConversationLoop.branchFromCheckpoint invalid cases", () => {
   it("throws when the requested checkpoint number is not in session metadata", async () => {
     const memoryManager = {
       sessions: {
-        loadSessionMetadata: vi.fn(() => ({ checkpoints: [] })),
+        readSessionMetadataStrict: vi.fn(() => storedMetadata({ checkpoints: [] })),
         loadCheckpointSnapshot: vi.fn(() => null),
       },
     } as unknown as ConversationLoopDeps["memoryManager"];
@@ -32,7 +34,7 @@ describe("ConversationLoop.branchFromCheckpoint invalid cases", () => {
   it("throws when the checkpoint exists but no pre-compact snapshot was persisted", async () => {
     const memoryManager = {
       sessions: {
-        loadSessionMetadata: vi.fn(() => ({
+        readSessionMetadataStrict: vi.fn(() => storedMetadata({
           checkpoints: [{ compactNum: 3, messageCountAtTrigger: 2 }],
         })),
         loadCheckpointSnapshot: vi.fn(() => null),
@@ -46,7 +48,7 @@ describe("ConversationLoop.branchFromCheckpoint invalid cases", () => {
   it("throws when the snapshot is shorter than the checkpoint's messageCountAtTrigger", async () => {
     const memoryManager = {
       sessions: {
-        loadSessionMetadata: vi.fn(() => ({
+        readSessionMetadataStrict: vi.fn(() => storedMetadata({
           checkpoints: [{ compactNum: 1, messageCountAtTrigger: 4 }],
         })),
         loadCheckpointSnapshot: vi.fn(() => []),
@@ -86,7 +88,7 @@ describe("ConversationLoop.branchFromCheckpoint tool help", () => {
     const loop = openLoop();
     expect(await loop.loadSession(source)).toBe(true);
     const { newSessionId } = await loop.branchFromCheckpoint(1);
-    const saved = sessions.loadSessionMetadata(newSessionId);
+    const saved = metadataIfReadable(sessions.readSessionMetadataStrict(newSessionId));
     expect(saved?.parentSessionId).toBe(source);
     expect(saved?.toolHelp).toBe(toolHelp);
 
@@ -123,7 +125,7 @@ describe("ConversationLoop.branchFromCheckpoint summary", () => {
         ...base.sessions,
         loadCheckpointSnapshot: vi.fn(() => snapshot),
         rehydrateToolResultArtifacts: vi.fn((_id: string, messages: GenericMessage[]) => messages),
-        loadSessionMetadata: vi.fn((id: string) => metadata.get(id) ?? null),
+        readSessionMetadataStrict: vi.fn((id: string) => storedMetadata(metadata.get(id))),
         saveSessionMetadata: vi.fn(async (id: string, meta: Record<string, unknown>) => { metadata.set(id, meta); }),
       },
     } as unknown as ConversationLoopDeps["memoryManager"];

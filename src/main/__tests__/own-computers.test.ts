@@ -26,7 +26,7 @@ import { openOwnComputerRecords } from "../own-computer-records.js";
 import { createRemoteEnvironmentAdmission } from "../remote-environment-admission.js";
 import type { RemoteEnvironmentIngress } from "../../api/tailnet-remote-environment.js";
 import { createOwnComputerSender, type SendToOwnComputer } from "../own-computer-sender.js";
-import { openFeatureNamespace } from "../storage/feature-namespace.js";
+import { observeStorageNotices, openFeatureNamespace } from "../storage/feature-namespace.js";
 import { createTailnetPairedSharingRuntime } from "../tailnet-paired-sharing-runtime.js";
 
 const PROJECTS = ["/work/shop-api", "/work/reports"];
@@ -74,7 +74,11 @@ function tailnet() {
       const nodeId = `n${name}CNTRL`;
       nodes.set(nodeId, { ID: nodeId, UserID: 1, DNSName: `${name}.example.ts.net.`, OS: "macOS", Online: true });
       const saved = new Map<string, string>();
-      const secrets: SecretStore = { read: (key) => saved.get(key) ?? null, write: async (key, value) => { saved.set(key, value); } };
+      const unreadable = new Set<string>();
+      const secrets: SecretStore = { read: (key) => {
+        if (unreadable.has(key)) throw new Error("the keychain is locked");
+        return saved.get(key) ?? null;
+      }, write: async (key, value) => { saved.set(key, value); } };
       const namespace = openFeatureNamespace("tailnet-sharing", root, { role: "authority" });
       const account = { login: OWNER };
       const runtime = await createTailnetPairedSharingRuntime({
@@ -98,11 +102,15 @@ function tailnet() {
         stopOwnComputerJob: (id) => { runs.find(({ job }) => job.id === id)?.end({ ok: false, error: "stopped" }); },
         listRunStatuses: () => [],
       };
-      const openJobs = (canRun = true) => openOwnComputerJobs({ runner: () => canRun ? runner : undefined, ways: [work], changed: () => undefined, namespace });
       const openWork = () => openWorkPermissions({
         connectedName: ({ computerId }) => receiver.pairedName(computerId), folderPaths: () => PROJECTS, namespace, now,
       });
       const work = await openWork();
+      const openJobs = async (canRun = true, permissions = work) => {
+        const opened = await openOwnComputerJobs({ runner: () => canRun ? runner : undefined, ways: [permissions], changed: () => undefined, namespace });
+        cleanups.push(() => opened.close());
+        return opened;
+      };
       const jobs = await openJobs();
       records.subscribe(work.refresh);
       const way = createTailscaleWay({ access: sender.access, address: () => originOf(name), permitted: work.peer });
@@ -141,7 +149,7 @@ function tailnet() {
       ports.set(originOf(name), server.port);
       cleanups.push(async () => { sender.cancel(); await server.close(); timeline.stop(); await records.change({}).catch(() => undefined); });
       return {
-        runs, jobs, openJobs, work, openWork, sent, sentOver, nodeId, name, records, receiver, sender, saved, account, runtime, namespace, port: server.port, server, address,
+        runs, jobs, openJobs, work, openWork, sent, sentOver, nodeId, name, records, receiver, sender, saved, unreadable, account, runtime, namespace, port: server.port, server, address,
         reopen: () => openOwnComputerRecords(namespace),
         key: () => Object.values(JSON.parse(saved.get("own-computer-keys-v1") ?? "{}") as Record<string, string>)[0] ?? "",
       };
@@ -426,7 +434,77 @@ describe("ending a pairing", () => {
     await expect(office.receiver.allow(waiting.id)).resolves.toBe(false);
   });
 
-  it("can disconnect and pair again when the keys cannot be read", async () => {
+  it("leaves every saved key alone while the keys cannot be read", async () => {
+    const { net, laptop, office } = await paired();
+    const attic = await net.host("attic");
+    const before = laptop.saved.get("own-computer-keys-v1");
+    const [computer] = laptop.records.current().outgoing;
+    assert(computer);
+    laptop.unreadable.add("own-computer-keys-v1");
+
+    await laptop.sender.check();
+    expect(laptop.sender.state(computer.id)).toBe("connected");
+    await expect(laptop.sender.open(computer.id)).resolves.toEqual({ ok: false, error: "keys-unreadable" });
+    await expect(laptop.sender.cut(computer.id)).resolves.toBe(false);
+    for (const other of [attic, office]) {
+      const { done, waiting } = await bothScreens(laptop, other);
+      await other.receiver.allow(waiting.id);
+      await done;
+      expect(laptop.sender.pairing()?.failure).toBe("not-saved");
+    }
+    expect(laptop.saved.get("own-computer-keys-v1")).toBe(before);
+    expect(laptop.records.current().outgoing).toEqual([computer]);
+
+    laptop.unreadable.clear();
+    const { done, waiting } = await bothScreens(laptop, attic);
+    await attic.receiver.allow(waiting.id);
+    await done;
+    expect(Object.keys(JSON.parse(laptop.saved.get("own-computer-keys-v1") ?? "{}"))).toHaveLength(2);
+  });
+
+  it("keeps a copy of damaged keys before the next save, and tells it once", async () => {
+    const notices: string[] = [];
+    cleanups.push(observeStorageNotices((notice) => { notices.push(notice); }));
+    const { net, laptop } = await paired();
+    const attic = await net.host("attic");
+    laptop.saved.set("own-computer-keys-v1", "not json");
+    await laptop.sender.check();
+    expect([...laptop.saved.values()].filter((value) => value === "not json")).toHaveLength(1);
+    const { done, waiting } = await bothScreens(laptop, attic);
+    await attic.receiver.allow(waiting.id);
+    await done;
+    expect(laptop.sender.pairing()).toBeNull();
+    expect(laptop.saved.get("own-computer-keys-v1-damaged")).toBe("not json");
+    expect(Object.keys(JSON.parse(laptop.saved.get("own-computer-keys-v1") ?? "{}"))).toHaveLength(1);
+    expect(notices).toEqual(["saved"]);
+  });
+
+  it.each(["a key was damaged", "the text was cut short"])("leaves the key of a computer that is cut off nowhere when %s", async (damage) => {
+    const { net, laptop } = await paired();
+    const attic = await net.host("attic");
+    const first = await bothScreens(laptop, attic);
+    await attic.receiver.allow(first.waiting.id);
+    await first.done;
+    const [office, other] = laptop.records.current().outgoing;
+    assert(office && other);
+    const keys = JSON.parse(laptop.saved.get("own-computer-keys-v1") ?? "{}") as Record<string, string>;
+    const copy = () => laptop.saved.get("own-computer-keys-v1-damaged") ?? "";
+    const everything = () => [...laptop.saved.values()].join();
+    laptop.saved.set("own-computer-keys-v1", damage === "a key was damaged" ? JSON.stringify({ ...keys, broken: "?" }) : JSON.stringify(keys).slice(0, -1));
+
+    await expect(laptop.sender.cut(office.id)).resolves.toBe(true);
+    expect(everything()).not.toContain(keys[office.id]);
+    expect(copy()).toBe(damage === "a key was damaged" ? JSON.stringify({ [other.id]: keys[other.id] }) : "");
+
+    // The copy an earlier save kept follows a withdrawal too.
+    laptop.saved.set("own-computer-keys-v1-damaged", JSON.stringify(keys));
+    if (damage === "the text was cut short") laptop.unreadable.add("own-computer-keys-v1-damaged");
+    await expect(laptop.sender.cut(other.id)).resolves.toBe(true);
+    expect(everything()).not.toContain(keys[other.id]);
+    expect(copy()).toBe("");
+  });
+
+  it("can disconnect and pair again when the keys are damaged", async () => {
     const { laptop, office } = await paired();
     laptop.saved.set("own-computer-keys-v1", "not json");
     await laptop.sender.check();
@@ -480,7 +558,16 @@ describe("jobs from a paired computer", () => {
       return answer.job;
     };
     const run = async (index = 0) => vi.waitFor(() => { const found = pair.office.runs[index]; assert(found); return found; });
-    return { ...pair, computer, folder, send, read, run };
+    const reopenAfterLinks = async (canRun = true) => {
+      await run(1);
+      // The host lock excludes a second writer. onLinked can still have
+      // a save queued even when both links are already visible on disk.
+      await pair.office.jobs.close();
+      // The old instance is still subscribed to its permission source.
+      const work = await pair.office.openWork();
+      return { reopened: await pair.office.openJobs(canRun, work), work };
+    };
+    return { ...pair, computer, folder, send, read, run, reopenAfterLinks };
   }
 
   it("runs in the released folder and reports its step, what was refused, and the result", async () => {
@@ -506,8 +593,8 @@ describe("jobs from a paired computer", () => {
     await vi.waitFor(() => expect(office.jobs.list(computer.id)[0]?.state).toBe("TASK_STATE_COMPLETED"));
     const peer = office.work.peer(computer.id);
     assert(peer);
-    // The result is on disk a moment after it is known.
-    await vi.waitFor(async () => expect(await (await office.openJobs()).start(peer, folder, messageId, "Once")).toMatchObject({ id: first.id, result: "done" }));
+    await office.jobs.close();
+    expect(await (await office.openJobs()).start(peer, folder, messageId, "Once")).toMatchObject({ id: first.id, result: "done" });
     const other = folderIds(office, "shop-api")[0] ?? "";
     await expect(laptop.sent.send(computer.id, other, messageId, "Once")).resolves.toEqual({ ok: false, error: "folder-gone" });
     expect(office.runs).toHaveLength(1);
@@ -602,11 +689,10 @@ describe("jobs from a paired computer", () => {
     for (const { end } of office.runs) end({ ok: false, error: "quit" });
     await vi.waitFor(() => expect(office.jobs.list(computer.id).map(({ state }) => state)).toEqual(["TASK_STATE_SUBMITTED", "TASK_STATE_FAILED", "TASK_STATE_FAILED"]));
     expect(office.runs).toHaveLength(2);
-    const later = await vi.waitFor(async () => {
-      const opened = await office.openJobs();
-      expect(opened.list(computer.id).filter(({ state }) => state === "TASK_STATE_FAILED")).toHaveLength(2);
-      return opened;
-    });
+    // The runners ended after dispatch stopped. Drain their final state too.
+    await office.jobs.close();
+    const later = await office.openJobs();
+    expect(later.list(computer.id).filter(({ state }) => state === "TASK_STATE_FAILED")).toHaveLength(2);
     later.refresh();
     expect((await run(2)).job.text).toBe("waits");
   });
@@ -635,12 +721,11 @@ describe("jobs from a paired computer", () => {
   });
 
   it("keeps jobs over a restart, starts the waiting ones and never repeats one that ran", async () => {
-    const { office, computer, send, run } = await withFolder();
+    const { office, computer, send, run, reopenAfterLinks } = await withFolder();
     const ran = await send("a");
     await send("b");
     const waiting = await send("c");
-    await run(1);
-    const reopened = await office.openJobs();
+    const { reopened } = await reopenAfterLinks();
     expect(reopened.list(computer.id).find(({ id }) => id === ran.id)).toMatchObject({ state: "TASK_STATE_FAILED" });
     reopened.refresh();
     expect((await run(2)).job).toMatchObject({ id: waiting.id, text: "c" });
@@ -648,12 +733,11 @@ describe("jobs from a paired computer", () => {
   });
 
   it("says why a job that waited over a restart ended: the person took the permission back afterwards", async () => {
-    const { office, computer, send, run } = await withFolder();
+    const { computer, send, reopenAfterLinks } = await withFolder();
     for (const text of ["a", "b", "waits"]) await send(text);
-    await run(1);
-    const reopened = await office.openJobs(false);
+    const { reopened, work } = await reopenAfterLinks(false);
     reopened.refresh();
-    await office.work.end(computer.id);
+    await work.end(computer.id);
     expect(reopened.list(computer.id)[0]).toMatchObject({ title: "waits", state: "TASK_STATE_CANCELED", note: t("ownComputerJob.cut") });
   });
 

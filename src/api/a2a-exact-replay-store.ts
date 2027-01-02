@@ -1,4 +1,5 @@
 import { createSerialQueue } from "../lib/serial-queue.js";
+import { isDeepStrictEqual } from "node:util";
 import {
   createCipheriv,
   createDecipheriv,
@@ -80,7 +81,7 @@ function initialState(): ReplayStateFile {
 }
 
 function validRecord(value: unknown): value is ReplayRecord {
-  if (!isRecord(value) || !["in-progress", "completed", "outcome-unknown", "RETENTION_EXPIRED"].includes(String(value.state))) return false;
+  if (!isRecord(value) || typeof value.state !== "string" || !["in-progress", "completed", "outcome-unknown", "RETENTION_EXPIRED"].includes(value.state)) return false;
   const common = ["keyToken", "callerToken", "messageToken", "bodySha256", "intentSha256", "firstAcceptedAt", "expiresAt", "state"];
   const stateKeys = value.state === "in-progress" ? ["ownerTokenHmac"]
     : value.state === "completed" ? ["resultCiphertext", "resultIv", "resultAuthTag", "resultCiphertextSha256"] : [];
@@ -96,9 +97,13 @@ function validState(value: unknown): value is ReplayStateFile {
   if (!isRecord(value)) return false;
   const keys = value.encryptedDataKey === undefined ? ["version", "records"] : ["version", "encryptedDataKey", "records"];
   return hasExactKeys(value, keys) && value.version === STORE_VERSION
-    && (value.encryptedDataKey === undefined || typeof value.encryptedDataKey === "string")
-    && Array.isArray(value.records) && value.records.every(validRecord);
+    && Array.isArray(value.records) && (value.encryptedDataKey === undefined
+      ? value.records.length === 0
+      : typeof value.encryptedDataKey === "string" && value.encryptedDataKey.length > 0)
+    && value.records.every(validRecord);
 }
+
+const replayPolicy = { blockedNotice: "replay", policy: "block", validate: validState } as const;
 
 function validResult(value: unknown): value is A2ASendMessageResult {
   if (!isRecord(value)) return false;
@@ -153,25 +158,31 @@ export class A2AExactReplayStore {
   }
 
   private async load(): Promise<ReplayStateFile> {
-    if (this.state) {
-      if (await this.session().open(this.state)) await this.persist(this.state);
-      return this.state;
+    // A warm cache cannot prove the ledger is still readable. Reject removal or
+    // replacement while live owners exist, without treating a lock as a crash.
+    let raw: unknown;
+    try {
+      raw = await this.options.namespace.readJson<unknown>(this.fileName, initialState(), replayPolicy);
+    } catch {
+      throw new Error("a2a-replay-store-unavailable");
     }
-    const raw = await this.options.namespace.readJson<unknown>(this.fileName, initialState());
-    if (!validState(raw)) throw new Error("a2a-replay-store-invalid");
+    if (!validState(raw) || (this.state && !isDeepStrictEqual(raw, this.state))) throw new Error("a2a-replay-store-invalid");
+    // Each operation mutates its own copy. A failed write leaves the last
+    // confirmed snapshot and any live owner unchanged.
     const state = structuredClone(raw);
-    const rewrapped = await this.session().open(state);
-    this.validateLoadedState(state);
-    let changed = rewrapped;
-    for (const record of state.records) {
-      if (record.state === "in-progress") {
-        record.state = "outcome-unknown";
-        delete record.ownerTokenHmac;
-        changed = true;
+    let changed = await this.session().open(state);
+    if (!this.state) {
+      this.validateLoadedState(state);
+      for (const record of state.records) {
+        if (record.state === "in-progress") {
+          record.state = "outcome-unknown";
+          delete record.ownerTokenHmac;
+          changed = true;
+        }
       }
     }
-    this.state = state;
     if (changed) await this.persist(state);
+    else this.state = raw;
     return state;
   }
 
@@ -211,7 +222,14 @@ export class A2AExactReplayStore {
   }
 
   private async persist(state: ReplayStateFile): Promise<void> {
-    await this.options.namespace.writeJson(this.fileName, state);
+    try {
+      await this.options.namespace.writeJson(this.fileName, state, replayPolicy);
+    } catch {
+      throw new Error("a2a-replay-store-unavailable");
+    }
+    // Only advance the trusted snapshot after the write, including expiry,
+    // key rotation and recovery of an owner interrupted by a process exit.
+    this.state = structuredClone(state);
   }
 
   private async expireUnlocked(state: ReplayStateFile): Promise<number> {
@@ -266,10 +284,8 @@ export class A2AExactReplayStore {
         if (state.records.filter((record) => record.callerToken === callerToken).length >= this.options.maxKeysPerGeneration) return { kind: "capacity-exhausted" };
         const ownerToken = this.makeOwnerToken();
         const accepted = this.now().getTime();
-        const next = structuredClone(state);
-        next.records.push({ keyToken, callerToken, messageToken, bodySha256: input.bodySha256, intentSha256: input.intentSha256, firstAcceptedAt: new Date(accepted).toISOString(), expiresAt: new Date(accepted + this.retentionMs).toISOString(), state: "in-progress", ownerTokenHmac: hmac(key, "owner", ownerToken) });
-        await this.persist(next);
-        this.state = next;
+        state.records.push({ keyToken, callerToken, messageToken, bodySha256: input.bodySha256, intentSha256: input.intentSha256, firstAcceptedAt: new Date(accepted).toISOString(), expiresAt: new Date(accepted + this.retentionMs).toISOString(), state: "in-progress", ownerTokenHmac: hmac(key, "owner", ownerToken) });
+        await this.persist(state);
         return { kind: "owner", ownerToken };
       } finally { key.fill(0); }
     });
@@ -284,8 +300,7 @@ export class A2AExactReplayStore {
         const token = Buffer.from(hmac(key, "owner", ownerToken), "hex");
         const index = state.records.findIndex((record) => record.state === "in-progress" && record.ownerTokenHmac && timingSafeEqual(Buffer.from(record.ownerTokenHmac, "hex"), token));
         if (index < 0) return false;
-        const next = structuredClone(state);
-        const record = next.records[index]!;
+        const record = state.records[index]!;
         const iv = this.random(12);
         const cipher = createCipheriv("aes-256-gcm", key, iv);
         cipher.setAAD(Buffer.from(`result\0${record.keyToken}\0${record.bodySha256}\0${record.intentSha256}`));
@@ -296,8 +311,7 @@ export class A2AExactReplayStore {
         record.resultIv = iv.toString("base64");
         record.resultAuthTag = cipher.getAuthTag().toString("base64");
         record.resultCiphertextSha256 = sha256Hex(ciphertext);
-        await this.persist(next);
-        this.state = next;
+        await this.persist(state);
         return true;
       } finally { key.fill(0); }
     });
@@ -311,11 +325,9 @@ export class A2AExactReplayStore {
         const token = Buffer.from(hmac(key, "owner", ownerToken), "hex");
         const index = state.records.findIndex((record) => record.state === "in-progress" && record.ownerTokenHmac && timingSafeEqual(Buffer.from(record.ownerTokenHmac, "hex"), token));
         if (index < 0) return false;
-        const next = structuredClone(state);
-        next.records[index]!.state = "outcome-unknown";
-        delete next.records[index]!.ownerTokenHmac;
-        await this.persist(next);
-        this.state = next;
+        state.records[index]!.state = "outcome-unknown";
+        delete state.records[index]!.ownerTokenHmac;
+        await this.persist(state);
         return true;
       } finally { key.fill(0); }
     });

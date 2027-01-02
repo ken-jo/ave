@@ -454,6 +454,7 @@ async function runTurnRequest(deps: ExecDeps, request: ExecTurnRequest): Promise
     const { HEADLESS_HOST_RULE_REQUIRED_CODE, HEADLESS_HOST_RULE_REQUIRED_MESSAGE } = await import("../permissions/decision-pipeline.js");
     const { headlessNoApproverNotice } = await import("../tools/headless-denial-notice.js");
     let unanswered = false;
+    const refusalNotices = new Set<string>();
     const sink = (event: PlatformConversationEvent) => {
       if (request.output === "stream-json") {
         deps.stdout.write(`${JSON.stringify(event)}\n`);
@@ -468,6 +469,9 @@ async function runTurnRequest(deps: ExecDeps, request: ExecTurnRequest): Promise
         unanswered = true;
         const { hostDenialReason, result } = event.ownerDetail;
         deps.stderr.write(`${hostDenialReason ? result : headlessNoApproverNotice(event.tool.name, event.tool.source)}\n`);
+      } else if (event.kind === "tool.completed" && event.ownerDetail.refusalNotice !== undefined && !refusalNotices.has(event.ownerDetail.refusalNotice)) {
+        refusalNotices.add(event.ownerDetail.refusalNotice);
+        deps.stderr.write(`${event.ownerDetail.refusalNotice}\n`);
       }
     };
     const run = () => runStreamedTurn(deps.conversationLoop, prompt, sink, {

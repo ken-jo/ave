@@ -29,7 +29,8 @@ export function findSessionLiveLoop<L extends SessionLiveLoop>(
 
 export interface RoutineProjectRootDeps<L extends SessionLiveLoop> extends SessionLiveLoopSources<L> {
   resolveRootSessionId(sessionId: string): string;
-  loadSessionMetadata(sessionId: string): { projectRoot?: string } | null | undefined;
+  /** Throws while the record cannot be read: another project must not stand in for its own. */
+  loadKnownMetadata(sessionId: string): { projectRoot?: string } | null;
   defaultProjectRoot(): string;
 }
 
@@ -44,15 +45,17 @@ export function createRoutineProjectRootResolver<L extends SessionLiveLoop>(
   return (requestingSessionId) => {
     const sessionId = deps.resolveRootSessionId(requestingSessionId);
     const liveLoop = findSessionLiveLoop(deps, sessionId);
-    const metadata = deps.loadSessionMetadata(sessionId);
+    const liveRoot = liveLoop?.getSessionProjectRoot();
+    if (liveRoot) return liveRoot;
+    const metadata = deps.loadKnownMetadata(sessionId);
     if (!liveLoop && !metadata) return undefined;
-    return liveLoop?.getSessionProjectRoot() ?? metadata?.projectRoot ?? deps.defaultProjectRoot();
+    return metadata?.projectRoot ?? deps.defaultProjectRoot();
   };
 }
 
 export interface RoutineChatDeps<L extends SessionLiveLoop> extends SessionLiveLoopSources<L> {
   resolveRootSessionId(sessionId: string): string;
-  /** Metadata for a saved main transcript, an empty object when it has no sidecar, or undefined without a transcript. */
+  /** Metadata for a saved main transcript, an empty object when it has no sidecar, or undefined without a transcript. Throws while it cannot be read. */
   loadMainChatMetadata(sessionId: string): { routineId?: string } | null | undefined;
 }
 

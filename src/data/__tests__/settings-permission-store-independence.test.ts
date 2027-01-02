@@ -41,9 +41,9 @@ describe("application and permission settings store ownership", () => {
     expect(parsed.permissions).toMatchObject({ reviewer: { mode: "disabled" }, additionalDirectories: [directory],
       judge: { model: "openai/fixture-model" } });
     expect(settings.getSettingsFilePath()).not.toBe(permissionFile);
-    await settings.patch({ chat: { autoCompact: !settings.get("chat").autoCompact }, permissions: { ownerAwayAutoSkipMinutes: 60 } });
+    await settings.patch({ chat: { autoCompact: !settings.get("chat").autoCompact }, permissions: { unansweredCardCloseMinutes: 10 } });
     expect(readFileSync(permissionFile, "utf8")).toBe(before);
-    expect(createSettingsService(userDataPath).get("permissions")?.ownerAwayAutoSkipMinutes).toBe(60);
+    expect(createSettingsService(userDataPath).get("permissions")?.unansweredCardCloseMinutes).toBe(10);
   });
 
   it.each([

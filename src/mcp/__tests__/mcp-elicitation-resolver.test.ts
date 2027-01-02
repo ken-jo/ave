@@ -144,6 +144,32 @@ describe("createElicitationResolverFactory", () => {
     expect(result).toEqual({ action: "accept", content: {} });
   });
 
+  // The card's owner is the call the server interrupted: stopping it while the card is open takes the card down, and
+  // an answer that comes afterwards reaches nothing. A card that may wait without end needs that owner.
+  it("takes the card down when the call that asked ends, and answers cancel", async () => {
+    const wc = { send: vi.fn(), isDestroyed: () => false };
+    const gate = new ApprovalGate(testSurface(wc as never));
+    const stop = new AbortController();
+    const resolve = createElicitationResolverFactory({ approvalGate: gate })("hr-server");
+    const pending = resolve("q1", { method: "elicitation/create", mode: "form", message: "Pick a date",
+      requestedSchema: { type: "object", properties: { date: { type: "string" } } } }, stop.signal);
+    await vi.waitFor(() => expect(gate.pendingCount).toBe(1));
+    stop.abort();
+    expect(await pending).toEqual({ action: "cancel" });
+    expect(gate.pendingCount).toBe(0);
+    gate.disposeAll();
+  });
+
+  it("hands the gate no owner only when neither the call nor its extension gave one", async () => {
+    const { gate, calls } = gateReturning("deny-once");
+    const stop = new AbortController();
+    const resolve = createElicitationResolverFactory({ approvalGate: gate })("hr-server");
+    await resolve("q1", { method: "elicitation/create", message: "x" }, stop.signal);
+    await resolve("q2", { method: "elicitation/create", message: "x" });
+    expect(calls[0]?.abortSignal).toBe(stop.signal);
+    expect(calls[1]).not.toHaveProperty("abortSignal");
+  });
+
   it("throws (No-Fallback) for sampling/createMessage — deprecated upstream, not fabricated", async () => {
     const { gate } = gateReturning("allow-once");
     const resolve = createElicitationResolverFactory({ approvalGate: gate })("s");

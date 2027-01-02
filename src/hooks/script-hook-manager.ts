@@ -1,6 +1,6 @@
 // Only reviewed or managed entries enter the registry. Hook allows never override upstream denies; input replacement restarts permission classification (docs/architecture/permission-policy-design.md; docs/architecture/hook-runtime-expansion-design.md).
 import { bindAveHomeAuthority, publishAveHomeAuthority } from "../shared/ave-home-authority.js";
-import { HookMatcherError, type DiscoveredHook } from "./hook-discovery.js";
+import { HookMatcherError, reportExtensionHooksOff, type DiscoveredHook } from "./hook-discovery.js";
 import { lifecycleMatcherSubject } from "./hook-contract.js";
 import {
   buildHookRegistry,
@@ -52,6 +52,8 @@ export interface HookDispatchResult {
   reason: string;
   results: ScriptHookInvocationResult[];
   updatedInput?: Record<string, unknown>;
+  /** No hook judged the call: one that would have cannot run until the person does something. */
+  unjudged?: true;
 }
 
 export interface PreparedPluginHookGenerationPublication {
@@ -70,8 +72,7 @@ export class ScriptHookManager {
   private matcherGuards: readonly HookRegistryEntry[] = [];
   private pluginRegistries = new Map<string, readonly HookRegistryEntry[]>();
   private generation = 0;
-  private generationAccess: PluginRuntimeGenerationAccess | undefined;
-  private readonly generationLeaseSources = new Map<string, (pluginId: string, activationId: string) => Promise<{ release(): void }>>();
+  private generationAccess: Pick<PluginRuntimeGenerationAccess, "acquireExact"> | undefined;
   private commandAuthorizer: HookCommandAuthorizer | undefined;
 
   setCommandAuthorizer(authorizer: HookCommandAuthorizer): void {
@@ -129,13 +130,8 @@ export class ScriptHookManager {
     return registry;
   }
 
-  setPluginGenerationAccess(access: PluginRuntimeGenerationAccess): void {
+  setPluginGenerationAccess(access: Pick<PluginRuntimeGenerationAccess, "acquireExact">): void {
     this.generationAccess = access;
-  }
-
-  registerGenerationLeaseSource(prefix: string, acquireExact: (pluginId: string, activationId: string) => Promise<{ release(): void }>): void {
-    if (!prefix || this.generationLeaseSources.has(prefix)) throw new Error("hook generation lease source is already registered or invalid");
-    this.generationLeaseSources.set(prefix, acquireExact);
   }
 
   // Legacy adapter for callers without config entries.
@@ -164,7 +160,8 @@ export class ScriptHookManager {
   preparePluginGeneration(
     projections: readonly PreparedPluginHookProjection[],
     trust: PluginHookTrustStore,
-    owner?: { pluginId: string; generationId: string },
+    /** `name`: what the extension is called on its page. */
+    owner?: { pluginId: string; generationId: string; name?: string },
   ): PreparedPluginHookGenerationPublication {
     for (const projection of projections) {
       if (!projection.owner.activationId) {
@@ -184,8 +181,12 @@ export class ScriptHookManager {
     generations.add(`${pluginId}\0${generationId}`);
     // Only this generation's registries: publish applies them to the live map so another plugin published in between is kept.
     const replacements = new Map<string, readonly HookRegistryEntry[]>();
+    const changed: PreparedPluginHookProjection[] = [];
     for (const projection of projections) {
-      if (!trust.isApproved(projection)) continue;
+      if (!trust.isApproved(projection)) {
+        if (trust.changedSince(projection) !== undefined) changed.push(projection);
+        continue;
+      }
       const entries = buildHookRegistry([], projection.entries).map((entry) => ({
         ...entry,
         id: `plugin:${projection.owner.pluginId}:${projection.owner.localId}:${entry.id.slice("config:".length)}`,
@@ -222,6 +223,13 @@ export class ScriptHookManager {
           this.pluginRegistries = next;
           this.generation += 1;
           published = true;
+        });
+        const first = changed[0]?.owner;
+        if (first) reportExtensionHooksOff(first.pluginId, first.generationId, {
+          extension: owner?.name ?? first.pluginId.slice(first.pluginId.lastIndexOf("/") + 1),
+          version: first.pluginVersion,
+          // A package numbers its hooks; an extension names them.
+          hooks: changed.flatMap(({ owner: { localId }, entries }) => entries.slice(0, 1).map(({ event }) => /^\d+$/u.test(localId) ? { event } : { name: localId, event })),
         });
       },
     });
@@ -398,6 +406,8 @@ export class ScriptHookManager {
         // No trusted hooks allows the prompt.
         return { decision: "allow", reason: "no matching UserPromptSubmit hooks", results: [] };
       }
+      const unconfirmed = entries.find((entry) => entry.unconfirmed)?.unconfirmed;
+      if (unconfirmed) return { decision: "deny", reason: unconfirmed, results: [], unjudged: true };
       const stdinPayload: LifecycleHookStdin = {
         hookType: USER_PROMPT_SUBMIT_EVENT,
         event: USER_PROMPT_SUBMIT_EVENT,
@@ -434,7 +444,7 @@ export class ScriptHookManager {
     // Absent matchers run for every tool.
     const registry = await this.registryFor(options);
     const invalid = [...this.matcherGuards.filter((entry) => this.sourceAllowed(entry)), ...registry].find((entry) => entry.event === type && entry.matcherError);
-    if (invalid) return { decision: "deny", reason: invalid.matcherError!, results: [] };
+    if (invalid) return { decision: "deny", reason: invalid.matcherError!, results: [], unjudged: true };
     let entries: HookRegistryEntry[];
     try {
       entries = filterRegistryByEventAndTool(registry, type, payload.toolName);
@@ -445,6 +455,8 @@ export class ScriptHookManager {
     if (entries.length === 0) {
       return { decision: "allow", reason: "no matching hooks of this type", results: [] };
     }
+    const unconfirmed = entries.find((entry) => entry.unconfirmed)?.unconfirmed;
+    if (unconfirmed) return { decision: "deny", reason: unconfirmed, results: [], unjudged: true };
     const stdinPayload: ScriptHookStdin = {
       hookType: type,
       event: type,
@@ -480,12 +492,9 @@ export class ScriptHookManager {
         const activationId = owner.activationId;
         const key = `${owner.pluginId}\0${activationId}`;
         if (acquiredOwnerKeys.has(key)) continue;
-        const source = [...this.generationLeaseSources.entries()]
-          .filter(([prefix]) => owner.pluginId.startsWith(prefix))
-          .sort(([a], [b]) => b.length - a.length)[0]?.[1];
-        const acquire = source ?? this.generationAccess?.acquireExact.bind(this.generationAccess);
-        if (!acquire) throw new Error(`plugin hook '${entry.id}' cannot run without generation leasing for '${owner.pluginId}' generation '${owner.generationId}'`);
-        leases.set(key, await acquire(owner.pluginId, activationId));
+        const access = this.generationAccess;
+        if (!access) throw new Error(`plugin hook '${entry.id}' cannot run without generation leasing for '${owner.pluginId}' generation '${owner.generationId}'`);
+        leases.set(key, await access.acquireExact(owner.pluginId, activationId));
         acquiredOwnerKeys.add(key);
       }
       return await operation([...entries]);

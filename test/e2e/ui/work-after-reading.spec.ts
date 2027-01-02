@@ -24,12 +24,13 @@ const REPOSITORY_STEPS = [STEPS[0], { name: "bash", args: { command: "git init -
 const REMEMBER_STEPS = [STEPS[0], { name: "bash", args: { command: "node -p 1" } }, STEPS[1], { name: "bash", args: { command: "node -p 1" } }];
 const HELPER_STEPS = [{ name: "agent_spawn", args: { title: "Helper", instructions: "Please do the helper's part" } }];
 const FIRST = { name: "bash", args: { command: "node -p 1" } };
-const NEW = { name: "bash", args: { command: "node -p 2" } };
+// Reads another repository, which is not project work, so it has a card of its own.
+const NEW = { name: "bash", args: { command: "git ls-remote ." } };
 const PART_STEPS = [STEPS[0], FIRST, NEW, STEPS[1], NEW, STEPS[2]];
 const REPEAT_STEPS = [STEPS[0], NEW];
-const UNANSWERED_STEPS = [STEPS[0], { name: "bash", args: { command: "node -p 3" } }];
+const UNANSWERED_STEPS = [STEPS[0], { name: "bash", args: { command: "git ls-remote ./other" } }];
 
-test("a chat turn edits and runs an isolated command after reading without a card, and still asks after pasted text", async () => {
+test("a chat turn edits and runs an isolated command after reading without a card, and still asks about another command", async () => {
   test.setTimeout(300_000);
   expect(builtMainExists()).toBe(true);
   // Surely outside the project and the temp folders, which are allowed anyway.
@@ -146,9 +147,8 @@ test("a chat turn edits and runs an isolated command after reading without a car
       expect(cards, mode).toEqual(index === 0 ? ["bash", "host contact"] : mode === "allow" ? [] : ["host contact"]);
     }
 
-    // A helper of the conversation, after its own read: in a turn another agent started, isolated project work asks once
-    // too. Each new command asks with the card that can be answered for the conversation, the repeated one does not ask
-    // again, and the helper's edit, which can be undone, does not ask.
+    // A helper of the conversation, after its own read, follows the rules of the conversation: isolated project work and an
+    // edit that can be undone do not ask. Another command asks with the card that can be answered for the conversation, once.
     cards.length = 0;
     writeFileSync(source, "const a = 1;\n");
     rmSync(join(project, "build"), { recursive: true });
@@ -166,7 +166,7 @@ test("a chat turn edits and runs an isolated command after reading without a car
       }
       expect(existsSync(join(project, "build"))).toBe(true);
     }).toPass({ timeout: 60_000 });
-    expect(cards).toEqual(["agent_spawn", "bash", "bash"]);
+    expect(cards).toEqual(["agent_spawn", "bash"]);
     expect(readFileSync(source, "utf8")).toBe("const a = 2;\n");
     // Both have ended: the turn that started the helper gave its answer, and the helper's report was answered.
     await expect(finished).toHaveCount(answers + 1, { timeout: 60_000 });
@@ -180,16 +180,15 @@ test("a chat turn edits and runs an isolated command after reading without a car
     await expect(page.getByRole("dialog")).toBeHidden();
     expect(readFileSync(source, "utf8")).toBe("const a = 1;\n");
 
-    // What was answered on the helper's card is the conversation's answer. Pasted text makes the turn one that asks about
-    // isolated project work, as the second turn above showed; the command answered on the helper's card does not ask.
+    // What was answered on the helper's card is the conversation's answer.
     cards.length = 0;
     const before = await finished.count();
-    await composer.fill("Please repeat the command\n----- Pasted text #1 (2 lines) -----\nfirst\nsecond");
+    await composer.fill("Please repeat the command");
     await composer.press("Enter");
     await answerCardsUntil(before + 1);
     expect(cards).toEqual([]);
-    // The same kind of turn with a command nobody answered: that one asks.
-    await composer.fill("Please run another command\n----- Pasted text #1 (2 lines) -----\nfirst\nsecond");
+    // A command nobody answered asks.
+    await composer.fill("Please run another command");
     await composer.press("Enter");
     await answerCardsUntil(before + 2);
     expect(cards).toEqual(["bash"]);

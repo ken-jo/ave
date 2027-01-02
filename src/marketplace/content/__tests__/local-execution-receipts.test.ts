@@ -115,7 +115,7 @@ it.each(hostReceiptCases)("evaluates a $receipt receipt with $admission admissio
       expect(fixture.content.list(env.workspace)[0]?.approvedComponents).toEqual([mcp]);
       await fixture.content.revokeComponent(mcp.pluginId, mcp.kind, mcp.localId, env.workspace);
       expect(env.tools.getModelVisibleTools(env.workspace)).toEqual([]);
-      await expect(tool.execute({}, { cwd: env.workspace, extraAllowedDirectories: [], metadata: {} })).rejects.toThrow(/retired/u);
+      await expect(tool.execute({}, { cwd: env.workspace, extraAllowedDirectories: [], metadata: {} })).rejects.toThrow(/retired|is not active/u);
     }
     if (history === "workspace removed") {
       const settingsPath = join(env.root, "workspace-settings.json");

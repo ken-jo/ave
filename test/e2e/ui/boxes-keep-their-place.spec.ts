@@ -120,3 +120,40 @@ test("a running tool row keeps its box while it enters and prints, and the answe
     await teardownSeededElectron(ctx);
   }
 });
+
+test("a tool row keeps its height and its right end when its verdict arrives", async () => {
+  const ctx = await launch();
+  try {
+    const { page } = ctx;
+    const row = '[data-testid="tool-row-header"]';
+    const end = `${row} > span:last-child`;
+    const verdict = (tool: typeof TOOL) => ({
+      type: "permission_review", ...tool, reviewStatus: "needs_approval", toolCategory: "shell", source: "builtin", verdictLevel: "high",
+    });
+    // Too narrow for the whole verdict beside the name, the state and the time.
+    await setWindowSize(ctx.app, 420, 900);
+    const single = { ...TOOL, groupId: "g0", toolUseId: "t0" };
+    const singleRow = last(await boxesAfter(page, [{ type: "tool_start", ...single, input: { command: "bun install" } }], row));
+    const singleEnd = last(await boxesAfter(page, [], end));
+    expect(last(await boxesAfter(page, [verdict(single)], row))).toEqual(singleRow);
+    await expect(page.getByTestId("permission-review-status-card")).toBeVisible();
+    expect(last(await boxesAfter(page, [], end))).toEqual(singleEnd);
+
+    const other = { ...TOOL, toolUseId: "t2", displayOrder: 1 };
+    await boxesAfter(page, [
+      { type: "tool_end", ...single, result: "ok", isError: false, durationMs: 900 },
+      { type: "assistant_round", roundIndex: 0, text: "First the packages.", stopReason: "tool_use", hasToolCalls: true },
+      { type: "tool_start", ...TOOL, input: { command: "bun run build" } },
+      { type: "tool_start", ...other, input: { command: "bun run test" } },
+    ], '[data-testid="work-group"]');
+    await page.locator("button").filter({ hasText: "0/2" }).last().click();
+    const below = last(await boxesAfter(page, [], row));
+    const ends = last(await boxesAfter(page, [], end));
+    // The verdict is for the first row; the one below it stays where it is.
+    expect(last(await boxesAfter(page, [verdict(TOOL)], row))).toEqual(below);
+    expect(last(await boxesAfter(page, [verdict(other)], end))).toEqual(ends);
+    await expect(page.getByTestId("permission-review-status-card")).toHaveCount(3);
+  } finally {
+    await teardownSeededElectron(ctx);
+  }
+});

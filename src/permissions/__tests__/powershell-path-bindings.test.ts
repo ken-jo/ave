@@ -201,7 +201,7 @@ it("binds a relative explicit metadata file to the command's selected directory"
 });
 
 it("distinguishes exhausted evidence budgets from an ordinary rule-proof length limit", () => {
-  const limited = inspectPowerShellPermissionPaths("Write-Output x;".repeat(2_048), project);
+  const limited = inspectPowerShellPermissionPaths("Write-Output x;".repeat(5_000), project);
   expect(limited.evidenceLimitExceeded).toBe(true);
   const ordinary = inspectPowerShellPermissionPaths(`Write-Output '${"x".repeat(3_000)}'`, project);
   expect(ordinary.evidenceLimitExceeded).toBeUndefined();

@@ -110,7 +110,9 @@ export async function setupAlerts(ctx: BootContext): Promise<() => void> {
       void ctx.host.desktop?.pluginWindows.alert({ kindsChanged: true }).catch(() => log.warn("Alert settings notification failed"));
     },
   });
-  await service.load();
+  // A locked ledger must not stop desktop startup. Keep the declarations
+  // and retry on demand, before any alert can be delivered.
+  await service.load().catch(() => log.warn("Alert storage unavailable. Retrying on next use."));
   await service.registerHostKinds();
   const handleMigrationChanged = () => {
     void service.reconcileMigration().catch((err: unknown) => log.warn(`alert inheritance failed: ${errorMessage(err)}`));

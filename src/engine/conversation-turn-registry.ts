@@ -25,6 +25,8 @@ export interface ConversationTurnRegistry {
   register(control: ConversationPublicTurnControl): ConversationTurnRegistration | null;
   cancelOwned(actorId: string, turnId: string): ConversationTurnCancelResult;
   invalidateStale(): void;
+  /** The running turn of exactly this owner. */
+  ownedTurn(actorId: string): string | undefined;
   /** Read-only test/lifecycle visibility; it never exposes actor identity. */
   hasActiveTurn(turnId: string): boolean;
 }
@@ -86,6 +88,7 @@ export function createConversationTurnRegistry(): ConversationTurnRegistry {
       }
       if (!current) requestAbort(entry, "remote paired share revoked");
     },
+    ownedTurn: (actorId: string) => active?.actorId === actorId ? active.turnId : undefined,
     hasActiveTurn(turnId: string): boolean {
       return active?.turnId === turnId;
     },

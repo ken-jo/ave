@@ -1,4 +1,5 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import * as trust from "../../shared/ave-home-trust.js";
 import { createHash, createHmac } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -9,6 +10,7 @@ import {
   TELEGRAM_BRIDGE_FEATURE,
 } from "../telegram-connection-store.js";
 import { conversationDigestFor, namespaceAt } from "./telegram-connection-namespace.js";
+import { movedStamps, otherFiles } from "../../__tests__/support/moved-file.js";
 import { useTempDirs } from "../../__tests__/test-helpers.js";
 
 // These raw sentinels must never reach disk; the store receives only their digests.
@@ -421,6 +423,93 @@ describe("createTelegramConnectionStore", () => {
     expect(reopened.pollOffset()).toBe(700);
   });
 
+  it.each(movedStamps)("can still be paused and disconnected after %s", async (_name, move) => {
+    const directory = tempDirectory();
+    writeDocument(directory, documentWithApprovalEpoch(2));
+    const store = await openStore(directory, { value: 1_000_000 });
+    move(join(directory, FILE_NAME));
+    expect(await store.setPaused()).toBe(true);
+    move(join(directory, FILE_NAME));
+    await store.setDisconnected();
+    expect(readDocument(directory)).toMatchObject({ desiredState: "disconnected", pairing: null });
+  });
+
+  it.each(["revokeApproval", "revokePairing"] as const)("%s holds at once when it cannot be saved, and the next change saves it", async (end) => {
+    const directory = tempDirectory();
+    writeDocument(directory, documentWithApprovalEpoch(2));
+    const store = await openStore(directory, { value: 1_000_000 });
+    expect(store.resolveActiveApproval(ACTOR, CONVERSATION)).not.toBeNull();
+    const { approval, pairing } = store.ownerSnapshot();
+    const changed = vi.fn();
+    store.subscribe(changed);
+    const read = vi.spyOn(trust, "readAveHomeInputSync").mockImplementationOnce(() => { throw new Error("locked"); });
+    try {
+      await expect(store[end]((end === "revokeApproval" ? approval?.id : pairing?.id) ?? "")).rejects.toThrow("ended-not-saved");
+      expect(changed).toHaveBeenCalledTimes(1);
+      expect(store.resolveActiveApproval(ACTOR, CONVERSATION)).toBeNull();
+      expect(await store.setPaused()).toBe(true);
+    } finally {
+      read.mockRestore();
+    }
+    const reopened = await openStore(directory, { value: 1_000_000 });
+    expect(reopened.ownerSnapshot().approval).toBeNull();
+  });
+
+  it.each(otherFiles)("writes nothing over %s", async (_name, replace) => {
+    const directory = tempDirectory();
+    writeDocument(directory, documentWithApprovalEpoch(2));
+    const store = await openStore(directory, { value: 1_000_000 });
+    replace(join(directory, FILE_NAME));
+    const found = readFileSync(join(directory, FILE_NAME));
+    await expect(store.setDisconnected()).rejects.toThrow("ended-not-saved");
+    expect(readFileSync(join(directory, FILE_NAME))).toEqual(found);
+  });
+
+  it("retries a locked connection on the same store and rechecks before each write", async () => {
+    const directory = tempDirectory();
+    const path = join(directory, FILE_NAME);
+    writeDocument(directory, documentWithApprovalEpoch(2));
+    const original = readFileSync(path);
+    const store = createTelegramConnectionStore({ namespace: namespaceAt(directory), now: () => 1_000_000, conversationDigestFor });
+    const locked = Object.assign(new Error("locked"), { code: "EACCES" });
+    const read = vi.spyOn(trust, "readAveHomeInputSync");
+    const fail = () => { throw locked; };
+    try {
+      read.mockImplementationOnce(fail);
+      await expect(store.open()).rejects.toThrow();
+      await expect(store.setDisconnected()).rejects.toThrow();
+      const refused = { status: "untrusted", bytes: original, reason: "home-refused" } as const;
+      read.mockReturnValueOnce(refused);
+      await expect(store.open()).rejects.toThrow("telegram-connection-store-invalid");
+      await expect(store.setDisconnected()).rejects.toThrow();
+      expect(readFileSync(path)).toEqual(original);
+      await store.open();
+      expect(store.resolveActiveApproval(ACTOR, CONVERSATION)).not.toBeNull();
+      read.mockImplementationOnce(fail);
+      await expect(store.setPaused()).rejects.toThrow();
+      read.mockReturnValueOnce(refused);
+      await expect(store.setPaused()).rejects.toThrow();
+      expect(readFileSync(path)).toEqual(original);
+      expect(store.desiredState()).toBe("paused");
+      expect(await store.setPaused()).toBe(true);
+      expect(readDocument(directory)).toMatchObject({ desiredState: "paused", ownerUserId: RAW_TELEGRAM_USER_ID });
+    } finally {
+      read.mockRestore();
+    }
+  });
+
+  it("cannot publish an old connection over a revocation by another writer", async () => {
+    const directory = tempDirectory();
+    const clock = { value: 1_000_000 };
+    writeDocument(directory, documentWithApprovalEpoch(2));
+    const stale = await openStore(directory, clock);
+    await (await openStore(directory, clock)).setDisconnected();
+    const path = join(directory, FILE_NAME);
+    const revoked = readFileSync(path);
+    await expect(stale.setPaused()).rejects.toThrow();
+    expect(readFileSync(path)).toEqual(revoked);
+  });
+
   it("reads a corrupted or unknown-shaped file as a disconnected store", async () => {
     const clock = { value: 1_700_000_000_000 };
     const truncated = tempDirectory();
@@ -429,17 +518,25 @@ describe("createTelegramConnectionStore", () => {
     expect(fromCorrupt.desiredState()).toBe("disconnected");
     expect(fromCorrupt.ownerSnapshot().pairing).toBeNull();
     expect(fromCorrupt.resolveActiveApproval(ACTOR, CONVERSATION)).toBeNull();
+    const damaged = readFileSync(join(truncated, FILE_NAME));
+    await fromCorrupt.setOwnerUserId(RAW_TELEGRAM_USER_ID);
+    expect(readFileSync(join(truncated, `${FILE_NAME}.damaged.bak`))).toEqual(damaged);
 
     const widened = tempDirectory();
     writeDocument(widened, { ...documentWithApprovalEpoch(2), unexpectedField: true });
     const fromWidened = await openStore(widened, clock);
     expect(fromWidened.desiredState()).toBe("disconnected");
     expect(fromWidened.resolveActiveApproval(ACTOR, CONVERSATION)).toBeNull();
+    const malformed = readFileSync(join(widened, FILE_NAME));
+    await fromWidened.setOwnerUserId(RAW_TELEGRAM_USER_ID);
+    expect(readFileSync(join(widened, `${FILE_NAME}.damaged.bak`))).toEqual(malformed);
 
     const wrongVersion = tempDirectory();
     writeDocument(wrongVersion, { ...documentWithApprovalEpoch(2), version: 3 });
     const fromWrongVersion = await openStore(wrongVersion, clock);
     expect(fromWrongVersion.desiredState()).toBe("disconnected");
+    await expect(fromWrongVersion.setOwnerUserId(RAW_TELEGRAM_USER_ID)).rejects.toThrow();
+    expect(readDocument(wrongVersion)).toMatchObject({ version: 3 });
 
     // Positive control: the same document unmodified loads its real state.
     const intact = tempDirectory();
@@ -481,9 +578,9 @@ describe("createTelegramConnectionStore", () => {
         return real.dir;
       },
       readJson: real.readJson,
-      writeJson: async <T>(name: string, value: T) => {
+      writeJson: async (name, value, options) => {
         if (failWrites) throw new Error("disk-full");
-        await real.writeJson(name, value);
+        await real.writeJson(name, value, options);
       },
       childDir: real.childDir,
       createFile: real.createFile,
@@ -492,7 +589,9 @@ describe("createTelegramConnectionStore", () => {
     await connectedAndApproved(store);
 
     failWrites = true;
-    await expect(store.setDisconnected()).rejects.toThrow("telegram-connection-store-invalid");
+    const pollOffset = store.pollOffset();
+    await expect(store.recordPollOffset(31_337)).rejects.toThrow("telegram-connection-store-invalid");
+    expect(store.pollOffset()).toBe(pollOffset);
     expect(store.desiredState()).toBe("connected");
     expect(store.resolveActiveApproval(ACTOR, CONVERSATION)).not.toBeNull();
   });

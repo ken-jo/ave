@@ -240,6 +240,11 @@ const windowsWorkerParent = new AsyncLocalStorage<{
   readonly directoryReadGrants?: PluginDirectoryReadGrantSnapshot;
 }>();
 
+/** The caller is a plugin whose own process was made before a container was selected: its workers have none to join. */
+const unconfinedPluginCall = new AsyncLocalStorage<true>();
+export const runAsUnconfinedPlugin = <T>(call: () => T): T => unconfinedPluginCall.run(true, call);
+export const isUnconfinedPluginCall = (): boolean => unconfinedPluginCall.getStore() === true;
+
 /** Keep delegated starts bound to the calling incarnation across consent and preparation. */
 export function runWithWindowsMxcWorkerParent<T>(holder: MxcConfinedChildSpawn | undefined, start: () => T,
   managedPython?: ManagedPythonBinding, directoryReadGrants?: PluginDirectoryReadGrantSnapshot, dependency?: WindowsDependencyWorker): T {

@@ -56,7 +56,7 @@ export async function readLocalApiConnection(): Promise<CliConnection | null> {
     port: 0,
     secret: "",
     pid: 0,
-  });
+  }, { policy: "cache" });
   // Bound the file-sourced port strictly (integer, valid TCP range) — the
   // request host is pinned to 127.0.0.1, so the port is the ONLY value the
   // discovery file contributes to the connection target.

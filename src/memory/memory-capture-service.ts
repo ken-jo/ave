@@ -45,6 +45,8 @@ export type MemoryCaptureTaintReason =
   | "initial-guidance"
   | "a2a-causal-context"
   | "staged-guidance"
+  /** A hook of the person's own settings added text. It holds memory only, no approval. */
+  | "own-hook"
   | "overlay-origin"
   /** The turn took in web, browser, MCP, plugin or other external tool output (owner decision 2026-12-21). */
   | "external-tool-result";

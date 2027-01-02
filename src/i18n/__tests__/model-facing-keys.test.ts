@@ -14,6 +14,7 @@ const SRC = fileURLToPath(new URL("../..", import.meta.url));
 const INTERFACE_KEYS: ReadonlyMap<string, readonly string[]> = new Map([
   ["boot.ts", ["schedulePanel.chatDeletionFailedTitle", "schedulePanel.chatDeletionFailed"]], // desktop notification for failed deletion recovery
   ["boot/steps/home-privacy-notice.ts", ["homePrivacy."]], // private storage repair notification
+  ["boot/steps/hook-system-wiring.ts", ["hookEvent."]], // when a switched-off hook of an extension runs, in the inbox notice
   ["boot/steps/plugin-tool-executor.ts", ["extensionStart."]], // notice for an extension start nobody approved
   ["boot/steps/terminal-scrollback-setup.ts", ["ptyTerminal.outputNotSaved", "ptyTerminal.closedOutputNotRemoved"]], // notifications about kept terminal output
   ["floating-dock-window.tsx", ["floatingDock."]], // the dock renderer's own error line (it sits outside ui/)
@@ -67,6 +68,9 @@ const INTERFACE_KEYS: ReadonlyMap<string, readonly string[]> = new Map([
   ["shared/format-time.ts", ["sidebar."]], // relative times in the sidebar
   ["shared/plugin-provenance.ts", ["alerts."]], // plugin identity on cards and notifications
   ["shared/session-lookup.ts", ["useStarred.sessionFallbackText"]], // pinned-conversation label in the sidebar's starred list
+  ["permissions/approval-action.ts", ["approvalAction.", "toolApprovalDialog.", "egressApprovalCard.", "extensionStartCard."]], // approval card, drawn in the window and on a paired page
+  ["permissions/approval-card-wording.ts", ["toolApprovalDialog.", "commandRoute."]], // the same card's reason and isolation line
+  ["permissions/builtin-approval-action.ts", ["toolApprovalDialog."]], // the same card's title for Ave's own tools
 ]);
 /** The renderer and the catalogs themselves. */
 const RENDERER_ROOTS = ["ui", "components", "i18n"];

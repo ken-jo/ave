@@ -1,3 +1,4 @@
+import { raceWithAbort } from "../../shared/abortable-deadline.js";
 import type { LLMProvider, StreamTurnParams, StreamEvent, ToolCallBlock, ToolSchema, GenericMessage, TokenUsage, ThinkingBlock, LLMVendor } from "../llm/types.js";
 import { isContextLengthError } from "../auto-compact.js";
 import { offersFileResultRead } from "./file-batch-offer.js";
@@ -6,6 +7,8 @@ import { prepareMarkedToolResultsForWire } from "../wire-serialize.js";
 import { classifyProviderError, type ClassifiedError } from "../llm/error-classifier.js";
 import {
   extractProviderErrorDiagnostics,
+  confirmedUnavailable,
+  RetryableStreamEventError,
   withProviderErrorClassification,
   type ProviderErrorDiagnostics,
   type ProviderErrorReason,
@@ -95,6 +98,7 @@ export type StreamCollectResult =
       userMessage: string;
       classification: string;
       providerError: ProviderErrorDiagnostics;
+      unavailableBeforeOutput?: true;
       /** Billed usage the provider reported for a failed round (a decline). */
       usage?: TokenUsage;
       /** Tools whose calls a connected program had already handed over. None of them ran. */
@@ -112,15 +116,24 @@ function withProviderReason(classified: ClassifiedError, reason: ProviderErrorRe
 }
 
 // Recheck the active route beside dispatch to cover independently constructed or stale loops.
-export function collectActiveRuntimeRoundStream(
+export async function collectActiveRuntimeRoundStream(
   params: StreamCollectParams,
   activeRuntime: ActiveRuntimeStreamGuard,
+  partialText?: () => string,
 ): Promise<StreamCollectResult> {
   if (!providerMatchesActiveChatRuntime(params.provider, activeRuntime.getLlm())) {
     activeRuntime.onMismatch();
     return Promise.resolve({ kind: "interrupted", text: "" });
   }
-  return collectRoundStream(params);
+  // Some providers wait indefinitely for another event after cancellation.
+  // Race once per round. The collector ignores late events on this signal.
+  if (!params.abortSignal) return collectRoundStream(params);
+  try {
+    return await raceWithAbort(collectRoundStream(params), params.abortSignal);
+  } catch (error) {
+    if (!params.abortSignal.aborted) throw error;
+    return { kind: "interrupted", text: partialText?.() ?? "" };
+  }
 }
 
 export async function collectRoundStream(
@@ -294,7 +307,8 @@ export async function collectRoundStream(
           const classification = providerDeclined
             ? "refusal"
             : imageInputRefused || subscriptionModelRefused
-              ? "model" : event.providerError?.classification ?? classified.category;
+              ? "model" : event.providerError?.providerCode === "subscription-usage-limit"
+                ? "rate-limit" : event.providerError?.classification ?? classified.category;
           const userMessage = imageInputRefused
             ? `${t("be_streamCollector.imageInputUnsupported")} ${imageInputRecoveryMessage(t)}`
             : providerDeclined
@@ -327,6 +341,7 @@ export async function collectRoundStream(
             userMessage,
             classification,
             providerError,
+            ...(!began && !sawMessageComplete && confirmedUnavailable(event, classification) ? { unavailableBeforeOutput: true } : {}),
             ...(event.usage ? { usage: event.usage } : {}),
             ...droppedCalls(),
           };
@@ -352,15 +367,20 @@ export async function collectRoundStream(
     }
     const raw = errorMessage(err);
     const classified = classifyProviderError(raw);
+    // A repeated event carries text that is already classified; its own preview is what a single event is shown from. Display only.
+    const shown = err instanceof RetryableStreamEventError && !provider.subscriptionRuntime
+      ? classifyProviderError(err.event.providerError?.messagePreview ?? err.event.error) : classified;
     const diagnostics = extractProviderErrorDiagnostics(err);
     if (isContextLengthError(err, { classification: classified.category, ...diagnostics })) {
       return { kind: "context_error", errorMessage: raw, began };
     }
     return {
       kind: "stream_error",
-      userMessage: provider.subscriptionRuntime ? classified.userMessage : withProviderReason(classified, diagnostics.providerReason),
+      userMessage: provider.subscriptionRuntime ? classified.userMessage : withProviderReason(shown, diagnostics.providerReason),
       classification: classified.category,
       providerError: withProviderErrorClassification(diagnostics, classified.category),
+      ...(!began && !sawMessageComplete && err instanceof RetryableStreamEventError
+        && confirmedUnavailable(err.event, classified.category) ? { unavailableBeforeOutput: true } : {}),
       ...droppedCalls(),
     };
   }

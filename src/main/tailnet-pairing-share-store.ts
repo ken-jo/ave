@@ -1,3 +1,4 @@
+import { EndedNotSavedError } from "../shared/ended-not-saved.js";
 import { createSerialQueue } from "../lib/serial-queue.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createLogger } from "../lib/logger.js";
@@ -429,6 +430,8 @@ export class TailnetPairingShareStore {
   private readonly invitationTtlMs: number;
   private readonly shareTtlMs: number;
   private readonly exclusive = createSerialQueue();
+  /** Access ended in this run that the file does not know of yet. Every later change writes it. */
+  private unsaved = false;
   private readonly ownerGuards = new AsyncLocalStorage<() => void>();
   private readonly listeners = new Set<ChangeListener>();
   private state: StoreState | undefined;
@@ -703,7 +706,7 @@ export class TailnetPairingShareStore {
         terminalAt: now,
       };
       return { state: { ...state, shares }, value: true, changed: true };
-    });
+    }, true);
   }
 
   async revokePairing(pairingId: string): Promise<boolean> {
@@ -734,7 +737,7 @@ export class TailnetPairingShareStore {
           : share
       ));
       return { state: { ...state, pairings, shares }, value: true, changed: true };
-    });
+    }, true);
   }
 
   resolveActiveShare(
@@ -818,22 +821,38 @@ export class TailnetPairingShareStore {
     });
   }
 
+  /** Writes an ending that could not be saved when it was made. */
+  async saveEndings(): Promise<void> {
+    await this.mutate((state) => ({ state, value: undefined, changed: false }));
+  }
+
+  /** `ends`: the operation takes access away. That holds from now on even when it cannot be saved; the failure is still thrown. */
   private async mutate<T>(
     operation: (state: StoreState, now: number) => {
       readonly state: StoreState;
       readonly value: T;
       readonly changed: boolean;
     },
+    ends = false,
   ): Promise<T> {
     const guard = this.ownerGuards.getStore();
     return await this.exclusive(async () => {
       guard?.();
       const pruned = prune(this.requireState(), this.checkedNow());
       const outcome = operation(pruned.state, this.checkedNow());
-      if (pruned.changed || outcome.changed) {
+      if (pruned.changed || outcome.changed || this.unsaved) {
         if (!validState(outcome.state)) throw fail();
         guard?.();
-        await this.persist(outcome.state);
+        try { await this.persist(outcome.state); } catch (error) {
+          if (ends && outcome.changed) {
+            this.state = outcome.state;
+            this.unsaved = true;
+            this.emitChange();
+            throw new EndedNotSavedError(error);
+          }
+          throw error;
+        }
+        this.unsaved = false;
         try { guard?.(); } catch (error) {
           try { await this.persist(pruned.state); } catch { this.state = undefined; log.error("tailnet-owner-mutation-rollback-failed"); throw fail(); }
           throw error;

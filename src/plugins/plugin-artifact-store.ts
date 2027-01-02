@@ -25,6 +25,7 @@ import {
   type LocalCaptureReceipt,
 } from "./plugin-install-receipt.js";
 import { createLogger } from "../lib/logger.js";
+import { withInProcessFileQueue } from "../lib/with-file-lock.js";
 import { RENAME_FILE_LOCK_CODES } from "../lib/file-lock-codes.js";
 import { retryOnTransientFsLock } from "../lib/transient-fs-lock-retry.js";
 import { assertSafeArtifactSlug } from "./plugin-id.js";
@@ -40,7 +41,10 @@ import {
   isCommittedPluginGenerationPublicationError,
   type CommittedPluginGenerationPublicationError,
 } from "./committed-generation-publication-error.js";
-import { writeAuthorityFileAtomicAtPath } from "../main/storage/feature-namespace.js";
+import {
+  prepareJsonWrite, readStoredJson, writeAuthorityFileAtomicAtPath, writeAuthorityFileAtomicAtPathIf,
+} from "../main/storage/feature-namespace.js";
+import { isRecord } from "../shared/is-record.js";
 import { PackageEntryIndex } from "../marketplace/content/package-entry-index.js";
 import { validatePluginManifestShape } from "./agent-plugin-manifest.js";
 import { materializePluginGenerationRoot, recoverTemporaryPluginGeneration, removeRetainedPluginGeneration } from "./plugin-contributions.js";
@@ -52,6 +56,17 @@ const log = createLogger("plugin-artifact-store");
 export interface ArtifactStoreHistoryEntry {
   version: string;
   installedAt: string;
+}
+
+function isHistoryEntry(raw: unknown): raw is ArtifactStoreHistoryEntry {
+  return isRecord(raw) && typeof raw.version === "string" && raw.version.trim().length > 0
+    && raw.version !== "." && raw.version !== ".." && !/[\\/:]/.test(raw.version)
+    && typeof raw.installedAt === "string" && raw.installedAt.length > 0;
+}
+
+function historyEntries(raw: unknown): ArtifactStoreHistoryEntry[] {
+  if (isRecord(raw) && raw.version !== undefined) throw new Error("Unsupported plugin history format");
+  return isRecord(raw) && Array.isArray(raw.entries) ? raw.entries.filter(isHistoryEntry) : [];
 }
 
 export interface CachedRegistryEntrySnapshot {
@@ -802,12 +817,26 @@ export class PluginArtifactStore {
   /** History is chronological and best-effort; rollback walks newest first. */
   async appendHistory(slug: string, entry: ArtifactStoreHistoryEntry): Promise<void> {
     try {
-      const safeSlug = assertSafeArtifactSlug(slug);
-      const dir = resolve(this.cacheRoot, safeSlug);
-      await bindAveHomeFiles(dir).mkdir(dir, { recursive: true });
-      const entries = await this.readHistory(safeSlug);
-      entries.push(entry);
-      await writeAuthorityFileAtomicAtPath(this.historyPath(safeSlug), `${JSON.stringify({ entries }, null, 2)}\n`);
+      if (!isHistoryEntry(entry)) return;
+      const path = this.historyPath(slug);
+      await withInProcessFileQueue(path, async () => {
+        const dir = dirname(path);
+        await bindAveHomeFiles(dir).mkdir(dir, { recursive: true });
+        // Append to the exact bytes admitted by the write guard, without a second read.
+        let entries: ArtifactStoreHistoryEntry[] = [];
+        const current = await prepareJsonWrite(path, {
+          authority: true,
+          policy: "preserve",
+          validate(raw) {
+            entries = historyEntries(raw);
+            return isRecord(raw) && Array.isArray(raw.entries) && entries.length === raw.entries.length;
+          },
+        });
+        entries.push(entry);
+        if (!await writeAuthorityFileAtomicAtPathIf(path, `${JSON.stringify({ entries }, null, 2)}\n`, current)) {
+          throw new Error("Plugin history changed before publication");
+        }
+      });
     } catch (err) {
       log.warn(
         `appendHistory failed for ${slug}: ${(err as Error).message}`,
@@ -816,13 +845,10 @@ export class PluginArtifactStore {
   }
 
   async readHistory(slug: string): Promise<ArtifactStoreHistoryEntry[]> {
-    try {
-      const raw = await readFile(this.historyPath(slug), "utf-8");
-      const parsed = JSON.parse(raw) as { entries?: ArtifactStoreHistoryEntry[] };
-      return Array.isArray(parsed.entries) ? parsed.entries : [];
-    } catch {
+    return readStoredJson(this.historyPath(slug), (reason) => {
+      if (reason === "untrusted") throw new Error("Plugin history is not trusted");
       return [];
-    }
+    }, historyEntries, { policy: "preserve" });
   }
 
   /** Rollback skips the current version and unusable snapshots; malformed history versions are never replayable. */

@@ -679,6 +679,18 @@ describe("runExecTurn — headless approvals", () => {
     expect(harness.stderr.lines()).toEqual([t("be_executor.headlessShellNoApprover"), explicitAskNotice]);
   });
 
+  it("names once on stderr the hook or the rules file that refused the calls", async () => {
+    const harness = makeDeps();
+    harness.runTurn.mockImplementationOnce(async (_prompt, callbacks) => {
+      for (const toolUseId of ["one", "two"]) {
+        (callbacks as TurnCallbacks).onToolEnd?.("bash", "blocked", true, { groupId: "exec", toolUseId, displayOrder: 0, refusalNotice: "The hook pre-guard.sh judges this call" }, undefined, 0);
+      }
+      return COMPLETED_TURN;
+    });
+    await runExecTurn(harness.deps, turnRequest({ output: "json" }));
+    expect(harness.stderr.lines()).toEqual(["The hook pre-guard.sh judges this call"]);
+  });
+
   it.each(["json", "stream-json"] as const)("says on stderr or in the stream that the prompt was redacted (%s)", async (output) => {
     const settingsService = {
       get: (key: string) => key === "privacy" ? { piiRedactEnabled: true } : undefined,

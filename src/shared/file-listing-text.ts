@@ -4,10 +4,10 @@
  * A result is one header line, then one line per entry. Fields are tab-separated. Entry paths are
  * relative to the header's root, with `/` separators.
  *
- * - list_files header: `root[\ttruncated][\tscan notice][\tskippedUnreadable=<json>]`. Entry: `relativePath\tsize` for a
+ * - list_files header: `root[\ttruncated][\tscan notice][\tskippedUnreadable=<json>][\tclosed notice]`. Entry: `relativePath\tsize` for a
  *   file, `relativePath/` for a directory, `relativePath\tsymlink` or `relativePath\tother`. With mtime
  *   requested, every entry gains a final mtime field (ISO-8601 UTC) and a directory shows `-` for size.
- * - glob_files header: `root\tpattern[\ttruncated][\tscan notice][\tskippedUnreadable=<json>][\tno matches]`. Entry: `relativePath`.
+ * - glob_files header: `root\tpattern[\ttruncated][\tscan notice][\tskippedUnreadable=<json>][\tclosed notice][\tno matches]`. Entry: `relativePath`.
  *   A partial local walk reports its scope even when the unreadable count is zero.
  * - A walk that used up its time says so in its scan notice, with the folder it had reached.
  *
@@ -70,10 +70,15 @@ function readField(field: string): string {
   return parsed;
 }
 
-function headerFlags(truncated: boolean, skipped: SkippedUnreadableSummary | undefined, timedOut?: string): string {
+/** How many, never which: a rule's pattern must not show through the names it covers. */
+export function closedForReadingNotice(count: number, done: string): string {
+  return `${count} ${count === 1 ? "entry" : "entries"} closed for reading by a saved rule ${count === 1 ? "was" : "were"} ${done}`;
+}
+
+function headerFlags(truncated: boolean, skipped: SkippedUnreadableSummary | undefined, timedOut?: string, closed = 0): string {
   const report = skipped && (skipped.count > 0 || skipped.scope !== undefined);
   const notice = timedOut !== undefined ? `\t${timedOut}` : truncated && skipped?.scope ? "\tResults cover the scanned portion only. Later directories were not checked." : "";
-  return `${truncated ? "\ttruncated" : ""}${notice}${report ? `\tskippedUnreadable=${JSON.stringify(skipped)}` : ""}`;
+  return `${truncated ? "\ttruncated" : ""}${notice}${report ? `\tskippedUnreadable=${JSON.stringify(skipped)}` : ""}${closed > 0 ? `\t${closedForReadingNotice(closed, "passed over")}` : ""}`;
 }
 
 function timedOutNotice(stoppedAt: string | undefined, count: number, what: "Matches" | "Entries"): string | undefined {
@@ -95,9 +100,11 @@ export function renderListFilesText(input: {
   /** Set when the walk ended for time: the root-relative folder it had reached. */
   stoppedAt?: string;
   skippedUnreadable?: SkippedUnreadableSummary;
+  /** Entries passed over because a saved rule closes them for reading. */
+  closed?: number;
   includeMtime: boolean;
 }): string {
-  const lines = [`${listingField(input.root)}${headerFlags(input.truncated, input.skippedUnreadable, timedOutNotice(input.stoppedAt, input.entries.length, "Entries"))}`];
+  const lines = [`${listingField(input.root)}${headerFlags(input.truncated, input.skippedUnreadable, timedOutNotice(input.stoppedAt, input.entries.length, "Entries"), input.closed)}`];
   for (const entry of input.entries) {
     const path = listingField(entry.type === "directory" ? `${entry.relativePath}/` : entry.relativePath);
     const second = entry.type === "file" ? String(entry.size ?? "-")
@@ -117,11 +124,13 @@ export function renderGlobFilesText(input: {
   /** Set when the walk ended for time: the root-relative folder it had reached. */
   stoppedAt?: string;
   skippedUnreadable?: SkippedUnreadableSummary;
+  /** Entries passed over because a saved rule closes them for reading. */
+  closed?: number;
 }): string {
   // A bare `root<TAB>name` line reads like a hit.
   const none = input.relativePaths.length === 0 && !input.truncated && input.stoppedAt === undefined;
   return [
-    `${listingField(input.root)}\t${listingField(input.pattern)}${headerFlags(input.truncated, input.skippedUnreadable, timedOutNotice(input.stoppedAt, input.relativePaths.length, "Matches"))}${none ? "\tno matches" : ""}`,
+    `${listingField(input.root)}\t${listingField(input.pattern)}${headerFlags(input.truncated, input.skippedUnreadable, timedOutNotice(input.stoppedAt, input.relativePaths.length, "Matches"), input.closed)}${none ? "\tno matches" : ""}`,
     ...input.relativePaths.map(listingField),
   ].join("\n");
 }

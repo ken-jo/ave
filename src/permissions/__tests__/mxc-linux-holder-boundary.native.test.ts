@@ -1,3 +1,4 @@
+import { bindExtensionFileDenies, savedFileDenies } from "../rules/scoped-rule-matcher.js";
 import { spawn, execFile, execFileSync } from "node:child_process";
 import { isDeepStrictEqual, promisify } from "node:util";
 import { lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
@@ -866,6 +867,43 @@ describe.runIf(NATIVE)("native Linux holder row-2 admission", () => {
     }, tree)).rejects.toThrow("Container path lies inside another live holder's writable root");
   });
 
+  it("admits two servers and a hook on one writable root, and none replaces a protected name of the others", async () => {
+    // The data folder of a package lies in the Ave home, where every holder keeps its protected names in place.
+    const home = join(root, "ave-home");
+    const shared = join(home, "package-data");
+    mkdirSync(shared, { recursive: true });
+    vi.stubEnv("AVE_HOME", home);
+    const start = (over: Partial<MxcConfinedChildSpec> = {}) => {
+      const tree = staging();
+      return spawnHolder('echo up; while read -r command; do eval "$command" >/dev/null 2>&1 && echo done || echo refused; done', {
+        allowWrite: [shared, tree.folder], cwd: shared, filesystemOwnership: { readRoots: [], writeRoots: [shared, tree.folder], hostStorageRoots: [] }, ...over,
+      }, tree);
+    };
+    const hook = await start({ egressOwner: { kind: "worker", role: "hook", pluginId: "package" } as never });
+    const first = await start();
+    const last = await start();
+    const all = [hook, first, last];
+    for (const holder of all) expect(await line(holder.process.stdout)).toBe("up");
+    const run = async (holder: typeof all[number], command: string): Promise<string> => {
+      const answer = line(holder.process.stdout);
+      holder.process.stdin.write(`${command}\n`);
+      return answer;
+    };
+    const check = async (holder: typeof all[number]): Promise<void> => {
+      expect(await run(holder, `echo note > '${shared}/note' && mv '${shared}/note' '${shared}/moved'`)).toBe("done");
+      for (const name of [".vscode", ".husky", ".config"]) {
+        expect(await run(holder, `ln -sfn /tmp '${shared}/${name}' && test -L '${shared}/${name}'`), name).toBe("refused");
+        expect(await run(holder, `mv '${shared}/${name}' '${shared}/away'`), name).toBe("refused");
+      }
+    };
+    for (const holder of all) await check(holder);
+    // The hook made the folders at these names; its end leaves them to the servers that still run.
+    await hook.release();
+    for (const holder of [first, last]) await check(holder);
+    await first.release();
+    await check(last);
+  });
+
   it("refuses a write grant outside the captured envelope, and a working directory inside the runtime root", async () => {
     const outside = join(root, "outside");
     mkdirSync(outside);
@@ -895,6 +933,8 @@ describe.runIf(NATIVE)("native Linux holder row-2 admission", () => {
   describe("the holder callers' adapter (H14)", () => {
     const bundled: MxcBundledHolder[] = [];
     afterEach(async () => { await Promise.allSettled(bundled.splice(0).map(holder => holder.release())); });
+    const closedByPerson = (...rules: string[]): void => bindExtensionFileDenies(async () =>
+      [savedFileDenies(data, rules.map(pattern => ({ pattern, action: "deny" as const })))].filter(denies => denies !== undefined));
     async function bundledHolder(script: string, over: Partial<Parameters<typeof spawnMxcBundledHolder>[0]> = {}): Promise<MxcBundledHolder> {
       const holder = await spawnMxcBundledHolder({
         label: "test:linux-bundled", command: "/bin/sh", args: ["-c", script], baseEnv: { PATH }, holderEnv: {},
@@ -1067,16 +1107,25 @@ describe.runIf(NATIVE)("native Linux holder row-2 admission", () => {
       expect(running()).toBe(false);
     });
 
-    // Design 10.4 N10, as Linux has it: two holders never share a write root (the co-holder refusal), so a one-run
-    // holder's placeholder is its own and goes when its run ends.
-    it("N10: a second holder on a live holder's write root is refused; the one-run holder's placeholder stays while it runs and goes after", async () => {
-      const first = await spawnHolder("echo up; exec /bin/cat", { cwd: data, egressOwner: { kind: "worker", role: "hook", pluginId: "p10" } as never });
-      expect(await line(first.process.stdout)).toBe("up");
-      expect(existsSync(join(data, ".vscode"))).toBe(true);
-      await expect(bundledHolder("true")).rejects.toThrow("Container path lies inside another live holder's writable root");
-      expect(existsSync(join(data, ".vscode"))).toBe(true);
-      await first.release();
-      expect(existsSync(join(data, ".vscode"))).toBe(false);
+    // Design 10.4 N10: a one-run holder and a long-lived one on one write root, with the placeholder check boot installs.
+    // The second masks the first's placeholder and never removes it; the first's release does.
+    it("N10: a long-lived holder starts beside a live one-run holder's placeholder, masks it and leaves it to that run's release", async () => {
+      installMxcLinuxWatchedPlaceholderOccupant();
+      try {
+        const first = await spawnHolder("echo up; exec /bin/cat", { cwd: data, egressOwner: { kind: "worker", role: "hook", pluginId: "p10" } as never });
+        expect(await line(first.process.stdout)).toBe("up");
+        expect(existsSync(join(data, ".vscode"))).toBe(true);
+        const second = await bundledHolder("", { args: ["-c",
+          `if echo x > "$1/.vscode/tasks.json" 2>/dev/null; then echo wrote; else echo refused; fi; exec /bin/cat`, "sh", data] });
+        expect(await line(second.process.stdout)).toBe("refused");
+        expect(existsSync(join(data, ".vscode", "tasks.json"))).toBe(false);
+        await second.release();
+        expect(existsSync(join(data, ".vscode"))).toBe(true);
+        await first.release();
+        expect(existsSync(join(data, ".vscode"))).toBe(false);
+      } finally {
+        setWatchedPlaceholderOccupant(() => false);
+      }
     });
 
     // Review #764 P3-2, N10 with a shell on the same root. Shells are not co-holders: a holder starts beside a live
@@ -1088,7 +1137,7 @@ describe.runIf(NATIVE)("native Linux holder row-2 admission", () => {
       if (route === undefined) throw new Error("the holder route was not proven");
       // As boot does (sandbox-init): a watched name held by a live Ave placeholder is vacant for the holder's watch.
       installMxcLinuxWatchedPlaceholderOccupant();
-      const rows = await captureLinuxHolderRows({ readRoots: [], writeRoots: [data], floorPierces: [], longLived: false, route, runtimeRoot: requireMxcContainerStartRoot() });
+      const rows = await captureLinuxHolderRows({ fileDenies: { rules: [], own: [] }, readRoots: [], writeRoots: [data], floorPierces: [], longLived: false, route, runtimeRoot: requireMxcContainerStartRoot() });
       const shell = await holdMxcLinuxPlaceholders(rows.lookups, (lookups) => rankPosixContainerRows(rows.model, "bubblewrap", lookups));
       try {
         expect(existsSync(join(data, ".vscode"))).toBe(true);
@@ -1184,20 +1233,23 @@ describe.runIf(NATIVE)("native Linux holder row-2 admission", () => {
 
     // R3 / A5, a known limit (architecture.md, Linux): bwrap binds literal paths, so a user write-deny glob cannot rank
     // as a row and every holder start is refused, never asked. Control: the same deny as a literal path starts.
-    it("refuses a holder start while a user write-deny glob is set, and starts with the same deny as a literal path", async () => {
+    it("starts with what a saved rule closes closed, by path and by pattern, and not at all when a rule closes its whole folder", async () => {
+      for (const name of ["local.env", "open.txt"]) writeFileSync(join(data, name), name);
+      const probe = "cat local.env 2>/dev/null || echo unread; printf x >> local.env 2>/dev/null || echo unchanged; cat open.txt";
+      const start = async (rule: string) => {
+        closedByPerson(rule);
+        const holder = await bundledHolder(`{ ${probe}; } 2>/dev/null | tr '\\n' ' '; echo`, { cwd: data });
+        const shown = (await line(holder.process.stdout)).replace(/\s+/gu, " ").trim();
+        await holder.release();
+        return shown;
+      };
       try {
-        await initializeOsSandbox({ allowedDomains: [], denyWrite: [join(data, "*.env")] });
-        await expect(bundledHolder("true")).rejects.toMatchObject({ code: "pattern-row" });
-        // The reset stops the relay the holders' bridge reaches; this suite's own one comes back with it.
-        await resetOsSandbox();
-        startEgressRelayService({ ask: async () => false });
-        await initializeOsSandbox({ allowedDomains: [], denyWrite: [join(data, "local.env")] });
-        const holder = await bundledHolder("echo started");
-        expect(await line(holder.process.stdout)).toBe("started");
-      } finally {
-        await resetOsSandbox();
-        startEgressRelayService({ ask: async () => false });
-      }
+        for (const path of [join(data, "local.env"), join(data, "*.env")]) {
+          expect(await start(`Edit(${path})`), path).toBe("local.envunchanged open.txt");
+          expect(await start(`Read(${path})`), path).toBe("unread unchanged open.txt");
+        }
+        await expect(start(`Read(${data}/**)`)).rejects.toThrow(`Read(${data}/**)`);
+      } finally { closedByPerson(); }
     });
 
     // Design 10.4 N8 for a worker: a refused host goes through the worker's own bridge to the relay's ask, under the
@@ -1404,7 +1456,7 @@ except OSError as error:
       const guarded = join(data, "guarded.env");
       writeFileSync(guarded, "first");
       try {
-        await initializeOsSandbox({ allowedDomains: [], denyWrite: [guarded] });
+        closedByPerson(`Edit(${guarded})`);
         const holder = await bundledHolder("", { args: ["-c",
           "probe() { if printf '%s' \"$2\" >> \"$1\" 2>/dev/null; then echo wrote; else echo refused; fi; }; probe \"$1\" one; read go; probe \"$1\" two", "sh", guarded] });
         expect(await line(holder.process.stdout)).toBe("refused");
@@ -1415,10 +1467,7 @@ except OSError as error:
         holder.process.stdin.write("go\n");
         expect(await after).toBe("wrote");
         expect(readFileSync(guarded, "utf8")).toBe("secondtwo");
-      } finally {
-        await resetOsSandbox();
-        startEgressRelayService({ ask: async () => false });
-      }
+      } finally { closedByPerson(); }
     });
 
     // Review #758 P3-5: the launcher's call carries each environment value as a word, and the helper's capture walks

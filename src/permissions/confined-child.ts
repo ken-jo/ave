@@ -1,3 +1,4 @@
+import { assertExtensionFoldersOpen, extensionFileDenies, type StartFileDenies } from "./rules/scoped-rule-matcher.js";
 import { LINUX_HOLDER_BRIDGE_PORT } from "./mxc-linux.js";
 import type { WindowsExtensionInvocation } from "./windows-extension-launch.js";
 import type { WindowsExtensionAttempt } from "./windows-extension-lifecycle.js";
@@ -230,7 +231,7 @@ export function assertMxcDescendantOutsideParent(parent: MxcConfinedChildSpawn, 
       if (target === undefined) throw new MxcProcessContractError("Container filesystem footprint could not be admitted");
       return [paths.normalize(path), target];
     }))];
-    const declared: LiveHolderFootprint = { writable: forms(grants.write), paths: forms([...grants.read, ...grants.write]), privateDirectories: [], command: [] };
+    const declared: LiveHolderFootprint = { writable: forms(grants.write), paths: forms([...grants.read, ...grants.write]), fixed: [], privateDirectories: [], command: [] };
     const refusal = writableContains(binding.footprint, declared) ?? writableContains(declared, binding.footprint);
     if (refusal !== undefined) throw new MxcDescendantNestingError(refusal);
   });
@@ -290,6 +291,11 @@ interface LiveHolderFootprint {
   readonly writable: readonly string[];
   /** Every grant, deny, cwd, HOME and temp path whose identity must not be substituted. */
   readonly paths: readonly string[];
+  /** The `paths` this holder's own container keeps in place: it can neither write nor replace them, nor rename a folder
+   * above them. A macOS profile denies both for every read-only or denied row; on Linux each such row, and each folder
+   * between it and the writable root, is a mount point. On Windows only a denied direct child of a write root counts
+   * (see `assertMxcNoWritableDenyAncestorExposure`). */
+  readonly fixed: readonly string[];
   /** HOME and temp: never shareable, so even an equal writable root of another holder is refused. */
   readonly privateDirectories: readonly string[];
   readonly command: readonly string[];
@@ -306,7 +312,8 @@ export function liveMxcHolderWritableRoots(): readonly string[] {
 /** A confined co-holder (the parent included) that can write above a path can swap a reparse point there between the
  * host's final identity check and the SDK's native string-path open. Refuse such nesting in BOTH directions, so the
  * outcome does not depend on admission order: a new holder's paths inside a live holder's writable root, and a live
- * holder's paths inside the new holder's writable root. Equal pinned roots are allowed, except for HOME/temp. Every
+ * holder's paths inside the new holder's writable root. Equal pinned roots are allowed, except for HOME/temp, with
+ * the paths inside that both containers keep in place: a writer that holds the same path itself cannot swap it. Every
  * executable must lie outside every live writable root, this holder's own included. */
 function writableContains(writer: LiveHolderFootprint, target: LiveHolderFootprint): string | undefined {
   for (const root of writer.writable) {
@@ -314,7 +321,10 @@ function writableContains(writer: LiveHolderFootprint, target: LiveHolderFootpri
     if (target.command.some((form) => paths.atOrUnder(form, root))) return "Container executable lies inside a holder's writable root";
     if (writer === target) continue;
     if (target.privateDirectories.some((form) => paths.atOrUnder(form, root))) return "Container HOME or temp lies at or inside another live holder's writable root";
-    if (target.paths.some((form) => paths.strictlyUnder(form, root))) return "Container path lies inside another live holder's writable root";
+    const same = (left: string) => (right: string): boolean => paths.atOrUnder(left, right) && paths.atOrUnder(right, left);
+    const shared = target.writable.some(same(root));
+    if (target.paths.some((form) => paths.strictlyUnder(form, root)
+      && !(shared && writer.fixed.some(same(form)) && target.fixed.some(same(form))))) return "Container path lies inside another live holder's writable root";
   }
   return undefined;
 }
@@ -529,9 +539,14 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
       }
     }
   };
+  // The person's saved rules, asked at this start. Windows does not hold them yet.
+  const extensionDenies = posixHolder ? await extensionFileDenies() : [];
+  const ownFolders = [spec.home, spec.temp, ...(spec.stagingRoot === undefined ? [] : [spec.stagingRoot])];
+  assertExtensionFoldersOpen(extensionDenies, [spec.command, spec.cwd].filter(path => !ownFolders.some(own => paths.atOrUnder(path, own))));
+  const fileDenies: StartFileDenies = { rules: extensionDenies, own: ownFolders };
   // macOS: the host's floors for this start, captured once; the launch is composed from them before and after the lease.
   const seatbeltFloors: SeatbeltHolderFloors | undefined = darwin
-    ? await homeBoundary.run(() => captureSeatbeltHolderFloors({ cwd: spec.cwd, writeRoots: [...(spec.allowWrite ?? [])] }, spec.signal))
+    ? await homeBoundary.run(() => captureSeatbeltHolderFloors({ cwd: spec.cwd, writeRoots: [...(spec.allowWrite ?? [])] }, fileDenies, spec.signal))
     : undefined;
   const seatbeltInput = (network: SeatbeltHolderLaunchInput["network"], labels: SeatbeltHolderLaunchInput["labels"]): SeatbeltHolderLaunchInput => ({
     command: spec.command, args: spec.args, cwd: spec.cwd,
@@ -545,13 +560,13 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
     ? await homeBoundary.run(() => linuxAdmission.captureLinuxHolderRows({
       readRoots: [...(spec.allowRead ?? [])], writeRoots: [...(spec.allowWrite ?? [])], floorPierces: [...(spec.floorPierces ?? [])],
       // A hook runs once; a plugin child, worker or server lives with its plugin (design 7.1).
-      longLived: spec.egressOwner.role !== "hook", ...linuxReadiness, ...(spec.signal === undefined ? {} : { signal: spec.signal }),
+      longLived: spec.egressOwner.role !== "hook", ...linuxReadiness, fileDenies, ...(spec.signal === undefined ? {} : { signal: spec.signal }),
     }))
     : undefined;
   const labels = darwin ? newHolderLabels() : undefined;
   const composeFilesystem = (logNotices: boolean) => withLocalityDecision(() => {
     let admitted: { assertStillValid(): void };
-    let grants: Pick<MxcFilesystemGrants, "readwrite" | "readonly" | "denied" | "watched">;
+    let grants: Pick<MxcFilesystemGrants, "readwrite" | "readonly" | "denied" | "watched"> & { readonly pins?: readonly string[] };
     let rankedPolicy: { paths: readonly MxcRankedPath[]; configuredWriteDenies: readonly string[] } | undefined;
     let assertWindowsPolicy: (() => void) | undefined;
     if (seatbeltFloors !== undefined && labels !== undefined) {
@@ -646,6 +661,8 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
     const ownRoots: LiveHolderFootprint = Object.freeze({
       writable: forms([...grants.readwrite, spec.home, spec.temp, ...spec.filesystemOwnership.writeRoots]),
       paths: forms([...grants.readwrite, ...grants.readonly, ...grants.denied, spec.cwd, spec.home, spec.temp]),
+      fixed: forms(posixHolder ? [...grants.readonly, ...grants.denied, ...grants.pins ?? []]
+        : grants.denied.filter((path) => grants.readwrite.some((root) => winPath.relative(winPath.dirname(path), root) === ""))),
       privateDirectories: forms([spec.home, spec.temp]),
       command: forms(bootstrap === undefined ? [spec.command] : [bootstrap.path, spec.command]),
     });

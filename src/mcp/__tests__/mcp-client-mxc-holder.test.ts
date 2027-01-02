@@ -653,7 +653,7 @@ it.each(retirementCases)("$platform $route $caller with exit proof $outcome", as
             return quitting;
           }
           case "lease": {
-            manager.registerGenerationLeaseSource(ref.name, async () => { await deliver.promise; return { release() {} }; });
+            manager.setPluginGenerationAccess({ acquireExact: async () => { await deliver.promise; return { release() {} }; } });
             const call = observed(manager.callTool(project("one").serverId, "read", {}));
             await manager.setBundledApiKey(ref, "notes", "replacement");
             expect(count - exits).toBe(2);

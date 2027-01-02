@@ -1,3 +1,4 @@
+import { foldersAbove } from "../closed-file-folders.js";
 import { ChildProcess, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -51,7 +52,7 @@ const FLOORS: readonly PolicyFloorRow[] = [
   policyFloorRow(AVE_HOME, "denied", "read-boundary", true),
   policyFloorRow("/workspace/.git/hooks", "ro", "protected-name", true),
 ];
-const host = (floors = FLOORS): SeatbeltHolderFloors => ({ floors, allowWrite: ["/workspace"], lookups });
+const host = (floors = FLOORS): SeatbeltHolderFloors => ({ fileDenies: { rules: [], own: [], locked: foldersAbove([], []) }, floors, allowWrite: ["/workspace"], lookups });
 let counter = 0;
 const labels = () => {
   counter += 1;
@@ -177,7 +178,7 @@ describe("macOS holder launch", () => {
         const lookups = posixPolicyLookups(parent, true);
         const allowWrite = [parent, cwd];
         const holder = composeSeatbeltHolderLaunch(input({ cwd, readRoots: [], writeRoots: allowWrite, network: "offline" }),
-          { floors: [], lookups, allowWrite });
+          { fileDenies: { rules: [], own: [], locked: foldersAbove([], []) }, floors: [], lookups, allowWrite });
         const model = shellPolicyModel({ allowRead: [], allowWrite, denyRead: [], denyWrite: [], protectedFloor: [] }, [], true);
         const { request } = buildSeatbeltShellRequest({ model, lookups, cwd, commandLine: "true", env: {},
           timeoutMs: 5000, proxyUrl: "http://127.0.0.1:9000" });
@@ -267,16 +268,16 @@ describe("macOS holder launch", () => {
   it("lets no caller compose a launch with floors it supplied", () => {
     const source = readFileSync(new URL("../seatbelt-holder-launch.ts", import.meta.url), "utf8");
     expect(source.match(/composeSeatbeltHolderLaunch\(/gu)).toHaveLength(2);
-    expect(source).toContain("composeSeatbeltHolderLaunch(input, await captureSeatbeltHolderFloors(input, signal))");
+    expect(source).toContain("composeSeatbeltHolderLaunch(input, await captureSeatbeltHolderFloors(input, denies, signal))");
   });
   it("refuses a start whose write root the write policy withheld, naming the root, instead of running without it", async () => {
     const root = realpathSync.native(mkdtempSync(join(tmpdir(), "sbh-withheld-")));
     try {
       writePolicy.narrowed = [{ root: join(root, "cache"), reason: "filesystem-access" }];
-      await expect(captureSeatbeltHolderFloors({ cwd: root, writeRoots: [root, join(root, "cache")] }))
+      await expect(captureSeatbeltHolderFloors({ cwd: root, writeRoots: [root, join(root, "cache")] }, { rules: [], own: [] }))
         .rejects.toMatchObject({ code: "write-root-withheld", message: expect.stringContaining(`${join(root, "cache")} (filesystem-access)`) });
       writePolicy.narrowed = [];
-      await expect(captureSeatbeltHolderFloors({ cwd: root, writeRoots: [root] })).resolves.toMatchObject({ allowWrite: [root] });
+      await expect(captureSeatbeltHolderFloors({ cwd: root, writeRoots: [root] }, { rules: [], own: [] })).resolves.toMatchObject({ allowWrite: [root] });
     } finally {
       writePolicy.narrowed = [];
       rmSync(root, { recursive: true, force: true });

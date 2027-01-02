@@ -23,6 +23,7 @@ import {
 import type { TurnResult } from "../turn/types.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { MADE_UP_PID, withoutRealSignals } from "../../__tests__/support/made-up-child.js";
+import { metadataIfReadable } from "../../memory/session-metadata-read.js";
 
 withoutRealSignals();
 
@@ -264,7 +265,7 @@ describe("SubAgentRunner A2A wire security contract", () => {
       binding,
       {
         onDurablyLinked: async ({ childSessionId }) => {
-          expect(store.sessions.loadSessionMetadata(childSessionId)).toMatchObject({
+          expect(metadataIfReadable(store.sessions.readSessionMetadataStrict(childSessionId))).toMatchObject({
             subAgentTaskState: "TASK_STATE_SUBMITTED",
             a2aWireHandlerId: binding.handlerId,
             projectRoot: binding.project.root,
@@ -279,7 +280,7 @@ describe("SubAgentRunner A2A wire security contract", () => {
 
     expect(result.ok).toBe(true);
     expect(isSafeStructuralId(result.childSessionId)).toBe(true);
-    const metadata = store.sessions.loadSessionMetadata(result.childSessionId);
+    const metadata = metadataIfReadable(store.sessions.readSessionMetadataStrict(result.childSessionId));
     expect(metadata?.a2aWireInternalOrigin).toMatch(/^a2a-wire-[0-9a-f]{8}-/);
     expect(
       isSafeStructuralId(metadata?.a2aWireInternalOrigin),
@@ -432,7 +433,7 @@ describe("SubAgentRunner A2A wire security contract", () => {
       (runner as unknown as { activeChildren: Map<string, unknown> })
         .activeChildren.size,
     ).toBe(0);
-    expect(store.sessions.loadSessionMetadata(resumeId)).toMatchObject({
+    expect(metadataIfReadable(store.sessions.readSessionMetadataStrict(resumeId))).toMatchObject({
       projectRoot: undefined,
       subAgentTaskState: "TASK_STATE_CANCELED",
     });
@@ -483,7 +484,7 @@ describe("SubAgentRunner A2A wire security contract", () => {
       (runner as unknown as { activeChildren: Map<string, unknown> })
         .activeChildren.size,
     ).toBe(0);
-    expect(store.sessions.loadSessionMetadata(linkedChildSessionId)).toMatchObject({
+    expect(metadataIfReadable(store.sessions.readSessionMetadataStrict(linkedChildSessionId))).toMatchObject({
       projectRoot: undefined,
       a2aWireHandlerId: binding.handlerId,
       subAgentTaskState: "TASK_STATE_CANCELED",
@@ -493,6 +494,40 @@ describe("SubAgentRunner A2A wire security contract", () => {
         handlerId: binding.handlerId,
       }),
     ).toMatchObject({ taskState: "TASK_STATE_CANCELED" });
+  });
+
+  it.each(["agent", "parent", "turn"])("reports an unstarted continuation only before the wire turn begins (%s failure)", async (failure) => {
+    const origin = "2eb454b8-ed84-4261-8f58-4f486ee05f13";
+    const resumeId = makeResumeId(origin);
+    const { project, handlerId } = makeBinding();
+    await saveWaitingMetadata(resumeId, origin, {
+      projectRoot: project.root, a2aWireHandlerId: handlerId, a2aWireInternalOrigin: origin,
+    });
+    vi.spyOn(ConversationLoop.prototype, "getSessionProjectRoot").mockReturnValue(project.root);
+    // A provider can fail with the exact same message before producing any output.
+    const error = new Error("sub-agent resume: agent mailbox read failed");
+    const turn = vi.spyOn(ConversationLoop.prototype, "runTurn").mockRejectedValue(error);
+    const runner = new SubAgentRunner({
+      parentDeps: buildLoopDeps(toolRegistry),
+      toolRegistry,
+      subAgentMemoryManager: store,
+      agentMessageBus: { peekRecipientMailbox: async () => {
+        if (failure === "agent") throw error;
+        return [];
+      } } as never,
+      parentDirectiveMailbox: { peek: async () => {
+        if (failure === "parent") throw error;
+        return [];
+      } } as never,
+    });
+    const result = await runner.resumeFromA2AWire({ resumeId, messageText: "continue" }, { handlerId });
+    expect(result.ok).toBe(false);
+    expect(turn).toHaveBeenCalledTimes(failure === "turn" ? 1 : 0);
+    const snapshot = runner.getA2AWireRunSnapshot(resumeId, { handlerId });
+    expect(snapshot?.taskState).toBe("TASK_STATE_FAILED");
+    const evidence = failure === "turn" ? undefined : true;
+    expect(result.continuationNotStarted).toBe(evidence);
+    expect(snapshot?.continuationNotStarted).toBe(evidence);
   });
 
   it("cancels a wire resume when its project is removed during mailbox I/O", async () => {
@@ -554,7 +589,7 @@ describe("SubAgentRunner A2A wire security contract", () => {
       (runner as unknown as { activeChildren: Map<string, unknown> })
         .activeChildren.size,
     ).toBe(0);
-    expect(store.sessions.loadSessionMetadata(resumeId)).toMatchObject({
+    expect(metadataIfReadable(store.sessions.readSessionMetadataStrict(resumeId))).toMatchObject({
       projectRoot: undefined,
       a2aWireHandlerId: binding.handlerId,
       subAgentTaskState: "TASK_STATE_CANCELED",
@@ -640,7 +675,7 @@ describe("SubAgentRunner A2A wire security contract", () => {
     await expect(
       store.sessions.detachSessionsFromProject(binding.project.root),
     ).resolves.toBe(1);
-    expect(store.sessions.loadSessionMetadata(resumeId)).toMatchObject({
+    expect(metadataIfReadable(store.sessions.readSessionMetadataStrict(resumeId))).toMatchObject({
       projectRoot: undefined,
       a2aWireHandlerId: binding.handlerId,
       a2aWireInternalOrigin: originSessionId,
@@ -790,7 +825,7 @@ describe("SubAgentRunner A2A wire security contract", () => {
       { onDurablyLinked: async ({ childSessionId }) => { childId = childSessionId; } },
     );
     expect(waiting.ok).toBe(true);
-    expect(store.sessions.loadSessionMetadata(childId)).toMatchObject({
+    expect(metadataIfReadable(store.sessions.readSessionMetadataStrict(childId))).toMatchObject({
       summaryPreamble: "compacted", subAgentTaskState: "TASK_STATE_INPUT_REQUIRED",
     });
     vi.spyOn(ConversationLoop.prototype, "getSessionProjectRoot").mockReturnValue(binding.project.root);
@@ -798,7 +833,7 @@ describe("SubAgentRunner A2A wire security contract", () => {
       { resumeId: childId, messageText: "continue" }, { handlerId: binding.handlerId },
     );
     expect(resumed.ok).toBe(true);
-    expect(store.sessions.loadSessionMetadata(childId)).toMatchObject({
+    expect(metadataIfReadable(store.sessions.readSessionMetadataStrict(childId))).toMatchObject({
       title: "renamed", modelPick: { pinned: true }, summaryPreamble: "compacted",
       sourceTools: ["noop", "read_tool_result_chunk"],
       a2aWireHandlerId: binding.handlerId, subAgentTaskState: "TASK_STATE_COMPLETED",
@@ -826,7 +861,7 @@ describe("SubAgentRunner A2A wire security contract", () => {
     let superseded: SessionMetadata | null = null;
     vi.spyOn(store.sessions, "updateSessionMetadata").mockImplementationOnce(async (...args) => {
       await update(resumeId, current => ({ ...current, ...change }));
-      superseded = store.sessions.loadSessionMetadata(resumeId);
+      superseded = metadataIfReadable(store.sessions.readSessionMetadataStrict(resumeId));
       await update(...args);
     });
     const resumed = await makeRunner().resumeFromA2AWire(
@@ -835,7 +870,7 @@ describe("SubAgentRunner A2A wire security contract", () => {
     expect(resumed.ok).toBe(false);
     expect(runTurn).not.toHaveBeenCalled();
     expect(superseded).not.toBeNull();
-    expect(store.sessions.loadSessionMetadata(resumeId)).toEqual(superseded);
+    expect(metadataIfReadable(store.sessions.readSessionMetadataStrict(resumeId))).toEqual(superseded);
   });
 
   it("preserves an explicit empty tool scope across INPUT_REQUIRED and wire resume", async () => {
@@ -857,7 +892,7 @@ describe("SubAgentRunner A2A wire security contract", () => {
       stopReason: "round-cap",
       suspension: { reason: "budget" },
     });
-    expect(store.sessions.loadSessionMetadata(waiting.childSessionId)).toMatchObject({
+    expect(metadataIfReadable(store.sessions.readSessionMetadataStrict(waiting.childSessionId))).toMatchObject({
       sourceTools: [],
       subAgentTaskState: "TASK_STATE_INPUT_REQUIRED",
       a2aWireHandlerId: binding.handlerId,
@@ -1160,7 +1195,7 @@ describe("SubAgentRunner A2A wire security contract", () => {
       ok: true,
       run: { taskState: "TASK_STATE_CANCELED" },
     });
-    expect(store.sessions.loadSessionMetadata(resumeId)).toMatchObject({
+    expect(metadataIfReadable(store.sessions.readSessionMetadataStrict(resumeId))).toMatchObject({
       subAgentTaskState: "TASK_STATE_CANCELED",
     });
     await expect(
@@ -1239,7 +1274,7 @@ describe("SubAgentRunner A2A wire security contract", () => {
       ok: true,
       run: { taskState: "TASK_STATE_CANCELED" },
     });
-    expect(store.sessions.loadSessionMetadata(childSessionId)).toMatchObject({
+    expect(metadataIfReadable(store.sessions.readSessionMetadataStrict(childSessionId))).toMatchObject({
       subAgentTaskState: "TASK_STATE_CANCELED",
     });
 
@@ -1328,7 +1363,7 @@ describe("SubAgentRunner A2A wire security contract", () => {
       ok: true,
       run: { taskState: "TASK_STATE_CANCELED" },
     });
-    expect(store.sessions.loadSessionMetadata(waiting.childSessionId)).toMatchObject({
+    expect(metadataIfReadable(store.sessions.readSessionMetadataStrict(waiting.childSessionId))).toMatchObject({
       subAgentTaskState: "TASK_STATE_CANCELED",
     });
     expect(cleanupTerminalRecipientMailbox).toHaveBeenCalledOnce();
@@ -1387,7 +1422,7 @@ describe("SubAgentRunner A2A wire security contract", () => {
     await expect(
       runner.cancelA2AWireRun(childSessionId, { handlerId: binding.handlerId }),
     ).resolves.toEqual({ ok: false, reason: "storage-failed" });
-    expect(store.sessions.loadSessionMetadata(childSessionId)).toMatchObject({
+    expect(metadataIfReadable(store.sessions.readSessionMetadataStrict(childSessionId))).toMatchObject({
       subAgentTaskState: "TASK_STATE_SUBMITTED",
     });
     expect(
@@ -1401,7 +1436,7 @@ describe("SubAgentRunner A2A wire security contract", () => {
       ok: false,
       stopReason: "interrupted",
     });
-    expect(store.sessions.loadSessionMetadata(childSessionId)).toMatchObject({
+    expect(metadataIfReadable(store.sessions.readSessionMetadataStrict(childSessionId))).toMatchObject({
       subAgentTaskState: "TASK_STATE_SUBMITTED",
     });
     expect(
@@ -1417,7 +1452,7 @@ describe("SubAgentRunner A2A wire security contract", () => {
       run: { taskState: "TASK_STATE_CANCELED" },
     });
     expect(canceledSaveAttempts).toBe(3);
-    expect(store.sessions.loadSessionMetadata(childSessionId)).toMatchObject({
+    expect(metadataIfReadable(store.sessions.readSessionMetadataStrict(childSessionId))).toMatchObject({
       subAgentTaskState: "TASK_STATE_CANCELED",
     });
     expect(
@@ -1467,7 +1502,7 @@ describe("SubAgentRunner A2A wire security contract", () => {
       ok: true,
       run: { taskState: "TASK_STATE_CANCELED" },
     });
-    expect(store.sessions.loadSessionMetadata(resumeId)).toMatchObject({
+    expect(metadataIfReadable(store.sessions.readSessionMetadataStrict(resumeId))).toMatchObject({
       subAgentTaskState: "TASK_STATE_CANCELED",
     });
     finishTurn(COMPLETED_TURN);
@@ -1513,7 +1548,7 @@ describe("SubAgentRunner A2A wire security contract", () => {
       ok: true,
       stopReason: "end_turn",
     });
-    expect(store.sessions.loadSessionMetadata(childSessionId)).toMatchObject({
+    expect(metadataIfReadable(store.sessions.readSessionMetadataStrict(childSessionId))).toMatchObject({
       subAgentTaskState: "TASK_STATE_COMPLETED",
     });
     expect(
@@ -1560,7 +1595,7 @@ describe("SubAgentRunner A2A wire security contract", () => {
       ok: true,
       stopReason: "end_turn",
     });
-    expect(store.sessions.loadSessionMetadata(resumeId)).toMatchObject({
+    expect(metadataIfReadable(store.sessions.readSessionMetadataStrict(resumeId))).toMatchObject({
       subAgentTaskState: "TASK_STATE_COMPLETED",
     });
     expect(

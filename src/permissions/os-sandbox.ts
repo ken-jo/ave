@@ -260,7 +260,7 @@ const windowsDocumentsPathScope = new AsyncLocalStorage<{
   readonly resolvePath: () => string;
 }>();
 
-function scopedWindowsDocumentsPath(): (() => string) | undefined {
+export function scopedWindowsDocumentsPath(): (() => string) | undefined {
   const scope = windowsDocumentsPathScope.getStore();
   return scope?.session === sandboxSession ? scope?.resolvePath : undefined;
 }
@@ -698,12 +698,16 @@ export function isShellSandboxActive(): boolean {
   return process.platform === "win32" && active && isShellSandboxRequestedAtBoot();
 }
 
-/** What the gate answers a waiting start now, with no consent: a backend that became ready after boot confines it. */
+/**
+ * What the gate answers a waiting start now, with no consent: a backend that became ready after boot confines it.
+ * The gate still refuses an ordinary spawn then; the retry takes the container entry, and the gate decides again there.
+ */
 export function probeExtensionStart(holder?: "worker"): ExtensionStartRecheck {
   try {
     assertExtensionStartAllowed(holder === undefined ? undefined : { holder });
     return "confined";
   } catch (error) {
+    if (error instanceof MxcNativeEntryRequiredError) return "confined";
     return isExtensionStartConsentRequired(error) ? error.unconfinedCause : "refused";
   }
 }
@@ -1289,6 +1293,11 @@ export function getProtectedReadDenyFloor(): readonly string[] {
  */
 export function getHostReadDenyFloor(): readonly string[] {
   return [...getProtectedReadDenyPaths(), mxcRuntimeRootFloorPath()];
+}
+
+/** The settings object in force. A new one stands for every change of policy. */
+export function getSandboxPolicySettings(): Pick<TrustedSandboxSettings, "userDataDir" | "denyRead" | "denyWrite"> | undefined {
+  return _baseTrustedSettings;
 }
 
 /** The read denies the user configured, which no host pierce covers. */

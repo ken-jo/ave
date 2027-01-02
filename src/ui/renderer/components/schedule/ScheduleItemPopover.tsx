@@ -10,6 +10,7 @@ import { Input } from "../../../../components/ui/input.js";
 import { Segmented } from "../../../../components/ui/segmented.js";
 import { Textarea } from "../../../../components/ui/textarea.js";
 import { formatMediumDateTime } from "../../../../shared/format-time.js";
+import { ownAddressesIn } from "../../../../shared/typed-own-address.js";
 import type { RepeatKind, RoutineEditPatch, RoutineRecord, RoutineRepeat, RoutineRun } from "../../../../shared/routines-types.js";
 import { isValidCronExpression } from "../../../../routines/cron-evaluator.js";
 import { describeSchedule } from "../RoutinePanel.js";
@@ -110,13 +111,15 @@ export function ScheduleItemPopover(props: ScheduleItemPopoverProps) {
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
   const changed = (key: FormKey) => edits[key] !== undefined && edits[key] !== initial[key];
-  const dirty = (Object.keys(initial) as FormKey[]).some(changed);
+  // The text holds an address of this computer and the person has not saved it as it stands: saving it here lets the schedule open the address.
+  const unsavedText = routine.execution === "llm-session" && routine.personPromptDigest === undefined && ownAddressesIn(routine.prePrompt ?? "").length > 0;
+  const dirty = unsavedText || (Object.keys(initial) as FormKey[]).some(changed);
   const set = <K extends FormKey>(key: K, value: (typeof initial)[K]) => setEdits({ ...edits, [key]: value });
 
   const buildPatch = (): RoutineEditPatch | null => {
     const patch: RoutineEditPatch = {};
     if (changed("title")) patch.title = form.title.trim() ? form.title.trim() : null;
-    if (changed("text")) {
+    if (changed("text") || unsavedText) {
       if (!form.text.trim()) return null;
       if (routine.execution === "llm-session") patch.prePrompt = form.text.trim();
       else patch.notificationTitle = form.text.trim();

@@ -554,7 +554,8 @@ async function startLocalApiServerForBoot(
           runningServer = server;
         });
     } else {
-      await discovery.writeJson(LOCAL_API_INFO_FILE, info);
+      // Discovery is regenerated at every boot. Never preserve a damaged bearer in a recovery copy.
+      await discovery.writeJson(LOCAL_API_INFO_FILE, info, { policy: "cache" });
       discoveryPublished = true;
     }
   } catch (err) {
@@ -618,6 +619,7 @@ async function tombstoneDiscoveryFile(): Promise<void> {
     await openFeatureNamespace(LOCAL_API_FEATURE, undefined, { role: "ordinary" }).writeJson(
       LOCAL_API_INFO_FILE,
       LOCAL_API_TOMBSTONE,
+      { policy: "cache" },
     );
   } catch (err) {
     log.warn(

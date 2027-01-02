@@ -86,6 +86,7 @@ export class AlertsService {
   private readonly migration: AlertMigration;
   private mutations: Promise<unknown> = Promise.resolve();
   private readonly registrations = new Map<string, Promise<Registration>>();
+  private readonly deferred = new Map<string, () => Promise<void>>();
   private revokedPlugins = new Set<string>();
   private readonly lastFired = new Map<string, number>();
   private readonly rate = new TriggerConversationRateLimiter(ALERT_RATE_WINDOW_MS, ALERT_RATE_MAX_CALLS);
@@ -106,16 +107,24 @@ export class AlertsService {
   /** Every registration and raise must await the one-time identity and ledger load. */
   load(): Promise<void> {
     this.loading ??= (async () => {
-      this.secret = await loadInstallSecret(this.deps.dir());
+      // Read all three files before creating an identity or pruning open alerts.
       await this.store.load(this.now());
-      await this.ledger.load(this.deps.installedPluginIds);
-    })();
+      this.secret = await loadInstallSecret(this.deps.dir(), () => this.ledger.load(this.deps.installedPluginIds));
+      this.withdrawRevoked();
+    })().catch((error: unknown) => {
+      this.loading = null;
+      throw error;
+    });
     return this.loading;
   }
 
-  private loaded(): Promise<void> {
-    if (!this.loading) throw new Error("AlertsService used before load()");
-    return this.loading;
+  private async ready(): Promise<void> {
+    await this.load();
+    if (this.deferred.size === 0) return;
+    // Republish only current declarations. Never replay an earlier raise.
+    const declarations = [...this.deferred.values()];
+    this.deferred.clear();
+    await Promise.all(declarations.map(publish => publish()));
   }
 
   start(): void {
@@ -140,26 +149,31 @@ export class AlertsService {
   } {
     const kinds = getDeclaredAlertKinds(manifest, pluginId);
     const config = getDeclaredConfigInherits(manifest, pluginId) ?? [];
-    const loaded = this.loaded();
     let registration: Promise<Registration> | undefined;
     const isCurrent = () => this.registrations.get(pluginId) === registration && isReady();
+    const publish = () => {
+      if (!this.secret) {
+        this.deferred.set(pluginId, publish);
+        return Promise.resolve();
+      }
+      this.deferred.delete(pluginId);
+      registration ??= this.mutate(async () => {
+        const resolved = await this.resolve(pluginId, kinds);
+        return { ...resolved, pluginLabel: resolvePluginDisplayName(pluginId, manifest.name), reasoning: manifest.alerts?.reasoning ?? "" };
+      });
+      this.registrations.set(pluginId, registration);
+      return this.mutate(async () => {
+        await registration;
+        if (this.registrations.get(pluginId) !== registration) return;
+        this.migration.register(pluginId, kinds, config, isCurrent);
+        await this.migration.run();
+        this.deps.kindsChanged?.();
+      });
+    };
     return {
-      publish: () => {
-        registration ??= this.mutate(async () => {
-          await loaded;
-          const resolved = await this.resolve(pluginId, kinds);
-          return { ...resolved, pluginLabel: resolvePluginDisplayName(pluginId, manifest.name), reasoning: manifest.alerts?.reasoning ?? "" };
-        });
-        this.registrations.set(pluginId, registration);
-        return this.mutate(async () => {
-          await registration;
-          if (this.registrations.get(pluginId) !== registration) return;
-          this.migration.register(pluginId, kinds, config, isCurrent);
-          await this.migration.run();
-          this.deps.kindsChanged?.();
-        });
-      },
+      publish,
       unpublish: () => {
+        if (this.deferred.get(pluginId) === publish) this.deferred.delete(pluginId);
         if (registration && this.registrations.get(pluginId) === registration) {
           this.registrations.delete(pluginId);
           this.migration.forget(pluginId);
@@ -176,7 +190,8 @@ export class AlertsService {
   }
 
   reconcileMigration(): Promise<void> {
-    return this.mutate(async () => { await this.loaded(); await this.migration.run(); });
+    if (!this.secret) return Promise.resolve();
+    return this.mutate(async () => { await this.migration.run(); });
   }
 
   async registerHostKinds(): Promise<void> {
@@ -210,7 +225,7 @@ export class AlertsService {
   }
 
   async listKinds(): Promise<AlertKindRow[]> {
-    await this.loaded();
+    await this.ready();
     const rows = await Promise.all([...this.registrations].map(async ([pluginId, pending]) => {
       const registration = await pending;
       return Promise.all([...registration.kinds.values()].map((kind) => this.kindRow(pluginId, registration, kind)));
@@ -221,6 +236,7 @@ export class AlertsService {
   /** Even an empty settings patch acknowledges the current declaration and clears flags. */
   async setKind(kindKey: unknown, patch: unknown): Promise<SetAlertKindResult> {
     if (!isAlertKindKey(kindKey) || !isAlertKindPatch(patch)) return { ok: false, error: "invalid-arguments" };
+    if (!this.secret || this.deferred.size) await this.ready();
     const [pluginId, kindId] = kindKey.split(":") as [string, string];
     const pending = this.registrations.get(pluginId);
     if (!pending) return { ok: false, error: "kind-not-registered" };
@@ -249,13 +265,14 @@ export class AlertsService {
 
   async setOsNotificationsEnabled(enabled: unknown): Promise<SetAlertOsNotificationsResult> {
     if (typeof enabled !== "boolean") return { ok: false, error: "invalid-arguments" };
-    await this.loaded();
+    await this.ready();
     await this.mutate(() => this.deps.settings.set({ ...this.deps.settings.get(), osNotificationsEnabled: enabled }));
     this.deps.kindsChanged?.();
     return { osNotificationsEnabled: enabled };
   }
 
   async raise(pluginId: string, input: AlertInput): Promise<AlertResult> {
+    if (!this.secret || this.deferred.size) await this.ready();
     const pending = this.registrations.get(pluginId);
     if (!pending) throw new Error(`raiseAlert from '${pluginId}' before its kinds were registered`);
     const registration = await pending;
@@ -352,7 +369,7 @@ export class AlertsService {
   }
 
   async withdraw(pluginId: string, kindId: string, key: string): Promise<boolean> {
-    await this.loaded();
+    await this.ready();
     if (typeof kindId !== "string" || typeof key !== "string" || !ALERT_KEY_RE.test(key)) return false;
     const alertId = alertIdFor(this.requireSecret(), pluginId, kindId, key);
     // Caller-keyed ids prevent naming another plugin's alert.
@@ -364,6 +381,7 @@ export class AlertsService {
 
   /** User answers close an identity for the remainder of its lifetime. */
   cardClosed(alertId: string, reason: AlertCardClosedReason): boolean {
+    if (!this.secret) return false;
     const open = this.store.close(alertId);
     if (!open) return false;
     this.cards.delete(alertId);
@@ -378,16 +396,21 @@ export class AlertsService {
   /** Revocation withdraws cards but preserves installed choices. */
   setRevokedPlugins(pluginIds: readonly string[]): void {
     this.revokedPlugins = new Set(pluginIds);
+    if (this.secret) this.withdrawRevoked();
+    this.deps.kindsChanged?.();
+  }
+
+  private withdrawRevoked(): void {
     for (const pluginId of this.revokedPlugins) {
       for (const open of this.store.removePlugin(pluginId)) this.finish(open, "withdrawn");
     }
-    this.deps.kindsChanged?.();
   }
 
   /** Uninstall removes cards while retaining choices until expiry. */
   async pluginUninstalled(pluginId: string): Promise<void> {
+    this.deferred.delete(pluginId);
+    await this.ready();
     await this.mutate(async () => {
-      await this.loaded();
       for (const open of this.store.removePlugin(pluginId)) this.finish(open, "withdrawn");
       this.registrations.delete(pluginId);
       this.migration.forget(pluginId);
@@ -400,6 +423,7 @@ export class AlertsService {
   }
 
   sweep(): void {
+    if (!this.secret) return;
     for (const open of this.store.expire(this.now())) this.finish(open, "expired");
   }
 

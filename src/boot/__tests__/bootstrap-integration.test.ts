@@ -112,6 +112,7 @@ vi.mock("../conversation.js", () => ({
   createPermissionManager: vi.fn(async () => {
     h.rec("permissionManager");
     return {
+      getRulesLoadError: () => undefined,
       getVisibilityDenyRules: vi.fn(() => []),
       setUnattendedToolEffectResolver: vi.fn(),
       setBroadcastUserApprovalHit: vi.fn(),
@@ -131,7 +132,7 @@ vi.mock("../conversation.js", () => ({
   }),
   createApprovalGate: vi.fn(async () => {
     h.rec("approvalGate");
-    return { setConversationTitleResolver: vi.fn(), setOwnerAwayAutoSkipMinutes: vi.fn() };
+    return { setConversationTitleResolver: vi.fn(), setCardAnswerRecorder: vi.fn() };
   }),
   createHookRunner: vi.fn(() => ({})),
   createConversationLoop: vi.fn((deps) => {
@@ -1110,7 +1111,7 @@ describe("bootstrap() integration lock", () => {
 
   it("stops its own timers and watchers through the shutdown coordinator, not its own listeners", () => {
     // Interactive boot must wire both teardown paths without adding application listeners.
-    expect(h.captured["shutdownHooks"]).toEqual(["isolated-session-indexes", "watcher-telemetry", "diff-cache"]);
+    expect(h.captured["shutdownHooks"]).toEqual(["settings-retry", "isolated-session-indexes", "permission-settings-retry", "watcher-telemetry", "diff-cache"]);
     expect(h.captured["appEvents"]).toBeUndefined();
   });
 
@@ -1248,7 +1249,9 @@ describe("bootstrap() headless launch opens no discretionary service connection"
   it("adds no `before-quit` listener of its own, and Node never reports a leak", () => {
     // One-shot stderr exposes listener leaks; unordered teardown hooks must share the main process listener.
     expect((h.captured["shutdownHooks"] as string[])).toEqual([
+      "settings-retry",
       "isolated-session-indexes",
+      "permission-settings-retry",
       "watcher-telemetry",
       "diff-cache",
     ]);

@@ -1,3 +1,4 @@
+import { unreadSettingsPath, whenSettingsRead } from "../../data/settings-read-state.js";
 import { hostExecutable } from "../../main/host-resources.js";
 import { isSourcePin } from "../../marketplace/sources/source-tree.js";
 import { pickNativeFiles } from "../../main/desktop-approval-presentation.js";
@@ -888,9 +889,13 @@ export function registerGitMarketplaceHandlers(
       void background?.settingsChanged().catch((error: unknown) => log.warn({ err: errorMessage(error) }, "marketplace settings recheck failed"));
       dropKeptArtifactsIfOff(deps, home);
     },
-    startBackground: () => {
+    startBackground() {
       if (background) return background.started;
       if (shutdown.signal.aborted) return Promise.resolve();
+      if (unreadSettingsPath() !== undefined) {
+        whenSettingsRead(() => this.startBackground());
+        return Promise.resolve();
+      }
       // Isolated tests skip boot updates unless exercising a scheduler with their own sources.
       if (isE2eTestRuntime() && !isE2eMarketplaceSchedulerRun()) {
         announce(deps, "bootstrap", { phase: "complete", installed: [], failed: [], skipped: { reason: "e2e-isolated" } });

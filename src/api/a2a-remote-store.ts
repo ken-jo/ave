@@ -6,6 +6,7 @@ import {
   randomUUID,
 } from "node:crypto";
 import type { FeatureNamespaceHandle } from "../main/storage/feature-namespace.js";
+import { isRecord } from "../shared/is-record.js";
 import {
   canTransitionA2ATaskState,
   isA2ATerminalTaskState,
@@ -255,6 +256,26 @@ function isStoreStateEnvelope(value: unknown): value is StoreStateEnvelope {
     && (candidate.encryptedDataKey === undefined || typeof candidate.encryptedDataKey === "string");
 }
 
+// Never reset replay protection or the wrapped key after a failed read.
+const remoteStorage = {
+  policy: "block",
+  blockedNotice: "remote",
+  validate(raw: unknown) {
+    if (isRecord(raw) && raw.version !== undefined && raw.version !== STORE_VERSION && raw.version !== LEGACY_STORE_VERSION) {
+      throw new Error("a2a-remote-store-invalid");
+    }
+    return isStoreStateEnvelope(raw);
+  },
+} as const;
+
+const quarantineStorage = {
+  policy: "preserve",
+  validate(raw: unknown) {
+    if (isRecord(raw) && raw.version !== undefined && raw.version !== 1) throw new Error("a2a-remote-quarantine-version");
+    return isRecord(raw) && raw.version === 1 && Array.isArray(raw.entries);
+  },
+} as const;
+
 function isLegacyExactReplayUri(value: unknown): value is string {
   return typeof value === "string" && sha256Hex(value) === LEGACY_EXACT_REPLAY_URI_SHA256;
 }
@@ -333,19 +354,41 @@ export class A2ARemoteDurableStore {
     return this.keySession;
   }
 
+  private async openKey(state: StoreState): Promise<boolean> {
+    if (!state.encryptedDataKey && (state.encryptedDataKey !== undefined || state.payloads.length > 0 || state.tasks.length > 0)) {
+      throw new Error("a2a-remote-data-key-unreadable");
+    }
+    const rewrapped = await this.session().open(state);
+    // open() defers errors until take(). Even metadata-only writes must not
+    // proceed if the existing key could not be unwrapped.
+    if (state.encryptedDataKey !== undefined) {
+      try {
+        this.dataKey(state).fill(0);
+      } catch {
+        if (this.options.unreadableKeyPolicy === "quarantine") this.audit("startup-quarantine", 1);
+        throw new Error("a2a-remote-data-key-unreadable");
+      }
+    }
+    return rewrapped;
+  }
+
   private async load(): Promise<StoreState> {
     if (this.state) {
-      if (await this.session().open(this.state)) await this.persist(this.state);
+      const current = { ...this.state };
+      if (await this.openKey(current)) {
+        await this.persist(current);
+        this.state = current;
+      }
       return this.state;
     }
-    const raw = await this.options.namespace.readJson<unknown>(this.fileName, initialState());
+    const raw = await this.options.namespace.readJson<unknown>(this.fileName, initialState(), remoteStorage);
     const loaded = migrateStoreState(raw);
     if (!loaded) {
       this.audit("state-schema-invalid", 1);
       throw new Error("a2a-remote-store-invalid");
     }
     if (loaded.migrated) this.audit("state-migrated", 1);
-    const rewrapped = await this.session().open(loaded.state);
+    const rewrapped = await this.openKey(loaded.state);
     const recovered = await this.validateAndRecover(loaded.state, loaded.migrated || rewrapped);
     this.state = recovered;
     return this.state;
@@ -455,12 +498,6 @@ export class A2ARemoteDurableStore {
     const quarantine: QuarantineEntry[] = [];
     let routineRecoveryChanged = false;
     const abortedPayloadIds = new Set<string>();
-    if (state.encryptedDataKey !== undefined) {
-      try { const key = this.dataKey(state); key.fill(0); } catch {
-        if (this.options.unreadableKeyPolicy === "reject") throw new Error("a2a-remote-data-key-unreadable");
-        quarantine.push(this.quarantine("state", "encrypted-data-key-invalid", state.encryptedDataKey));
-      }
-    }
     const uniqueAttempts = new Set<string>();
     const uniqueOwners = new Set<string>();
     const operationOwners = new Map<string, string>();
@@ -546,11 +583,13 @@ export class A2ARemoteDurableStore {
     }
     const taskHandles = new Set<string>();
     state.tasks = state.tasks.filter((task) => {
-      const valid = typeof task.handle === "string" && SAFE_TOKEN.test(task.handle)
+      const identifiable = task != null && typeof task.handle === "string" && SAFE_TOKEN.test(task.handle)
         && !taskHandles.has(task.handle)
         && DIGEST.test(task.ownerDigestSha256) && this.validLineage(task.lineage)
-        && Number.isSafeInteger(task.credentialRevisionId) && task.credentialRevisionId > 0
-        && this.decryptTask(state, task)?.status.state === task.taskState;
+        && Number.isSafeInteger(task.credentialRevisionId) && task.credentialRevisionId > 0;
+      const decoded = identifiable ? this.decryptTask(state, task) : null;
+      if (identifiable && !decoded) throw new Error("a2a-remote-task-unreadable");
+      const valid = decoded !== null && decoded.status.state === task.taskState;
       if (!valid) quarantine.push(this.quarantine("task", "task-record-invalid", task));
       if (valid) taskHandles.add(task.handle);
       return valid;
@@ -559,10 +598,10 @@ export class A2ARemoteDurableStore {
       quarantine.push(this.quarantine("state", "store-capacity-exceeded", { attempts: state.attempts.length, payloads: state.payloads.length, tasks: state.tasks.length }));
     }
     if (quarantine.length > 0) {
-      this.recoveryBlocked = true;
       this.audit("startup-quarantine", quarantine.length);
-      await this.options.namespace.writeJson(DEFAULT_QUARANTINE_FILE, { version: 1, entries: quarantine.slice(0, this.maxQuarantine) });
+      await this.options.namespace.writeJson(DEFAULT_QUARANTINE_FILE, { version: 1, entries: quarantine.slice(0, this.maxQuarantine) }, quarantineStorage);
       await this.persist(state);
+      this.recoveryBlocked = true;
     } else if (routineRecoveryChanged || migrated) {
       await this.persist(state);
     }
@@ -570,7 +609,7 @@ export class A2ARemoteDurableStore {
   }
 
   private async persist(state: StoreState): Promise<void> {
-    await this.options.namespace.writeJson(this.fileName, state);
+    await this.options.namespace.writeJson(this.fileName, state, remoteStorage);
   }
 
   private async withAttemptCapacity(state: StoreState): Promise<StoreState> {
@@ -666,7 +705,7 @@ export class A2ARemoteDurableStore {
       return plaintext.byteLength === payload.size
         && sha256Hex(plaintext) === payload.bodySha256;
     } catch {
-      return false;
+      throw new Error("a2a-remote-payload-unreadable");
     } finally {
       plaintext?.fill(0);
       key.fill(0);

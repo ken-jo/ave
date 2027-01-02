@@ -1,3 +1,4 @@
+import { RECORD_WORK } from "../shell-analysis-limits.js";
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -147,7 +148,7 @@ describe.skipIf(process.platform==="win32")("typed shell execution and native ar
     const analysis = analyzeShell(command);
     expect(analysis).toMatchObject({ ok: true, totalTokens: 3 });
     expect(() => inspectShellExecution(command, cwd, { dialect: "bash", environment },
-      { path() {}, command: event => inspectEmbeddedShellPrograms(event) }, 3, { command, analysis })).toThrow("Shell analysis total token limit exceeded");
+      { path() {}, command: event => inspectEmbeddedShellPrograms(event) }, { left: 3 * RECORD_WORK }, { command, analysis })).toThrow("execution-step limit exceeded");
   });
 
   it("retains cwd and loop state at a known lexical break", () => {

@@ -475,6 +475,19 @@ describe("RoutineEngine.runRoutine — a schedule connected to a chat", () => {
     expect((await fire()).failureReason).toBeUndefined();
   });
 
+  it("names once in its record the hook or the rules file that refused its calls", async () => {
+    const notice = "The hook pre-guard.sh judges this call";
+    const loop = { ...makeLoop(), runTurn: vi.fn(async (_prompt: string, callbacks: TurnCallbacks) => {
+      for (const toolUseId of ["one", "two"]) {
+        callbacks.onToolEnd?.("write_file", "blocked", true, { groupId: "routine-turn", toolUseId, displayOrder: 0, refusalNotice: notice }, undefined, 0);
+      }
+      return { text: "<summary>Nothing done</summary>", toolCalls: [], route: "llm", stopReason: "end_turn", allToolCallsRefused: true };
+    }) };
+    const engine = new RoutineEngine({ createConversationLoop: () => loop as never });
+    expect(await engine.runRoutine({ id: "night", trigger: "schedule", prePrompt: "check" }))
+      .toMatchObject({ failureReason: "routine-tool-calls-blocked", summary: `Nothing done\n${notice}` });
+  });
+
   it.each([
     { targetSessionId: TARGET, locale: "en", explicitAskNotice: "A person must approve this request. Run it in an attended session.", editRule: "Can change files in this project", approval: "needs someone here", shellRule: "project allow rule", attended: "attended session" },
     { targetSessionId: undefined, locale: "ko", explicitAskNotice: "이 요청은 사람이 승인해야 합니다. 승인할 수 있는 세션에서 실행하세요.", editRule: "이 프로젝트의 파일을 고칠 수 있음", approval: "승인할 사람", shellRule: "프로젝트 허용 규칙", attended: "승인할 수 있는 세션" },
@@ -512,12 +525,13 @@ describe("RoutineEngine.runRoutine — a schedule connected to a chat", () => {
     const holds = () => true;
     let seen: unknown;
     const loop = { ...makeLoop(), loadSession: vi.fn(async () => true), runTurn: vi.fn(async () => {
-      seen = resolveTurnExtensionPolicy(undefined, true).scheduleFiles;
+      const policy = resolveTurnExtensionPolicy(undefined, true);
+      seen = [policy.scheduleFiles, policy.scheduleOwnAddresses];
       return { text: "", toolCalls: [], route: "llm", stopReason: "end_turn" };
     }) };
     const engine = new RoutineEngine({ createConversationLoop: () => loop as never });
-    const result = await engine.runRoutine({ id: "r", trigger: "schedule", prePrompt: "tidy", projectFiles: { projectRoot: "/work/notes", holds }, ...(targetSessionId ? { targetSessionId } : {}) });
-    expect(seen).toEqual({ projectRoot: "/work/notes", holds, sessionId: result.sessionId });
+    const result = await engine.runRoutine({ id: "r", trigger: "schedule", prePrompt: "tidy", projectFiles: { projectRoot: "/work/notes", holds }, ownAddresses: ["localhost 3000"], ...(targetSessionId ? { targetSessionId } : {}) });
+    expect(seen).toEqual([{ projectRoot: "/work/notes", holds, sessionId: result.sessionId }, { sessionId: result.sessionId, addresses: ["localhost 3000"] }]);
   });
 
   it("skips without a turn when another conversation holds the chat", async () => {

@@ -1,4 +1,6 @@
+import { TAILNET_PAGE_BASE_STYLE } from "./tailnet-page-colours.js";
 import { reserveTailnetListenerPort } from "../shared/tailnet-listener-port.js";
+import { MAX_FREE_TEXT_LENGTH } from "../shared/ask-user-question-limits.js";
 import { assertTailnetListenerPortAllowed } from "../permissions/tailnet-listener-policy.js";
 import { TAILNET_OUTPUT_CARD_HEADER, TAILNET_WORK_DECISION_CAPABILITY, TAILNET_WORK_DECISION_PATH, type TailnetWorkDecisionRequest, type TailnetWorkDecisionResponse, type TailnetWorkReview, type TailnetWorkReviewSnapshot } from "../shared/tailnet-work-decisions.js";
 import type { RemoteWorkDecisionEvidence } from "../main/workflow-template-decision.js";
@@ -127,7 +129,7 @@ export interface TailnetPairingDeviceStatus {
 // Browser access requires paired sharing and same-origin checks; native routes reject browser context.
 export type TailnetWorkDecisionHandler = (request: TailnetWorkDecisionRequest, evidence: RemoteWorkDecisionEvidence) => Promise<TailnetWorkDecisionResponse>;
 /** Finish a prepared output snapshot synchronously at the response boundary. */
-export type TailnetOutputSnapshot = () => Pick<TailnetWorkReviewSnapshot, "outputCards" | "outputRetries">;
+export type TailnetOutputSnapshot = () => Pick<TailnetWorkReviewSnapshot, "outputCards" | "questionCards" | "outputRetries" | "isolationOff">;
 
 interface TailnetWebWorkDecisions {
   readonly decide: TailnetWorkDecisionHandler;
@@ -159,6 +161,7 @@ export interface TailnetSurfaceServerOptions {
   readonly projectionStore: SharedConversationProjectionStore;
   readonly getCurrentConversationId: () => string;
   readonly isConversationBusy: () => boolean;
+  readonly waitingMessages?: (conversationId: string) => TailnetWorkReviewSnapshot["waitingMessages"];
   readonly maxConnections?: number;
   readonly maxStreamLifetimeMs?: number;
   readonly maxRequestsPerWindow?: number;
@@ -209,6 +212,8 @@ interface TailnetObserverSnapshot extends TailnetWorkReviewSnapshot {
   readonly busy: boolean;
   readonly awaitingLocalApproval: boolean;
   readonly assistantText: string;
+  /** The running turn that this page started; only the page may stop it. */
+  readonly ownTurn?: string;
 }
 
 interface TailnetObserverScope {
@@ -238,7 +243,10 @@ type ControllerSubmitResult =
   | "accepted"
   | "duplicate"
   | "idempotency-conflict"
+  | "waiting"
   | "streaming-active"
+  | "attachment-while-running"
+  | "queue-full"
   | "command-outcome-unknown"
   | "receipt-unavailable"
   | "idempotency-capacity-reached"
@@ -253,6 +261,7 @@ interface TailnetControllerBroker {
     current: () => boolean,
   ): Promise<ControllerSubmitResult>;
   revalidatePairedTurns(): void;
+  ownTurn(pairedShare: TailnetPairedShareAuthorization): string | undefined;
 }
 
 interface TailnetRequestLimiter {
@@ -303,7 +312,8 @@ export function isAuthorizedTailnetController(
   return authorizedTailnetLogin(headers, authorization, "controller") !== undefined;
 }
 
-// Identity mode uses local pairing/share authority; capability mode requires every requested role from policy.
+// Identity mode: the login is checked against this computer's own account, and the paired share decides the rest, approval cards included.
+// Capability mode requires every requested role from policy.
 function authorizedTailnetLogin(
   headers: IncomingHttpHeaders,
   authorization: TailnetAuthorization,
@@ -311,7 +321,7 @@ function authorizedTailnetLogin(
 ): string | undefined {
   const login = singleHeader(headers, "tailscale-user-login");
   if (!isSafeLogin(login)) return undefined;
-  if (authorization.kind === "tailnet-identity") return role === TAILNET_WORK_DECISION_CAPABILITY ? undefined : login;
+  if (authorization.kind === "tailnet-identity") return login;
   const expectedAppCapability = authorization.capability;
   const rawCapabilities = singleHeader(headers, "tailscale-app-capabilities");
   if (
@@ -862,7 +872,7 @@ async function routeTailnetWeb(
     return;
   }
   if (path === "/tailnet/v2/web/snapshot") {
-    await routeTailnetWebSnapshot(req, res, options, web, currentScope, webReadRequestLimiter);
+    await routeTailnetWebSnapshot(req, res, options, web, currentScope, webReadRequestLimiter, controllerBroker);
     return;
   }
   if (path === "/tailnet/v2/web/events") {
@@ -1113,6 +1123,7 @@ async function routeTailnetWebSnapshot(
   web: TailnetWebRuntime,
   currentScope: TailnetObserverScopeReader,
   requestLimiter: TailnetRequestLimiter,
+  broker: TailnetControllerBroker | undefined,
 ): Promise<void> {
   if ((req.method ?? "GET") !== "GET") {
     req.resume();
@@ -1163,11 +1174,16 @@ async function routeTailnetWebSnapshot(
     }
   }
   const output = outputSnapshot?.();
+  const waitingMessages = options.waitingMessages?.(scope.conversationId);
+  const ownTurn = pairedShare.permission === "control" ? broker?.ownTurn(pairedShare) : undefined;
   const snapshot: TailnetObserverSnapshot = {
     ...toTailnetObserverSnapshot(options.projectionStore.snapshot(scope.conversationId, { busy: options.isConversationBusy() }), scope.value),
     ...(workReviews === undefined ? {} : { workReviews }),
     ...output,
     ...(output?.outputCards === undefined ? {} : { outputCards: nameOutputCardFiles(output.outputCards) }),
+    ...(output?.questionCards === undefined ? {} : { questionCards: output.questionCards }),
+    ...(waitingMessages !== undefined && waitingMessages.count > 0 && { waitingMessages }),
+    ...(ownTurn !== undefined && { ownTurn }),
   };
   sendTailnetWebJson(res, web, 200, {
     ok: true,
@@ -1282,7 +1298,6 @@ async function routeTailnetWebWorkDecision(
   const work = web.workDecisions;
   if (!work) return fail(404, "work-decisions-disabled");
   if (req.method !== "POST") return fail(405, "method-not-allowed");
-  if (options.authorization.kind === "tailnet-identity") return fail(403, "work-decision-capability-required");
   const authorize = (consumeRateLimit: boolean) =>
     authorizeTailnetWebRequest(req, res, options, web, currentScope, requestLimiter, TAILNET_WORK_DECISION_CAPABILITY, consumeRateLimit);
   if (authorize(true) === null) return;
@@ -1355,6 +1370,7 @@ function webWorkEvidence(
   return {
     login, conversationId: scope.conversationId,
     authority: { isCurrent, refreshCurrent: () => refresh(isCurrent) },
+    device: { kind: "tailnet-controller", actorId, pairedShare: binding, pairedShareGuard },
     ...(supportsOutput ? { outputPage: {
       id: sha256Hex(JSON.stringify([actorId, binding, cookieToken, csrfToken])),
       controller: { kind: "tailnet-controller", actorId, pairedShare: binding,
@@ -1452,8 +1468,18 @@ async function routeTailnetWebCommand(
     case "idempotency-conflict":
       sendTailnetWebJson(res, web, 409, { ok: false, error: "idempotency-conflict" });
       return;
+    case "waiting":
+      sendTailnetWebJson(res, web, 202, {
+        ok: true,
+        accepted: true,
+        waiting: true,
+        command: { id: decoded.command.id, scope: reauthorized.scope.value },
+      });
+      return;
     case "streaming-active":
-      sendTailnetWebJson(res, web, 409, { ok: false, error: "streaming-active" });
+    case "attachment-while-running":
+    case "queue-full":
+      sendTailnetWebJson(res, web, 409, { ok: false, error: submitted });
       return;
     case "command-outcome-unknown":
       sendTailnetWebJson(res, web, 409, { ok: false, error: "command-outcome-unknown" });
@@ -1785,21 +1811,17 @@ function renderTailnetWebPairingDocument(
     "<head>",
     "<meta charset=\"utf-8\">",
     "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">",
-    "<title>Ave Tailnet</title>",
+    "<title>Ave</title>",
     "<style nonce=\"" + nonce + "\">",
-    ":root { color-scheme: dark; font-family: system-ui, sans-serif; }",
-    "body { margin: 0; background: #101216; color: #f5f7fb; }",
-    "main { max-width: 32rem; margin: 0 auto; padding: 1.5rem; }",
-    "button, input { font: inherit; }",
-    "button { cursor: pointer; }",
-    "input { box-sizing: border-box; width: 100%; }",
-    ".muted { color: #abb4c3; }",
+    TAILNET_PAGE_BASE_STYLE,
+    "main { max-width: 32rem; margin: 0 auto; padding: 16px; }",
+    "input { width: 100%; }",
     ".row { display: flex; gap: .75rem; align-items: center; margin-top: .75rem; }",
     "</style>",
     "</head>",
     "<body>",
     "<main>",
-    "<h1>Ave Tailnet</h1>",
+    "<h1>Ave</h1>",
     ...body,
     "</main>",
     "<script nonce=\"" + nonce + "\">",
@@ -1875,6 +1897,7 @@ function renderTailnetWebDocument(nonce: string, state: TailnetWebPageState): st
     workDecisionPath: TAILNET_WORK_DECISION_PATH,
     outputCardHeader: TAILNET_OUTPUT_CARD_HEADER,
     maxNoteLength: MAX_PLAN_NOTE_LENGTH,
+    maxQuestionAnswerLength: MAX_FREE_TEXT_LENGTH,
   }).replaceAll("<", "\\u003c");
   return [
     "<!doctype html>",
@@ -1882,55 +1905,70 @@ function renderTailnetWebDocument(nonce: string, state: TailnetWebPageState): st
     "<head>",
     "<meta charset=\"utf-8\">",
     "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">",
-    "<title>Ave Tailnet</title>",
+    "<title>Ave</title>",
     "<style nonce=\"" + nonce + "\">",
-    ":root { color-scheme: light dark; font-family: system-ui, sans-serif; --surface: #f4f6fa; --panel: #fff; --line: #aeb8c7; --muted: #475569; --accent: #234d9b; --on-accent: #fff; --danger: #9e2524; }",
-    "@media (prefers-color-scheme: dark) { :root { --surface: #101216; --panel: #1a202a; --line: #586477; --muted: #abb4c3; --accent: #a8c7ff; --on-accent: #102647; --danger: #ffb4a8; } }",
-    "body { margin: 0; background: var(--surface); color: CanvasText; }",
-    "main { max-width: 52rem; margin: 0 auto; padding: clamp(.75rem, 4vw, 1.5rem); }",
-    "header { display: flex; align-items: center; justify-content: space-between; gap: 1rem; }",
-    "button, textarea, input, select { font: inherit; }",
-    "button { cursor: pointer; }",
-    "textarea { box-sizing: border-box; min-height: 6rem; width: 100%; resize: vertical; }",
-    "#attachments { max-inline-size: 100%; }",
-    "#assistant { min-height: 8rem; overflow-wrap: anywhere; white-space: pre-wrap; }",
-    ".muted { color: var(--muted); }",
-    ".row { display: flex; flex-wrap: wrap; gap: .75rem; align-items: center; }",
-    "[hidden] { display: none !important; }",
+    TAILNET_PAGE_BASE_STYLE,
+    "main { display: flex; flex-direction: column; max-width: 52rem; min-height: 100dvh; margin: 0 auto; padding: 16px; gap: 14px; }",
+    "main > header { display: flex; align-items: baseline; justify-content: space-between; gap: 1rem; }",
+    "#status { margin: 0; font-size: 12px; text-align: end; }",
+    "#conversation-page { display: flex; flex: 1; flex-direction: column; gap: 14px; min-width: 0; }",
+    "#assistant { overflow-wrap: anywhere; white-space: pre-wrap; }",
+    "#compose { margin-block-start: auto; }",
+    "#command { display: flex; align-items: center; gap: 8px; padding: 8px 8px 8px 14px; border: 1px solid hsl(var(--border)); border-radius: 12px; }",
+    "#command:focus-within { border-color: hsl(var(--primary)); }",
+    "#input { flex: 1; min-width: 0; max-height: 40dvh; padding: 0; border: 0; outline: 0; background: transparent; resize: none; field-sizing: content; }",
+    "#compose-more { display: flex; flex-wrap: wrap; align-items: center; gap: 0 16px; font-size: 12px; }",
+    "#compose-more :is(button, label) { display: inline-flex; align-items: center; min-height: 44px; padding: 0; border: 0; background: none; font-size: 12px; font-weight: 400; cursor: pointer; color: inherit; }",
+    "#compose-more label:focus-within { outline: 2px solid hsl(var(--primary)); outline-offset: 2px; }",
+    "#logout { margin-inline-start: auto; }",
+    "#waiting, #isolation-effect, #command-status { margin: 0; font-size: 12px; word-break: keep-all; overflow-wrap: anywhere; }",
+    "#waiting { margin-block-end: 8px; }",
+    // Two lines stay free, so that a sentence here moves nothing.
+    "#command-status { line-height: 18px; min-block-size: 36px; }",
+    "#compose-more #isolation { gap: 8px; }",
+    "#compose-more.broken #isolation { order: 1; flex-basis: 100%; }",
+    "#isolation input { inline-size: 16px; block-size: 16px; margin: 0; flex: none; accent-color: hsl(var(--primary)); }",
+    "#isolation:has(:checked) { color: hsl(var(--foreground)); }",
+    ".visually-hidden { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip-path: inset(50%); border: 0; white-space: nowrap; }",
     TAILNET_WORK_REVIEW_STYLE,
     "</style>",
     "</head>",
     "<body>",
     "<main>",
-    "<header><h1>Ave Tailnet</h1><button id=\"logout\" type=\"button\" data-web-message=\"logout\"></button></header>",
+    "<header><h1>Ave</h1><p id=\"status\" class=\"muted\" aria-live=\"polite\" data-web-message=\"connecting\"></p></header>",
     "<section id=\"reconnect-state\" aria-labelledby=\"reconnect-heading\" hidden>",
     "<h2 id=\"reconnect-heading\" data-web-message=\"reauthorizeHeading\"></h2>",
     "<p class=\"muted\" data-web-message=\"reauthorizeRequired\"></p>",
     "<button id=\"reconnect\" type=\"button\" data-web-message=\"reauthorizeRetry\"></button>",
     "</section>",
     "<div id=\"conversation-page\">",
-    "<p id=\"status\" class=\"muted\" aria-live=\"polite\" data-web-message=\"connecting\"></p>",
+    "<div id=\"assistant\" role=\"region\" hidden></div>",
+    "<div id=\"approval-cards\"></div>",
     "<section id=\"work-reviews\" aria-labelledby=\"work-review-heading\" hidden>",
-    "<header><h2 id=\"work-review-heading\" data-web-message=\"heading\"></h2><button id=\"work-review-refresh\" type=\"button\" data-web-message=\"refresh\"></button></header>",
+    "<h2 id=\"work-review-heading\" tabindex=\"-1\" data-web-message=\"heading\"></h2>",
     "<p id=\"work-review-feedback\" role=\"status\" aria-atomic=\"true\"></p>",
     "<div id=\"work-review-recent\"><h3 id=\"work-review-recent-heading\" data-web-message=\"recentResults\" hidden></h3>",
     "<div id=\"work-review-recent-results\" role=\"status\" aria-atomic=\"true\"></div></div>",
-    "<p id=\"work-review-empty\" data-web-message=\"empty\" hidden></p>",
     "<div id=\"work-review-list\"></div>",
     "<div id=\"output-execution-cards\"></div>",
     "<div id=\"output-retries\"></div>",
     "</section>",
-    "<section aria-labelledby=\"assistant-heading\">",
-    "<h2 id=\"assistant-heading\" data-web-message=\"assistant\"></h2>",
-    "<pre id=\"assistant\"></pre>",
-    "</section>",
+    "<div id=\"compose\">",
+    "<p id=\"waiting\" class=\"muted\" role=\"status\" hidden></p>",
     "<form id=\"command\" hidden>",
-    "<label for=\"input\" data-web-message=\"message\"></label>",
-    "<textarea id=\"input\" autocomplete=\"off\" maxlength=\"24000\"></textarea>",
-    "<label for=\"attachments\" data-web-message=\"attachments\"></label>",
-    "<input id=\"attachments\" type=\"file\" accept=\"image/png,image/jpeg,image/gif,image/webp,image/bmp\" multiple>",
-    "<div class=\"row\"><button id=\"send\" type=\"submit\" data-web-message=\"send\"></button><button id=\"cancel-turn\" type=\"button\" data-web-message=\"cancelTurn\" hidden></button><span id=\"command-status\" class=\"muted\" aria-live=\"polite\"></span></div>",
+    "<label class=\"visually-hidden\" for=\"input\" data-web-message=\"message\"></label>",
+    "<textarea id=\"input\" rows=\"1\" autocomplete=\"off\" maxlength=\"24000\"></textarea>",
+    "<button id=\"send\" class=\"primary\" type=\"submit\" data-web-message=\"send\"></button>",
     "</form>",
+    "<div id=\"compose-more\" class=\"muted\">",
+    "<label id=\"attach\" hidden><span id=\"attach-text\" data-web-message=\"attachImages\"></span><input id=\"attachments\" class=\"visually-hidden\" type=\"file\" accept=\"image/png,image/jpeg,image/gif,image/webp,image/bmp\" multiple></label>",
+    "<label id=\"isolation\" hidden><input id=\"isolation-off\" type=\"checkbox\" aria-describedby=\"isolation-effect\"><span id=\"isolation-text\"></span></label>",
+    "<button id=\"cancel-turn\" type=\"button\" data-web-message=\"cancelTurn\" hidden></button>",
+    "<button id=\"logout\" type=\"button\" data-web-message=\"logout\"></button>",
+    "</div>",
+    "<p id=\"isolation-effect\" class=\"muted\" hidden></p>",
+    "<p id=\"command-status\" class=\"muted\" aria-live=\"polite\"></p>",
+    "</div>",
     "</div>",
     "</main>",
     "<script nonce=\"" + nonce + "\">",
@@ -1961,12 +1999,20 @@ function renderTailnetWebDocument(nonce: string, state: TailnetWebPageState): st
     "  let pageEnded = false;",
     "  const MIN_SNAPSHOT_REFRESH_MS = 1000;",
     "  function setStatus(value) { status.textContent = value; }",
+    "  const attach = document.getElementById(\"attach\");",
+    "  function showAssistant(text) { assistant.textContent = text; assistant.hidden = !text; }",
+    "  function showAttached() {",
+    "    const count = attachments.files ? attachments.files.length : 0;",
+    "    document.getElementById(\"attach-text\").textContent = count === 0 ? workText(\"attachImages\") : workText(\"attachedImages\", { count });",
+    "  }",
+    "  attachments.addEventListener(\"change\", showAttached);",
     "  function requireReauthorization() {",
     "    pageEnded = true;",
     "    snapshot = null;",
-    "    command.hidden = true;",
+    "    command.hidden = attach.hidden = true;",
     "    logout.hidden = true;",
-    "    assistant.textContent = \"\";",
+    "    showAssistant(\"\");",
+    "    status.hidden = true;",
     "    workReviews.revoke(message(\"reasonCodes.remote-controller-authority-revoked\"));",
     "    document.getElementById(\"conversation-page\").hidden = true;",
     "    document.getElementById(\"reconnect-state\").hidden = false;",
@@ -1982,12 +2028,15 @@ function renderTailnetWebDocument(nonce: string, state: TailnetWebPageState): st
     "  }",
     TAILNET_WORK_REVIEW_SCRIPT,
     "  for (const label of document.querySelectorAll(\"[data-web-message]\")) label.textContent = workText(label.dataset.webMessage);",
+    "  input.placeholder = workText(\"message\");",
+    "  attachments.title = workText(\"attachments\");",
+    "  assistant.setAttribute(\"aria-label\", workText(\"assistant\"));",
     "  async function stageSelectedImages(scope) {",
     "    const files = Array.from(attachments.files || []);",
-    "    if (files.length > 5) throw new Error(\"too many images\");",
+    "    if (files.length > 5) throw refused(\"too-many-images\");",
     "    const ids = [];",
     "    for (const file of files) {",
-    "      if (!(file instanceof File) || !ACCEPTED_IMAGE_TYPES.has(file.type) || file.size <= 0) throw new Error(\"unsupported image\");",
+    "      if (!(file instanceof File) || !ACCEPTED_IMAGE_TYPES.has(file.type) || file.size <= 0) throw refused(\"image-content-type-required\");",
     "      const response = await request(\"/tailnet/v3/web/attachments\", {",
     "        method: \"POST\",",
     "        headers: { \"content-type\": file.type, \"x-ave-tailnet-scope\": scope },",
@@ -1995,7 +2044,7 @@ function renderTailnetWebDocument(nonce: string, state: TailnetWebPageState): st
     "      });",
     "      const body = await response.json();",
     "      if (!response.ok || !body.ok || !body.attachment || typeof body.attachment.id !== \"string\" || body.attachment.scope !== scope) {",
-    "        throw new Error(body.error || \"image upload failed\");",
+    "        throw refused(body.error);",
     "      }",
     "      ids.push(body.attachment.id);",
     "    }",
@@ -2006,28 +2055,76 @@ function renderTailnetWebDocument(nonce: string, state: TailnetWebPageState): st
     "    stream = null;",
     "    activeScope = null;",
     "  }",
+    "  const waiting = document.getElementById(\"waiting\");",
+    "  const isolation = document.getElementById(\"isolation\");",
+    "  const isolationOff = document.getElementById(\"isolation-off\");",
+    "  const isolationEffect = document.getElementById(\"isolation-effect\");",
+    "  document.getElementById(\"isolation-text\").textContent = message(\"inputActionBar.conversationIsolationLabel\");",
+    "  isolationEffect.textContent = message(\"inputActionBar.conversationIsolationEffect\");",
+    "  // A row that does not fit: the checkbox takes the last row, so that its warning stands right below it.",
+    "  const composeMore = document.getElementById(\"compose-more\");",
+    "  function placeIsolation() {",
+    "    composeMore.classList.remove(\"broken\");",
+    "    const first = [...composeMore.children].find((item) => item.offsetHeight > 0);",
+    "    const last = document.getElementById(\"logout\");",
+    "    composeMore.classList.toggle(\"broken\", first !== undefined && last.offsetTop >= first.offsetTop + first.offsetHeight);",
+    "  }",
+    "  window.addEventListener(\"resize\", placeIsolation);",
+    "  function showCompose() {",
+    "    const held = snapshot?.waitingMessages;",
+    "    const line = held ? workText(held.count === 1 ? \"waitingOne\" : \"waitingMany\", { count: held.count }) + (held.held ? \" · \" + workText(\"waitingHeld\") : \"\") : \"\";",
+    "    if (waiting.textContent !== line) waiting.textContent = line;",
+    "    waiting.hidden = line === \"\";",
+    "    isolation.hidden = snapshot?.isolationOff === undefined;",
+    "    if (!isolationOff.disabled) isolationOff.checked = snapshot?.isolationOff === true;",
+    "    isolationEffect.hidden = isolation.hidden || !isolationOff.checked;",
+    "    placeIsolation();",
+    "  }",
+    "  isolationOff.addEventListener(\"change\", async () => {",
+    "    const scope = snapshot?.scope;",
+    "    if (!scope) { showCompose(); return; }",
+    "    isolationOff.disabled = true;",
+    "    showCompose();",
+    "    commandStatus.textContent = \"\";",
+    "    try {",
+    "      const response = await request(boot.workDecisionPath, {",
+    "        method: \"POST\", headers: { \"content-type\": \"application/json\" },",
+    "        body: JSON.stringify({ id: crypto.randomUUID(), scope, kind: \"isolation\", input: { off: isolationOff.checked } }),",
+    "      });",
+    "      const result = await response.json();",
+    "      if (snapshot && response.ok && result.ok) snapshot.isolationOff = isolationOff.checked;",
+    "      else if (!response.ok || !result.ok) commandStatus.textContent = workText(\"isolationFailed\");",
+    "    } catch {",
+    "      commandStatus.textContent = workText(\"submissionUnknown\");",
+    "    }",
+    "    isolationOff.disabled = false;",
+    "    showCompose();",
+    "    scheduleRefresh(false, 0);",
+    "  });",
     "  async function refresh(restart) {",
     "    try {",
     "      snapshotSequence++;",
     "      const response = await request(endpoint + \"/snapshot\");",
     "      const body = await response.json();",
     "      if (pageEnded) return;",
-    "      if (!response.ok || !body.ok) throw new Error(body.error || \"snapshot failed\");",
+    "      if (!response.ok || !body.ok) throw refused(body.error);",
     "      snapshot = body.snapshot;",
     "      workReviews.update(snapshot);",
-    "      assistant.textContent = snapshot.assistantText || workText(\"noReply\");",
-    "      setStatus(workText(snapshot.busy ? \"busy\" : \"connected\"));",
-    "      if (!snapshot.busy) activeTurnId = null;",
-    "      cancelTurn.hidden = activeTurnId === null || !snapshot.busy;",
-    "      if (boot.canControl) command.hidden = false;",
+    "      showAssistant(snapshot.assistantText);",
+    "      setStatus(snapshot.busy ? workText(\"connected\") + \" · \" + workText(\"busy\") : workText(\"connected\"));",
+    "      activeTurnId = snapshot.busy && snapshot.ownTurn || null;",
+    "      cancelTurn.hidden = activeTurnId === null;",
+    "      if (boot.canControl) command.hidden = attach.hidden = false;",
+    "      showCompose();",
     "      if (restart || activeScope !== snapshot.scope) startEvents(snapshot.scope, snapshot.cursor);",
     "    } catch (error) {",
     "      if (pageEnded) return;",
     "      snapshot = null;",
-    "      command.hidden = true;",
+    "      command.hidden = attach.hidden = true;",
+    "      showCompose();",
     "      stopStream();",
-    "      const code = error instanceof Error ? error.message : \"snapshot failed\";",
-    "      const text = workText(\"snapshotFailed\", { code });",
+    "      const code = error?.code;",
+    "      const text = refusalText(code, \"snapshotFailed\");",
     "      if ([\"web-session-revoked\", \"web-session-required\", \"tailnet-owner-identity-unavailable\", \"tailnet-owner-identity-mismatch\", \"tailnet-role-required\"].includes(code)) { requireReauthorization(); return; }",
     "      else workReviews.clear(text);",
     "      setStatus(text);",
@@ -2134,15 +2231,16 @@ function renderTailnetWebDocument(nonce: string, state: TailnetWebPageState): st
     "        }),",
     "      });",
     "      const body = await response.json();",
-    "      if (!response.ok || !body.ok) throw new Error(body.error || \"command failed\");",
-    "      activeTurnId = body.turn && typeof body.turn.id === \"string\" ? body.turn.id : null;",
+    "      if (!response.ok || !body.ok) throw refused(body.error);",
+    "      if (!body.waiting) activeTurnId = body.turn && typeof body.turn.id === \"string\" ? body.turn.id : null;",
     "      cancelTurn.hidden = activeTurnId === null;",
     "      input.value = \"\";",
     "      attachments.value = \"\";",
+    "      showAttached();",
     "      commandStatus.textContent = workText(body.duplicate ? \"alreadyReceived\" : \"received\");",
     "      scheduleRefresh(false, 0);",
     "    } catch (error) {",
-    "      commandStatus.textContent = error instanceof Error ? error.message : workText(\"sendFailed\");",
+    "      commandStatus.textContent = refusalText(error?.code, \"sendFailed\");",
     "    }",
     "  });",
     "  cancelTurn.addEventListener(\"click\", async () => {",
@@ -2158,19 +2256,19 @@ function renderTailnetWebDocument(nonce: string, state: TailnetWebPageState): st
     "        body: JSON.stringify({ id, type: \"turn.cancel-own\", turnId: activeTurnId, scope: snapshot.scope }),",
     "      });",
     "      const body = await response.json();",
-    "      if (!response.ok || !body.ok) throw new Error(body.error || \"cancel failed\");",
+    "      if (!response.ok || !body.ok) throw refused(body.error);",
     "      activeTurnId = null;",
     "      cancelTurn.hidden = true;",
     "      commandStatus.textContent = workText(\"cancelled\");",
     "      scheduleRefresh(false, 0);",
     "    } catch (error) {",
-    "      commandStatus.textContent = error instanceof Error ? error.message : workText(\"cancelFailed\");",
+    "      commandStatus.textContent = refusalText(error?.code, \"cancelFailed\");",
     "    }",
     "  });",
     "  logout.addEventListener(\"click\", async () => {",
     "    pageEnded = true;",
     "    snapshot = null;",
-    "    command.hidden = true;",
+    "    command.hidden = attach.hidden = true;",
     "    workReviews.revoke(workText(\"disconnected\"));",
     "    try { await request(endpoint + \"/logout\", { method: \"POST\" }); } finally {",
     "      stopStream();",
@@ -2275,8 +2373,18 @@ async function routeControllerCommand(
     case "idempotency-conflict":
       sendJson(res, 409, { ok: false, error: "idempotency-conflict" });
       return;
+    case "waiting":
+      sendJson(res, 202, {
+        ok: true,
+        accepted: true,
+        waiting: true,
+        command: { id: decoded.command.id, scope: scope.value },
+      });
+      return;
     case "streaming-active":
-      sendJson(res, 409, { ok: false, error: "streaming-active" });
+    case "attachment-while-running":
+    case "queue-full":
+      sendJson(res, 409, { ok: false, error: submitted });
       return;
     case "command-outcome-unknown":
       sendJson(res, 409, { ok: false, error: "command-outcome-unknown" });
@@ -2856,6 +2964,9 @@ function createTailnetControllerBroker(
   const ownerId = randomUUID();
   // Keep failed receipt persistence blocked locally and reserved durably so restart cannot replay uncertain work.
   const outcomeUnknownKeys = new Set<string>();
+  // The receipt store calls a same-owner reservation a duplicate before the
+  // profile has decided. A concurrent retry must see that same decision.
+  const admissions = new Map<string, Promise<ControllerSubmitResult>>();
   const settle = async (keyDigest: string): Promise<void> => {
     try {
       await receiptStore.settle({ keyDigest, ownerId });
@@ -2874,17 +2985,20 @@ function createTailnetControllerBroker(
       return false;
     }
   };
+  const actorOf = (pairedShare: TailnetPairedShareAuthorization) => createTailnetControllerActor(
+    pairedShare.actorId.slice("tailnet:".length),
+    {
+      pairedShare: pairedShare.pairedShare,
+      pairedShareGuard: pairedShare.pairedShareGuard,
+    },
+  );
 
   return {
+    ownTurn: (pairedShare) => commandPort.ownTurn?.(actorOf(pairedShare)),
+
     async submit(command, privateConversationId, pairedShare, current): Promise<ControllerSubmitResult> {
       // Startup refuses a controller without owner pairing, so every submitted command carries a paired share.
-      const actor = createTailnetControllerActor(
-        pairedShare.actorId.slice("tailnet:".length),
-        {
-          pairedShare: pairedShare.pairedShare,
-          pairedShareGuard: pairedShare.pairedShareGuard,
-        },
-      );
+      const actor = actorOf(pairedShare);
       const keyDigest = controllerReceiptKeyDigest(actor.actorId, command.id);
       let reservation;
       try {
@@ -2908,10 +3022,14 @@ function createTailnetControllerBroker(
       }
       if (!admitted) return "authority-revoked";
       switch (reservation.kind) {
-        case "duplicate":
-          return outcomeUnknownKeys.has(keyDigest)
-            ? "command-outcome-unknown"
-            : "duplicate";
+        case "duplicate": {
+          const pending = admissions.get(keyDigest);
+          if (pending) {
+            const result = await pending;
+            if (result !== "accepted") return result;
+          }
+          return outcomeUnknownKeys.has(keyDigest) ? "command-outcome-unknown" : "duplicate";
+        }
         case "outcome-unknown":
           return "command-outcome-unknown";
         case "conflict":
@@ -2978,23 +3096,45 @@ function createTailnetControllerBroker(
         log?.("controller command admission threw; replay is blocked");
         return "command-outcome-unknown";
       }
-      if (submission === null) {
+      if (submission === null || submission.refused) {
         if (claim !== undefined) attachmentStore.release(claim);
-        return await releaseReceipt(keyDigest) ? "streaming-active" : "command-outcome-unknown";
+        if (!await releaseReceipt(keyDigest)) return "command-outcome-unknown";
+        return submission?.refused ?? "streaming-active";
       }
 
-      try {
-        if (claim !== undefined) attachmentStore.commit(claim);
-      } catch {
+      const { admitted: registration, waiting, completion } = submission;
+      const image = claim;
+      const accept = (): ControllerSubmitResult => {
+        try {
+          if (image !== undefined) attachmentStore.commit(image);
+        } catch {
+          outcomeUnknownKeys.add(keyDigest);
+          log?.("controller attachment commit failed; replay is blocked");
+          return "command-outcome-unknown";
+        }
+        void completion.then(() => settle(keyDigest), () => settle(keyDigest));
+        return waiting ? "waiting" : "accepted";
+      };
+      if (waiting || !registration) return accept();
+
+      // Observe a possible early rejection without settling a receipt for
+      // work that never started. Never wait for the model here.
+      void completion.catch(() => {});
+      const decision = registration.then(async (started): Promise<ControllerSubmitResult> => {
+        if (started) return accept();
+        if (image !== undefined) attachmentStore.release(image);
+        if (!await releaseReceipt(keyDigest)) return "command-outcome-unknown";
+        return isPairedShareCurrent(pairedShare) ? "receipt-unavailable" : "authority-revoked";
+      }, () => {
         outcomeUnknownKeys.add(keyDigest);
-        log?.("controller attachment commit failed; replay is blocked");
-        return "command-outcome-unknown";
+        return "command-outcome-unknown" as const;
+      });
+      admissions.set(keyDigest, decision);
+      try {
+        return await decision;
+      } finally {
+        admissions.delete(keyDigest);
       }
-      void submission.completion.then(
-        () => settle(keyDigest),
-        () => settle(keyDigest),
-      );
-      return "accepted";
     },
 
     revalidatePairedTurns(): void {

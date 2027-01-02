@@ -63,15 +63,15 @@ describe("concurrent project rule loading", () => {
     expect(scopes.policyVersionFor(project)).toBeDefined();
   });
 
-  it("clears a failed shared load so the next load can recover", async () => {
+  it("reports a file that cannot be read as unknown rules, and the next load can recover", async () => {
     const location = projectRulesLocation(directory, project);
     mkdirSync(location.filePath, { recursive: true });
-    const failed = await Promise.allSettled([scopes.ensureLoaded(project), scopes.ensureLoaded(nested)]);
-    expect(failed.map(result => result.status)).toEqual(["rejected", "rejected"]);
+    const failed = await Promise.all([scopes.ensureLoaded(project), scopes.ensureLoaded(nested)]);
+    for (const state of failed) expect(state).toMatchObject({ ok: false, error: { message: expect.stringContaining(location.filePath) } });
     expect(scopes.getRevision()).toBe(0);
     rmSync(location.filePath, { recursive: true });
     mkdirSync(dirname(location.filePath), { recursive: true });
     expect(await scopes.ensureLoaded(project)).toMatchObject({ ok: true, rules: [] });
-    expect(scopes.getRevision()).toBe(0);
+    expect(scopes.getRevision()).toBe(1);
   });
 });

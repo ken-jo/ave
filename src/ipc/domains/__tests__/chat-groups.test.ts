@@ -1,3 +1,5 @@
+import { holdUntilSettingsRead, settingsWereRead } from "../../../data/settings-read-state.js";
+import type { TurnCallbacks } from "../../../engine/turn/types.js";
 import { turnExtensionPolicyContext } from "../../../shared/turn-extension-policy.js";
 import { testSurface } from "../../../__tests__/support/approval-surface.js";
 import { deferred } from "../../../__tests__/support/deferred.js";
@@ -20,8 +22,10 @@ import { SessionGoalStore } from "../../../main/session-goal-store.js";
 import type { SessionGoal } from "../../../shared/session-goal.js";
 import { approvalSurfaceRegistry } from "../../../permissions/approval-surface-registry.js";
 import { installNativeChatWindow, nativeChatFrameEvent } from "../../../__tests__/support/native-chat-window.js";
-import { isRemoteControllerBoundToSession, type RemoteControllerAuthority } from "../../../shared/chat-origin.js";
+import { isOwnersConnection, isRemoteControllerBoundToSession, type RemoteControllerAuthority } from "../../../shared/chat-origin.js";
 import type { ConversationInputReply } from "../../../shared/conversation-input-command.js";
+import { SessionMetadataUnreadableError } from "../../../memory/session-metadata-read.js";
+import { storedMetadata } from "../../../__tests__/support/stored-metadata.js";
 
 // What preload sends once it consumed the click's gesture token: main runs a replay as the user's turn only with it.
 const KEYBOARD_GESTURE = { inputOrigin: "user-keyboard", userActivation: true } as const;
@@ -54,6 +58,7 @@ vi.mock("electron", () => ({
 
 // Releasing a group must end its stream to the desktop.
 const unsubscribes: ReturnType<typeof vi.fn>[] = [];
+const replaceDamagedMetadata = vi.fn(async () => "/copy.bak");
 vi.mock("../../../boot/desktop-turn-stream.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../../boot/desktop-turn-stream.js")>();
   return {
@@ -223,7 +228,8 @@ async function registerWithGroups(
       markMainActiveResume: vi.fn(async () => undefined),
       saveSessionMetadata: vi.fn(async () => undefined),
       updateSessionMetadata: vi.fn(async () => undefined),
-      loadSessionMetadata: vi.fn((_id: string) => null),
+      readSessionMetadataStrict: vi.fn((_id: string) => storedMetadata(null)),
+      replaceDamagedMetadata,
       saveSession: vi.fn(async () => undefined),
       pruneCheckpointsDiscardedByRewind: vi.fn(async () => undefined),
       listSessions: vi.fn(() => []),
@@ -238,9 +244,10 @@ async function registerWithGroups(
     save: async (sessionId, goal) => { goalDisk.set(sessionId, goal); },
   });
 
-  registerChatHandlers({
+  const surfaceRuntime = createConversationSurfaceRuntime();
+  const deps = {
     conversationLoop: main,
-    conversationSurfaceRuntime: createConversationSurfaceRuntime(),
+    conversationSurfaceRuntime: surfaceRuntime,
     chatGroupLifecycle: lifecycle,
     settingsService: {
       get: vi.fn((key?: string) => (key === "llm" ? fakeLlmSettings() : {})),
@@ -250,9 +257,10 @@ async function registerWithGroups(
     sessionGoalStore,
     getMainWindow: vi.fn(() => window ?? null),
     ...(approvalGate && { approvalGate }),
-  } as unknown as Parameters<typeof registerChatHandlers>[0]);
+  } as unknown as Parameters<typeof registerChatHandlers>[0];
+  registerChatHandlers(deps);
   const invoke = (channel: string, ...args: unknown[]) => handlers.get(channel)!(nativeChatFrameEvent(), ...args);
-  return { main, groups, createGroupLoop, onLoopCleaned, invoke, memoryManager, sessionGoalStore, lifecycle };
+  return { main, groups, createGroupLoop, onLoopCleaned, invoke, memoryManager, sessionGoalStore, lifecycle, deps, surfaceRuntime };
 }
 
 function fakeRenderer(): {
@@ -278,6 +286,18 @@ describe("ave:chat:* with chat groups", () => {
     turnReviewOverride.run = undefined;
     vi.clearAllMocks();
     await installNativeChatWindow();
+  });
+
+  it("refuses a send while the settings cannot be read, so the message stays in the composer", async () => {
+    const { invoke, main } = await registerWithGroups();
+    const runTurn = vi.fn();
+    Object.assign(main, { runTurn });
+    holdUntilSettingsRead("/ave/config/settings.json");
+    try {
+      await expect(invoke(CHANNELS.chat.send, { input: "Hello", ...KEYBOARD_GESTURE }, MAIN_CHAT_GROUP_ID))
+        .resolves.toEqual({ ok: false, error: "settings-not-read" });
+    } finally { settingsWereRead(); }
+    expect(runTurn).not.toHaveBeenCalled();
   });
 
   it.each([false, true])("refuses a send for the previous session without starting or interrupting a turn (%s)", async (interrupt) => {
@@ -401,6 +421,80 @@ describe("ave:chat:* with chat groups", () => {
     expect(rows.map((row) => row.typed)).toEqual([true, undefined]);
   });
 
+  describe("a message sent from the paired page while an answer runs", () => {
+    async function answering() {
+      const { createConversationCommandPort, createTailnetControllerActor } = await import("../../../main/conversation-command-port.js");
+      const { invoke, main, deps, surfaceRuntime } = await registerWithGroups();
+      main.hasProvider.mockReturnValue(true);
+      const share = { current: true };
+      const actor = createTailnetControllerActor("a".repeat(64), {
+        pairedShare: { pairingId: crypto.randomUUID(), pairingEpoch: 1, shareId: crypto.randomUUID(), shareEpoch: 1, scope: crypto.randomUUID() },
+        pairedShareGuard: { isCurrent: () => share.current, refreshCurrent: async () => share.current },
+      });
+      const port = createConversationCommandPort(deps, surfaceRuntime);
+      const turns: { input: string; options: Record<string, unknown>; end: () => void }[] = [];
+      Object.assign(main, { runTurn: (input: string, ...args: unknown[]) => new Promise((resolve) => {
+        const options = args.find((arg) => typeof arg === "object" && arg !== null && "inputOrigin" in arg) as Record<string, unknown>;
+        (args.find((arg) => typeof arg === "object" && arg !== null && "onEvent" in arg) as { onEvent?: (event: unknown) => void } | undefined)?.onEvent?.({ kind: "turn.started" });
+        turns.push({ input, options, end: () => { resolve({ text: "", toolCalls: [], route: "default", stopReason: "end_turn" }); } });
+      }) });
+      const queue = async (command: object) => await invoke(CHANNELS.chat.queueInput, command, MAIN_CHAT_GROUP_ID) as Extract<ConversationInputReply, { ok: true }>;
+      const { snapshot: { generation } } = await queue({ kind: "snapshot" });
+      void invoke(CHANNELS.chat.send, { ...KEYBOARD_GESTURE, input: "at the desk" }, MAIN_CHAT_GROUP_ID);
+      await vi.waitFor(() => expect(turns).toHaveLength(1));
+      const fromPage = (input: string, mark: string, attachments?: unknown[]) => port.submit?.(actor, {
+        kind: "message.send", payload: { input, ...(attachments && { attachments }) },
+        publicTurn: { turnId: `tailnet-turn_${mark.repeat(43)}`, abortController: new AbortController() },
+      });
+      return { queue, turns, port, actor, share, fromPage, atDesk: (text: string) => queue({ kind: "add", mode: "queue", generation, text }) };
+    }
+
+    it("waits in the desk's list and runs in its turn with the page's own authority", async () => {
+      const { queue, turns, port, actor, fromPage, atDesk } = await answering();
+      expect(fromPage("from the phone", "A")).toMatchObject({ waiting: true });
+      await atDesk("typed later");
+      fromPage("again from the phone", "B");
+      expect((await queue({ kind: "snapshot" })).snapshot.rows).toMatchObject([
+        { text: "from the phone", mode: "queue", fromPage: true }, { text: "typed later" }, { text: "again from the phone", fromPage: true },
+      ]);
+      expect(port.ownTurn?.(actor)).toBeUndefined();
+      const own = [];
+      for (let index = 0; index < 4; index += 1) {
+        await vi.waitFor(() => expect(turns).toHaveLength(index + 1));
+        own.push(port.ownTurn?.(actor)?.at(-1));
+        turns[index].end();
+      }
+      expect(own).toEqual([undefined, "A", undefined, "B"]);
+      expect(turns.map(({ input, options }) => [input, options.inputOrigin, (options.remoteControllerAuthority as RemoteControllerAuthority | undefined)?.actorId])).toEqual([
+        ["at the desk", "user-keyboard", undefined],
+        ["from the phone", "tailnet-surface", actor.actorId],
+        ["typed later", "queue-auto", undefined],
+        ["again from the phone", "tailnet-surface", actor.actorId],
+      ]);
+      // The same origin and connection as a message that goes out at once: an address written in it opens as in typed-own-address.test.ts.
+      expect(turns.map(({ options }) => isOwnersConnection(options.remoteControllerAuthority as RemoteControllerAuthority | undefined))).toEqual([false, true, false, true]);
+      await vi.waitFor(async () => expect((await queue({ kind: "snapshot" })).snapshot.rows).toEqual([]));
+    });
+
+    it("does not run once the share has ended, and holds up nothing else", async () => {
+      const { queue, turns, share, fromPage, atDesk } = await answering();
+      fromPage("from the phone", "A");
+      await atDesk("typed later");
+      share.current = false;
+      turns[0].end();
+      await vi.waitFor(() => expect(turns.map(({ input }) => input)).toEqual(["at the desk", "typed later"]));
+      expect((await queue({ kind: "snapshot" })).snapshot.rows).toMatchObject([{ text: "from the phone", delivery: { state: "paused", reason: "remote-controller-revoked" } }]);
+      turns[1].end();
+    });
+
+    it("says why a message with an image cannot wait", async () => {
+      const { queue, turns, fromPage } = await answering();
+      expect(fromPage("look", "A", [{ type: "image" }])).toMatchObject({ refused: "attachment-while-running" });
+      expect((await queue({ kind: "snapshot" })).snapshot.rows).toEqual([]);
+      turns[0].end();
+    });
+  });
+
   it("names its group or is refused — there is no default tile", async () => {
     const { invoke, createGroupLoop } = await registerWithGroups();
     await expect(invoke(CHANNELS.chat.listCustomCommands)).rejects.toThrow("chat-group-required");
@@ -445,7 +539,7 @@ describe("ave:chat:* with chat groups", () => {
     Object.assign(main, { deps: { skillMemory: { queueArchive } } });
     Object.assign(memoryManager.sessions, {
       hasSessionMetadataFile: (sessionId: string) => sessionId === id,
-      loadSessionMetadata: (sessionId: string) => sessionId === id ? { archivedAt, projectRoot } : null,
+      readSessionMetadataStrict: (sessionId: string) => storedMetadata(sessionId === id ? { archivedAt, projectRoot } : null),
       updateSessionRowFields: async (_id: string, fields: { archivedAt: string | null }) => { archivedAt = fields.archivedAt; },
     });
     const archive = (archived: boolean) => invoke(CHANNELS.chat.sessionUpdate, { sessionId: id, archived });
@@ -473,6 +567,74 @@ describe("ave:chat:* with chat groups", () => {
     await turnExtensionPolicyContext.run({ allowExternalHooks: true, withholdSessionAuthority: true, autonomousHostCommands: true },
       () => sessionGoalStore.set(sessionId, "finish the goal"));
     await vi.waitFor(() => expect(turns).toEqual([[expect.objectContaining({ inputOrigin: "queue-auto", continuesGoal: true }), undefined]]));
+  });
+
+  it("pauses the goal when a turn of its chat ends at the usage limit", async () => {
+    const { main, sessionGoalStore } = await registerWithGroups();
+    const sessionId = main.getSessionId();
+    const runTurn = vi.fn(async (_input: string, callbacks?: TurnCallbacks) => {
+      callbacks?.onError?.("limit", "stream-error", "rate-limit");
+      return { text: "", toolCalls: [], route: "default", stopReason: "stream-error" };
+    });
+    Object.assign(main, { runTurn });
+    await sessionGoalStore.set(sessionId, "finish the goal");
+    await vi.waitFor(() => expect(sessionGoalStore.get(sessionId)).toMatchObject({ status: "paused", pausedBecause: "usage-limit", round: 1 }));
+    expect(runTurn).toHaveBeenCalledTimes(1);
+  });
+
+  // Each turn runs until it is aborted, except the person's message, which ends by itself.
+  async function goalTurnRunning() {
+    const fixture = await registerWithGroups();
+    const sessionId = fixture.main.getSessionId();
+    const inputs: string[] = [];
+    Object.assign(fixture.main, { runTurn: async (input: string, _callbacks: TurnCallbacks, direct: AbortSignal | undefined, options?: { abortSignal?: AbortSignal }) => {
+      const signal = direct ?? options?.abortSignal;
+      if (!signal) throw new Error("the turn has no signal");
+      inputs.push(input === "look at this first" ? "person" : "goal");
+      if (inputs.at(-1) === "goal") await new Promise<void>((resolve) => { signal.addEventListener("abort", () => { resolve(); }, { once: true }); });
+      return { text: "", toolCalls: [], route: "default", stopReason: signal.aborted ? "interrupted" : "end_turn" };
+    } });
+    await fixture.sessionGoalStore.set(sessionId, "finish the goal");
+    await vi.waitFor(() => expect(inputs).toEqual(["goal"]));
+    return { ...fixture, inputs, goal: () => fixture.sessionGoalStore.get(sessionId) };
+  }
+
+  it("waits after the person stops a turn of the goal, paused without a reason", async () => {
+    const { invoke, inputs, goal } = await goalTurnRunning();
+    await expect(Promise.resolve(invoke(CHANNELS.chat.abort, MAIN_CHAT_GROUP_ID))).resolves.toEqual({ ok: true });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(inputs).toEqual(["goal"]);
+    expect(goal()).toMatchObject({ status: "paused", round: 1 });
+    expect(goal()).not.toHaveProperty("pausedBecause");
+  });
+
+  it("starts no turn of the goal that the person stopped while it was prepared", async () => {
+    const { invoke, main, sessionGoalStore } = await registerWithGroups();
+    const runTurn = vi.fn(async () => ({ text: "", toolCalls: [], route: "default", stopReason: "end_turn" }));
+    Object.assign(main, { runTurn });
+    let goOn = () => {};
+    const held = new Promise<void>((resolve) => { goOn = resolve; });
+    const expansion = vi.spyOn(fileMentionContext, "expandFileMentionContext").mockImplementationOnce(async (_loop, input) => { await held; return { input }; });
+    try {
+      await sessionGoalStore.set(main.getSessionId(), "finish the goal");
+      await vi.waitFor(() => expect(expansion).toHaveBeenCalledOnce());
+      const stopping = Promise.resolve(invoke(CHANNELS.chat.abort, MAIN_CHAT_GROUP_ID));
+      await new Promise((resolve) => setImmediate(resolve));
+      goOn();
+      await stopping;
+      expect(runTurn).not.toHaveBeenCalled();
+      const goal = sessionGoalStore.get(main.getSessionId());
+      expect(goal).toMatchObject({ status: "paused" });
+      expect(goal).not.toHaveProperty("pausedBecause");
+    } finally { goOn(); expansion.mockRestore(); }
+  });
+
+  it("goes on with the goal after a message of the person that replaces its turn", async () => {
+    const { invoke, inputs, goal } = await goalTurnRunning();
+    await invoke(CHANNELS.chat.send, { input: "look at this first", ...KEYBOARD_GESTURE, interrupt: true }, MAIN_CHAT_GROUP_ID);
+    await vi.waitFor(() => expect(inputs).toEqual(["goal", "person", "goal"]));
+    expect(goal()).toMatchObject({ status: "running", round: 2 });
+    await invoke(CHANNELS.chat.abort, MAIN_CHAT_GROUP_ID);
   });
 
   it.each([{ operation: "send", pausingGoal: false }, { operation: "send", pausingGoal: true },
@@ -932,7 +1094,13 @@ describe("ave:chat:* with chat groups", () => {
     expect(refusedBack).toMatchObject({ ok: false, error: "session-open-in-other-group", holderChatGroupId: "group-2" });
     expect(main.resetAndResume).not.toHaveBeenCalled();
 
+    second.resetAndResume.mockRejectedValueOnce(new SessionMetadataUnreadableError());
+    expect(await invoke(CHANNELS.chat.sessionResume, sessionUuid("session-archived"), "group-2"))
+      .toMatchObject({ ok: false, error: "session-unreadable" });
+    expect(replaceDamagedMetadata).not.toHaveBeenCalled();
+    second.resetAndResume.mockRejectedValueOnce(new SessionMetadataUnreadableError(true));
     const loaded = await invoke(CHANNELS.chat.sessionResume, sessionUuid("session-archived"), "group-2");
+    expect(loaded).toMatchObject({ savedDetailsCopy: "/copy.bak" });
     expect(loaded).toMatchObject({ ok: true });
     expect(second.resetAndResume).toHaveBeenCalledWith(sessionUuid("session-archived"));
   });

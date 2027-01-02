@@ -98,7 +98,7 @@ describe("user hook event contract", () => {
       if (mode === "invalid") expect(invocation.reason).toContain("not valid decision JSON");
       if (mode === "slow") expect(invocation).toMatchObject({ timedOut: true, reason: "hook timed out after 100ms" });
       if (mode === "decision") expect(invocation.reason).toBe("Review required");
-      if (mode === "spawn-failure") expect(invocation.reason).toContain("hook spawn error");
+      if (mode === "spawn-failure") expect(invocation).toMatchObject({ failure: "spawn-error", reason: expect.stringContaining("ave-nonexistent-hook-program") });
       // Only a deliberate block may continue a stopped run; failures never do.
       const feedback = ({ block: "Policy requires a focused correction before proceeding.", decision: "Review required" } as Record<string, string>)[mode];
       expect(invocation.blockFeedback).toBe(feedback);

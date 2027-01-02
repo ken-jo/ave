@@ -50,6 +50,19 @@ describe("HomeContentReview", () => {
     await waitFor(() => expect(screen.getAllByTestId("home-trust-row")).toHaveLength(2));
   });
 
+  it.each([
+    ["permissions.json", "permissions.json", "permissionsTab.homeTrustReasonRulesDamaged"],
+    [`permissions/project-rules/${"3f".repeat(32)}.json`, "permissions/project-rules/3f3f3f3f….json", "permissionsTab.homeTrustReasonProjectRulesDamaged"],
+  ])("says what damaged rules in %s stop, and that removal keeps a copy", async (key, shown, reason) => {
+    install(review({ approveAllOffered: false, rows: [
+      { key, path: `/home/u/.ave/${key}`, kind: "file", hash: "a".repeat(64), reason: "changed", approvable: false, damaged: true },
+    ] }));
+    render(<HomeContentReview />);
+    expect(await screen.findByTestId("home-trust-row")).toHaveTextContent(`${shown}${t(reason)}`);
+    fireEvent.click(screen.getByTestId("home-trust-remove"));
+    expect(await screen.findByText(t("permissionsTab.homeTrustRemoveDamagedDescription", { path: shown }))).toBeInTheDocument();
+  });
+
   it("says that a damaged list cannot be used and offers only removal", async () => {
     install(review({ approveAllOffered: false, rows: [
       { key: "plugins/registry.json", path: "/home/u/.ave/plugins/registry.json", kind: "file", hash: "a".repeat(64), reason: "changed", approvable: false, damaged: true },

@@ -9,7 +9,7 @@
  */
 import { closeSync, constants, fstatSync, lstatSync, openSync, readdirSync, readFileSync, readSync, rmdirSync, statSync, unlinkSync, writeFileSync, type Stats, type WriteFileOptions } from "node:fs";
 import { isMemoryNoteFilename } from "./memory-note-name.js";
-import { dirname, join, relative, resolve, sep } from "node:path";
+import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { randomUUID } from "node:crypto";
 import { sha256Hex } from "../lib/hex-digest-equal.js";
 import { isMissingPathError, setAtomicWriteGuard, type AsyncAtomicWriteTicket, type AtomicWriteTicket } from "../lib/atomic-file.js";
@@ -19,7 +19,7 @@ import { AveHomeConfigurationNotOwnerError, isAveHomeConfigurationOwner, readAve
 import { check, runChecksAsync, runChecksSync, type Checks } from "./sync-async-checks.js";
 import { readWindowsBootDacls, readWindowsDacls, windowsOwnerRules, type WindowsDaclFacts } from "./windows-path-facts.js";
 import { isWindowsWorkspaceForeignWriter, WINDOWS_WORKSPACE_TRUSTED_WRITERS } from "./windows-home-boundary.js";
-import { withAveHomeAuthorityLock } from "./ave-home-authority.js";
+import { bindAveHomeFilesSync, withAveHomeAuthorityLock } from "./ave-home-authority.js";
 import { isWindowsPathKindHelperUnavailable, RESTART, windowsPathKindHelperUnavailable } from "./windows-paths/path-kind-errors.js";
 import { isPendingAgentsMdEdit } from "./agents-md-contract.js";
 
@@ -228,14 +228,15 @@ function assertNoLinkBelow(home: string, path: string): Stats | undefined {
 }
 
 /** The bytes of one regular file read through a no-follow handle whose identity matches its pinned entry, or undefined when absent. */
-function readRegularFile(path: string, pinned?: Stats): { bytes: Buffer; uid: number } {
+function readRegularFile(path: string, pinned?: Stats, maxBytes = AVE_HOME_INPUT_MAX_BYTES): { bytes: Buffer; uid: number } {
   if (pinned && !pinned.isFile()) throw new LinkedInputError(path);
   const flags = process.platform === "win32" ? 0 : constants.O_NONBLOCK | (pinned ? constants.O_NOFOLLOW : 0);
   const descriptor = openSync(path, constants.O_RDONLY | flags);
   try {
     const opened = fstatSync(descriptor);
     if (!opened.isFile() || (pinned && (opened.ino !== pinned.ino || opened.dev !== pinned.dev))) throw new Error(`${path} changed while it was opened`);
-    if (opened.size > AVE_HOME_INPUT_MAX_BYTES) throw new AveHomeInputSizeLimitError(`${path} exceeds the size limit`);
+    if (maxBytes === Infinity) return { bytes: readFileSync(descriptor), uid: opened.uid };
+    if (opened.size > maxBytes) throw new AveHomeInputSizeLimitError(`${path} exceeds the size limit`);
     const bytes = Buffer.alloc(opened.size);
     let filled = 0;
     while (filled < bytes.length) {
@@ -356,13 +357,17 @@ function verdict(trust: ActiveTrust, key: string, hash: string, uids: Iterable<n
  * under test behaves as before; a home refused at boot still reads untrusted.
  */
 /** @authorityBoundary */
-export function readAveHomeInputSync(path: string, { requireRegularFile = false, reuseUnchanged = false } = {}): AveHomeInput {
+export function readAveHomeInputSync(path: string, {
+  requireRegularFile = false, reuseUnchanged = false, uncoveredMaxBytes = AVE_HOME_INPUT_MAX_BYTES,
+} = {}): AveHomeInput {
   const gate = gateFor(path);
   // A file that is (or sits inside) a first-level item of skills/, agents/ or commands/ is vouched for by that whole item.
   if (gate !== undefined && gate.kind !== "file" && gate.kind !== "note") return readThroughEntry(gate.trust.home, gate.key, path);
   if (gate === undefined) {
     if (isInRefusedAveHome(path)) return readRefusedInput(path);
-    try { return { status: "trusted", bytes: requireRegularFile ? readRegularFile(path).bytes : readFileSync(path) }; }
+    // Only ordinary stores can opt out of the manifest limit. The refused-home
+    // and covered-input paths always use the original limit.
+    try { return { status: "trusted", bytes: requireRegularFile ? readRegularFile(path, undefined, uncoveredMaxBytes).bytes : readFileSync(path) }; }
     catch (error) {
       if (isMissingPathError(error) && (!requireRegularFile || isRegularInputAbsent(path))) return { status: "absent" };
       throw error;
@@ -399,6 +404,19 @@ export function readAveHomeInputSync(path: string, { requireRegularFile = false,
   if (isPlaceholder(gate.trust, gate.key, read.bytes)) return { status: "absent" };
   const decision = verdict(gate.trust, gate.key, hash, [read.uid]);
   return decision.trusted ? { status: "trusted", bytes: read.bytes } : { status: "untrusted", bytes: read.bytes, reason: decision.reason };
+}
+
+const isRulesKey = (key: string) => key === "permissions.json" || key.startsWith("permissions/project-rules");
+
+/** Ave recorded a hash for this key, or for a file in this folder: what stood here held something Ave vouched for. */
+function isRecorded(trust: ActiveTrust, key: string): boolean {
+  return trust.manifest.entries[key] !== undefined || Object.keys(trust.manifest.entries).some((entry) => entry.startsWith(`${key}/`));
+}
+
+/** Whether the covered file at `path` was vouched for. A link, a folder or a closed folder in its place is then no empty file. */
+export function isAveHomeInputRecorded(path: string): boolean {
+  const gate = gateFor(path);
+  return gate !== undefined && gate.trust.unavailable === undefined && isRecorded(gate.trust, gate.key);
 }
 
 function isPlaceholder(trust: ActiveTrust, key: string, bytes: Buffer): boolean {
@@ -755,7 +773,8 @@ function listAveHomeCoveredInputs(home: string): CoveredInput[] {
   const keys = new Set<string>();
   const add = (rel: string, kind: "file" | "entry") => {
     const path = join(root, ...rel.split("/"));
-    if (!exists(path)) return;
+    // What cannot be looked at is there, as far as the review can tell.
+    try { if (!exists(path)) return; } catch { /* Its row says that it cannot be read. */ }
     const key = foldKey(rel);
     if (keys.has(key)) {
       // A second name with the same folded key: neither can be approved, since an approval could not say which one it vouches for.
@@ -767,7 +786,12 @@ function listAveHomeCoveredInputs(home: string): CoveredInput[] {
     found.push({ key, name: rel, path, kind });
   };
   const list = (rel: string): string[] => {
-    const listing = listDirectory(join(root, ...rel.split("/")));
+    let listing: ReturnType<typeof listDirectory>;
+    try { listing = listDirectory(join(root, ...rel.split("/"))); }
+    catch {
+      found.push({ key: foldKey(rel), name: rel, path: join(root, ...rel.split("/")), kind: "file", blocked: "unreadable" });
+      return [];
+    }
     if (listing.linked) found.push({ key: foldKey(rel), name: rel, path: join(root, ...rel.split("/")), kind: "file", blocked: "link" });
     return listing.names.filter((name) => !name.startsWith("."));
   };
@@ -1145,8 +1169,14 @@ function urlHost(url: unknown): string {
 export function summarizeAveHomeInput(key: string, current: { bytes?: Buffer; files?: readonly string[] }): string | undefined {
   if (current.files !== undefined) return listed(current.files);
   if (current.bytes === undefined) return undefined;
+  const text = current.bytes.toString("utf8");
+  // The file name is a hash. Ave writes the project first, so a cut-off file mostly still names it.
+  if (key.startsWith("permissions/project-rules/")) {
+    const project = /"projectRoot":\s*("(?:[^"\\]|\\.)*")/u.exec(text)?.[1];
+    try { return project === undefined ? undefined : String(JSON.parse(project)); } catch { return undefined; }
+  }
   let parsed: unknown;
-  try { parsed = JSON.parse(current.bytes.toString("utf8")); }
+  try { parsed = JSON.parse(text); }
   catch { return undefined; }
   const doc = record(parsed);
   if (doc === undefined) return undefined;
@@ -1178,9 +1208,11 @@ function isAccessReason(reason: AveHomeTrustReason): reason is "foreign-access" 
 
 function reviewRows(trust: ActiveTrust, isDamaged?: AveHomeDamageCheck): AveHomeTrustRow[] {
   const rows: AveHomeTrustRow[] = [];
+  // Rules that were vouched for, or may hold deny rules, and cannot be read: Ave refuses calls until the user sets them aside.
+  const held = (key: string, reason: AveHomeTrustReason) => isRulesKey(key) && (reason === "unreadable" || isRecorded(trust, key)) ? { damaged: true as const } : {};
   for (const input of listAveHomeCoveredInputs(trust.home)) {
     if (input.blocked !== undefined) {
-      rows.push({ key: input.name, path: input.path, kind: input.kind, reason: input.blocked, approvable: false });
+      rows.push({ key: input.name, path: input.path, kind: input.kind, reason: input.blocked, approvable: false, ...held(input.key, input.blocked) });
       continue;
     }
     const current = currentHash(input, trust.home);
@@ -1188,7 +1220,7 @@ function reviewRows(trust: ActiveTrust, isDamaged?: AveHomeDamageCheck): AveHome
     if (current === undefined) {
       let reason: AveHomeTrustReason = "unreadable";
       try { assertNoLinkBelow(trust.home, input.path); } catch (error) { if (error instanceof LinkedInputError) reason = "link"; }
-      rows.push({ key: input.name, path: input.path, kind: input.kind, reason, approvable: false });
+      rows.push({ key: input.name, path: input.path, kind: input.kind, reason, approvable: false, ...held(input.key, reason) });
       continue;
     }
     const decision = verdict(trust, input.key, current.hash, current.uids);
@@ -1429,7 +1461,12 @@ async function approveWithAgentsRefresh(
   return withAveHomeAuthorityLock(agents.path, () => retryOnFileLock(async () => approveReviewRows(snapshotId, keys, refresh)), { createTarget: false });
 }
 
-/** Delete one item of the served snapshot after the user confirmed (D4①), through no-follow removal: a link is removed, never followed. */
+/** Where a damaged item goes when the user removes it. The leading dot keeps the copy out of the covered folders. */
+function damagedCopyPath(row: AveHomeTrustRow): string {
+  return join(dirname(row.path), `.${basename(row.path)}.damaged-${row.hash?.slice(0, 12) ?? new Date().toISOString().replace(/[:.]/g, "-")}.bak`);
+}
+
+/** Delete one item of the served snapshot after the user confirmed (D4①), or set a damaged one aside, through no-follow removal: a link is removed, never followed. */
 export function removeAveHomeTrustItem(snapshotId: string, key: string): Promise<void> {
   const { trust, rows } = reviewTarget(snapshotId);
   if (!isAveHomeConfigurationOwner()) throw new AveHomeConfigurationNotOwnerError();
@@ -1437,7 +1474,9 @@ export function removeAveHomeTrustItem(snapshotId: string, key: string): Promise
   if (row === undefined) throw new AveHomeTrustReviewError("stale", "The review changed. Reopen it and try again.");
   if (row.scope === "home") throw new AveHomeTrustReviewError("not-approvable", "The Ave folder itself is never removed; repair its permissions.");
   assertAveHomeRootWritable(trust.home, row.path);
-  removeNoFollow(row.path, trust.home);
+  // A rename moves the name itself, so a link put here meanwhile is moved, never followed.
+  if (row.damaged || isRulesKey(foldKey(row.key))) bindAveHomeFilesSync(row.path).rename(row.path, damagedCopyPath(row));
+  else removeNoFollow(row.path, trust.home);
   reviewSnapshot = undefined;
   const manifestKey = foldKey(row.key);
   if (trust.manifest.entries[manifestKey] === undefined) return Promise.resolve();

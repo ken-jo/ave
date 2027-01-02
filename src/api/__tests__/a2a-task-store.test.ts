@@ -1,4 +1,9 @@
-import { describe, expect, it, vi } from "vitest";
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { basename, dirname, join } from "node:path";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
+import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
+import { openFeatureNamespace } from "../../main/storage/feature-namespace.js";
 import {
   A2ARole,
   A2ATaskState,
@@ -62,6 +67,45 @@ function makeStore(
 }
 
 describe("A2ATaskStore", () => {
+  it("retries I/O failures and incompatible versions without persisting an empty store", async () => {
+    const original = { version: 99, records: [] };
+    const storage = memoryNamespace(original);
+    vi.spyOn(storage.namespace, "readJson").mockRejectedValueOnce(Object.assign(new Error("locked"), { code: "EBUSY" }));
+    const write = vi.spyOn(storage.namespace, "writeJson");
+    const store = makeStore(storage);
+    await expect(store.get("profile-a", "missing")).rejects.toThrow("locked");
+    await expect(store.get("profile-a", "missing")).rejects.toThrow("a2a-task-store-unsupported-version");
+    expect(write).not.toHaveBeenCalled();
+    expect(storage.snapshot()).toEqual(original);
+    storage.replace({ version: 1, records: [] });
+    await expect(store.get("profile-a", "missing")).resolves.toBeNull();
+  });
+
+  it.each(["{broken", '{"version":1,"records":{}}', '{"version":1,"records":[null]}'])(
+    "preserves the original bytes on the first successful repair of %s", async (source) => {
+      const dir = mkdtempSync(join(tmpdir(), "ave-task-repair-"));
+      onTestFinished(() => cleanupTmpDir(dir));
+      const fileName = "tasks.json";
+      const path = join(dir, fileName);
+      writeFileSync(path, source, { mode: 0o600 });
+      const store = new A2ATaskStore({
+        fileName,
+        namespace: openFeatureNamespace(basename(dir), dirname(dir), { role: "ordinary" }),
+        maxTasks: 4, maxHistoryMessages: 8, now: clock(),
+      });
+      await expect(store.get("profile-a", "missing")).resolves.toBeNull();
+      expect(existsSync(`${path}.damaged.bak`)).toBe(false);
+      await expect(store.create({
+        handlerId: "profile-a",
+        childSessionId: "sub-b4c877df-aabd0315-0c46-4268-8bd9-11cf01fdb049",
+        contextId: "context-1",
+        message: userMessage("message-1"),
+      })).resolves.toMatchObject({ ok: true });
+      expect(readFileSync(`${path}.damaged.bak`)).toEqual(Buffer.from(source));
+      expect(JSON.parse(readFileSync(path, "utf8")).records).toHaveLength(1);
+    },
+  );
+
   it("persists only DLP-canonical messages and returns isolated snapshots", async () => {
     const storage = memoryNamespace();
     const store = makeStore(storage);

@@ -1,35 +1,42 @@
-import { existsSync } from "node:fs";
+import { acceptedTextKeeper, hookChange, readHookText, type HookChange, type HookTextFile } from "./hook-accepted-text.js";
+import { homeAsTilde } from "../shared/home-tilde.js";
+import { addressForDisplay } from "../shared/git-marketplace.js";
+import { isEntryMissing } from "../lib/entry-state.js";
 import { bindAveHomeFilesSync } from "../shared/ave-home-authority.js";
 import { join } from "node:path";
 import {
-  buildAcceptedAtMap,
+  changeHookList,
   defaultDisabledDir,
   defaultHooksDir,
   defaultLockfilePath,
-  diffAgainstLockfile,
   disableHook,
   ensureHooksDirectory,
   hookMatcherError,
-  persistLockfile,
-  readLockfile,
+  HookListUnreadableError,
+  readHookList,
   type DiscoveredHook,
   type HookDiff,
+  type HookList,
 } from "./hook-discovery.js";
 import {
   HOOKS_CONFIG_FILENAME,
   defaultHooksConfigPath,
-  discoverHookTrustFiles,
   loadHookConfig,
+  lookAtHooks,
+  missingHookProgram,
+  type LoadedHookConfig,
 } from "./hook-config-trust.js";
 import type { HookConfigEntry } from "./hook-config.js";
+import type { MissingHookProgram } from "./script-hook-types.js";
 import type { ScriptHookManager } from "./script-hook-manager.js";
 import { collectHookMatcherDiagnostics } from "./hook-matcher-diagnostics.js";
 import { clearHookDisableCause, disabledHookOriginalName, LEGACY_HOOK_DISABLE_NOTICE, readHookDisableCause, writeHookDisableCause } from "./hook-disable-state.js";
 import type { HookSourceKind } from "./hook-source-policy.js";
 import { createHookTrustValidator } from "./hook-trust-validator.js";
-import { createHash } from "node:crypto";
 
 export interface HookTrustCommandOptions {
+  /** Put the text of new and changed hooks on the listed rows. Only the settings list asks for it. */
+  showText?: boolean;
   sourceId?: string;
   hookSource?: HookSourceKind;
   expectedSha256?: string;
@@ -43,16 +50,28 @@ export interface HookTrustRow {
   fileName: string;
   hookType: DiscoveredHook["hookType"];
   sha256: string;
-  state: "trusted" | "new" | "changed" | "removed" | "disabled" | "managed";
+  state: "trusted" | "new" | "changed" | "removed" | "unconfirmed" | "disabled" | "managed";
   sourceId?: string;
   hookSource?: HookSourceKind;
   hashState?: "new" | "changed" | "trusted";
   projectTrusted?: boolean;
   previousSha256?: string;
+  // A changed hook: the text of its files when it was accepted and now, for the review to show what changed.
+  change?: HookChange;
+  // The accepted hook judged tool calls and its file changed: those calls are refused until the person confirms or disables it.
+  refusesCalls?: true;
+  // A hook that was never accepted: the text of its files, for the person to look at before answering.
+  content?: HookTextFile[];
   // Config trust rows expose command/event/matcher summaries; script rows omit them.
   source?: "sh" | "config";
   entryCount?: number;
-  entries?: Array<{ id?: string; event: HookConfigEntry["event"]; matcher?: string; command: string }>;
+  entries?: Array<{ id?: string; event: HookConfigEntry["event"]; matcher?: string; command: string; missing?: MissingHookProgram }>;
+  // A script hook has no entries; its program is the shell.
+  missing?: MissingHookProgram;
+  // Its file, or the folder that holds it, cannot be used: it can be disabled but not accepted.
+  unusable?: true;
+  // Not a hook: the list, or the folder of this source, which can only be set aside.
+  aside?: "list" | "folder";
   // Load rejections shown by the existing hook list, including matcher reasons.
   errors?: string[];
 }
@@ -104,8 +123,11 @@ function validateHookName(fileName: string): string | null {
 
 function rowFromDiff(diff: HookDiff): HookTrustRow {
   return {
-    ...rowFromHook(diff.hook, diff.state),
+    // The person reads why it waits: its file changed, not the list.
+    ...rowFromHook(diff.hook, diff.judged ? "changed" : diff.state),
     ...(diff.previousSha256 ? { previousSha256: diff.previousSha256 } : {}),
+    ...(diff.unusable ? { unusable: true as const } : {}),
+    ...(diff.judged && diff.judged.length > 0 ? { refusesCalls: true as const } : {}),
   };
 }
 
@@ -122,29 +144,39 @@ function rowFromHook(hook: DiscoveredHook, state: HookTrustRow["state"]): HookTr
   };
 }
 
-function withConfigSummary(row: HookTrustRow, entries: HookConfigEntry[], errors: string[]): HookTrustRow {
+function withConfigSummary(row: HookTrustRow, { entries, unanchored = [], errors }: LoadedHookConfig): HookTrustRow {
   const runnable = entries.filter((entry) => entry.matcherError === undefined);
   return {
     ...row,
     source: "config",
     entryCount: runnable.length,
     ...(errors.length ? { errors } : {}),
-    entries: runnable.map((e) => ({
-      id: e.id,
-      event: e.event,
-      ...(e.matcher !== undefined ? { matcher: e.matcher } : {}),
-      command: hookDefinitionSummary(e),
-    })),
+    entries: [...runnable, ...unanchored].map(hookEntrySummary),
   };
 }
 
-export function hookDefinitionSummary(entry: HookConfigEntry): string {
-  if (!entry.http) return entry.command.join(" ");
-  try {
-    const target = new URL(entry.http.url);
-    const route = createHash("sha256").update(`${target.pathname}${target.search}`).digest("hex").slice(0, 12);
-    return `${entry.http.method} ${target.origin} (route ${route})`;
-  } catch { return "HTTP hook"; }
+/** A script that is gone is no missing program: its row says that it is removed. */
+function withScriptProgram(row: HookTrustRow, hook: DiscoveredHook): HookTrustRow {
+  const missing = row.state === "removed" ? undefined : missingHookProgram({ event: hook.hookType, command: [hook.path] });
+  return missing ? { ...row, missing } : row;
+}
+
+export function hookEntrySummary(entry: HookConfigEntry): NonNullable<HookTrustRow["entries"]>[number] {
+  const missing = missingHookProgram(entry);
+  return {
+    id: entry.id,
+    event: entry.event,
+    ...(entry.matcher !== undefined ? { matcher: entry.matcher } : {}),
+    command: hookDefinitionSummary(entry),
+    ...(missing ? { missing: { ...missing, program: homeAsTilde(missing.program) } } : {}),
+  };
+}
+
+function hookDefinitionSummary(entry: HookConfigEntry): string {
+  // The bound command holds whole paths; a path in the person's home reads from `~/`.
+  if (!entry.http) return entry.command.map(homeAsTilde).join(" ");
+  // Where it goes; the rest of the address can be a credential and is not shown, as a value or as a hash of it.
+  return `${entry.http.method} ${addressForDisplay(entry.http.url)}`;
 }
 
 function configPath(opts: HookTrustCommandOptions): string {
@@ -152,36 +184,35 @@ function configPath(opts: HookTrustCommandOptions): string {
 }
 
 // Show both active and disabled config copies when both exist.
-function snapshot(opts: HookTrustCommandOptions): {
-  active: DiscoveredHook[];
-  disabled: DiscoveredHook[];
-  lockfile: ReturnType<typeof readLockfile>;
-  diff: HookDiff[];
-} {
-  ensureHooksDirectory(hooksDir(opts));
-  const { hooks: active } = discoverHookTrustFiles(hooksDir(opts));
-  const { hooks: disabled } = discoverHookTrustFiles(disabledDir(opts), true, hooksDir(opts));
-  const lockfile = readLockfile(lockfilePath(opts));
-
-  const diff = diffAgainstLockfile(active, lockfile, opts.sourceId);
-  return { active, disabled, lockfile, diff };
+function look(opts: HookTrustCommandOptions, list: HookList = readHookList(lockfilePath(opts))) {
+  return lookAtHooks({ hooksDir: hooksDir(opts), disabledDir: disabledDir(opts), sourceId: opts.sourceId }, list);
 }
 
-async function persistTrustedHooks(
-  trustedHooks: DiscoveredHook[],
+type Refusal = { ok: false; error: string };
+
+// Every review answers on what is there under the lock, so that two answers at once are both kept.
+async function review(
   opts: HookTrustCommandOptions,
-  previousAcceptedAt: ReturnType<typeof buildAcceptedAtMap>,
-): Promise<HookTrustRow[]> {
-  const byName = new Map<string, DiscoveredHook>();
-  for (const hook of trustedHooks) byName.set(hook.fileName, hook);
-  const trusted = [...byName.values()].sort((a, b) => a.fileName.localeCompare(b.fileName));
-  const current = snapshot(opts);
-  const disabledNames = new Set(current.disabled.map((hook) => disabledHookOriginalName(hook.fileName)));
-  const retainedDefinitions = current.lockfile?.hooks.filter((entry) => entry.sourceId === opts.sourceId && disabledNames.has(entry.fileName)
-    && !byName.has(entry.fileName)).map((entry): DiscoveredHook => ({ fileName: entry.fileName, sha256: entry.sha256,
-    path: "", size: 0, hookType: "pre" })) ?? [];
-  await persistLockfile([...trusted, ...retainedDefinitions], lockfilePath(opts), previousAcceptedAt, opts.sourceId);
-  // Rebuild the runtime registry: trusted `.sh` hooks + trusted `hooks.json` config entries (the latter only when the config trust unit is trusted).
+  decide: (now: ReturnType<typeof look>) => readonly DiscoveredHook[] | Refusal,
+): Promise<Refusal | { trusted: HookTrustRow[] }> {
+  let refusal: Refusal | undefined;
+  try {
+    await changeHookList(lockfilePath(opts), opts.sourceId, (lockfile) => {
+      const answer = decide(look(opts, { lockfile }));
+      if (!("ok" in answer)) return { accept: answer, gone: look(opts, { lockfile }).gone };
+      refusal = answer;
+      return undefined;
+    }, acceptedTextKeeper(lockfilePath(opts), opts.sourceId, hooksDir(opts)));
+  } catch (error) {
+    if (!(error instanceof HookListUnreadableError)) throw error;
+    return { ok: false, error: error.message };
+  }
+  return refusal ?? { trusted: refreshTrusted(opts) };
+}
+
+// Rebuild the runtime registry: trusted `.sh` hooks + trusted `hooks.json` config entries (the latter only when the config trust unit is trusted).
+function refreshTrusted(opts: HookTrustCommandOptions): HookTrustRow[] {
+  const trusted = look(opts).diff.filter((entry) => entry.state === "trusted").map((entry) => entry.hook);
   refreshManagerRegistry(trusted, opts);
   return trusted.map((hook) => rowFromHook(hook, "trusted"));
 }
@@ -205,25 +236,43 @@ function refreshManagerRegistry(trusted: DiscoveredHook[], opts: HookTrustComman
 export function listHookTrustState(
   opts: HookTrustCommandOptions = {},
 ): Extract<HookTrustCommandResult, { verb: "list" }> {
-  const { disabled, diff, lockfile } = snapshot(opts);
+  ensureHooksDirectory(hooksDir(opts));
+  const list = readHookList(lockfilePath(opts));
+  const { lockfile } = list;
+  const { stored: { hooks: disabled }, diff } = look(opts, list);
   const activeConfig = loadHookConfig(configPath(opts));
   return {
     ok: true,
     verb: "list",
-    active: diff.filter((entry) => entry.state !== "removed" || !disabled.some((hook) => disabledHookOriginalName(hook.fileName) === entry.hook.fileName)).map((d) =>
-      d.hook.fileName === HOOKS_CONFIG_FILENAME
-        ? withConfigSummary(rowFromDiff(d), activeConfig.entries, activeConfig.errors)
-        : rowFromDiff(d),
-    ),
+    active: diff.filter((entry) => entry.state !== "removed" || !disabled.some((hook) => disabledHookOriginalName(hook.fileName) === entry.hook.fileName)).map((d) => {
+      const row = d.hook.fileName === HOOKS_CONFIG_FILENAME
+        ? withConfigSummary(rowFromDiff(d), activeConfig)
+        : withScriptProgram(rowFromDiff(d), d.hook);
+      // The text of hook files is for the settings list alone; the chat command's rows carry none of it.
+      if (!opts.showText) return row;
+      const change = (d.state === "changed" || d.judged !== undefined) && d.previousSha256 && !d.unusable
+        ? hookChange(lockfilePath(opts), opts.sourceId, d.hook, d.previousSha256, hooksDir(opts)) : undefined;
+      if (change) return { ...row, change };
+      // What is asked about without an earlier acceptance to compare with shows what it is.
+      const content = !d.unusable && !d.previousSha256 && (d.state === "new" || d.state === "unconfirmed") ? readHookText(d.hook, hooksDir(opts))?.files : undefined;
+      return content ? { ...row, content } : row;
+    }),
     disabled: disabled.map((hook) => {
       const config = disabledHookOriginalName(hook.fileName) === HOOKS_CONFIG_FILENAME ? loadHookConfig(hook.path, hooksDir(opts)) : undefined;
       const row = config
-        ? withConfigSummary(rowFromHook(hook, "disabled"), config.entries, config.errors)
-        : rowFromHook(hook, "disabled");
+        ? withConfigSummary(rowFromHook(hook, "disabled"), config)
+        : withScriptProgram(rowFromHook(hook, "disabled"), hook);
       if (readHookDisableCause(hook.path) === "legacy") row.errors = [...(row.errors ?? []), LEGACY_HOOK_DISABLE_NOTICE];
       const previous = lockfile?.hooks.find((entry) => entry.sourceId === opts.sourceId && entry.fileName === disabledHookOriginalName(hook.fileName));
       row.hashState = previous ? previous.sha256 === hook.sha256 ? "trusted" : "changed" : "new";
-      if (previous && previous.sha256 !== hook.sha256) row.previousSha256 = previous.sha256;
+      if (previous && previous.sha256 !== hook.sha256) {
+        row.previousSha256 = previous.sha256;
+        const change = opts.showText ? hookChange(lockfilePath(opts), opts.sourceId, hook, previous.sha256, hooksDir(opts)) : undefined;
+        if (change) row.change = change;
+      } else if (!previous && opts.showText) {
+        const content = readHookText(hook, hooksDir(opts))?.files;
+        if (content) row.content = content;
+      }
       return row;
     }),
   };
@@ -236,48 +285,29 @@ export async function acceptHookTrust(
   const invalid = validateHookName(fileName);
   if (invalid) return { ok: false, error: invalid };
 
-  let state = snapshot(opts);
-  let target = state.active.find((hook) => hook.fileName === fileName);
-  const reviewed = target ?? state.disabled.find((hook) => hook.fileName === fileName);
-  if (opts.expectedSha256 !== undefined && reviewed?.sha256 !== opts.expectedSha256) return { ok: false, error: "hook-review-stale" };
-  if (reviewed && disabledHookOriginalName(reviewed.fileName) === HOOKS_CONFIG_FILENAME
-    && loadHookConfig(reviewed.path, hooksDir(opts)).errors.length > 0) {
-    return { ok: false, error: "Hook configuration has errors; fix it before trusting" };
-  }
-  if (!target) {
-    const quarantined = state.disabled.find((hook) => hook.fileName === fileName);
-    if (!quarantined) return { ok: false, error: `hook not found: ${fileName}` };
-    const originalName = disabledHookOriginalName(fileName)!;
-    const destination = join(hooksDir(opts), originalName);
-    if (existsSync(destination)) {
-      return { ok: false, error: `active hook already exists: ${fileName}` };
-    }
-    bindAveHomeFilesSync(destination).rename(quarantined.path, destination);
-    clearHookDisableCause(quarantined.path);
-    state = snapshot(opts);
-    target = state.active.find((hook) => hook.fileName === originalName);
-  }
-  if (!target) return { ok: false, error: `hook not found after restore: ${fileName}` };
-  if (target.fileName === HOOKS_CONFIG_FILENAME && loadHookConfig(target.path, hooksDir(opts)).errors.length > 0) {
-    return { ok: false, error: "Hook configuration has errors; fix it before trusting" };
-  }
-  if (opts.expectedSha256 !== undefined && target.sha256 !== opts.expectedSha256) return { ok: false, error: "hook-review-stale" };
-
-  const acceptedAt = buildAcceptedAtMap(state.lockfile);
-  const alreadyTrusted = state.diff
-    .filter((entry) => entry.state === "trusted")
-    .map((entry) => entry.hook);
-  const trusted = await persistTrustedHooks(
-    [...alreadyTrusted, target],
-    opts,
-    acceptedAt,
-  );
-  return {
-    ok: true,
-    verb: "accept",
-    accepted: rowFromHook(target, "trusted"),
-    trusted,
-  };
+  const stale: Refusal = { ok: false, error: "hook-review-stale" };
+  const broken: Refusal = { ok: false, error: "Hook configuration has errors; fix it before trusting" };
+  const restoredName = disabledHookOriginalName(fileName) ?? fileName;
+  let accepted: DiscoveredHook | undefined;
+  const result = await review(opts, ({ found, stored }) => {
+    const active = found.hooks.find((hook) => hook.fileName === fileName);
+    const reviewed = active ?? stored.hooks.find((hook) => hook.fileName === fileName);
+    if (opts.expectedSha256 !== undefined && reviewed?.sha256 !== opts.expectedSha256) return stale;
+    if (!reviewed) return { ok: false, error: `hook not found: ${fileName}` };
+    if (restoredName === HOOKS_CONFIG_FILENAME && loadHookConfig(reviewed.path, hooksDir(opts)).errors.length > 0) return broken;
+    accepted = reviewed;
+    if (active) return [active];
+    const destination = join(hooksDir(opts), restoredName);
+    if (!isEntryMissing(destination)) return { ok: false, error: `active hook already exists: ${fileName}` };
+    bindAveHomeFilesSync(destination).rename(reviewed.path, destination);
+    clearHookDisableCause(reviewed.path);
+    accepted = look(opts).found.hooks.find((hook) => hook.fileName === restoredName);
+    if (!accepted) return { ok: false, error: `hook not found after restore: ${fileName}` };
+    return accepted.sha256 === reviewed.sha256 ? [accepted] : stale;
+  });
+  if ("ok" in result) return result;
+  if (!accepted) return stale;
+  return { ok: true, verb: "accept", accepted: rowFromHook(accepted, "trusted"), trusted: result.trusted };
 }
 
 export async function disableHookTrust(
@@ -287,41 +317,17 @@ export async function disableHookTrust(
   const invalid = validateHookName(fileName);
   if (invalid) return { ok: false, error: invalid };
 
-  const state = snapshot(opts);
-  const active = state.active.find((hook) => hook.fileName === fileName);
-  const reviewed = active ?? state.disabled.find((hook) => hook.fileName === fileName);
+  const { stored, diff } = look(opts);
+  // By name: a hook whose file cannot be read is disabled like any other.
+  const active = diff.find((entry) => entry.hook.fileName === fileName && entry.state !== "removed")?.hook;
+  const reviewed = active ?? stored.hooks.find((hook) => hook.fileName === fileName);
   if (opts.expectedSha256 !== undefined && reviewed?.sha256 !== opts.expectedSha256) return { ok: false, error: "hook-review-stale" };
-  const acceptedAt = buildAcceptedAtMap(state.lockfile);
-  if (!active) {
-    const quarantined = state.disabled.find((hook) => hook.fileName === fileName);
-    if (!quarantined) return { ok: false, error: `hook not found: ${fileName}` };
-    await writeHookDisableCause(quarantined.path, "user");
-    const trusted = await persistTrustedHooks(
-      state.diff.filter((entry) => entry.state === "trusted").map((entry) => entry.hook),
-      opts,
-      acceptedAt,
-    );
-    return {
-      ok: true,
-      verb: "disable",
-      disabled: rowFromHook(quarantined, "disabled"),
-      trusted,
-    };
-  }
-
-  await disableHook(active, disabledDir(opts), "user");
-  const next = snapshot(opts);
-  const trusted = await persistTrustedHooks(
-    next.diff.filter((entry) => entry.state === "trusted").map((entry) => entry.hook),
-    opts,
-    acceptedAt,
-  );
-  return {
-    ok: true,
-    verb: "disable",
-    disabled: rowFromHook(active, "disabled"),
-    trusted,
-  };
+  if (!reviewed) return { ok: false, error: `hook not found: ${fileName}` };
+  if (active) await disableHook(active, disabledDir(opts), "user");
+  else await writeHookDisableCause(reviewed.path, "user");
+  // Disabling needs no entry in the list, so a list that cannot be read does not keep the hook on.
+  const result = await review(opts, () => []);
+  return { ok: true, verb: "disable", disabled: rowFromHook(reviewed, "disabled"), trusted: "ok" in result ? refreshTrusted(opts) : result.trusted };
 }
 
 // Reject unlinks only disabled hooks; active hooks must be disabled first to avoid accidental deletion and record trust removal separately from expunging. Refresh the trusted snapshot after rejection.
@@ -332,30 +338,18 @@ export async function rejectHookTrust(
   const invalid = validateHookName(fileName);
   if (invalid) return { ok: false, error: invalid };
 
-  const state = snapshot(opts);
-  const active = state.active.find((hook) => hook.fileName === fileName);
-  if (active) {
-    return {
-      ok: false,
-      error: `hook '${fileName}' is currently active — disable it first, then reject`,
-    };
-  }
-  const quarantined = state.disabled.find((hook) => hook.fileName === fileName);
-  if (!quarantined) return { ok: false, error: `hook not found: ${fileName}` };
-
-  bindAveHomeFilesSync(quarantined.path).unlink(quarantined.path);
-  clearHookDisableCause(quarantined.path);
-
-  const acceptedAt = buildAcceptedAtMap(state.lockfile);
-  const trusted = await persistTrustedHooks(
-    state.diff.filter((entry) => entry.state === "trusted").map((entry) => entry.hook),
-    opts,
-    acceptedAt,
-  );
-  return {
-    ok: true,
-    verb: "reject",
-    rejected: rowFromHook(quarantined, "disabled"),
-    trusted,
-  };
+  let rejected: DiscoveredHook | undefined;
+  const result = await review(opts, ({ stored, diff }) => {
+    if (diff.some((entry) => entry.hook.fileName === fileName && entry.state !== "removed")) {
+      return { ok: false, error: `hook '${fileName}' is currently active — disable it first, then reject` };
+    }
+    rejected = stored.hooks.find((hook) => hook.fileName === fileName);
+    if (!rejected) return { ok: false, error: `hook not found: ${fileName}` };
+    bindAveHomeFilesSync(rejected.path).unlink(rejected.path);
+    clearHookDisableCause(rejected.path);
+    return [];
+  });
+  if ("ok" in result) return result;
+  if (!rejected) return { ok: false, error: `hook not found: ${fileName}` };
+  return { ok: true, verb: "reject", rejected: rowFromHook(rejected, "disabled"), trusted: result.trusted };
 }

@@ -1,6 +1,8 @@
 /** Consent changes need explicit approval; component approval is bound to the installed generation. Keep labels literal for
  * catalog-key validation. */
 import { useState } from "react";
+import { revealHiddenCharacters } from "../../../../shared/display-safe-text.js";
+import { hookNameByEvent } from "../../utils/hook-event-label.js";
 import { Button } from "../../../../components/ui/button.js";
 import { Checkbox } from "../../../../components/ui/checkbox.js";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "../../../../components/ui/dialog.js";
@@ -21,9 +23,10 @@ import { MarketplaceProblem } from "./MarketplaceProblem.js";
 import { OTHER_SUBJECT } from "./labels.js";
 
 /** A consent field's label (§18.7.3's table). A field outside it is a contract violation between main and this renderer. */
-function consentFieldLabel(t: Translate, field: string): string {
+function consentFieldLabel(t: Translate, field: string, event?: string): string {
   if (field.startsWith("mcpServer:")) return t("gitMarketplace.consent.field.mcpServer", { id: field.slice("mcpServer:".length) });
-  if (field.startsWith("hook:")) return t("gitMarketplace.consent.field.hook", { id: field.slice("hook:".length) });
+  // A package's hook has a number, not a name: it is called by when it runs. An extension's hook keeps the name its author gave it.
+  if (field.startsWith("hook:")) return event !== undefined ? hookNameByEvent(t, event) : t("gitMarketplace.consent.field.hook", { id: field.slice("hook:".length) });
   if (field.startsWith("dependencyOrigin:")) return t("gitMarketplace.consent.field.dependencyOrigin", { id: field.slice("dependencyOrigin:".length) });
   switch (field) {
     case "*": return t("gitMarketplace.consent.field.all");
@@ -52,30 +55,57 @@ function consentFieldLabel(t: Translate, field: string): string {
 
 const DIGEST = /^[a-f0-9]{64}$/u;
 
-/** A fingerprint value as one line: digests shortened, lists joined, records as their fields, nothing as "none". */
+/** A value that is only Ave's check of some content. The person is told what happened to the content, never the value. */
+const isDigest = (value: ConsentJson | "unknown"): boolean => typeof value === "string" && DIGEST.test(value);
+
+/** What happened to content that Ave knows only by its check: it changed, it is new, or it went. Null for a value that can be read. */
+function contentChange(t: Translate, before: ConsentJson | "unknown", after: ConsentJson | "unknown"): string | null {
+  if (!isDigest(before) && !isDigest(after)) return null;
+  if (isDigest(before) && isDigest(after)) return t("gitMarketplace.consent.contentChanged");
+  return isDigest(after) ? t("gitMarketplace.consent.contentAdded") : t("gitMarketplace.consent.contentRemoved");
+}
+
+/** A consent value as one line: lists joined, records as their fields, nothing as "none"; content known only by its check as "file content". */
 function consentValue(t: Translate, value: ConsentJson | "unknown"): string {
   if (value === "unknown") return t("gitMarketplace.consent.unknown");
   if (value === null) return t("gitMarketplace.consent.none");
-  if (typeof value === "string") return DIGEST.test(value) ? value.slice(0, 12) : value;
+  if (typeof value === "string") return DIGEST.test(value) ? t("gitMarketplace.consent.contentValue") : value;
   if (typeof value === "number" || typeof value === "boolean") return String(value);
   if (Array.isArray(value)) return value.length === 0 ? t("gitMarketplace.consent.none") : value.map((item) => consentValue(t, item)).join(", ");
   const fields = Object.entries(value);
   return fields.length === 0 ? t("gitMarketplace.consent.none") : fields.map(([key, item]) => `${key}: ${consentValue(t, item)}`).join(" · ");
 }
 
+/** The command lines or addresses of a server or hook, whole: each wraps on its own line, and past a few lines the box scrolls inside. */
+function RunLines({ label, lines, testId }: { label: string; lines: readonly string[]; testId: string }) {
+  return (
+    <span className="flex items-start gap-2" data-testid={testId}>
+      <span className="shrink-0 whitespace-nowrap text-muted-foreground">{label}</span>
+      <code className="block max-h-24 min-w-0 flex-1 overflow-y-auto whitespace-pre-wrap break-all">
+        {lines.map((line) => revealHiddenCharacters(line, { lineBreaks: true })).join("\n")}
+      </code>
+    </span>
+  );
+}
+
 function DeltaRow({ entry, approve }: { entry: ConsentDeltaEntry; approve?: { checked: boolean; onChange: (checked: boolean) => void; disabled?: boolean } }) {
   const { t } = useTranslation();
+  const known = contentChange(t, entry.before, entry.after);
+  const ran = entry.runs?.before, runs = entry.runs?.after;
+  const sameRun = ran !== undefined && runs !== undefined && ran.length === runs.length && ran.every((line, index) => line === runs[index]);
+  // A server or hook says what it ran and what it runs now. Where both are the same line, something else it reads changed.
+  const sentence = known === null ? t("gitMarketplace.consent.change", { before: consentValue(t, entry.before), after: consentValue(t, entry.after) })
+    : ran !== undefined && runs !== undefined ? t(!sameRun ? "gitMarketplace.consent.runChanged" : entry.runs?.hiddenChanged ? "gitMarketplace.consent.runHiddenAddress" : "gitMarketplace.consent.runSame")
+    : known;
   const body = (
-    <span className="min-w-0 space-y-0.5">
-      <span className="block font-medium">{consentFieldLabel(t, entry.field)}</span>
-      <span className="block break-all text-muted-foreground">
-        {t("gitMarketplace.consent.change", { before: consentValue(t, entry.before), after: consentValue(t, entry.after) })}
-      </span>
-      {entry.changedFiles && entry.changedFiles.code.length > 0 && (
-        <span className="block break-all text-muted-foreground">{t("gitMarketplace.consent.changedCode", { files: entry.changedFiles.code.join(", ") })}</span>
+    <span className="min-w-0 flex-1 space-y-0.5">
+      <span className="block font-medium">{consentFieldLabel(t, entry.field, entry.event)}</span>
+      <span className="block break-all text-muted-foreground">{sentence}</span>
+      {known !== null && ran !== undefined && !sameRun && (
+        <RunLines label={t("gitMarketplace.consent.runBefore")} lines={ran} testId={`git-marketplace:consent-ran:${entry.field}`} />
       )}
-      {entry.changedFiles && entry.changedFiles.nonCode.length > 0 && (
-        <span className="block break-all text-muted-foreground">{t("gitMarketplace.consent.changedOther", { files: entry.changedFiles.nonCode.join(", ") })}</span>
+      {known !== null && runs !== undefined && (
+        <RunLines label={t(ran !== undefined && !sameRun ? "gitMarketplace.consent.runAfter" : "gitMarketplace.consent.runs")} lines={runs} testId={`git-marketplace:consent-runs:${entry.field}`} />
       )}
     </span>
   );
@@ -144,10 +174,28 @@ export function UpdateConsentReview({ plan, approved, onApprovedChange }: {
     if (plan.backgroundWork && !plan.backgroundWork.allowed) return null;
     return <p className="text-micro text-muted-foreground" data-testid="git-marketplace:consent-unchanged">{t("gitMarketplace.consent.unchanged")}</p>;
   }
+  const changedCode = [...new Set(delta.flatMap((entry) => entry.changedFiles?.code ?? []))].sort();
+  const changedOther = [...new Set(delta.flatMap((entry) => entry.changedFiles?.nonCode ?? []))].sort();
   return (
-    <div className="space-y-1" data-testid="git-marketplace:consent-review">
+    <div className="space-y-2" data-testid="git-marketplace:consent-review">
       <p className="text-micro font-medium">{t("gitMarketplace.consent.title")}</p>
       {plan.reviewComponents.length > 0 && <p className="text-micro text-muted-foreground">{t("gitMarketplace.consent.approveHelp")}</p>}
+      {/* How many files change stands once, above the rows: each server and hook of a package is checked against all of them.
+          Their names are under "Details", one to a line, so that no path breaks in the middle. */}
+      {changedCode.length + changedOther.length > 0 && (
+        <div className="pb-1 text-micro text-muted-foreground" data-testid="git-marketplace:consent-changed-files">
+          <p>{t("gitMarketplace.consent.changedCount", { count: changedCode.length + changedOther.length })}</p>
+          <details>
+            <summary className="w-fit cursor-pointer rounded-sm">{t("gitMarketplace.review.more")}</summary>
+            {([["gitMarketplace.consent.changedCodeTitle", changedCode], ["gitMarketplace.consent.changedOtherTitle", changedOther]] as const).map(([title, files]) => files.length > 0 && (
+              <div key={title} className="pt-1">
+                <p>{t(title)}</p>
+                <ul className="font-mono">{files.map((file) => <li key={file} className="[overflow-wrap:anywhere]">{file}</li>)}</ul>
+              </div>
+            ))}
+          </details>
+        </div>
+      )}
       <ConsentDeltaRows
         delta={delta}
         approvable={new Set(plan.reviewComponents.map((component) => component.field))}

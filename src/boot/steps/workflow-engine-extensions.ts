@@ -16,6 +16,7 @@ import { bindStageWorkspace, unbindStageWorkspace } from "../../permissions/stag
 import type { PermissionManager } from "../../permissions/permission-manager.js";
 import { createRunScopeHooks } from "../../permissions/run-scope.js";
 import { getHostShellExecutionPlan, waitForShellRouteSettled, onSandboxStatusChanged } from "../../permissions/sandbox-capability.js";
+import { programSearchPathPending } from "../../main/program-search-path.js";
 import { getUnattendedPathReadRoots, protectedReadDenyMatcher } from "../../permissions/os-sandbox.js";
 import { proveUnattendedIsolation } from "../../permissions/unattended-isolation.js";
 import { policyHomeAnchors } from "../../shared/policy-home.js";
@@ -85,13 +86,18 @@ export function workflowEngineExtensions(store: WorkBoardStore, templates: Pick<
   // while such a read is open every discard waits for it, the one its row's removal asks for too, or that discard would find the
   // run with no root and leave it whole with a warning, only for the next to take it apart.
   const reading = new Set<Promise<void>>();
+  // A read that failed says nothing of the project: the run waits, and the next removal reads it again.
+  const failed = new Map<string, () => void>();
   const scheduled = (runId: string, itemId: number, attachmentId: string): void => {
-    const read = templates.getAttachment(attachmentId).catch(() => null).then((attachment) => {
+    failed.delete(runId);
+    const read = templates.getAttachment(attachmentId).then((attachment) => {
       const approved = attachment?.approvedScope;
       if (approved?.kind === "project") note(runId, itemId, approved.projectRoot);
-      reading.delete(read);
       unread.delete(runId);
-    });
+    }, (error: unknown) => {
+      log.warn("[workflow] the schedule of removed run %s could not be read; its workspace waits: %s", runId, (error as Error).message);
+      failed.set(runId, () => scheduled(runId, itemId, attachmentId));
+    }).then(() => { reading.delete(read); });
     reading.add(read);
     unread.add(runId);
   };
@@ -99,14 +105,21 @@ export function workflowEngineExtensions(store: WorkBoardStore, templates: Pick<
     if (reading.size === 0) discard();
     else void Promise.all(reading).then(ask);
   };
+  const readFailedAgain = (): void => {
+    for (const again of [...failed.values()]) again();
+  };
   store.runs.onRunsRemoved = (removed: readonly RemovedRun[]) => {
+    readFailedAgain();
     for (const { runId, itemId, runStartedBy: source } of removed) {
       if (source.kind === "schedule-attachment") scheduled(runId, itemId, source.attachmentId);
       else if (source.projectRoot !== undefined) note(runId, itemId, source.projectRoot);
     }
     ask();
   };
-  store.onItemRemoved = ask;
+  store.onItemRemoved = () => {
+    readFailedAgain();
+    ask();
+  };
   onSandboxStatusChanged(reproveUnattendedStages);
   return {
     runs,
@@ -138,6 +151,7 @@ export function workflowEngineExtensions(store: WorkBoardStore, templates: Pick<
           const changesFiles = attachment && scope?.kind === "project" ? () => scheduleChangesFiles(attachment.scheduleId, scope.projectRoot) : undefined;
           // A pending container start check holds the proof (tree U3); past the bound its blocked plan proves nothing.
           await waitForShellRouteSettled(signal);
+          await programSearchPathPending();
           let toolchainRoots: readonly string[] | undefined;
           const prove = () => {
             const plan = getHostShellExecutionPlan("default", "shell");

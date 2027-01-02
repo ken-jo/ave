@@ -2,6 +2,7 @@
 import { statfs } from "node:fs/promises";
 import { homedir, totalmem } from "node:os";
 import { dirname, join, sep } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { fetchPublicHttpResponse } from "../../core/network-guard.js";
 import { JsonLineReader } from "../../lib/json-line-reader.js";
 import { createLogger } from "../../lib/logger.js";
@@ -60,6 +61,16 @@ const asRecord = (value: unknown): Record<string, unknown> =>
   value !== null && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
 const asList = (value: unknown): unknown[] => Array.isArray(value) ? value : [];
 const asSize = (value: unknown): number => typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? value : 0;
+
+function ownedModels(raw: unknown): OwnedLocalModel[] {
+  return asList(asRecord(raw).models).flatMap((value) => {
+    const { name, job, bytes, safeguardsRemoved } = asRecord(value);
+    return typeof name === "string" && isLocalModelJob(job)
+      ? [{ name, job, bytes: asSize(bytes), safeguardsRemoved: safeguardsRemoved === true || saysSafeguardsRemoved(name) }] : [];
+  });
+}
+
+const ownedOptions = { validate: (raw: unknown) => isDeepStrictEqual(raw, { models: ownedModels(raw) }) };
 
 /** The server's default folder. It cannot be asked where it really keeps its models. */
 async function defaultModelsFolder(): Promise<string> {
@@ -124,7 +135,7 @@ export class LocalModels {
     const installed = server.state === "running" ? server.installed : [];
     const here = server.state === "running" ? owned.filter(({ name }) => installed.includes(name)) : owned;
     // What was removed elsewhere is no longer ours, also when the person gets it again there. A download meanwhile outdates the answer.
-    if (here.length < owned.length && !this.controller && started === this.started) await this.deps.store.writeJson(OWNED_FILE, { models: here });
+    if (here.length < owned.length && !this.controller && started === this.started) await this.deps.store.writeJson(OWNED_FILE, { models: here }, ownedOptions);
     const status: LocalModelStatus = {
       server: server.state,
       installed,
@@ -171,7 +182,7 @@ export class LocalModels {
     } catch (error) {
       return { ok: false, error: error instanceof LocalModelFailure ? error.code : "not-running" };
     }
-    await this.deps.store.writeJson(OWNED_FILE, { models: owned.filter((model) => model.name !== name) });
+    await this.deps.store.writeJson(OWNED_FILE, { models: owned.filter((model) => model.name !== name) }, ownedOptions);
     return this.status();
   }
 
@@ -180,12 +191,7 @@ export class LocalModels {
   }
 
   private async owned(): Promise<OwnedLocalModel[]> {
-    const saved = asRecord(await this.deps.store.readJson<unknown>(OWNED_FILE, null));
-    return asList(saved.models).flatMap((value) => {
-      const { name, job, bytes, safeguardsRemoved } = asRecord(value);
-      return typeof name === "string" && isLocalModelJob(job)
-        ? [{ name, job, bytes: asSize(bytes), safeguardsRemoved: safeguardsRemoved === true || saysSafeguardsRemoved(name) }] : [];
-    });
+    return ownedModels(await this.deps.store.readJson<unknown>(OWNED_FILE, null, ownedOptions));
   }
 
   private async pull(download: LocalModelDownload, wasHere: boolean, signal: AbortSignal): Promise<void> {
@@ -222,7 +228,7 @@ export class LocalModels {
       if (!wasHere) {
         const owned = (await this.owned()).filter(({ name }) => name !== download.name);
         const { name, job, bytes, safeguardsRemoved } = download;
-        await this.deps.store.writeJson(OWNED_FILE, { models: [...owned, { name, job, bytes, safeguardsRemoved }] });
+        await this.deps.store.writeJson(OWNED_FILE, { models: [...owned, { name, job, bytes, safeguardsRemoved }] }, ownedOptions);
       }
       const fits = await this.canDo(download).catch(() => undefined);
       report({ state: "done", doneBytes: download.bytes, ...(fits === undefined ? {} : { fits }) });

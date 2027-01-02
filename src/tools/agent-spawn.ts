@@ -2,6 +2,7 @@
 import { createDynamicTool, toolSessionId, type Tool } from "./base.js";
 import {
   exactToolScope,
+  isTerminalResumeFailure,
   PARENT_ALL_TOOL_SCOPE,
   type SubAgentActivityUpdate,
   type SubAgentRunner,
@@ -74,7 +75,8 @@ function backgroundResultText(
   if (!result.suspension) return summary;
   const requestedInput = result.suspension.reason === "question"
     ? result.suspension.prompt ?? "answer the sub-agent question"
-    : "send any message to continue, or treat this partial result as done";
+    : result.suspension.reason === "provider" ? `${t("be_agentSpawn.providerPausedGuidance")} resumeId: ${childSessionId}`
+      : "send any message to continue, or treat this partial result as done";
   return `${summary}\n\n[Input required: ${requestedInput}]`;
 }
 
@@ -383,6 +385,7 @@ export function createAgentSpawnTool(deps: AgentSpawnToolDeps): Tool {
                 parentAuthoredTask: instructions,
                 originSessionId,
                 background,
+                continuable: true,
                 projectRoot: ctx.cwd,
                 ...(ctx.conversationAnswers && { conversationAnswers: ctx.conversationAnswers }),
               },
@@ -438,7 +441,11 @@ export function createAgentSpawnTool(deps: AgentSpawnToolDeps): Tool {
           };
 
           const backgroundRun = run();
-          const completion = backgroundRun.then(terminalize, terminalizeRejection);
+          let resumeEnded = false;
+          const completion = backgroundRun.then(result => {
+            resumeEnded = isTerminalResumeFailure(result);
+            return terminalize(result);
+          }, terminalizeRejection);
           deps._onBackgroundCompletionForTest?.(completion);
           // Publish resumed handles only after child-lease ownership and WORKING state, never from a prior WAITING snapshot.
           if (resumeId) {
@@ -457,7 +464,7 @@ export function createAgentSpawnTool(deps: AgentSpawnToolDeps): Tool {
               status: subAgentRunStatusFromTaskState(handleTaskState),
               taskState: handleTaskState,
               background: true,
-              ...(resumeId ? { resumeId } : {}),
+              ...(resumeId && !resumeEnded ? { resumeId } : {}),
               ...(linkedChildSessionId ? { childSessionId: linkedChildSessionId } : {}),
               agentName: profile?.name,
               next: followUpTools(spawnId, linkedChildSessionId),
@@ -471,15 +478,19 @@ export function createAgentSpawnTool(deps: AgentSpawnToolDeps): Tool {
         const result = await run();
         // FAILED and REJECTED remain errors even when runTurn returns a result.
         const { taskState, status } = emitTerminalFrame(result);
-        if (status === "error") {
+        if (status === "error" || !result.ok && result.suspension) {
           // Preserve the same child for authorized resume failures; only transient causes invite identical retries.
           // Host refusals are permanent, while deterministic remote rejection requires changed request conditions.
           const resumeFields = ((): Record<string, unknown> => {
             const { resumeRefusal } = result;
+            if (result.suspension) {
+              return { resumeId: result.suspension.resumeId, resumeGuidance: t("be_agentSpawn.providerPausedGuidance") };
+            }
             if (resumeRefusal !== undefined) {
               return { resumeRefusal, resumeGuidance: t(refusalGuidance[resumeRefusal]) };
             }
             if (resumeId !== undefined) {
+              if (isTerminalResumeFailure(result)) return { resumeGuidance: t(refusalGuidance.invalid) };
               return { resumeId, ...resumeRanGuidance(result.error ?? result.summary) };
             }
             // Failed fresh runs never suspended and must not advertise a resumeId; report the child and whether the cause can change.

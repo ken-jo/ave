@@ -4,6 +4,7 @@ import type {
   PluginRuntimeGenerationLifecycle,
   PluginRuntimeGenerationProjection,
 } from "../../plugin-host-generation.js";
+import { requireExtensionGeneration } from "../../plugin-host-generation.js";
 import {
   PluginGenerationCoordinator,
   type ActivePluginGeneration,
@@ -135,7 +136,7 @@ function runtimeFixture(
     acquire: (pluginId) => coordinator.acquire(pluginId),
     acquireExact: (pluginId, generationId) =>
       coordinator.acquireExact(pluginId, generationId),
-    runWithLease: (lease, operation) => coordinator.runWithLease(lease, operation),
+    runWithLease: (lease, operation) => coordinator.runWithLease(requireExtensionGeneration(lease), operation),
     pauseRestartAdmission: (pluginId, generationId, reason) =>
       coordinator.pauseRestartAdmission(pluginId, generationId, reason),
     runInLifecycleQueue: (_pluginId, operation) => operation(),
