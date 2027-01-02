@@ -1,7 +1,7 @@
-import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { PlatformConversationEvent } from "../../engine/conversation-platform-protocol.js";
 import { createSessionGoalRevival } from "../session-goal-revival.js";
 import { SESSION_GOAL_CEILING } from "../../shared/session-goal.js";
-import { NotificationService } from "../notification-service.js";
 import { makeSessionGoalStore } from "../../__tests__/test-helpers.js";
 
 const SESSION = "session-a";
@@ -16,6 +16,7 @@ function harness(overrides: {
   let leaseHeld = false;
   const runTurn = vi.fn(async (turn: { input: string; displayText: string }) => {
     turns.push(turn);
+    revival.observe({ kind: "tool.started" } as never);
   });
   const revival = createSessionGoalRevival({
     goals,
@@ -42,7 +43,7 @@ function harness(overrides: {
     await Promise.resolve();
   };
   // The goal-change trigger and the settled-turn trigger are the same evaluation; naming both makes the tests say which one they mean.
-  return { goals, turns, runTurn, settle, revive: settle, disk };
+  return { goals, turns, runTurn, settle, revive: settle, disk, observe: revival.observe };
 }
 
 beforeEach(() => {
@@ -155,34 +156,68 @@ describe("session goal revival", () => {
     expect(h.runTurn).not.toHaveBeenCalled();
   });
 
-  it("spends the round even when the revival turn fails, and keeps going", async () => {
+  const WORKS: readonly PlatformConversationEvent["kind"][] = ["turn.started", "tool.started"];
+  const play = (h: ReturnType<typeof harness>, kinds: readonly PlatformConversationEvent["kind"][], category?: string) => {
+    for (const kind of kinds) h.observe({ kind, ...(category ? { failure: { category, summary: "x" } } : {}) } as never);
+  };
+
+  it.each([
+    ["an error", "provider", "error"], ["a rejected key", "auth", "error"], ["a usage limit", "rate-limit", "usage-limit"],
+  ])("pauses after a continued turn that ends in %s, and keeps its rounds", async (_name, category, pausedBecause) => {
+    const h = harness();
+    await h.goals.set(SESSION, "ship it");
+    h.runTurn.mockImplementation(async () => { play(h, [...WORKS, "turn.error"], category); });
+    await h.settle();
+    await h.settle();
+    await h.settle();
+    expect(h.runTurn).toHaveBeenCalledTimes(1);
+    expect(h.goals.get(SESSION)).toMatchObject({ status: "paused", pausedBecause, round: 1 });
+  });
+
+  it("pauses after the person's own message ends in an error, without another round", async () => {
+    const h = harness();
+    await h.goals.set(SESSION, "ship it");
+    play(h, ["turn.started", "turn.error"], "network");
+    await h.settle();
+    expect(h.runTurn).not.toHaveBeenCalled();
+    expect(h.goals.get(SESSION)).toMatchObject({ status: "paused", pausedBecause: "error", round: 0 });
+  });
+
+  it("pauses when the continued turn throws", async () => {
     const h = harness();
     await h.goals.set(SESSION, "ship it");
     h.runTurn.mockRejectedValueOnce(new Error("provider down"));
     await h.settle();
-    expect(h.goals.get(SESSION)?.round).toBe(1);
     await h.settle();
-    expect(h.goals.get(SESSION)?.round).toBe(2);
+    expect(h.runTurn).toHaveBeenCalledTimes(1);
+    expect(h.goals.get(SESSION)).toMatchObject({ status: "paused", pausedBecause: "error", round: 1 });
   });
 
-  it("notifies once, not once per round, when every round of an unattended goal fails at once", async () => {
-    const clock = vi.spyOn(performance, "now").mockReturnValue(100_000);
-    onTestFinished(() => clock.mockRestore());
-    const show = vi.fn();
-    const service = new NotificationService({
-      getMainWindow: () => null,
-      notificationFactory: () => ({ show, on: vi.fn() }) as never,
-      isReady: () => true,
-      isTestEnv: () => false,
-    });
+  it("pauses after two continued turns in a row without a tool call, and goes on when asked", async () => {
     const h = harness();
     await h.goals.set(SESSION, "ship it");
-    h.runTurn.mockImplementation(async () => {
-      service.fire({ kind: "turn-failed", title: "Failed", body: "Open", contextRef: { sessionId: SESSION } });
-      throw new Error("key expired");
-    });
-    for (let round = 0; round <= SESSION_GOAL_CEILING; round += 1) await h.settle();
-    expect(h.runTurn).toHaveBeenCalledTimes(SESSION_GOAL_CEILING);
-    expect(show).toHaveBeenCalledTimes(1);
+    h.runTurn.mockImplementation(async () => { play(h, ["turn.started", "assistant.text.delta"]); });
+    for (let round = 0; round < 4; round += 1) await h.settle();
+    expect(h.runTurn).toHaveBeenCalledTimes(2);
+    expect(h.goals.get(SESSION)).toMatchObject({ status: "paused", pausedBecause: "no-progress", round: 2 });
+    const resumed = await h.goals.resume(SESSION);
+    expect(resumed).toMatchObject({ status: "running", round: 2 });
+    expect(resumed).not.toHaveProperty("pausedBecause");
+    await h.settle();
+    await h.settle();
+    expect(h.runTurn).toHaveBeenCalledTimes(4);
+  });
+
+  it.each([["a tool call", WORKS, true], ["the person's message", ["turn.started"], false]] as const)("counts the rounds without a tool call anew after %s", async (_name, kinds, continued) => {
+    const h = harness();
+    await h.goals.set(SESSION, "ship it");
+    const silent = async () => { play(h, ["turn.started"]); };
+    h.runTurn.mockImplementation(silent);
+    await h.settle();
+    if (continued) h.runTurn.mockImplementationOnce(async () => { play(h, kinds); });
+    else play(h, kinds);
+    await h.settle();
+    await h.settle();
+    expect(h.goals.get(SESSION)?.status).toBe("running");
   });
 });

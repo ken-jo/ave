@@ -4,6 +4,7 @@ import {
   MAX_SESSION_GOAL_CHARS,
   SESSION_GOAL_CEILING,
   type SessionGoal,
+  type SessionGoalPauseReason,
 } from "../shared/session-goal.js";
 
 export type SessionGoalListener = (sessionId: string, goal: SessionGoal | null) => void;
@@ -67,7 +68,7 @@ export class SessionGoalStore {
           createdAt: timestamp,
           updatedAt: timestamp,
         }
-      : { ...held, text: normalized, status: "running", updatedAt: timestamp };
+      : { ...withoutPause(held), text: normalized, status: "running", updatedAt: timestamp };
     return this.commit(sessionId, next);
   }
 
@@ -79,24 +80,25 @@ export class SessionGoalStore {
       ? held.round + SESSION_GOAL_CEILING
       : held.ceiling;
     return this.commit(sessionId, {
-      ...held,
+      ...withoutPause(held),
       status: "running",
       ceiling,
       updatedAt: this.now(),
     });
   }
 
-  pause(sessionId: string): Promise<SessionGoal> {
+  pause(sessionId: string, pausedBecause?: SessionGoalPauseReason): Promise<SessionGoal> {
     return this.commit(sessionId, {
-      ...this.require(sessionId),
+      ...withoutPause(this.require(sessionId)),
       status: "paused",
+      ...(pausedBecause === undefined ? {} : { pausedBecause }),
       updatedAt: this.now(),
     });
   }
 
   complete(sessionId: string): Promise<SessionGoal> {
     return this.commit(sessionId, {
-      ...this.require(sessionId),
+      ...withoutPause(this.require(sessionId)),
       status: "complete",
       updatedAt: this.now(),
     });
@@ -139,6 +141,10 @@ export class SessionGoalStore {
     this.sidecar.publish(sessionId, next);
     return { ...next };
   }
+}
+
+function withoutPause({ pausedBecause: _ended, ...goal }: SessionGoal): SessionGoal {
+  return goal;
 }
 
 function copyGoal(goal: SessionGoal | null): SessionGoal | null {

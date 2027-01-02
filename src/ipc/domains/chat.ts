@@ -1051,6 +1051,7 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
           if (result && "ok" in result) throw new Error(result.error);
         },
       });
+      detach.push(surfaceRuntime.timeline.subscribe(({ event }) => revival.observe(event)).unsubscribe);
       detach.push(surfaceRuntime.activity.onIdle(revival.reviveIfDue));
       // Idle goal resume must explicitly start a turn; there is no prior turn to trigger revival.
       detach.push(deps.sessionGoalStore.onChange((sessionId) => {

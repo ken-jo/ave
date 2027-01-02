@@ -20,6 +20,12 @@ function actionFor(goal: SessionGoal): GoalAction {
   return "pause";
 }
 
+const PAUSE_LABELS = {
+  error: "sessionGoalPanel.pausedError",
+  "usage-limit": "sessionGoalPanel.pausedUsageLimit",
+  "no-progress": "sessionGoalPanel.pausedNoProgress",
+} as const;
+
 export function SessionGoalPanel({
   api,
   sessionId,
@@ -82,7 +88,7 @@ export function SessionGoalPanel({
     goal.status === "complete"
       ? t("sessionGoalPanel.stateComplete")
       : goal.status === "paused"
-        ? t("sessionGoalPanel.statePaused")
+        ? t(goal.pausedBecause ? PAUSE_LABELS[goal.pausedBecause] : "sessionGoalPanel.statePaused")
         : atCeiling
           ? t("sessionGoalPanel.stateCeiling")
           : t("sessionGoalPanel.stateRunning");
@@ -127,6 +133,7 @@ export function SessionGoalPanel({
       <span className="shrink-0" data-testid="session-goal-round">
         {goal.round}/{goal.ceiling}
       </span>
+      {goal.pausedBecause ? <span className="shrink-0" data-testid="session-goal-paused-because">{stateLabel}</span> : null}
       <button
         type="button"
         onClick={() => { void runAction(); }}

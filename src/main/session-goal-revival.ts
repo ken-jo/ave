@@ -1,7 +1,9 @@
 // One driver per chat group reclaims a released turn lease while its goal is running and budget remains; no timer or polling.
 import { turnExtensionPolicyContext } from "../shared/turn-extension-policy.js";
-import { canReviveSessionGoal, type SessionGoal } from "../shared/session-goal.js";
+import { canReviveSessionGoal, type SessionGoal, type SessionGoalPauseReason } from "../shared/session-goal.js";
 import type { SessionGoalStore } from "./session-goal-store.js";
+import type { PlatformConversationEvent } from "../engine/conversation-platform-protocol.js";
+import type { TurnFailureCategory } from "../shared/turn-failure-categories.js";
 import { createLogger } from "../lib/logger.js";
 import { t } from "../i18n/index.js";
 const log = createLogger("ave");
@@ -38,12 +40,33 @@ function sessionGoalRevivalNote(goal: SessionGoal): string {
 }
 
 export interface SessionGoalRevival {
+  // Every event of the chat's turns: how the last one ended decides whether the goal goes on.
+  observe: (event: PlatformConversationEvent) => void;
   // Re-evaluate whether this group owes the goal another turn. Called when a turn lease is released and when the goal itself changes — a resume while the
   // session is idle has no turn to follow, so it has to be its own trigger or the button does nothing.
   reviveIfDue: () => void;
 }
 
+// Continued turns in a row that call no tool before the goal pauses.
+const IDLE_ROUNDS = 2;
+
 export function createSessionGoalRevival(deps: SessionGoalRevivalDeps): SessionGoalRevival {
+  let continuing = false;
+  let pausing = false;
+  let idle = { sessionId: "", rounds: 0 };
+  let turn: { continued: boolean; usedTool: boolean; failed?: TurnFailureCategory } | undefined;
+
+  // Reads each ended turn once. An error that the retries of the turn did not solve would meet the next round too, whoever sent the message.
+  const reasonToPause = (sessionId: string): SessionGoalPauseReason | undefined => {
+    const ended = turn;
+    turn = undefined;
+    if (ended === undefined) return undefined;
+    if (ended.failed !== undefined) return ended.failed === "rate-limit" ? "usage-limit" : "error";
+    const before = idle.sessionId === sessionId ? idle.rounds : 0;
+    idle = { sessionId, rounds: ended.continued && !ended.usedTool ? before + 1 : 0 };
+    return idle.rounds >= IDLE_ROUNDS ? "no-progress" : undefined;
+  };
+
   const eligible = (sessionId: string): SessionGoal | null => {
     if (sessionId.length === 0 || !deps.isAttached()) return null;
     const goal = deps.goals.get(sessionId);
@@ -57,22 +80,46 @@ export function createSessionGoalRevival(deps: SessionGoalRevivalDeps): SessionG
     if (deps.currentSessionId() !== sessionId) return;
     if (deps.hasActiveTurn()) return;
     if (eligible(sessionId) === null) return;
-    // Spent BEFORE the turn runs: a revival that fails still consumed its round, because the alternative is a failing goal that revives forever.
+    // Spent BEFORE the turn runs: a revival that fails still consumed its round.
     const spent = await deps.goals.recordRevival(sessionId);
     // Like the next message of the chat, it takes over nothing from the run that has just ended.
-    await turnExtensionPolicyContext.exit(() => deps.runTurn({
-      input: sessionGoalRevivalInput(spent),
-      displayText: sessionGoalRevivalNote(spent),
-    }));
+    continuing = true;
+    const own: NonNullable<typeof turn> = { continued: true, usedTool: false };
+    turn = own;
+    try {
+      await turnExtensionPolicyContext.exit(() => deps.runTurn({
+        input: sessionGoalRevivalInput(spent),
+        displayText: sessionGoalRevivalNote(spent),
+      }));
+    } catch (error) {
+      own.failed ??= "internal";
+      throw error;
+    } finally {
+      continuing = false;
+    }
   };
 
   return {
+    observe: (event) => {
+      if (event.kind === "turn.started" && !continuing) turn = { continued: false, usedTool: false };
+      else if (event.kind === "tool.started" && turn) turn.usedTool = true;
+      else if (event.kind === "turn.error" && turn) turn.failed = event.failure?.category ?? "internal";
+    },
     reviveIfDue: () => {
+      if (pausing || deps.isBusy() || deps.hasActiveTurn()) return;
       const sessionId = deps.currentSessionId();
+      const reason = reasonToPause(sessionId);
       if (eligible(sessionId) === null) return;
-      if (deps.isBusy() || deps.hasActiveTurn()) return;
+      if (reason !== undefined) {
+        idle = { sessionId, rounds: 0 };
+        pausing = true;
+        void deps.goals.pause(sessionId, reason).catch((error: unknown) => {
+          log.warn("session-goal pause failed: %s", (error as Error).message);
+        }).finally(() => { pausing = false; });
+        return;
+      }
       const lease = deps.tryTakeTurn(() => revive(sessionId));
-      // A rejected revival must not take the process down with it: the goal keeps its spent round and the next settle decides again.
+      // A rejected revival must not take the process down with it: the goal keeps its spent round, and the lease's own settle pauses it.
       lease?.catch((err: unknown) => {
         log.warn("session-goal revival turn failed: %s", (err as Error).message);
       });
