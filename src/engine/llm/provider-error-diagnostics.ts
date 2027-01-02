@@ -1,7 +1,25 @@
+import type { StreamEvent } from "./types.js";
 import type { ErrorCategory } from "./error-classifier.js";
 import { isRecord } from "../../shared/is-record.js";
 import { errorMessageOrSerialized } from "../../shared/error-message.js";
 import { scrubDiagnosticSecrets } from "../../shared/dlp.js";
+
+/** Only a structured first-event refusal can leave a suspended child eligible for an explicit retry. */
+export function confirmedUnavailable(event: Extract<StreamEvent, { type: "error" }>, classification?: string) {
+  const info = event.providerError;
+  return !event.uncertainPriorAttempt && info?.origin === "provider" && info.statusCode === 503 && info.isRetryable === true
+    && !event.usage && [classification, event.classification, info.classification].every(
+      value => value === undefined || value === "network" || value === "unknown",
+    );
+}
+
+// Keep the structured event when the fallback chain exhausts its attempts.
+export class RetryableStreamEventError extends Error {
+  constructor(readonly event: Extract<StreamEvent, { type: "error" }>) {
+    super(event.error);
+    this.name = "RetryableStreamEventError";
+  }
+}
 
 export interface ProviderRateLimitDiagnostics {
   kind: "tokens-per-minute" | "requests-per-minute" | "unknown";

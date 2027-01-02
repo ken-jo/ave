@@ -334,7 +334,13 @@ export async function recoverInterruptedPermissionModeChange(paths: { permission
   if (pending === undefined) return;
   const modeFile = paths.permissionsFilePath ?? permissionsFilePath();
   // A mode file waiting for home content review cannot be written and reads as absent; the change is finished on the boot after its approval.
-  if (readAveHomeInputSync(modeFile).status === "untrusted") return;
-  await updatePermissionsFile(modeFile, (file) => { file.mode = pending.executionMode; });
+  // The same holds for a mode file that cannot be read now: the intent is kept, and the app starts.
+  try {
+    if (readAveHomeInputSync(modeFile).status === "untrusted") return;
+    await updatePermissionsFile(modeFile, (file) => { file.mode = pending.executionMode; });
+  } catch (error) {
+    console.error(`[permission] interrupted mode change not finished yet: ${(error as Error).message}`);
+    return;
+  }
   await finishPermissionModeChangePersist(pending.operationId, paths.reviewerSettingsPath);
 }

@@ -421,6 +421,8 @@ export interface ChatSendContext {
   /** Host-owned remote-controller authority; external payloads cannot supply it. */
   remoteControllerAuthority?: RemoteControllerAuthority;
   queueAdmission?: ConversationInputAdmission;
+  /** The host goes on with the goal of the chat; the transcript shows this text. */
+  continuesGoal?: { displayText: string };
   /** The owner typed this text in a window of their own computer that shows this one. */
   typedAfar?: boolean;
   /** Host-owned cancellation from admission and, when present, the public-turn owner. */
@@ -500,7 +502,7 @@ export async function handleChatSend(
         return { ok: false, error: "remote-controller-revoked" };
       }
       if (ctx.queueAdmission && !ctx.queueAdmission.canEnter()) return { ok: false, error: "queue-blocked" };
-      const displayText = ctx.queueAdmission?.displayText ?? expanded.displayText;
+      const displayText = ctx.queueAdmission?.displayText ?? ctx.continuesGoal?.displayText ?? expanded.displayText;
       // No await may separate the last authority check from the model effect.
       if (!isRemoteControllerAuthorityCurrent(ctx.remoteControllerAuthority)) {
         return { ok: false, error: "remote-controller-revoked" };
@@ -518,6 +520,7 @@ export async function handleChatSend(
         {
           settingsService: deps.settingsService,
           ...(ctx.queueAdmission ? { hostSubmitted: true as const, queueDelivery: ctx.queueAdmission.delivery } : {}),
+          ...(ctx.continuesGoal ? { hostSubmitted: true as const, continuesGoal: true as const } : {}),
           typedAddresses: ctx.queueAdmission?.typedAddresses ?? parsed.payload.typedAddresses ?? [],
           ...(typedText ? { typedText: typedText.map(text => redactOutgoingDisplayText(deps.settingsService, text)) } : {}),
           attachments: validated,
@@ -525,7 +528,7 @@ export async function handleChatSend(
           ...(inputOrigin === "user-keyboard" ? {
             keyboard: { intent: ctx.keyboardIntent, sessionId: expectedSessionId },
           } : {}),
-          ...(inputOrigin === "user-keyboard" || inputOrigin === "queue-auto"
+          ...((inputOrigin === "user-keyboard" || inputOrigin === "queue-auto") && !ctx.continuesGoal
             ? { suggestionInput: displayText ?? input, afterCompletion: completion.afterPublish } : {}),
           ...(displayText === undefined ? {} : { displayText }),
           ...((inputOrigin === "user-keyboard" && userActivation === true || ctx.remoteControllerAuthority !== undefined)

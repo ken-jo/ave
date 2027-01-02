@@ -1,11 +1,11 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { existsSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { deferred } from "../../__tests__/support/deferred.js";
 import { useTempDirs } from "../../__tests__/test-helpers.js";
 import { SessionSearchIndex, type SessionSearchIndexPolicy } from "../session-search-index.js";
 import { WindowsSessionRepository } from "../session-repository-win32.js";
-import { liveTurnJournals } from "../session-repository.js";
+import { liveTurnJournals, SessionRepository } from "../session-repository.js";
 import * as journal from "../session-turn-journal.js";
 import * as atomic from "../../lib/atomic-file.js";
 
@@ -74,6 +74,290 @@ const CHANGES: readonly Change[] = [
     after: 1,
   },
 ];
+
+describe("idle search reconciliation", () => {
+  const makeDir = useTempDirs("ave-missing-search-");
+
+  class Local extends SessionRepository {
+    reconcile() { return this.reconcileMissingSearchRows(new AbortController().signal); }
+  }
+  class Windows extends WindowsSessionRepository {
+    reconcile() { return this.reconcileMissingSearchRows(new AbortController().signal); }
+  }
+
+  class Scheduled extends Local {
+    readonly attempts: Promise<boolean>[] = [];
+    protected override reconcileMissingSearchRows(signal: AbortSignal) {
+      const pass = super.reconcileMissingSearchRows(signal);
+      this.attempts.push(pass);
+      return pass;
+    }
+    countRows() { return this.withOpenIndex(index => index.rowCount()); }
+  }
+
+  afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); });
+
+  it("continues on later idle turns until all 300 missing conversations are searchable", async () => {
+    const aveDir = makeDir();
+    const store = new Scheduled({ aveDir });
+    try {
+      await store.saveSession(ID, [ROW]);
+      const text = JSON.stringify({ ...ROW, content: "a".repeat(12 * 1024) });
+      for (let i = 0; i < 300; i++) {
+        const id = `${OTHER.slice(0, -4)}${String(i).padStart(4, "0")}`;
+        writeFileSync(join(aveDir, "sessions", `${id}.jsonl`), text);
+      }
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      await store.verifyOrRebuildSearchIndex();
+      const insert = vi.spyOn(SessionSearchIndex.prototype, "insertMissingSessions");
+      for (let i = 0; i < 3; i++) {
+        vi.advanceTimersByTime(15_000);
+        expect(store.attempts).toHaveLength(i + 1);
+        expect(await store.attempts[i]).toBe(i < 2);
+      }
+      vi.advanceTimersByTime(600_000);
+      expect(store.attempts).toHaveLength(3);
+      const ids = insert.mock.calls.flatMap(([rows]) => rows.map(row => row.sessionId));
+      expect(ids).toHaveLength(300);
+      expect(new Set(ids).size).toBe(300);
+      expect(ids).not.toContain(ID);
+      expect(store.countRows()).toBe(301);
+    } finally { store.closeSearchIndex(); }
+  }, 30_000);
+
+  it.each(["save", "close"])("does not overlap idle passes and honors a foreground %s", async action => {
+    const aveDir = makeDir();
+    const store = new Scheduled({ aveDir });
+    const entered = deferred<void>();
+    const resume = deferred<void>();
+    try {
+      await store.saveSession(ID, [ROW]);
+      writeFileSync(join(aveDir, "sessions", `${OTHER}.jsonl`), JSON.stringify(NEXT));
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      await store.verifyOrRebuildSearchIndex();
+      const read = SessionSearchIndex.prototype.sessionIdsAfter;
+      vi.spyOn(SessionSearchIndex.prototype, "sessionIdsAfter").mockImplementationOnce(function(this: SessionSearchIndex, cursor) {
+        const rows = read.call(this, cursor);
+        entered.resolve();
+        return resume.promise.then(() => rows);
+      });
+      const insert = vi.spyOn(SessionSearchIndex.prototype, "insertMissingSessions");
+      vi.advanceTimersByTime(15_000);
+      await entered.promise;
+      vi.advanceTimersByTime(120_000);
+      expect(store.attempts).toHaveLength(1);
+      if (action === "save") await store.saveSession(ID, [{ ...ROW, content: "foreground message" }]);
+      else store.closeSearchIndex();
+      resume.resolve();
+      await expect(store.attempts[0]).rejects.toThrow();
+      expect(insert).not.toHaveBeenCalled();
+      vi.advanceTimersByTime(15_000);
+      if (action === "save") {
+        expect(store.attempts).toHaveLength(2);
+        await store.attempts[1];
+        expect(insert).toHaveBeenCalledTimes(1);
+        expect(store.searchSessions("foreground")).toHaveLength(1);
+        expect(store.searchSessions("written")).toHaveLength(1);
+      }
+      vi.advanceTimersByTime(600_000);
+      expect(store.attempts).toHaveLength(action === "save" ? 2 : 1);
+    } finally { resume.resolve(); store.closeSearchIndex(); }
+  });
+
+  it("backs off and stops on persistent contention without clearing another writer's repair marker", async () => {
+    const aveDir = makeDir();
+    const store = new Scheduled({ aveDir });
+    const marker = join(aveDir, "sessions", ".search-repair.json");
+    try {
+      await store.saveSession(ID, [ROW]);
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      await store.verifyOrRebuildSearchIndex();
+      writeFileSync(marker, "true");
+      for (const seconds of [15, 15, 30, 60, 120, 240]) {
+        const n = store.attempts.length;
+        vi.advanceTimersByTime(seconds * 1000 - 1);
+        expect(store.attempts).toHaveLength(n);
+        vi.advanceTimersByTime(1);
+        expect(store.attempts).toHaveLength(n + 1);
+        await expect(store.attempts[n]).rejects.toThrow("Session source changed");
+      }
+      vi.advanceTimersByTime(600_000);
+      expect(store.attempts).toHaveLength(6);
+      expect(readFileSync(marker, "utf8")).toBe("true");
+    } finally { store.closeSearchIndex(); }
+  });
+
+  it.each([{ name: "local", Store: Local }, { name: "Windows", Store: Windows }])(
+    "adds only an absent conversation after boot without rebuilding the $name database", async ({ Store }) => {
+      const aveDir = makeDir();
+      const store = new Store({ aveDir });
+      try {
+        await store.saveSession(ID, [ROW]);
+        const original = join(aveDir, "sessions", `${ID}.jsonl`);
+        const lost = join(aveDir, "sessions", `${OTHER}.jsonl`);
+        writeFileSync(lost, JSON.stringify(NEXT));
+        writeFileSync(join(aveDir, "sessions", `${OTHER}.meta.json`), JSON.stringify({ projectRoot: PROJECT }));
+        const scan = vi.spyOn(SessionSearchIndex.prototype, "sessionIdsAfter");
+        const rebuild = vi.spyOn(SessionSearchIndex.prototype, "writeRebuiltSessions");
+        const insert = vi.spyOn(SessionSearchIndex.prototype, "insertMissingSessions");
+        await store.verifyOrRebuildSearchIndex();
+        expect(scan).not.toHaveBeenCalled();
+        expect(store.searchSessions("written")).toHaveLength(0);
+        const before = readFileSync(original);
+        await store.reconcile();
+        await store.reconcile();
+        expect(rebuild).not.toHaveBeenCalled();
+        expect(insert).toHaveBeenCalledTimes(1);
+        expect(insert.mock.calls[0][0].map(row => row.sessionId)).toEqual([OTHER]);
+        expect(store.searchSessions("written", { projectRoot: PROJECT })).toHaveLength(1);
+        expect(store.searchSessions("written", { projectRoot: `${PROJECT}/other` })).toHaveLength(0);
+        expect(store.searchSessions("needle")).toHaveLength(1);
+        expect(readFileSync(original)).toEqual(before);
+        expect(readFileSync(lost, "utf8")).toBe(JSON.stringify(NEXT));
+      } finally { store.closeSearchIndex(); }
+    },
+  );
+
+  it.runIf(process.platform !== "win32")("drops a cached POSIX connection before inventorying its replacement", async () => {
+    const aveDir = makeDir();
+    const store = new Local({ aveDir });
+    const db = join(aveDir, "search", "index.db");
+    const replacement = new SessionSearchIndex(makeDir());
+    try {
+      await store.saveSession(ID, [ROW]);
+      await store.saveSession(OTHER, [NEXT]);
+      store.closeSearchIndex();
+      expect(store.searchSessions("written")).toHaveLength(1);
+      expect(replacement.open()).toBe(true);
+      replacement.upsertSession({ sessionId: ID, sessionKind: "main", content: "replacement text", timestamp: "" });
+      replacement.close();
+      renameSync(replacement.getDbPath(), db);
+      await store.reconcile();
+      expect(store.searchSessions("replacement")).toHaveLength(1);
+      expect(store.searchSessions("written")).toHaveLength(1);
+      expect(store.searchSessions("needle")).toHaveLength(0);
+    } finally { replacement.close(); store.closeSearchIndex(); }
+  });
+
+  it("bounds additions and re-inventories after each successful batch", async () => {
+    const aveDir = makeDir();
+    const store = new Local({ aveDir });
+    try {
+      await store.saveSession(ID, [ROW]);
+      const text = JSON.stringify({ ...ROW, content: "x".repeat(264 * 1024) });
+      for (let i = 0; i < 7; i++) writeFileSync(join(aveDir, "sessions", `${OTHER.slice(0, -1)}${i}.jsonl`), text);
+      const scan = vi.spyOn(SessionSearchIndex.prototype, "sessionIdsAfter");
+      const insert = vi.spyOn(SessionSearchIndex.prototype, "insertMissingSessions");
+      await store.reconcile();
+      expect(scan).toHaveBeenCalledTimes(3);
+      expect(insert.mock.calls.map(([rows]) => rows.length)).toEqual([2, 2, 2]);
+      await store.reconcile();
+      expect(insert.mock.calls.map(([rows]) => rows.length)).toEqual([2, 2, 2, 1]);
+    } finally { store.closeSearchIndex(); }
+  });
+
+  it("does not trust a partial page or reclassify an orphaned child as a main conversation", async () => {
+    const aveDir = makeDir();
+    const store = new Local({ aveDir });
+    try {
+      await store.saveSession(ID, [ROW]);
+      const lost = join(aveDir, "sessions", `${OTHER}.jsonl`);
+      writeFileSync(lost, JSON.stringify(NEXT));
+      writeFileSync(join(aveDir, "sessions", `sub-agent-${OTHER}.jsonl`), JSON.stringify(NEXT));
+      const scan = vi.spyOn(SessionSearchIndex.prototype, "sessionIdsAfter");
+      const page = Array.from({ length: 128 }, (_, i) => [String(i + 1), ID]);
+      scan.mockReturnValueOnce(page).mockReturnValueOnce([["128", OTHER]]);
+      await expect(store.reconcile()).rejects.toThrow("cursor");
+      expect(scan).toHaveBeenNthCalledWith(2, "128");
+      expect(store.searchSessions("written")).toHaveLength(0);
+      await store.reconcile();
+      expect(store.searchSessions("written")).toHaveLength(1);
+      expect(store.searchSessions("written")[0].sessionId).toBe(OTHER);
+    } finally { store.closeSearchIndex(); }
+  });
+
+  it("does not publish a stale row after a foreground write", async () => {
+    const aveDir = makeDir();
+    const store = new Local({ aveDir });
+    try {
+      await store.saveSession(ID, [ROW]);
+      writeFileSync(join(aveDir, "sessions", `${OTHER}.jsonl`), JSON.stringify(NEXT));
+      const insert = SessionSearchIndex.prototype.insertMissingSessions;
+      vi.spyOn(SessionSearchIndex.prototype, "insertMissingSessions").mockImplementationOnce(function(this: SessionSearchIndex, rows, current) {
+        this.upsertSession({ sessionId: OTHER, sessionKind: "main", content: "newer text", timestamp: "" });
+        insert.call(this, rows, current);
+      });
+      await expect(store.reconcile()).rejects.toThrow("Session index changed");
+      expect(store.searchSessions("newer")).toHaveLength(1);
+      expect(store.searchSessions("written")).toHaveLength(0);
+    } finally { store.closeSearchIndex(); }
+  });
+
+  it.each(['{"projectRoot":5}', '{"projectRoot":"private","projectRoot":""}', '{'])(
+    "does not expose an unverified project as an unscoped result", async sidecar => {
+      const aveDir = makeDir();
+      const store = new Local({ aveDir });
+      try {
+        await store.saveSession(ID, [ROW]);
+        writeFileSync(join(aveDir, "sessions", `${OTHER}.jsonl`), JSON.stringify(NEXT));
+        writeFileSync(join(aveDir, "sessions", `${OTHER}.meta.json`), sidecar);
+        await store.reconcile();
+        expect(store.searchSessions("written")).toHaveLength(0);
+      } finally { store.closeSearchIndex(); }
+    },
+  );
+
+  it("streams a missing large transcript without reading its body during repair", async () => {
+    const aveDir = makeDir();
+    const store = new Local({ aveDir });
+    try {
+      await store.saveSession(ID, [ROW]);
+      const row = { ...NEXT, content: `${"x".repeat(600 * 1024)}hidden needle` };
+      writeFileSync(join(aveDir, "sessions", `${OTHER}.jsonl`), `${JSON.stringify(row)}\n`);
+      const insert = vi.spyOn(SessionSearchIndex.prototype, "insertMissingSessions");
+      await store.reconcile();
+      expect(insert.mock.calls[0][0]).toMatchObject([{ sessionId: OTHER, unavailable: true, content: "" }]);
+      expect(await store.searchSessionsIncludingHistory("hidden needle")).toMatchObject([{ sessionId: OTHER }]);
+    } finally { store.closeSearchIndex(); }
+  });
+
+  it("bounds synchronous decoding of dense and malformed files while retaining valid streamed hits", async () => {
+    const aveDir = makeDir();
+    const store = new Local({ aveDir });
+    try {
+      await store.saveSession(ID, [ROW]);
+      const broken = "cccccccc-1111-4222-8333-444444444444";
+      writeFileSync(join(aveDir, "sessions", `${OTHER}.jsonl`), `${"{}\n".repeat(3000)}${JSON.stringify(NEXT)}\n`);
+      writeFileSync(join(aveDir, "sessions", `${broken}.jsonl`), "{\n".repeat(260_000));
+      const insert = vi.spyOn(SessionSearchIndex.prototype, "insertMissingSessions");
+      await store.reconcile();
+      expect(insert.mock.calls[0][0]).toMatchObject([
+        { unavailable: true, content: "" }, { unavailable: true, content: "" },
+      ]);
+      expect(await store.searchSessionsIncludingHistory("written")).toMatchObject([{ sessionId: OTHER }]);
+      expect(await store.searchSessionsIncludingHistory("unanswered")).toEqual({ unanswered: "unavailable" });
+    } finally { store.closeSearchIndex(); }
+  });
+
+  it("abandons a Windows repair if access is revoked between inventory and publication", async () => {
+    let policy: SessionSearchIndexPolicy = "enabled";
+    const aveDir = makeDir();
+    const store = new Windows({ aveDir, getSearchIndexPolicy: () => policy });
+    try {
+      await store.saveSession(ID, [ROW]);
+      writeFileSync(join(aveDir, "sessions", `${OTHER}.jsonl`), JSON.stringify(NEXT));
+      await store.verifyOrRebuildSearchIndex();
+      const read = SessionSearchIndex.prototype.sessionIdsAfter;
+      vi.spyOn(SessionSearchIndex.prototype, "sessionIdsAfter").mockImplementation(function(this: SessionSearchIndex, cursor) {
+        policy = "inactive";
+        return read.call(this, cursor);
+      });
+      const insert = vi.spyOn(SessionSearchIndex.prototype, "insertMissingSessions");
+      await expect(store.reconcile()).rejects.toThrow("authorization changed");
+      expect(insert).not.toHaveBeenCalled();
+    } finally { store.closeSearchIndex(); }
+  });
+});
 
 describe("conversation search while conversations change", () => {
   const makeDir = useTempDirs("ave-search-changes-");
@@ -368,6 +652,35 @@ describe("conversation search while conversations change", () => {
     unlinkSync(join(aveDir, "search", "index.db"));
     await repository.touchSessionTranscript(ID, { bump: true });
     expect(await repository.searchSessionsWithCurrentPolicy("needle")).toHaveLength(2);
+  });
+
+  it.each(["normal", "interrupted"] as const)("repairs a replaced index before retiring a save marker (%s)", async mode => {
+    const { repository, aveDir, marker } = await indexed();
+    await repository.saveSession(OTHER, [NEXT]);
+    await repository.searchIndexIdle();
+    expect(await repository.searchSessionsWithCurrentPolicy("written meanwhile")).toHaveLength(1);
+
+    // A populated older database passes a simple row count check.
+    const replacement = new SessionSearchIndex(aveDir);
+    renameSync(replacement.getDbPath(), join(aveDir, "original.db"));
+    expect(replacement.open()).toBe(true);
+    try {
+      replacement.upsertSession({ sessionId: OTHER, content: "obsolete body", sessionKind: "main", timestamp: "2025-01-01" });
+      expect(replacement.rowCount()).toBe(1);
+    } finally {
+      replacement.close();
+    }
+
+    if (mode === "interrupted") {
+      vi.spyOn(SessionSearchIndex.prototype, "writeRebuiltSessions").mockImplementationOnce(() => { throw new Error("interrupted"); });
+    }
+    await repository.saveSession(ID, [ROW]);
+    await repository.searchIndexIdle();
+    expect(existsSync(marker)).toBe(mode === "interrupted");
+    expect(await repository.searchSessionsWithCurrentPolicy("needle")).toHaveLength(1);
+    expect(await repository.searchSessionsWithCurrentPolicy("written meanwhile")).toHaveLength(1);
+    expect(await repository.searchSessionsWithCurrentPolicy("obsolete body")).toEqual([]);
+    expect(existsSync(marker)).toBe(false);
   });
 
   it("projects accepted input, the answer, and its summary under one check after the journal closes", async () => {

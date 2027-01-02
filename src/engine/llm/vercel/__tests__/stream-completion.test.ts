@@ -400,8 +400,22 @@ describe("requests one turn sends when the provider fails", () => {
     })]);
   });
 
-  it("still repeats a request that fails before the stream opens", async () => {
-    const { requests } = await sendTurn(() => Response.json(overloaded, { status: 503, headers: { "retry-after-ms": "1" } }));
+  it("does not turn mixed retry causes into a confirmed 503", async () => {
+    let first = true;
+    const { events, requests } = await sendTurn(() => {
+      const status = first ? 500 : 503;
+      first = false;
+      return Response.json(overloaded, { status, headers: { "retry-after-ms": "1" } });
+    });
     expect(requests).toBe(3);
+    expect(events[0]).not.toHaveProperty("providerError.statusCode", 503);
+  });
+
+  it("still repeats a request that fails before the stream opens", async () => {
+    const { events, requests } = await sendTurn(() => Response.json(overloaded, { status: 503, headers: { "retry-after-ms": "1" } }));
+    expect(requests).toBe(3);
+    expect(events).toEqual([expect.objectContaining({
+      type: "error", providerError: expect.objectContaining({ origin: "provider", statusCode: 503, isRetryable: true }),
+    })]);
   });
 });

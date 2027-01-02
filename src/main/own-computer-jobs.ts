@@ -62,8 +62,8 @@ export interface OwnComputerJobs {
   stop(id: string, reason: keyof typeof STOP_NOTES): Promise<"stopped" | "ended" | "unknown">;
   /** Stops what a computer handed over whose pairing is over, and starts what waits. */
   refresh(): void;
-  /** Ave is quitting: what waits stays waiting for the next start. */
-  close(): void;
+  /** Ave is quitting: stop dispatch now and let callers wait for writes already queued. */
+  close(): Promise<void>;
 }
 
 const STOP_NOTES = {
@@ -249,7 +249,7 @@ export async function openOwnComputerJobs({ runner, ways, changed, namespace = o
   for (const way of ways) way.subscribe(refresh);
 
   return {
-    close() { closed = true; },
+    close() { closed = true; return enqueue.flush(); },
     async start(from, folderId, messageId, text) {
       const { id: computerId, name: computer, folders } = from;
       const known = jobs.find((job) => job.computerId === computerId && job.messageId === messageId);

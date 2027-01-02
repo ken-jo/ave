@@ -254,7 +254,7 @@ describe.runIf(process.platform === "win32")("variable reads in the enclosing re
     const capture = directoryIdentity.captureShellWorkingDirectoryIdentity;
     const issued: string[] = [];
     vi.spyOn(directoryIdentity, "captureShellWorkingDirectoryIdentity").mockImplementation((path, ...rest) => {
-      if (!basename(path).startsWith("ave-sandbox-home-")) return capture(path, ...rest);
+      if (issued.length > 0 || !basename(path).startsWith("ave-sandbox-home-")) return capture(path, ...rest);
       expect(existsSync(path)).toBe(true);
       issued.push(path);
       return undefined;
@@ -264,6 +264,8 @@ describe.runIf(process.platform === "win32")("variable reads in the enclosing re
       const read = await run("$p='notes.txt'; Get-Content $p");
       expect(read).toMatchObject(refused);
       expect(issued).toHaveLength(1);
+      // The parse before the card is given up after this one try. The only parser belongs to the tool.
+      expect(read.parsers).toHaveLength(1);
       expect(read.parsers.filter(parser => parser.process.cwd === issued[0])).toEqual([]);
       expect(issued.filter(path => existsSync(path))).toEqual([]);
     } finally { release(); }

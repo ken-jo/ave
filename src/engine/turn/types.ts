@@ -216,6 +216,8 @@ export interface RunTurnOptions {
   // Join DLP-masked child messages only after the prompt gate.
   initialGuidance?: string;
   initialGuidanceDisplayText?: string;
+  /** Bound to entries from the two host mailboxes, never supplied by the model. */
+  resumeGuidanceReceipts?: readonly string[];
   // Stamp the row actually holding child reports so reload cannot misattribute them to the user.
   subAgentReport?: { title?: string };
   /** The host knows that every child report in this turn's input comes from helpers of this conversation that took in nothing but files. */
@@ -223,6 +225,8 @@ export interface RunTurnOptions {
   /** Caller-chosen id for the turn's host-injected input row (initial guidance or an agent message), so the caller can
    * ask afterwards whether the row stayed: committed, or kept by a failed turn that sent it. */
   hostInjectionId?: string;
+  /** The host goes on with the goal of the chat. For the transcript only: the row is not shown or summarized as typed. */
+  continuesGoal?: true;
   a2aCausalContext?: A2AAgentCausalContext;
   inputOrigin: ChatInputOrigin;
   /** Required with `inputOrigin: "user-keyboard"` and spent by the turn; nothing else makes a turn the user's own. */
@@ -276,6 +280,8 @@ export interface TurnToolCall {
 }
 
 export interface TurnResult {
+  /** The child received a retryable 503 before any answer or tool work. */
+  initialProviderUnavailable?: true;
   text: string;
   toolCalls: TurnToolCall[];
   allToolCallsRefused?: true;

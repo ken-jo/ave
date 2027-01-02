@@ -612,8 +612,9 @@ async function runTurnInSpan(
           return parsed && parsed.kind === stagedKind ? parsed : null;
         })()
       : null;
-    if (inputOrigin === "agent-message") {
-      agentMessageInputId = options?.hostInjectionId ?? randomUUID();
+    if (inputOrigin === "agent-message" || options.continuesGoal) {
+      // The id handed in belongs to the report that comes with a goal's turn, not to the goal's own row.
+      agentMessageInputId = (options.continuesGoal ? undefined : options.hostInjectionId) ?? randomUUID();
     }
     // Show typed resource markers rather than server attachment bodies in the user transcript bubble.
     const carriesResourceAttachment = countResourceAttachmentFences(attachmentParts) > 0;
@@ -630,7 +631,7 @@ async function runTurnInSpan(
     const userMeta: MessageMeta = {
       // Preserve a caller-announced row ID; append mints one only if absent.
       messageId: userMessageId,
-      ...(agentMessageInputId ? { hostInjectionId: agentMessageInputId, hostInputKind: "agent-message" as const } : {}),
+      ...(agentMessageInputId ? { hostInjectionId: agentMessageInputId, ...(options.continuesGoal ? { continuesGoal: true as const } : { hostInputKind: "agent-message" as const }) } : {}),
       ...(personaPromptMeta ? { activePersonaPrompt: personaPromptMeta } : {}),
       ...(options.resumesInterruptedTurn ? { resumesInterruptedTurn: true as const } : {}),
       ...(typedByUser ? { typedByUser: true as const } : typedText.length ? { typedText } : {}),
@@ -720,9 +721,9 @@ async function runTurnInSpan(
     userTurnAppended = true;
     const influence = hookInfluenceContext.getStore();
     if (influence) {
-      influence.onContext = ({ text }) => {
-        memoryCaptureTaint.add("staged-guidance");
-        const row = self.history.append({ role: "user", content: text, meta: { hostInjectionId: randomUUID(), withinTurn: true, hostInputKind: "guidance" } });
+      influence.onContext = ({ text, ownHook }) => {
+        memoryCaptureTaint.add(ownHook ? "own-hook" : "staged-guidance");
+        const row = self.history.append({ role: "user", content: text, meta: { hostInjectionId: randomUUID(), withinTurn: true, hostInputKind: "guidance", ...(ownHook ? { ownHook } : {}) } });
         callbacks?.onGuidanceInjected?.(text, { messageId: row.meta.messageId });
       };
       for (const added of influence.context) influence.onContext(added);
@@ -926,6 +927,12 @@ async function runTurnInSpan(
         && (committedHostInput || self.history.getMessages().some((message) => message.meta?.messageId === turnUserMessage.meta.messageId))
         ? turnUserMessage
         : undefined;
+    // Only a sent guidance row survives retirement. Persist its receipts with
+    // the row so a failed save cannot consume mail the next attempt still needs.
+    if (result.initialProviderUnavailable && options.resumeGuidanceReceipts && reportRow?.meta?.failedTurn
+      && reportRow.meta.hostInputKind === "guidance") {
+      self.history.updateRowMeta(reportRow, { resumeGuidanceReceipts: options.resumeGuidanceReceipts });
+    }
     if (!committedHostInput) {
       initialGuidanceId = null;
       agentMessageInputId = null;

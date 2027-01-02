@@ -10,6 +10,13 @@ use crate::{
     windows::*,
 };
 
+/// A clear is authorized by one observed database generation, or by an
+/// explicit discard whose postcondition (absence) must still hold.
+pub enum SearchReceipt {
+    Present(String),
+    Absent,
+}
+
 const DB: &str = "index.db";
 const SIDECARS: [&str; 3] = ["index.db-wal", "index.db-shm", "index.db-journal"];
 
@@ -145,10 +152,23 @@ pub struct SearchStage {
 }
 
 impl SearchStage {
-    pub fn begin(path: &[u16], rebuild: bool, live: &impl Fn() -> bool) -> Option<Self> {
-        let boundary = Boundary::enter(path, true, rebuild)??;
-        if !rebuild && boundary.original.is_none() {
+    pub fn begin(
+        path: &[u16],
+        rebuild: bool,
+        expected: Option<&str>,
+        live: &impl Fn() -> bool,
+    ) -> Option<Self> {
+        if rebuild && expected.is_some() {
             return None;
+        }
+        let boundary = Boundary::enter(path, true, rebuild)??;
+        if !rebuild {
+            // Compare the inventory with the file already pinned for copy and
+            // commit. Checking the path before the stage opens would race.
+            let (_, stamp) = boundary.original.as_ref()?;
+            if expected.is_some_and(|generation| generation != stamp) {
+                return None;
+            }
         }
         let name = format!(".index-{}.tmp", unique_suffix().ok()?);
         let user = Identity::current().ok()?;
@@ -222,7 +242,7 @@ impl SearchStage {
         Some(())
     }
 
-    pub fn publish(mut self, live: &impl Fn() -> bool) -> Option<()> {
+    pub fn publish(mut self, live: &impl Fn() -> bool) -> Option<SearchReceipt> {
         let stage = self.sealed.take()?;
         let result = (|| {
             let user = Identity::current().ok()?;
@@ -234,10 +254,18 @@ impl SearchStage {
         if result.is_none() {
             discard_home_entry(&stage);
         }
-        result
+        result?;
+        // Stamp the renamed handle, never a file reopened by name. If this
+        // fails the commit is durable but the marker must remain for repair.
+        Some(SearchReceipt::Present(replace::stamp(&stage).ok()?))
     }
 
-    pub fn clear_marker(path: &[u16], stamp: &str, live: &impl Fn() -> bool) -> Option<()> {
+    pub fn clear_marker(
+        path: &[u16],
+        stamp: &str,
+        receipt: SearchReceipt,
+        live: &impl Fn() -> bool,
+    ) -> Option<()> {
         if !configuration::bound_home(&hex(path.iter().flat_map(|u| u.to_le_bytes())), path) {
             return None;
         }
@@ -258,17 +286,27 @@ impl SearchStage {
                 .ok()?;
         (file(&marker, &user, &acl)? == stamp).then_some(())?;
         live().then_some(())?;
+        // Verify after the marker is exclusively open. A present generation
+        // remains pinned until deletion. Reject sidecars in either case.
+        let boundary = Boundary::enter(path, false, false)?;
+        let current = boundary.as_ref().and_then(|b| b.original.as_ref());
+        match (receipt, current) {
+            (SearchReceipt::Present(expected), Some((_, actual))) if expected == *actual => (),
+            (SearchReceipt::Absent, None) => (),
+            _ => return None,
+        }
+        live().then_some(())?;
         discard_home_entry(&marker).then_some(())
     }
 
-    pub fn discard(path: &[u16], live: &impl Fn() -> bool) -> Option<()> {
+    pub fn discard(path: &[u16], live: &impl Fn() -> bool) -> Option<SearchReceipt> {
         if let Some(mut boundary) = Boundary::enter(path, false, true)?
             && let Some(index) = boundary.finish(true, live)?
         {
             live().then_some(())?;
             discard_home_entry(&index).then_some(())?;
         }
-        Some(())
+        Some(SearchReceipt::Absent)
     }
 }
 
@@ -319,16 +357,25 @@ fn refuses_last_moment_disconnect_before_each_destructive_index_operation() {
     let path: Vec<u16> = home.as_os_str().encode_wide().collect();
     let index = home.join("search").join(DB);
     let publish = |bytes: &[u8], allowed: bool| {
-        let mut stage = SearchStage::begin(&path, true, &|| true).unwrap();
+        let mut stage = SearchStage::begin(&path, true, None, &|| true).unwrap();
         write_all(stage.pin.as_ref().unwrap().raw(), bytes).unwrap();
         stage.seal().unwrap();
-        assert_eq!(stage.publish(&|| allowed).is_some(), allowed);
+        let proof = stage.publish(&|| allowed);
+        assert_eq!(proof.is_some(), allowed);
+        proof
     };
-    publish(b"original", true);
+    let original = publish(b"original", true).unwrap();
     publish(b"discarded", false);
     assert_eq!(fs::read(&index).unwrap(), b"original");
     assert!(SearchStage::discard(&path, &|| false).is_none());
     assert_eq!(fs::read(&index).unwrap(), b"original");
+    let previous = super::profile::SearchIndexPin::acquire(&path)
+        .unwrap()
+        .generation()
+        .unwrap();
+    assert!(SearchStage::begin(&path, false, Some(&previous), &|| true).is_some());
+    publish(b"original", true);
+    assert!(SearchStage::begin(&path, false, Some(&previous), &|| true).is_none());
     let folder = home.join("sessions");
     fs::create_dir(&folder).unwrap();
     let marker = folder.join(".search-repair.json");
@@ -342,9 +389,15 @@ fn refuses_last_moment_disconnect_before_each_destructive_index_operation() {
     .unwrap();
     let stamp = replace::stamp(&handle).unwrap();
     drop(handle);
-    assert!(SearchStage::clear_marker(&path, &stamp, &|| false).is_none());
+    let replacement = publish(b"original", true).unwrap();
+    assert!(SearchStage::clear_marker(&path, &stamp, original, &|| true).is_none());
+    assert!(SearchStage::clear_marker(&path, &stamp, replacement, &|| false).is_none());
     assert_eq!(fs::read(&marker).unwrap(), b"true");
-    SearchStage::clear_marker(&path, &stamp, &|| true).unwrap();
+    let discarded = SearchStage::discard(&path, &|| true).unwrap();
+    let restored = publish(b"restored", true).unwrap();
+    assert!(SearchStage::clear_marker(&path, &stamp, discarded, &|| true).is_none());
+    assert_eq!(fs::read(&marker).unwrap(), b"true");
+    SearchStage::clear_marker(&path, &stamp, restored, &|| true).unwrap();
     SearchStage::discard(&path, &|| true).unwrap();
     crate::faults::remove_fixture_directory(&folder).unwrap();
     crate::faults::remove_fixture_directory(&home.join("search")).unwrap();

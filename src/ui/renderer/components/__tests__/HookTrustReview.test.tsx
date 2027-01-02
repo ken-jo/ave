@@ -33,6 +33,17 @@ describe("hook trust review", () => {
     expect(within(managed).queryByRole("button")).toBeNull();
   });
 
+  it("offers both answers for an unconfirmed hook, and disabling also in a project that is not trusted", () => {
+    render(<HookTrustReview rows={[row("unconfirmed"), row("unconfirmed", { hookSource: "project", sourceId: "project:a", projectTrusted: false })]}
+      refresh={vi.fn()} review={vi.fn()} />);
+    const [user, project] = screen.getAllByTestId("hook-trust-row");
+    if (!user || !project) throw new Error("Expected both rows");
+    expect(within(user).getByTestId("hook-trust-state")).toHaveTextContent(t("permissionsTab.hookStateUnconfirmed"));
+    expect(within(user).getByTestId("hook-trust-accept")).toBeEnabled();
+    expect(within(project).getByTestId("hook-trust-accept")).toBeDisabled();
+    expect(within(project).getByTestId("hook-trust-disable")).toBeEnabled();
+  });
+
   it("submits the exact reviewed source and hash and refreshes after trust and disable", async () => {
     const refresh = vi.fn(async () => undefined);
     const review = vi.fn(async () => ({ ok: true as const }));
@@ -52,6 +63,23 @@ describe("hook trust review", () => {
     fireEvent.click(screen.getByTestId("hook-trust-accept"));
     expect((await screen.findByRole("alert")).textContent).toBe(t("permissionsTab.hookReviewStale"));
     expect(refresh).toHaveBeenCalledOnce();
+  });
+
+  it("offers only what ends the refusals of something that cannot be used", async () => {
+    const review = vi.fn(async () => ({ ok: true as const }));
+    render(<HookTrustReview rows={[
+      row("unconfirmed", { fileName: ".lockfile.json", aside: "list" }),
+      row("unconfirmed", { fileName: "pre-closed.sh", unusable: true }),
+      row("unconfirmed", { fileName: "pre-guard.sh" }),
+    ]} refresh={vi.fn(async () => undefined)} review={review} />);
+    expect(screen.getAllByTestId("hook-trust-state").map((item) => item.textContent))
+      .toEqual([t("permissionsTab.hookListUnreadable"), t("permissionsTab.hookFileUnreadable"), t("permissionsTab.hookStateUnconfirmed")]);
+    // The list cannot take an acceptance now.
+    expect(screen.getAllByTestId("hook-trust-accept").map((item) => item.hasAttribute("disabled"))).toEqual([true]);
+    expect(screen.getAllByTestId("hook-trust-hash")).toHaveLength(1);
+    expect(screen.getAllByTestId("hook-trust-disable")).toHaveLength(2);
+    fireEvent.click(screen.getByTestId("hook-trust-set-aside"));
+    await waitFor(() => expect(review).toHaveBeenCalledWith({ sourceId: "user", fileName: ".lockfile.json", expectedSha256: "a".repeat(64), action: "set-aside" }));
   });
 
   it("requires project trust before offering definition acceptance", async () => {

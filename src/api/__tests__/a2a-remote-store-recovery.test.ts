@@ -205,7 +205,57 @@ describe("A2A remote startup recovery fence", () => {
 });
 
 describe("strict encrypted data-key recovery", () => {
-  it.each([false, true])("preserves every stored byte when the configured key cannot decrypt (available=%s)", async (available) => {
+  it("retries locked reads, unsupported versions, and cached key failures without persisting a fallback", async () => {
+    const original = {
+      version: 3, encryptedDataKey: Buffer.from("wrapped").toString("base64"),
+      attempts: [], payloads: [], tasks: [],
+    };
+    const writeJson = vi.fn(async () => undefined);
+    let locked = true;
+    let available = true;
+    let rewrap = false;
+    const opened: string[] = [];
+    const store = new A2ARemoteDurableStore({
+      namespace: {
+        readJson: async <T>() => {
+          if (locked) throw new Error("locked");
+          return structuredClone(original) as T;
+        },
+        writeJson,
+      },
+      encryption: {
+        isAsyncEncryptionAvailable: async () => available,
+        encryptStringAsync: async () => Buffer.from("rewrapped"),
+        decryptStringAsync: async (wrapped) => {
+          opened.push(wrapped.toString());
+          return { result: Buffer.alloc(32).toString("base64"), shouldReEncrypt: rewrap };
+        },
+      },
+    });
+    await expect(store.getAttempt("missing")).rejects.toThrow("locked");
+    locked = false;
+    original.version = 99;
+    await expect(store.getAttempt("missing")).rejects.toThrow("a2a-remote-store-invalid");
+    original.version = 3;
+    await expect(store.getAttempt("missing")).resolves.toBeNull();
+    available = false;
+    await expect(store.cleanup()).rejects.toThrow("a2a-remote-data-key-unreadable");
+    available = true;
+    await expect(store.getAttempt("missing")).resolves.toBeNull();
+    expect(writeJson).not.toHaveBeenCalled();
+    rewrap = true;
+    writeJson.mockRejectedValueOnce(new Error("write locked"));
+    await expect(store.getAttempt("missing")).rejects.toThrow("write locked");
+    await expect(store.getAttempt("missing")).resolves.toBeNull();
+    expect(opened.slice(-2)).toEqual(["wrapped", "wrapped"]);
+    rewrap = false;
+    await expect(store.getAttempt("missing")).resolves.toBeNull();
+    expect(opened.at(-1)).toBe("rewrapped");
+  });
+
+  it.each([
+    ["reject", false], ["reject", true], ["quarantine", false], ["quarantine", true],
+  ] as const)("preserves every stored byte when the configured key cannot decrypt (%s, available=%s)", async (policy, available) => {
     const original = {
       version: 3,
       encryptedDataKey: Buffer.from("incompatible-ciphertext").toString("base64"),
@@ -223,7 +273,7 @@ describe("strict encrypted data-key recovery", () => {
         encryptStringAsync: async () => { throw new Error("unexpected key replacement"); },
         decryptStringAsync: async () => { throw new Error("unreadable ciphertext"); },
       },
-      unreadableKeyPolicy: "reject",
+      unreadableKeyPolicy: policy,
     });
     await expect(store.cleanup()).rejects.toThrow("a2a-remote-data-key-unreadable");
     expect(writeJson).not.toHaveBeenCalled();

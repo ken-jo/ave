@@ -1,3 +1,5 @@
+import { activeIndexPublication } from "../memory/session-index-queue.js";
+import { runWithAbortableDeadline } from "../shared/abortable-deadline.js";
 import { windowsQueryCore } from "./windows-paths/query-core.js";
 import { getServiceShutdown, requireServiceShutdown } from "./service-shutdown.js";
 import type { BootHost } from "../boot/host-runtime.js";
@@ -238,6 +240,16 @@ function stopQueriesOnAbort(signal: AbortSignal): void {
   else signal.addEventListener("abort", stop, { once: true });
 }
 
+// Let a transaction already staging an incremental update finish before sandbox
+// retirement revokes it. A stalled owner must not consume the quit deadline.
+// Expiry leaves the durable repair marker and the ordinary shutdown backstop.
+async function settleSessionIndex(signal: AbortSignal): Promise<void> {
+  const pending = activeIndexPublication();
+  if (!pending || !windowsQueryCore()?.ownsProfile || signal.aborted) return;
+  const result = await runWithAbortableDeadline(() => pending, { deadlineMs: 1_000, callerAbortSignal: signal });
+  if (!result.ok && result.reason === "deadline") log.warn("shutdown: session index still pending at owner retirement");
+}
+
 async function cleanupIncompleteBoot(host: BootHost | undefined, signal: AbortSignal, heldCleanup: Promise<void> | undefined): Promise<void> {
   const reason = INCOMPLETE_BOOT_SHUTDOWN_REASON;
   const failures: unknown[] = [];
@@ -248,6 +260,7 @@ async function cleanupIncompleteBoot(host: BootHost | undefined, signal: AbortSi
     () => bootMcpDisconnect?.(),
     () => bootPluginShutdown?.stopRuntime(signal),
     () => closeMarketplace?.(),
+    () => settleSessionIndex(signal),
     () => windowsQueryCore()?.shutdown(),
     () => getServiceShutdown()?.stopHostDocumentEngineSessions(),
     () => getServiceShutdown()?.stopSubscriptionRuntimes(),
@@ -415,6 +428,8 @@ export async function runAppShutdownCleanup(options: {
       // Runtime stop hooks can return after scheduling TERM→KILL. Keep the app alive for a bounded definitive-exit drain so the sandbox runtime/HOME finalizers run before
       // the application exits.
       await forceKillAndDrainManagedChildProcesses(`${options.reason} graceful shutdown`);
+      if (signal.aborted) return;
+      await settleSessionIndex(signal);
       if (signal.aborted) return;
       await releaseOsSandboxForExit(signal);
       } catch (error) {

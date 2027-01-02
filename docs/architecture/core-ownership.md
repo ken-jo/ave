@@ -76,12 +76,35 @@ short idle interval before the listener exits.
 
 The confirmed profile service also answers bounded read-only search queries
 against the existing Windows session index. It accepts structured filters
-and search text. SQL and paths are selected by the service. The host retains
-source admission and the original transcript search for uncovered ranges.
+and search text. An idle inventory can also request up to 128 session IDs
+at a time by decimal SQLite row ID. SQL and paths are selected by the
+service. The host retains source admission and the original transcript
+search for uncovered ranges. The inventory checks for entirely absent
+rows in an otherwise usable index. An unreadable or declined page stops
+that inventory without publication. Older services can decline this optional
+read without losing the connection. Each page carries the pinned file
+identity and change clock. Before copying the source for a repair, the
+owner compares that generation with the handle pinned through commit.
+Each successful batch invalidates the inventory. A pass can publish up
+to three batches of at most 128 rows each. If work remains, a new pass
+starts after an idle delay with fresh admission. Foreground contention
+defers the pass up to five times with increasing delays. Closing the
+store cancels both running and scheduled work. Refused writes are never
+retried. This does not retire a crash marker or replace startup corruption
+recovery.
 The host projects admitted session rows. The profile owner validates and
 applies those rows in an isolated database, checks the sealed transaction
 and publishes the index. Each batch has an unpredictable token and
 ordered parts. A matching single row can skip database replacement.
+When a Windows store closes, it stops scheduling index work and retains
+the rows still owed by later saves. If a foreground incremental update
+has started staging rows, normal shutdown gives that transaction up to
+one second to finish its commit and conditional marker cleanup before
+retiring the sandbox and profile owner. The existing shutdown deadline
+can cut this short. No search, inventory, rebuild or queued transaction
+gets this grace period. Publication still checks live authority. An
+unfinished update leaves a repair marker for recovery at the next boot.
+
 Before the first source mutation the profile owner creates a durable
 search repair marker if none exists. Creation cannot replace an existing
 record of outstanding rows. Marker cleanup requires a matching file
@@ -269,6 +292,20 @@ establish that result.
    a private launch test, not for reconnecting another client. Multi-client
    ownership and the last-client shutdown policy must be proven before
    switching live profiles.
+
+### Observing transport loss
+
+Enable AVE_LOG_FILE=1 for a development build. Up to 16 initial records wait
+for log attachment after the profile lock. A host that exits before attachment
+cannot deliver these records. The Windows trial host writes local `core-lifecycle` diagnostics with a fixed
+event name, the connection epoch and whether sharing was selected. Count
+`ready` and `reconnected` as transport exposures. Count `lost` or `timeout` once
+when a ready connection closes unexpectedly, even if both the pipe and
+child process report it. Startup failures, cancelled startup and shutdown
+outcomes have separate events. A replacement handshake does not confirm
+profile recovery. The same epoch number can occur in different hosts.
+These best-effort diagnostics cannot prove zero regressions without
+matching coverage of the internal release, including missing host logs.
 
 ## Reproduction
 
