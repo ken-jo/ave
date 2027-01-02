@@ -1,4 +1,5 @@
 // Persist every goal mutation and its revival counter in the session sidecar so restart cannot grant fresh budget.
+import type { ConversationActivityCoordinator } from "../engine/conversation-activity-coordinator.js";
 import { SessionSidecar, type SessionSidecarPersistence } from "./session-sidecar.js";
 import {
   MAX_SESSION_GOAL_CHARS,
@@ -6,6 +7,27 @@ import {
   type SessionGoal,
   type SessionGoalPauseReason,
 } from "../shared/session-goal.js";
+
+// Stop of a person, at the desk or on the remote page. It also pauses the goal, which waits until the person resumes it. The admission is held
+// meanwhile, so that the goal cannot go on between the end of the turn and the pause. `stop` answers whether it stopped anything.
+export async function stopTurnAndGoal(
+  goals: SessionGoalStore | undefined,
+  sessionId: string,
+  activity: Pick<ConversationActivityCoordinator, "beginSessionTransitionAdmission">,
+  stop: () => boolean,
+  settled?: () => Promise<void>,
+): Promise<boolean> {
+  const running = goals?.get(sessionId)?.status === "running";
+  const admission = running ? activity.beginSessionTransitionAdmission() : null;
+  try {
+    const stopped = stop();
+    if (running && stopped) await goals.pause(sessionId);
+    await settled?.();
+    return stopped;
+  } finally {
+    admission?.release();
+  }
+}
 
 export type SessionGoalListener = (sessionId: string, goal: SessionGoal | null) => void;
 
