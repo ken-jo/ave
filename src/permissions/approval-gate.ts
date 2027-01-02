@@ -1635,8 +1635,6 @@ export class ApprovalGate implements ApprovalPort {
   private readonly conversationHoldListeners = new Set<() => void>();
   private conversationHoldNotificationScheduled = false;
 
-  private ownerAwayAutoSkipMinutes = 0;
-
   private readonly headlessDenied?: (requestId: string, toolName: string) => void;
 
   constructor(
@@ -1657,13 +1655,6 @@ export class ApprovalGate implements ApprovalPort {
       managed: false,
       updatedAt: new Date().toISOString(),
     };
-  }
-
-  setOwnerAwayAutoSkipMinutes(minutes: number): void {
-    if (!Number.isFinite(minutes) || !Number.isInteger(minutes) || minutes < 0) {
-      throw new Error("Owner-away auto-skip minutes must be a nonnegative integer");
-    }
-    this.ownerAwayAutoSkipMinutes = minutes;
   }
 
   setConversationTitleResolver(resolve: (sessionId: string) => string): void {
@@ -2509,15 +2500,14 @@ export class ApprovalGate implements ApprovalPort {
           }, "warn");
         }
       };
-      const cardMs = ownerUnattended
-        ? this.ownerAwayAutoSkipMinutes * 60_000
-        : this.timeoutMs ?? unansweredCardCloseMs();
+      // One setting for every card, a command-line run's too (owner decision 2027-01-02).
+      const cardMs = this.timeoutMs ?? unansweredCardCloseMs();
       // 0 is a card without an end of its own; a question of a command still ends with the time that command may wait, which
       // has no end either when the person's setting is that cards never close (the command's clock took that setting when it started).
       const leftMs = Math.ceil(approvalWaitLeftMs(toolApprovalWait));
       const waitMs = leftMs === Infinity ? cardMs : Math.max(1, Math.min(cardMs || Infinity, leftMs));
-      // A card that never closes has no timer and no deadline. The owner-away card keeps its own rule as it was.
-      const deadline = !ownerUnattended && waitMs <= 0 ? Number.POSITIVE_INFINITY : Date.now() + waitMs;
+      // A card that never closes has no timer and no deadline.
+      const deadline = waitMs <= 0 ? Number.POSITIVE_INFINITY : Date.now() + waitMs;
       outputEntry = requestedOutput !== undefined ? { invocation: requestedOutput, deadline }
         : appControlCard ? { invocation: { canExecute: () => _callerAbortSignal?.aborted !== true, recordWinner: () => {} }, deadline, appControl: true }
         : undefined;

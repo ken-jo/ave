@@ -844,11 +844,7 @@ export function registerSettingsHandlers(deps: IpcDeps, hooks?: SettingsHandlerH
     }
     const permissionsPatch = (partial as Record<string, unknown> | null | undefined)?.permissions;
     if (permissionsPatch !== undefined && !isPermissionsSettingsPatch(permissionsPatch)) {
-      const cardSettingAlone = permissionsPatch !== null && typeof permissionsPatch === "object" && !Array.isArray(permissionsPatch)
-        && Object.keys(permissionsPatch).join() === "unansweredCardCloseMinutes";
-      return cardSettingAlone
-        ? { ok: false, error: "invalid-unanswered-card-close", message: "The time after which an unanswered card closes must be 1, 5 or 10 minutes, or 0 for never." }
-        : { ok: false, error: "invalid-owner-away-auto-skip", message: "Owner-away auto-skip must be a nonnegative integer." };
+      return { ok: false, error: "invalid-unanswered-card-close", message: "The time after which an unanswered card closes must be 1, 5 or 10 minutes, or 0 for never." };
     }
     const shortcutsPatch = (partial as Record<string, unknown> | null | undefined)?.shortcuts as Record<string, unknown> | undefined;
     if (shortcutsPatch && typeof shortcutsPatch === "object" && shortcutsPatch.bindings !== undefined) {

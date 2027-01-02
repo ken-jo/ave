@@ -11,6 +11,18 @@ export function isUnansweredCardCloseMinutes(value: unknown): value is Unanswere
   return UNANSWERED_CARD_CLOSE_MINUTES.some((minutes) => minutes === value);
 }
 
+/**
+ * The value for a settings file that has no choice yet but still holds the setting this one replaced,
+ * `permissions.ownerAwayAutoSkipMinutes` (any whole number of minutes, 0 for never): the nearest choice, the longer one
+ * where two are as near. 0 stays "never", and so does more than the longest choice, because that card waited longer than
+ * any choice would let it (owner decision 2027-01-02). This is the only reader of the old value.
+ */
+export function unansweredCardCloseCarriedOver(savedOwnerAwayMinutes: unknown): UnansweredCardCloseMinutes {
+  const saved = savedOwnerAwayMinutes;
+  if (typeof saved !== "number" || !Number.isInteger(saved) || saved <= 0 || saved > 10) return DEFAULT_UNANSWERED_CARD_CLOSE_MINUTES;
+  return saved <= 2 ? 1 : saved <= 7 ? 5 : 10;
+}
+
 let current: UnansweredCardCloseMinutes = DEFAULT_UNANSWERED_CARD_CLOSE_MINUTES;
 
 /** The person's setting as the running app holds it. Boot applies it, and again whenever the setting changes. */

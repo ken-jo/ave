@@ -88,7 +88,7 @@ async function startReviewer(settingsService: SettingsService) {
   const setReviewer = vi.spyOn(permissionManager, "setReviewer");
   const context = {
     host: createBootHostFixture(), toolRegistry: { setDenyRules: vi.fn() }, permissionManager,
-    approvalGate: { setOwnerAwayAutoSkipMinutes: vi.fn() },
+    approvalGate: {},
     settingsService, providerFetch: () => unusedNetworkFetch, singleHopNetworkFetch: unusedNetworkFetch,
     getMainWindow: () => null, subscriptionProviderFactory: () => null,
   } as unknown as BootContext;

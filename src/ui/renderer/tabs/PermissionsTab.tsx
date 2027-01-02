@@ -55,7 +55,6 @@ import {
 } from "../../../shared/sandbox-capability-info.js";
 import { PERMISSION_REVIEWER_FRAMEWORK } from "../../../shared/permission-reviewer-framework.js";
 import { RecentlyDeniedPanel } from "../components/permissions/RecentlyDeniedPanel.js";
-import { isOwnerAwayAutoSkipMinutes, OWNER_AWAY_AUTO_SKIP_MAX_MINUTES } from "../../../shared/owner-away-permission.js";
 import { PermissionJudgeContent } from "../components/permissions/PermissionJudgeContent.js";
 import { EgressGrantsList } from "../components/permissions/EgressGrantsList.js";
 import { UpstreamProxySettings } from "../components/permissions/UpstreamProxySettings.js";
@@ -446,13 +445,9 @@ export function PermissionsTab({
   // "unknown" until the first host read lands, and whenever the host reports a mode this tab cannot name: no radio is selected rather than a wrong one.
   const [mode, setMode] = useState<ExecutionModeDisplay>("unknown");
   const [modeBusy, setModeBusy] = useState(false);
-  const [ownerAwayAutoSkipMinutes, setOwnerAwayAutoSkipMinutes] = useState(0);
-  const [ownerAwayBusy, setOwnerAwayBusy] = useState(false);
   const [unansweredCardClose, setUnansweredCardClose] = useState<UnansweredCardCloseMinutes>(DEFAULT_UNANSWERED_CARD_CLOSE_MINUTES);
   const [unansweredCardCloseBusy, setUnansweredCardCloseBusy] = useState(false);
   const [unansweredCardCloseError, setUnansweredCardCloseError] = useState<string | null>(null);
-  const [ownerAwayRevision, setOwnerAwayRevision] = useState(0);
-  const [ownerAwayError, setOwnerAwayError] = useState<string | null>(null);
 
   // ── Explicit Approval Policy ──────────────────────
   const [requireExplicit, setRequireExplicit] = useState(true);
@@ -595,7 +590,6 @@ export function PermissionsTab({
         setReviewerModeInvalid(reviewerRes.fault?.kind === "reviewer-mode-invalid");
       }),
       settle("settings", () => getApi().getSettings(), (settingsRes) => {
-        setOwnerAwayAutoSkipMinutes(settingsRes.permissions?.ownerAwayAutoSkipMinutes ?? 0);
         const stored = settingsRes.permissions?.unansweredCardCloseMinutes;
         setUnansweredCardClose(isUnansweredCardCloseMinutes(stored) ? stored : DEFAULT_UNANSWERED_CARD_CLOSE_MINUTES);
         setSandboxEnabled(settingsRes.features?.osToolSandbox ?? false);
@@ -830,37 +824,6 @@ export function PermissionsTab({
       return false;
     } finally {
       setReviewerRecoveryBusy(false);
-    }
-  };
-
-  const handleOwnerAwayAutoSkip = async (value: number) => {
-    if (ownerAwayBusy) return;
-    setOwnerAwayError(null);
-    if (!isOwnerAwayAutoSkipMinutes(value)) {
-      setOwnerAwayError(t("permissionsTab.ownerAwayInvalid", { max: OWNER_AWAY_AUTO_SKIP_MAX_MINUTES }));
-      setOwnerAwayRevision((revision) => revision + 1);
-      return;
-    }
-    if (value === ownerAwayAutoSkipMinutes) {
-      setOwnerAwayRevision((revision) => revision + 1);
-      return;
-    }
-    setOwnerAwayBusy(true);
-    try {
-      const result = await getApi().updateSettings({ permissions: { ownerAwayAutoSkipMinutes: value } });
-      if (isIpcErrorResult(result)) {
-        setOwnerAwayError(ipcFailureText("owner-away auto-skip", result, t("permissionsTab.ownerAwaySaveFailed")));
-      } else {
-        const applied = result.permissions?.ownerAwayAutoSkipMinutes;
-        if (!isOwnerAwayAutoSkipMinutes(applied)) throw new Error("Invalid owner-away setting returned by host");
-        setOwnerAwayAutoSkipMinutes(applied);
-      }
-    } catch (error) {
-      console.warn("[ave] permissions: owner-away auto-skip failed:", errorMessage(error));
-      setOwnerAwayError(t("permissionsTab.ownerAwaySaveFailed"));
-    } finally {
-      setOwnerAwayRevision((revision) => revision + 1);
-      setOwnerAwayBusy(false);
     }
   };
 
@@ -1685,29 +1648,6 @@ export function PermissionsTab({
             />
             <span className="text-body-sm">{requireExplicit ? t("permissionsTab.policyEnabled") : t("permissionsTab.policyDisabled")}</span>
             {policyManaged && <span className="text-body" title={t("permissionsTab.adminManagedTitle")}>🔒</span>}
-          </div>
-          <div className="space-y-1.5" data-setting-row="permissions.ownerAwayAutoSkipMinutes">
-            <Label htmlFor="owner-away-auto-skip">{t("permissionsTab.ownerAwayAutoSkipLabel")}</Label>
-            <p id="owner-away-hint" className="text-micro text-muted-foreground">{t("permissionsTab.ownerAwayAutoSkipHint", { max: OWNER_AWAY_AUTO_SKIP_MAX_MINUTES })}</p>
-            <Input
-              key={ownerAwayRevision}
-              data-setting-id="permissions.ownerAwayAutoSkipMinutes"
-              id="owner-away-auto-skip"
-              data-testid="owner-away-auto-skip"
-              type="number"
-              min={0}
-              max={OWNER_AWAY_AUTO_SKIP_MAX_MINUTES}
-              step={1}
-              defaultValue={ownerAwayAutoSkipMinutes}
-              disabled={ownerAwayBusy}
-              aria-label={t("permissionsTab.ownerAwayAutoSkipLabel")}
-              aria-invalid={ownerAwayError !== null}
-              aria-describedby={ownerAwayError ? "owner-away-hint owner-away-error" : "owner-away-hint"}
-              className="w-32"
-              onChange={() => setOwnerAwayError(null)}
-              onBlur={(event) => void handleOwnerAwayAutoSkip(event.currentTarget.value === "" ? Number.NaN : Number(event.currentTarget.value))}
-            />
-            {ownerAwayError ? <p role="alert" id="owner-away-error" data-testid="owner-away-error" className="text-micro ave-mark-destructive">{ownerAwayError}</p> : null}
           </div>
           <div className="space-y-1.5" data-setting-row="permissions.unansweredCardCloseMinutes">
             <Label htmlFor="unanswered-card-close">{t("permissionsTab.unansweredCardCloseLabel")}</Label>

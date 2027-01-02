@@ -1081,11 +1081,11 @@ describe("ApprovalGate", () => {
     await expect(pending).resolves.toMatchObject({ choice: "deny-once" });
   });
 
-  it("waits without a timer for an owner-away card by default", async () => {
+  it("waits without a timer for a command-line run's card by default, like every other card", async () => {
     vi.useFakeTimers();
     try {
       const wc = makeMockWebContents();
-      const gate = new ApprovalGate(testSurface(wc), undefined, 100);
+      const gate = new ApprovalGate(testSurface(wc));
       const req = makeRequest({ ownerUnattended: true });
       const pending = gate.requestAndWait(req);
       await vi.advanceTimersByTimeAsync(24 * 60 * 60_000);
@@ -1097,23 +1097,22 @@ describe("ApprovalGate", () => {
     } finally { vi.useRealTimers(); }
   });
 
-  it("auto-skips an owner-away card only after the configured interval with no-retry feedback", async () => {
+  it.each([1, 5, 10] as const)("closes a command-line run's card after the person's %s minutes, with the no-retry message to the model", async (minutes) => {
     vi.useFakeTimers();
+    applyUnansweredCardCloseMinutes(minutes);
     try {
       const wc = makeMockWebContents();
-      const gate = new ApprovalGate(testSurface(wc), undefined, 100);
-      gate.setOwnerAwayAutoSkipMinutes(2);
+      const gate = new ApprovalGate(testSurface(wc));
       const pending = gate.requestAndWait(makeRequest({ ownerUnattended: true }));
-      await vi.advanceTimersByTimeAsync(119_999);
+      await vi.advanceTimersByTimeAsync(minutes * 60_000 - 1);
       expect(gate.pendingCount).toBe(1);
       await vi.advanceTimersByTimeAsync(1);
       await expect(pending).resolves.toMatchObject({ choice: "deny-once", rememberPattern: "Nobody can approve this request; do not retry." });
       expect(gate.pendingCount).toBe(0);
-    } finally { vi.useRealTimers(); }
-  });
-
-  it.each([-1, 0.5, Infinity, NaN])("rejects invalid owner-away skip interval %s", (minutes) => {
-    expect(() => new ApprovalGate(null).setOwnerAwayAutoSkipMinutes(minutes)).toThrow("nonnegative integer");
+    } finally {
+      applyUnansweredCardCloseMinutes(DEFAULT_UNANSWERED_CARD_CLOSE_MINUTES);
+      vi.useRealTimers();
+    }
   });
 
   // D1: args DLP masking for UI payload
