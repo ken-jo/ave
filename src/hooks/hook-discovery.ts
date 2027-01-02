@@ -428,6 +428,8 @@ export async function changeHookList(
   lockfilePath: string,
   sourceId: string | undefined,
   decide: (current: LockfileShape) => { accept?: readonly DiscoveredHook[]; gone?: ReadonlySet<string>; written?: () => void } | undefined,
+  // Keeps the text of what is accepted, to show later what changed. It decides nothing: the hash below does.
+  texts?: { keep(hook: DiscoveredHook): Promise<void>; drop(fileName: string): void },
 ): Promise<LockfileShape | undefined> {
   return withAveHomeAuthorityLock(lockfilePath, async () => {
     const current = await readHookListForChange(lockfilePath);
@@ -449,6 +451,9 @@ export async function changeHookList(
       })),
     ] };
     bindAveHomeFilesSync(lockfilePath).mkdir(dirname(lockfilePath), { recursive: true, mode: 0o700 });
+    // The accepted text goes in the same step as its hash, and an entry that leaves takes its text with it.
+    for (const hook of accepted.values()) await texts?.keep(hook);
+    for (const name of gone) if (previous.has(name) && !accepted.has(name)) texts?.drop(name);
     await writeAveHomeAuthorityFileAsync(lockfilePath, JSON.stringify(next, null, 2), 0o600);
     // From here on the new list is the last one this run read.
     readHookList(lockfilePath);

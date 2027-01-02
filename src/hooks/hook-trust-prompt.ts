@@ -1,4 +1,5 @@
 // Boot quarantines every new or changed hook without prompting or silently allowing it; production enrollment requires a user-keyboard accept command (docs/architecture/permission-policy-design.md).
+import { acceptedTextKeeper } from "./hook-accepted-text.js";
 import { existsSync } from "node:fs";
 import {
   changeHookList,
@@ -67,7 +68,7 @@ export async function runHookTrustWorkflow(
       return await changeHookList(lockfilePath, options.sourceId, (current) => {
         const now = lookAtHooks(where, { lockfile: current });
         return { gone: now.gone, accept: accept.filter((hook) => now.found.hooks.some((item) => item.fileName === hook.fileName && item.sha256 === hook.sha256)) };
-      }) ?? lockfile;
+      }, acceptedTextKeeper(lockfilePath, options.sourceId, where.hooksDir)) ?? lockfile;
     } catch (error) {
       // A list that cannot be written now is written by a later start or answer; it never keeps the app from starting.
       log.warn("hook-trust: %s; the list stays as it is", (error as Error).message);

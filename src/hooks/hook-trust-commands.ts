@@ -1,3 +1,4 @@
+import { acceptedTextKeeper, hookChange, type HookChange } from "./hook-accepted-text.js";
 import { isEntryMissing } from "../lib/entry-state.js";
 import { bindAveHomeFilesSync } from "../shared/ave-home-authority.js";
 import { join } from "node:path";
@@ -49,6 +50,8 @@ export interface HookTrustRow {
   hashState?: "new" | "changed" | "trusted";
   projectTrusted?: boolean;
   previousSha256?: string;
+  // A changed hook: the text of its files when it was accepted and now, for the review to show what changed.
+  change?: HookChange;
   // Config trust rows expose command/event/matcher summaries; script rows omit them.
   source?: "sh" | "config";
   entryCount?: number;
@@ -175,7 +178,7 @@ async function review(
       if (!("ok" in answer)) return { accept: answer, gone: look(opts, { lockfile }).gone };
       refusal = answer;
       return undefined;
-    });
+    }, acceptedTextKeeper(lockfilePath(opts), opts.sourceId, hooksDir(opts)));
   } catch (error) {
     if (!(error instanceof HookListUnreadableError)) throw error;
     return { ok: false, error: error.message };
@@ -217,11 +220,14 @@ export function listHookTrustState(
   return {
     ok: true,
     verb: "list",
-    active: diff.filter((entry) => entry.state !== "removed" || !disabled.some((hook) => disabledHookOriginalName(hook.fileName) === entry.hook.fileName)).map((d) =>
-      d.hook.fileName === HOOKS_CONFIG_FILENAME
+    active: diff.filter((entry) => entry.state !== "removed" || !disabled.some((hook) => disabledHookOriginalName(hook.fileName) === entry.hook.fileName)).map((d) => {
+      const row = d.hook.fileName === HOOKS_CONFIG_FILENAME
         ? withConfigSummary(rowFromDiff(d), activeConfig.entries, activeConfig.errors)
-        : rowFromDiff(d),
-    ),
+        : rowFromDiff(d);
+      const change = d.state === "changed" && d.previousSha256 && !d.unusable
+        ? hookChange(lockfilePath(opts), opts.sourceId, d.hook, d.previousSha256, hooksDir(opts)) : undefined;
+      return change ? { ...row, change } : row;
+    }),
     disabled: disabled.map((hook) => {
       const config = disabledHookOriginalName(hook.fileName) === HOOKS_CONFIG_FILENAME ? loadHookConfig(hook.path, hooksDir(opts)) : undefined;
       const row = config
@@ -230,7 +236,11 @@ export function listHookTrustState(
       if (readHookDisableCause(hook.path) === "legacy") row.errors = [...(row.errors ?? []), LEGACY_HOOK_DISABLE_NOTICE];
       const previous = lockfile?.hooks.find((entry) => entry.sourceId === opts.sourceId && entry.fileName === disabledHookOriginalName(hook.fileName));
       row.hashState = previous ? previous.sha256 === hook.sha256 ? "trusted" : "changed" : "new";
-      if (previous && previous.sha256 !== hook.sha256) row.previousSha256 = previous.sha256;
+      if (previous && previous.sha256 !== hook.sha256) {
+        row.previousSha256 = previous.sha256;
+        const change = hookChange(lockfilePath(opts), opts.sourceId, hook, previous.sha256, hooksDir(opts));
+        if (change) row.change = change;
+      }
       return row;
     }),
   };

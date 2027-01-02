@@ -399,7 +399,15 @@ test.describe('git marketplace lifecycle', () => {
         const sheet = liveByTestId(mainWindow, 'git-marketplace:sheet');
         // The package's files changed, its server declaration among them (code), so each component's approval is asked again with the full review (§18.7.3), not the one-row form.
         await expect(sheet.getByTestId('git-marketplace:code-free')).toHaveCount(0);
-        await expect(sheet.getByTestId('git-marketplace:consent-row:mcpServer:notes')).toContainText('mcp.json');
+        // The changed files stand once above the rows; the server's row shows what changed for it: the value its declaration sets.
+        await expect(sheet.getByTestId('git-marketplace:consent-changed-code')).toContainText('mcp.json');
+        await expect(sheet.getByTestId('git-marketplace:consent-ran:mcpServer:notes')).toContainText('HARBOR_VERSION=1.0.0 node server/index.mjs');
+        await expect(sheet.getByTestId('git-marketplace:consent-runs:mcpServer:notes')).toContainText('HARBOR_VERSION=1.1.0 node server/index.mjs');
+        // The hook is named by when it runs, and its command is the same.
+        await expect(sheet.getByTestId('git-marketplace:consent-row:hook:0')).toContainText(t('hookEvent.named', { when: t('hookEvent.pre') }));
+        await expect(sheet.getByTestId('git-marketplace:consent-row:hook:0')).toContainText(t('gitMarketplace.consent.runSame'));
+        // No commit on the sheet outside "Details".
+        await expect(sheet.getByTestId('git-marketplace:review:more')).not.toHaveAttribute('open', '');
         for (const field of ['mcpServer:notes', 'hook:0']) {
           const consent = sheet.getByTestId(`git-marketplace:consent-approve:${field}`);
           await expect(consent).not.toBeChecked();
