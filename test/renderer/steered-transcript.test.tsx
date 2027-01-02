@@ -787,7 +787,7 @@ describe.each(SURFACES)("committed answers on %s in all processing displays", (s
       expect(view.draft()).toBe("Next draft");
       // An interrupted invoke before the loop started did not accept the
       // optimistic row. The new draft wins and the original stays recoverable.
-      expect(view.entries()).toMatchObject([{ kind: "assistant", text: t("messageQueuePanel.sendFailed") }]);
+      expect(view.entries()).toMatchObject([{ kind: "assistant", text: t("formatIpcError.turnStoppedBeforeStart") }]);
       expect(getRefusedDrafts(SESSION_ID)).toMatchObject([{ question: "Start", error: "turn-cancelled-before-start" }]);
       expect.soft(view.streaming()).toBe(false);
       expect.soft(view.wire).toMatchObject([{ type: "done", streamId: firstStream }]);
