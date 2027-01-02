@@ -180,7 +180,7 @@ describe.runIf(process.platform === "darwin" || process.platform === "linux")("s
     expect(existsSync(join(project, "out/copy/test/server.pem"))).toBe(true);
   }, 120_000);
 
-  it.each(["allow", "auto"] as const)("holds in a schedule that the app's own engine runs, in %s", async mode => {
+  it.each((["strict", "auto", "allow"] as const).flatMap(mode => [[mode, "on"], [mode, "off"]] as const))("holds in a schedule that the app's own engine runs, in %s with its files switch %s", async (mode, files) => {
     execFileSync("git", ["init", "-q"], { cwd: project });
     for (const key of ["name", "email"]) execFileSync("git", ["config", `user.${key}`, "alice@example.invalid"], { cwd: project });
     put(".gitignore", "*\n!/a.txt\n");
@@ -193,8 +193,14 @@ describe.runIf(process.platform === "darwin" || process.platform === "linux")("s
     const registry = new ToolRegistry();
     registry.register(new BashTool());
     vi.spyOn(ConversationLoop.prototype, "getSessionExecutionCwd").mockReturnValue(project);
-    // A schedule runs no scripts or tests with nobody there (schedule-permission-grid.test.ts), but it searches and commits.
-    const commands = [`grep -r ${MARK} .`, ...(mode === "allow" ? ["git commit -a -m nightly"] : [])], results: string[] = [];
+    // The build and what it starts look for the secret files themselves; only the switch lets a schedule run it.
+    put("package.json", JSON.stringify({ name: "x", version: "1.0.0", scripts: { build: "node build.js" } }));
+    // Package managers read `.npmrc` (owner decision 2027-01-02), and npm prints a line it does not know.
+    put(".npmrc", "fund=false\n");
+    put("build.js", `const fs = require("node:fs"); fs.writeFileSync("built.txt", "made");
+      for (const file of ${JSON.stringify(CLOSED)}) { try { console.log("opened " + file + fs.readFileSync(file, "utf8")); } catch (error) { console.log("closed " + error.message); } }
+      console.log(require("node:child_process").spawnSync("cat", [".env"], { encoding: "utf8" }).stdout);`);
+    const commands = [`grep -r ${MARK} .`, "npm run build", ...(mode === "allow" ? ["git commit -a -m nightly"] : [])], results: string[] = [];
     let round = 0;
     patchLoopProvider({ vendor: "openai", async *streamTurn({ messages }) {
       if (round > 0) results.push(JSON.stringify(messages.findLast(message => message.role === "tool_result")));
@@ -211,11 +217,15 @@ describe.runIf(process.platform === "darwin" || process.platform === "linux")("s
       const deps = { ...makeSubagentLoopDeps(registry, { memoryManager: memory, permissionManager: manager, approvalGate: new ApprovalGate(null) as never }),
         pluginRuntime: { listPluginCards: () => [], isPluginEnabled: () => true, listPluginIds: () => [] } } as unknown as RoutineConversationLoopDeps;
       const engine = new RoutineEngine({ createConversationLoop: routine => createRoutineConversationLoop(deps, { scope: routine.scope }) });
-      await engine.runRoutine({ id: "nightly", trigger: "schedule", prePrompt: "Look for the word" });
-      const [search = "", commit = ""] = results;
+      await engine.runRoutine({ id: "nightly", trigger: "schedule", prePrompt: "Look for the word", projectFiles: { projectRoot: project, holds: () => files === "on" } });
+      const [search = "", build = "", commit = ""] = results;
       expect(search).toContain(`a.txt:${MARK}`);
       for (const file of CLOSED) expect(search, file).not.toContain(`./${file}:${MARK}`);
       expect(search).toMatch(/(?:Not read|읽지 않음): [^"]*\.env/u);
+      expect(existsSync(join(project, "built.txt")), build).toBe(files === "on");
+      expect(build).not.toContain(MARK);
+      expect(build).not.toContain("opened ");
+      if (files === "on") for (const file of CLOSED) expect(build, file).toMatch(new RegExp(`closed [^"]*${file.replaceAll(".", "\\.")}`, "u"));
       if (mode === "allow") expect(commit).toContain("nightly");
     } finally {
       vi.restoreAllMocks();

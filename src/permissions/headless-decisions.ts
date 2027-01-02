@@ -39,7 +39,7 @@ export function decideContainedShell(request: PermissionDecisionRequest): Permis
   const shell = request.shell;
   if (!shell?.sandboxed || shell.escalated || shell.unproven || shell.destructive) return undefined;
   if (shell.readOnlyProven) return { outcome: "allow", reasonCode: "read-only-shell", reason: "The sandboxed shell action is proven read-only." };
-  if (modeRunsInFolderWork(request)) return { outcome: "sandbox-auto", reasonCode: "sandboxed-shell", reason: "The sandbox confines this shell action." };
+  if (modeRunsInFolderWork(request) || shell.projectWork) return { outcome: "sandbox-auto", reasonCode: "sandboxed-shell", reason: "The sandbox confines this shell action." };
   return undefined;
 }
 

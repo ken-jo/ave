@@ -10,6 +10,9 @@ import { policyFloorRow, type PolicyFloorRow } from "./policy-model.js";
 import { refusedPaths } from "./rules/scoped-rule-matcher.js";
 import { isSensitivePath } from "./sensitive-paths.js";
 
+/** Whether the isolation closes secret files to programs with nobody there. Windows opens here, once its container closes them too. */
+export const isolationClosesSecretFiles = (platform: NodeJS.Platform | undefined): boolean => platform === "darwin" || platform === "linux";
+
 export const KEY_FILE_NAMES = ["id_rsa", "id_dsa", "id_ed25519", "id_ecdsa"] as const;
 const SECRET_NAMES = new RegExp(`^(?:\\.env(?:\\..*)?|${KEY_FILE_NAMES.join("|")}|.*\\.(?:pem|key))$`, "iu");
 /** More keys than this would outgrow the profile of macOS. */

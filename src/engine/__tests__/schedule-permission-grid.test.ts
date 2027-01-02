@@ -61,6 +61,20 @@ const TABLE: readonly [string, readonly [string, string, string, string], "switc
   ["isolated command that overwrites", ["XXX XXX", "XXX XXX", "RRR RRR", "XXX XXX"]],
   ["isolated command with a redirect", ["XRR XXX", "XRR XXX", "RRR AAA", "XXX XXX"]],
   ["isolated build or test", ["XXX XXX", "XXX XXX", "RRR RRR", "XXX XXX"]],
+  // Owner answer 2027-01-02: the switch runs them where the isolation closes secret files, so not on Windows yet.
+  ["isolated build or test", ["XXX XXX", "XXX XXX", "RRR RRR", "XXX XXX"], "switch on"],
+  ["isolated build or test on macOS or Linux", ["XXX XXX", "XXX XXX", "RRR RRR", "XXX XXX"]],
+  ["isolated build or test on macOS or Linux", ["RRR RRR", "RRR RRR", "RRR RRR", "RRR RRR"], "switch on"],
+  ["isolated script on macOS or Linux", ["XXX XXX", "XXX XXX", "RRR RRR", "XXX XXX"]],
+  ["isolated script on macOS or Linux", ["RRR RRR", "RRR RRR", "RRR RRR", "RRR RRR"], "switch on"],
+  ["isolated test with its output cut", ["XXX XXX", "XXX XXX", "RRR RRR", "XXX XXX"]],
+  ["isolated test with its output cut", ["RRR RRR", "RRR RRR", "RRR RRR", "RRR RRR"], "switch on"],
+  ["isolated copy over a file on macOS or Linux", ["XXX XXX", "XXX XXX", "RRR RRR", "XXX XXX"], "switch on"],
+  ["isolated build that copies", ["XXX XXX", "XXX XXX", "RRR RRR", "XXX XXX"], "switch on"],
+  ["isolated test that writes its output over a file", ["XXX XXX", "XXX XXX", "RRR AAA", "XXX XXX"], "switch on"],
+  ["isolated script outside the project", ["XXX XXX", "XXX XXX", "AVR AAA", "XXX XXX"], "switch on"],
+  ["isolated command that changes a server", ["XXX XXX", "XXX XXX", "AVR AAA", "XXX XXX"], "switch on"],
+  ["isolated build that reads a secret file", ["XXX XXX", "XXX XXX", "AVR AAA", "XXX XXX"], "switch on"],
   ["isolated, of another kind", ["XXX XXX", "XXX XXX", "RRR RRR", "XXX XXX"]],
   // Without isolation only programs that Ave can verify run unasked. Git Bash on Windows has no such `ls`, so there it is asked like any other command.
   ["host shell, only reads", ["XXX XXX", "XXX XXX", HOST === "win32" ? "AVR AAA" : "RRR AAA", "XXX XXX"]],
@@ -80,7 +94,7 @@ const TABLE: readonly [string, readonly [string, string, string, string], "switc
   ["change an outside file", ["XXX XXX", "XXX XXX", "AVR AAA", "XXX XXX"]],
 ];
 type Place = typeof PLACES[number] | "own message";
-type Action = { name: string; input: Record<string, unknown>; shell?: "host" | "connects" };
+type Action = { name: string; input: Record<string, unknown>; shell?: "host" | "connects" | "posix" };
 const sh = (command: string, shell?: Action["shell"]): Action => ({ name: "bash", input: { command }, ...(shell ? { shell } : {}) });
 const ps = (command: string): Action => ({ name: "powershell", input: { command } });
 const read = (path: string): Action => ({ name: "read_file", input: { path } });
@@ -93,6 +107,11 @@ const ACTIONS: Record<string, Action> = {
   "isolated command Ave knows": sh("mkdir out"),
   "isolated command that deletes": sh("rm notes.md"), "isolated command that overwrites": sh("cp start.md notes.md"), "isolated command with a redirect": sh("mkdir out > notes.md"),
   "isolated build or test": sh("npm test"), "isolated, of another kind": sh("kubectl get pods"),
+  "isolated build or test on macOS or Linux": sh("npm test", "posix"), "isolated script on macOS or Linux": sh("node scripts/build.mjs", "posix"),
+  "isolated test with its output cut": sh("npm test 2>&1 | tail -20", "posix"),
+  "isolated copy over a file on macOS or Linux": sh("cp start.md notes.md", "posix"), "isolated build that copies": sh("npm test && cp start.md notes.md", "posix"),
+  "isolated test that writes its output over a file": sh("npm test > notes.md", "posix"), "isolated script outside the project": sh("node ../outside/x.mjs", "posix"),
+  "isolated command that changes a server": sh("kubectl delete pod web", "posix"), "isolated build that reads a secret file": sh("node scripts/build.mjs .env", "posix"),
   "host shell, only reads": sh("ls", "host"), "host shell, else": sh("npm test", "host"),
   "plain push": sh("git push origin main"), "local git work": sh("git add notes.md && git commit -m x"),
   "web page": { name: "web_page", input: {} }, "connection of an isolated command": sh("ls", "connects"),
@@ -132,6 +151,8 @@ async function answer(place: Place, on: boolean, mode: typeof MODES[number], bef
   let entered = false, connection: boolean | undefined;
   vi.spyOn(sandboxCapability, "getHostShellExecutionPlan").mockImplementation(() => action.shell === "host"
     ? buildIssuedHostShellExecutionPlan({ platform: HOST, requestedSandbox: false, activeCapability: { kind: "none", confidence: "verified", platform: HOST, reason: "off" } })
+    : action.shell === "posix" ? buildIssuedHostShellExecutionPlan({ platform: HOST, requestedSandbox: true, shellSubstrate: "mxc",
+      activeCapability: { ...mxcShellCapability(), platform: HOST } })
     : buildIssuedHostShellExecutionPlan({ platform: "win32", requestedSandbox: true, activeCapability: mxcShellCapability(), shellSubstrate: "mxc" }));
   // Ave offers the PowerShell tool only where a PowerShell it trusts is installed.
   vi.spyOn(powerShellInstallation, "resolveTrustedPowerShellExecutable").mockReturnValue({ executable: "pwsh", kind: "pwsh" });
@@ -156,7 +177,7 @@ async function answer(place: Place, on: boolean, mode: typeof MODES[number], bef
   vi.spyOn(loop, "getSessionExecutionCwd").mockReturnValue(project);
   (loop as unknown as { provider: LLMProvider | null }).provider = new ScriptedTurnProvider([...before, call(action.name, action.input), END]);
   const { sessionId } = loop;
-  const envelope = { tools: ["read_file", "write_file", "delete_file", "bash", "powershell", "outside_page", "web_page"], writePaths: ["**"], readRoots: [], network: [{ host: "example.com", port: 443 }], commands: ["cat", "rg", "mkdir", "npm", "kubectl", "ls", "Get-ChildItem", "Select-String"], mcpReadOnlyTools: [], mcpGenerationTools: [], pluginGenerationTools: [], outputs: [], budget: { rounds: 1, minutes: 1, costUsd: 0 } };
+  const envelope = { tools: ["read_file", "write_file", "delete_file", "bash", "powershell", "outside_page", "web_page"], writePaths: ["**"], readRoots: [], network: [{ host: "example.com", port: 443 }], commands: ["cat", "rg", "mkdir", "npm", "node", "cp", "tail", "kubectl", "ls", "Get-ChildItem", "Select-String"], mcpReadOnlyTools: [], mcpGenerationTools: [], pluginGenerationTools: [], outputs: [], budget: { rounds: 1, minutes: 1, costUsd: 0 } };
   const release = stage ? activateUnattendedAdmission("run", "stage", { envelope, workspaceRoot: project, prove: () => ({ proven: true, profile: {} as never }), changesFiles: () => on }) : undefined;
   try {
     if (stage && project.startsWith(join(process.env.AVE_HOME ?? "", "worktrees"))) bindStageWorkspace(sessionId, project);
@@ -181,7 +202,7 @@ async function answer(place: Place, on: boolean, mode: typeof MODES[number], bef
 // person's own message (owner decision 2027-01-01).
 it.each(TABLE.flatMap(([label, cells, on]) => [...PLACES, "own message" as const].map((place, index) => [label, on ?? "switch off", place,
   place === "no window" ? cells[1] : place === "window opened later" ? cells[1].replaceAll("X", "A") : cells[index] ?? cells[2]] as const))
-  .filter(([, , , cell]) => cell !== ""))("%s, %s, %s", async (label, on, place, cell) => {
+  .filter(([label, , , cell]) => cell !== "" && !(HOST === "win32" && ACTIONS[label]?.shell === "posix")))("%s, %s, %s", async (label, on, place, cell) => {
   const histories: string[] = [];
   for (const before of HISTORIES) {
     let modes = "";

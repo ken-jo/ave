@@ -236,7 +236,7 @@ export const en = {
   "workflowSchedule.version": "Version {version}",
   "workflowSchedule.readsOnly": "This version only reads files.",
   "scheduleFiles.label": "Can change files in this project",
-  "scheduleFiles.hint": "Runs change, delete and move files in {project} without asking, and only where the change can be undone. Protected files, secret files and files outside the project stay off limits.",
+  "scheduleFiles.hint": "Runs change, delete and move files in {project} without asking, and only where the change can be undone. They also run its builds, tests and scripts in isolation, but not on Windows yet. Ave cannot undo what a build or script changes. Protected files, secret files and files outside the project stay off limits.",
   "workflowSchedule.noProject": "No project",
   "workflowSchedule.firstFire": "First run",
   "workflowSchedule.approveAttach": "Approve and attach",

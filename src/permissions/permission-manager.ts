@@ -72,6 +72,7 @@ import { PERMISSION_REVIEWER_FRAMEWORK_VERSION } from "../shared/permission-revi
 import type { ApprovalMemory, UserApprovalHitPayload, UserApprovalVerdict } from "../shared/permissions-events.js";
 import { decidePermission, isProjectFileEdit, policyDecision, policyEvidence, EXACT_HOST_RULE_REASON_CODE, GIT_BASH_HOST_RULE_REASON_CODE, HEADLESS_HOST_RULE_REASON_CODE, IN_PROJECT_READ_ONLY_REASON_CODE, NO_APPROVER_MESSAGE, SANDBOX_UNAVAILABLE_REASON, SHELL_ANALYSIS_LIMIT_REASON, SHELL_UNRESOLVED_OPERAND_REASON, SHELL_CONVERSATION_REASON_CODE, VERIFIED_HOST_READ_REASON_CODE, type PermissionDecisionRequest, type PermissionPipelineDecision } from "./decision-pipeline.js";
 import { isNativeShellRequest } from "./headless-decisions.js";
+import { isolationClosesSecretFiles } from "./unattended-secret-files.js";
 import { registeredUnattendedStageOf, reportUnattendedDenial, unattendedStageOf, unattendedStageChangesFiles } from "./unattended-lane-registry.js";
 import { unattendedGenerationTool } from "./unattended-lane.js";
 import type { ToolEffectEvidence, ToolEffectResolver } from "./tool-effect-evidence.js";
@@ -2450,7 +2451,7 @@ export class PermissionManager {
       // Allowed for this conversation.
       [conversationAnswers !== undefined && context.trustOrigin === "file-content", (request) => request.shellConversationGranted === true],
       // Project work.
-      [persons || context.start?.commandLineAllow === true, (request) => request.shell?.projectWork === true && !searchesSubfolders() && this.runsAfterOutsideContent(request, context)],
+      [persons || context.start?.commandLineAllow === true || onlyReadContent(content) && scheduleFilesMembership(context) !== undefined, (request) => request.shell?.projectWork === true && !searchesSubfolders() && this.runsAfterOutsideContent(request, context)],
       // Work after reading.
       [onlyFileReads(content), (request) => this.isWorkAfterReading(request, category, context)],
       // Everyday git work that nobody watches: only the run with Allow on the command line (rule "Nobody there").
@@ -2706,7 +2707,8 @@ export class PermissionManager {
       floor = undefined;
     }
     const insideRuleProject = headlessProjectEdit && projectRuleState?.ok ? createProjectMembership(projectRuleState.projectRoot) : undefined;
-    const scheduleFiles = category === "write" && source === "builtin" && !isStagedTurnSource(overlayTriggerOrigin) ? scheduleFilesMembership(context) : undefined;
+    const scheduleSwitch = source === "builtin" && !isStagedTurnSource(overlayTriggerOrigin) ? scheduleFilesMembership(context) : undefined;
+    const scheduleFiles = category === "write" ? scheduleSwitch : undefined;
     let scheduleCovers = scheduleFiles !== undefined && context.fileWritePolicy?.insideProject === true && context.fileWritePolicy.checkpointAvailable === true;
     let headlessEditTargetEligible = (headlessProjectEdit || scheduleFiles !== undefined) && !!context.paths?.length &&
       (context.fileWritePolicy?.insideProject === true || context.fileWritePolicy?.destinationInsideProject === true);
@@ -3061,11 +3063,10 @@ export class PermissionManager {
     // conversation, and a literal pwd or echo in an approved project root runs without a card. Over the remote connection the person
     // gets both as at this computer (owner decision 2026-12-24).
     const conversationCwd = cwdIdentity?.realpath ?? requestedRuleSubject?.cwd;
-    const literalCommand = category === "shell" && source === "builtin" && (toolName === "bash" || toolName === "powershell") &&
+    const plainCommand = category === "shell" && source === "builtin" && (toolName === "bash" || toolName === "powershell") &&
       requestedRuleSubject !== undefined && requestedRuleSubject.dialect === toolName && requestedRuleSubject.hostTerminal === undefined &&
       conversationCwd !== undefined && command !== undefined && context.sessionId !== undefined && context.sessionId.length > 0 &&
       context.hostTerminalTurn === undefined && context.userOwnedBrowser === undefined && !context.agentBrowser &&
-      !sessionAuthorityWithheld(context.sessionId, approvalConversationRoot(context.sessionId)) &&
       admissionDenial === undefined && rules.deny === undefined && rules.ask === undefined && ruleAnalysisAsk === undefined &&
       !exfiltration && !secretRead && !shellAnalysisLimited && !ruleProofLimited && !context.manualRerun && !competingFloor &&
       shellPaths?.unproven == null &&
@@ -3075,7 +3076,7 @@ export class PermissionManager {
       (toolName === "powershell" ? parsedPowerShell !== undefined && !parsedPowerShell.analysisLimited
         : shellShape?.ok === true && shellShape.hidden.length === 0 &&
           shellShape.commands.every(leaf => typeof leaf.argv[0] === "string" && !RUNS_OTHER_CODE.has(leaf.argv[0])));
-    const literalCommandHere = literalCommand && !headless && !unattended && !startedOnCommandLine(context.start);
+    const literalCommandHere = plainCommand && context.sessionId !== undefined && !sessionAuthorityWithheld(context.sessionId, approvalConversationRoot(context.sessionId)) && !headless && !unattended && !startedOnCommandLine(context.start);
     const attendedCommand = literalCommandHere && (context.remoteControllerAuthority === undefined || isRemoteConnection(context.remoteControllerAuthority));
     const conversationCommand = attendedCommand && powerShellPaths?.unproven !== true;
     // Owner decision 2026-12-24: files the turn read itself do not take the choice from an isolated command.
@@ -3091,16 +3092,16 @@ export class PermissionManager {
     const staysInProject = (plan = workPlan) => context.invocationCwd !== undefined && conversationCwd !== undefined && plan !== undefined && inProject !== undefined &&
       (plan === powerShellPaths?.code ? powerShellPaths?.commandPaths : (shellPaths ?? powerShellPaths)?.paths)?.every(path => isPlainProjectPath(path, inProject)) === true &&
       workStaysInProject(plan, conversationCwd, context.invocationCwd, workDialect);
-    const confinedRootCommand = nativeShell && !turnPolicy?.unattendedStage && !isStagedTurnSource(overlayTriggerOrigin) &&
-      context.sessionId !== undefined && approvalConversationRoot(context.sessionId) === context.sessionId &&
-      context.nativeToolLaunch && isConfinedHostShellExecution(hostPlan, context.disposableSubstrate) &&
+    const confinedCommand = nativeShell && context.nativeToolLaunch && isConfinedHostShellExecution(hostPlan, context.disposableSubstrate) &&
       shellExecution.runsSandboxed && !context.shellEscalated && !context.outsideDirectory && command !== undefined && subject?.command === command && floor === undefined;
+    const confinedRootCommand = confinedCommand && !turnPolicy?.unattendedStage && !isStagedTurnSource(overlayTriggerOrigin) &&
+      context.sessionId !== undefined && approvalConversationRoot(context.sessionId) === context.sessionId;
     const isolatedRootCommand = confinedRootCommand &&
       (context.trustOrigin === "file-content" ? keepsIsolatedCommands(context.content, context.start, this.modeFor(context) === "allow") : context.trustOrigin !== undefined && isUntaintedToolTrustOrigin(context.trustOrigin));
     // Owner decision 2026-12-31: "명령줄에서 허용으로 실행한 작업은 앞에 사람이 없어도 격리된 명령을 묻지 않고 실행한다." The answer is the one Allow mode gives
     // with a person there. What a text hides is held by the isolation, as in a script file; what it names is judged here and by the floors above.
     const shellRestricted = ruleScopes.flat().some(rule => rule.action !== "allow" && /^(?:Bash|PowerShell)\(/u.test(rule.pattern));
-    const commandLineTextStaysHere = (): boolean => {
+    const unattendedTextStaysHere = (): boolean => {
       const program = toolName === "bash" ? parsed?.analysis.ok ? parsed.analysis.program : undefined : shownPlan;
       if (program === undefined) return false;
       const text = readCommandLineText(program);
@@ -3112,9 +3113,14 @@ export class PermissionManager {
       // PowerShell shows no commands inside its blocks, so only a text whose every command Ave reads counts there.
       (shownPlan === undefined ? toolName === "bash" : staysInProject(shownPlan)) &&
       // On Windows a path such as `/etc/passwd` has no place to compare with the project; it is outside in every form of a command.
-      shellPaths?.unmappedFile !== true && commandLineTextStaysHere();
+      shellPaths?.unmappedFile !== true && unattendedTextStaysHere();
+    // Owner answer 2027-01-02 ("실행하기"): the switch of a schedule also runs its project's builds, tests and scripts with nobody there, where the isolation
+    // closes secret files to them. A command that itself writes, copies or moves files is none of these.
+    const scheduleWork = confinedCommand && plainCommand && approvalUnavailable && isolationClosesSecretFiles(hostPlan?.platform) &&
+      context.invocationCwd !== undefined && scheduleSwitch?.(context.invocationCwd) === true && workPlan !== undefined &&
+      shellSignals?.unregisteredProgramOnly === true && !hasTransfer(workPlan, workDialect) && onlyRunsAndTransfers(workPlan, workDialect) && staysInProject() && unattendedTextStaysHere();
     // Isolated project work: unknown programs, and files moved or copied, inside the project (owner decisions 2026-12-25 and 2026-12-31).
-    const containedProjectWork = commandLineWork || isolatedRootCommand && (attendedCommand || literalCommandHere && (isOwnComputerJob(context.remoteControllerAuthority) || isOwnersConnection(context.remoteControllerAuthority))) && !routineTurn && !approvalUnavailable &&
+    const containedProjectWork = commandLineWork || scheduleWork || isolatedRootCommand && (attendedCommand || literalCommandHere && (isOwnComputerJob(context.remoteControllerAuthority) || isOwnersConnection(context.remoteControllerAuthority))) && !routineTurn && !approvalUnavailable &&
       // With a person here Allow answers project work after content from outside as Default does; the command-line run has its own conditions above.
       (this.modeFor(context) !== "allow" || context.floorSetAside === true && context.start?.commandLineAllow !== true) &&
       workPlan !== undefined &&

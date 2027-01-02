@@ -1529,7 +1529,8 @@ export async function executeAuthorizedToolInvocation(
     const ctx: ToolExecutionContext & { savedFileDenies: ToolExecutionContext["savedFileDenies"]; secretsClosedIn: string | undefined } = {
       ...executionContext,
       savedFileDenies: await services.permissionManager?.savedFileDenies(executionCwd),
-      secretsClosedIn: nobodyToAsk(invocationPermissionContext) ? executionCwd : undefined,
+      // Decided as with nobody there: also in the run of a schedule whose chat a window shows only by now.
+      secretsClosedIn: nobodyToAsk(invocationPermissionContext) || permissionResult.pipelineRequest?.headless === true ? executionCwd : undefined,
       ...(context.fileTargetSeal === undefined ? {} : { fileTargetSeal: context.fileTargetSeal }),
       ...(context.authorizeGrepCandidate === undefined ? {} : { authorizeGrepCandidate: context.authorizeGrepCandidate }),
       ...(context.imageTargetPath === undefined ? {} : { imageTargetPath: context.imageTargetPath }),

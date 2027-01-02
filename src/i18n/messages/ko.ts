@@ -238,7 +238,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "workflowSchedule.version": "버전 {version}",
   "workflowSchedule.readsOnly": "이 버전은 파일을 읽기만 합니다.",
   "scheduleFiles.label": "이 프로젝트의 파일을 고칠 수 있음",
-  "scheduleFiles.hint": "실행할 때 {project} 안의 파일을 묻지 않고 고치고, 지우고, 옮깁니다. 되돌릴 수 있는 변경만 합니다. 보호 파일, 비밀 파일, 프로젝트 밖의 파일은 바꾸지 않습니다.",
+  "scheduleFiles.hint": "실행할 때 {project} 안의 파일을 묻지 않고 고치고, 지우고, 옮깁니다. 되돌릴 수 있는 변경만 합니다. 격리된 빌드, 테스트, 스크립트도 실행하며, Windows에서는 아직 실행하지 않습니다. 빌드와 스크립트가 바꾼 파일은 되돌릴 수 없습니다. 보호 파일, 비밀 파일, 프로젝트 밖의 파일은 바꾸지 않습니다.",
   "workflowSchedule.noProject": "프로젝트 없음",
   "workflowSchedule.firstFire": "첫 실행",
   "workflowSchedule.approveAttach": "승인하고 연결",
