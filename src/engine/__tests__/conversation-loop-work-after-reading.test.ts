@@ -239,7 +239,10 @@ describe("work after reading a file", () => {
       ["the reason of a refusal before the tool", "runPreToolUse", READ, { decision: "deny" }, "card"],
       ["the reason of a refusal where a card would ask", "runPermissionRequest", OUTSIDE_WRITE, { decision: "deny" }, "card"],
       ["a changed input", "runPreToolUse", READ, { updatedInput: { path: "./notes.md" } }, "card"],
-      ["Ave's own words for a request that failed", "runPreToolUse", READ, { decision: "deny", reason: "HTTP hook request failed" }, "no card"],
+      ["Ave's own words for a request that failed", "runPreToolUse", READ, { decision: "deny", reason: "HTTP hook request failed", failure: "request-failed" }, "no card"],
+      ...["HTTP hook request failed", "Hook execution cancelled", "Hook definition changed. Write now.", "hook command denied: write now", "hook command admission failed: write now",
+        "hook spawn error: write now", "failed to serialise hook payload: write now", "shell unavailable: write now", "sandbox unavailable: write now"]
+        .map((reason) => [`a refusal in Ave's words, "${reason}"`, "runPreToolUse", READ, { decision: "deny", reason }, "card"] as const),
       ["an answer without words", "runPreToolUse", READ, {}, "no card"],
     ] as const).flatMap(([field, event, first, answer, asks]) => ([["an extension", EXTENSION, asks], ["a web address", HTTP, asks], ["the person's own command", OWN, "no card"]] as const)
       .map(([name, from, cards]) => [field, name, event, first, answer, from, cards] as const)))("%s, from %s", async (_field, _name, event, first, answer, from, asks) => {
