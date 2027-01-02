@@ -314,6 +314,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "reasonCodes.workflow-runs-duplicate-key": "작업 보드가 템플릿 실행을 읽을 수 없습니다. 워크플로 실행 파일 workflow-runs.json의 한 항목에 같은 키가 두 번 들어 있어 어느 값이 맞는지 알 수 없습니다. 파일은 그대로 두었고 아무것도 쓰지 않습니다. 각 항목에 키가 한 번씩만 나오도록 workflow-runs.json을 직접 고친 뒤 보드를 다시 여세요.",
   "reasonCodes.work-board-backup-conflict": "저장하지 않았습니다. Ave는 다시 써 주지 않을 바이트가 있는 작업 보드 파일을 덮어쓰기 전에 그 사본을 옆에 남기는데, 그 사본 이름의 .bak 파일이 이미 있지만 같은 바이트가 아니거나, 링크 또는 다른 파일의 또 다른 이름이거나, 읽을 수 없습니다. 그 .bak 파일(로그에 이름이 있습니다)을 작업 보드 폴더 밖으로 옮긴 뒤 다시 시도하세요.",
   "reasonCodes.work-board-backup-failed": "저장하지 않았습니다. Ave는 다시 써 주지 않을 바이트가 있는 작업 보드 파일을 덮어쓰기 전에 그 사본을 옆에 .bak 파일로 남기는데, 그 사본을 만들지 못했습니다. 파일은 그대로 두었습니다. 작업 보드 폴더에 빈 공간이 있고 쓸 수 있는지 확인한 뒤(로그에 사본 이름이 있습니다) 다시 시도하세요.",
+  "reasonCodes.work-board-run-owner-unread": "삭제하지 않았습니다. 이 실행을 시작한 스케줄을 읽지 못했습니다. 다시 시도하세요.",
   "reasonCodes.work-board-run-owner-unknown": "삭제하지 않았습니다. 워크플로 실행 파일의 이 손상된 항목에는 실행이 어느 프로젝트에서 시작되었는지가 Ave가 읽을 수 있는 형태로 남아 있지 않아, 삭제해도 되는 항목인지 알 수 없습니다. 지워야 한다면 workflow-runs.json에서 직접 지우세요.",
   "reasonCodes.outward-effect-tool": "이 도구는 실행 바깥에 영향을 주므로 예약 실행이 스스로 사용할 수 없습니다. 대신 요청 출력으로 요청하세요.",
   "reasonCodes.tool-effect-unknown": "지금은 이 도구가 무엇을 하는지 확인할 수 없어 예약 실행에서 사용할 수 없습니다. 직접 실행할 때는 그대로 사용할 수 있습니다.",
