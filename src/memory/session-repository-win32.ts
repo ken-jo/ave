@@ -1,3 +1,4 @@
+import { SearchReconciliationInterrupted } from "./session-search-reconcile.js";
 import { WindowsSearchAdmission, type SearchIndexWork } from "./session-search-admission-win32.js";
 import { lstatSync, readFileSync, statSync } from "node:fs";
 import { bindWindowsActiveSession, bindWindowsCheckpointRetirement, bindWindowsDeletionMarker, bindWindowsJournal, bindWindowsMetadataOwner, bindWindowsMetadataWrite, bindWindowsSessionAppend, bindWindowsSessionDeletion, bindWindowsSessionTouch, bindWindowsSessionSearch, bindWindowsSearchRepair, bindWindowsSessionWrite, bindWindowsToolResult, hasWindowsSessionOwner, windowsJournalIdentity, withRestoredSessionOwner } from "../shared/ave-home-configuration-access.js";
@@ -13,13 +14,11 @@ import { parseStrictJsonText } from "../shared/strict-json.js";
 import { encodeAppendRows, type AppendOptions, type AppendedTranscriptState, turnInflightPath, writeTurnInflightRecord, type TurnInflightRecord, type TurnInflightPartial } from "./session-turn-journal.js";
 import {
   SessionRepository, liveTurnJournals, versionOf,
-  normalizeSessionKind, normalizeSessionMetadata, MAX_PROJECT_ROOT_CHARS,
-  SessionMetadataCorruptError, type SessionSearchEntry, type ListSessionsOptions, type SessionMetadata, type TranscriptReplacement,
+  normalizeSessionMetadata, parseCheckedSessionMetadata,
+  type SessionSearchEntry, type ListSessionsOptions, type SessionMetadata, type TranscriptReplacement,
 } from "./session-repository.js";
 
 const log = createLogger("memory");
-
-const SESSION_METADATA_FORBIDDEN_KEYS: ReadonlySet<string> = new Set();
 
 function readSessionMetadataObject(path: string): Record<string, unknown> | null {
   let raw: string;
@@ -29,24 +28,7 @@ function readSessionMetadataObject(path: string): Record<string, unknown> | null
     if ((error as NodeJS.ErrnoException).code === "ENOENT" && lstatSync(path, { throwIfNoEntry: false }) === undefined) return null;
     throw error;
   }
-  const parsed = parseStrictJsonText(raw, {
-    maxDepth: 32,
-    forbiddenKeys: SESSION_METADATA_FORBIDDEN_KEYS,
-    nullPrototypeObjects: true,
-    rejectNonFiniteNumbers: true,
-    fail: reason => {
-      // Only syntax failures identify a damaged file. Do not reparse over a
-      // duplicate key, numeric constraint, or nesting limit.
-      const syntax = reason.startsWith("expected ") || [
-        "invalid string", "control character in string", "unterminated string", "unexpected token", "trailing content",
-      ].includes(reason);
-      throw new SessionMetadataCorruptError("invalid session metadata", syntax);
-    },
-  });
-  if (!isRecord(parsed)) {
-    throw new SessionMetadataCorruptError("session metadata must be an object");
-  }
-  return parsed;
+  return parseCheckedSessionMetadata(raw);
 }
 
 export class WindowsSessionRepository extends SessionRepository {
@@ -74,11 +56,13 @@ export class WindowsSessionRepository extends SessionRepository {
     this.getSearchIndexPolicy = options?.getSearchIndexPolicy ?? (() => "enabled");
     if (options?.refreshSearchIndexPolicy) {
       this.admission = new WindowsSearchAdmission(options.refreshSearchIndexPolicy,
-        () => this.searchSourceWrites ? undefined : this.searchSourceRevision);
+        () => this.searchSourceWrites ? undefined : this.searchSourceRevision,
+        () => this.searchIndexState === "publishing" ? windowsIndexIdle() : undefined);
     }
   }
 
   override closeSearchIndex(): void {
+    this.cancelSearchReconciliation();
     // The last close can checkpoint the WAL. Release handles inside admitted operations, never at shutdown.
     this.admission?.close();
     this.searchSourceRevision++;
@@ -504,6 +488,7 @@ export class WindowsSessionRepository extends SessionRepository {
       const state = await owner.update('{"op":"check"}');
       current();
       if (state !== "present" && state !== "empty" && state !== "repair") throw new Error("Session index check refused");
+      if (reason === "boot" && state === "present") this.scheduleSearchReconciliation();
       rebuild = state === "repair" || (state === "empty" && (policy === "enabled-with-recovery"
         || (reason === "boot" && this.listSessionJsonlFiles().length > 0)));
     }
@@ -676,6 +661,7 @@ export class WindowsSessionRepository extends SessionRepository {
   private hasUsableIndex(check: "boot" | "recovery"): boolean {
     return this.withOpenIndex(index => {
       const rows = index.rowCount({ onCorruption: "discard" });
+      if (check === "boot" && rows > 0) this.scheduleSearchReconciliation();
       return rows > 0 || (rows === 0 && check === "boot" && this.listSessionJsonlFiles().length === 0);
     }) ?? false;
   }
@@ -720,6 +706,60 @@ export class WindowsSessionRepository extends SessionRepository {
       const native = this.scheduleNativeSync(admit, readPolicy, "boot");
       if (native) return native;
       if (this.canUseSearchIndex("read", admit) && !this.hasUsableIndex("boot")) this.rebuildSessionSearchRows();
+    });
+  }
+
+  protected override reconcileMissingSearchRows(signal: AbortSignal): Promise<boolean> {
+    return this.answerFromSearchIndex<boolean>((admit, readPolicy) => {
+      const policy = admit();
+      if (signal.aborted || policy === "paused") return false;
+      if (policy === "inactive") {
+        if (readPolicy() !== "inactive") throw new SearchReconciliationInterrupted("Session source changed");
+        return false;
+      }
+      const revision = this.searchSourceRevision;
+      const owner = bindWindowsSessionSearch(this.aveDir);
+      const current = () => {
+        signal.throwIfAborted();
+        owner?.current();
+        if (this.searchSourceWrites || revision !== this.searchSourceRevision || this.pendingSearchWrites.size
+          || this.livePartialWrites || this.liveSearchRecovery.size || this.searchIndexState === "publishing") {
+          throw new SearchReconciliationInterrupted("Session source changed");
+        }
+        if (admit() !== policy || this.searchIndexState !== "current"
+          || (!owner && (hasWindowsSessionOwner(this.aveDir) || this.localIndexIdentity !== this.indexIdentity()))) {
+          throw new Error("Session search authorization changed");
+        }
+      };
+      if (!owner) return this.reconcileAdmittedRows(current);
+      let generation: string | undefined;
+      return this.reconcileAdmittedRows(current, {
+        page: afterRowId => runWindowsIndex(async () => {
+          current();
+          const raw = await owner.read(JSON.stringify({ afterRowId }));
+          current();
+          // Older owners return null for this request. Decline the entire pass,
+          // never fall back to another connection or infer an empty page.
+          if (raw.length > 64 * 1024) throw new Error("Invalid session index page");
+          const page = parseStrictJsonText(raw, {
+            maxDepth: 4, forbiddenKeys: new Set(), nullPrototypeObjects: true,
+            rejectNonFiniteNumbers: true, fail: () => { throw new Error("Invalid session index page"); },
+          });
+          if (!isRecord(page) || Object.keys(page).length !== 2 || typeof page.generation !== "string"
+            || !/^0x[0-9a-f]{16}:0x[0-9a-f]{32}:0x[0-9a-f]{16}$/.test(page.generation)) {
+            throw new Error("Invalid session index page");
+          }
+          if (afterRowId === "0") generation = page.generation;
+          if (page.generation !== generation) throw new Error("Session index changed");
+          return page.rows;
+        }),
+        // No source mutation or marker completion. Interrupted repairs can
+        // safely leave the original missing rows for a later idle pass.
+        publish: (rows, validate) => runWindowsIndex(async () => {
+          if (!generation) throw new Error("Missing session index generation");
+          await publishWindowsIndex(owner, validate, false, rows, generation);
+        }),
+      });
     });
   }
 
@@ -800,16 +840,7 @@ export class WindowsSessionRepository extends SessionRepository {
     try {
       const metadata = readSessionMetadataObject(path);
       if (metadata === null) return null;
-      const { sessionKind, routineId, projectRoot } = metadata;
-      if (sessionKind !== undefined && sessionKind !== normalizeSessionKind(sessionKind)
-        || routineId !== undefined && (typeof routineId !== "string" || routineId.trim().length === 0)
-        || projectRoot !== undefined && (
-          typeof projectRoot !== "string" || projectRoot.includes("\0")
-          || projectRoot.trim().length === 0 || projectRoot.trim().length > MAX_PROJECT_ROOT_CHARS
-        )) {
-        throw new TypeError("invalid search scope");
-      }
-      return normalizeSessionMetadata(metadata);
+      return this.normalizeSearchMetadata(metadata);
     } catch {
       throw new Error("invalid session metadata for search");
     }

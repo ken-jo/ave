@@ -26,7 +26,7 @@ export async function windowsIndexIdle(): Promise<void> {
 }
 
 export async function publishWindowsIndex(owner: SearchOwner, current: () => void, rebuild: boolean,
-  changes: Iterable<Projection>): Promise<void> {
+  changes: Iterable<Projection>, generation?: string): Promise<void> {
   const token = randomBytes(16).toString("hex");
   const send = async (op: string, body?: object) => {
     const message = JSON.stringify({ op, token, ...body });
@@ -45,7 +45,7 @@ export async function publishWindowsIndex(owner: SearchOwner, current: () => voi
     bytes = 0;
   };
   try {
-    await send("begin", { rebuild });
+    await send("begin", { rebuild, generation });
     for (const row of changes) {
       // Six bytes per UTF-16 unit covers every JSON escape. Never split a pair.
       if ("content" in row && row.content.length > 384 * 1024) {

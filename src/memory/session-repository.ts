@@ -51,10 +51,13 @@ import {
 import { countLines } from "../shared/tool-result-trim.js";
 import { budgetTokens } from "../shared/token-estimate.js";
 import { SessionSearchIndex, type IndexedSessionInput, type SessionSearchIndexHit } from "./session-search-index.js";
+import { hasExcessiveSearchRows, missingSessionIds, readSearchSource, SearchReconciliationInterrupted } from "./session-search-reconcile.js";
+import { setImmediate as yieldToHost } from "node:timers/promises";
 import { ArchivedSearchSources, searchLargeHistory } from "./large-session-search.js";
 import type { SessionSearchUnanswered } from "../shared/session-search.js";
 import { InvalidSessionFilenameError, isSessionIoError } from "./session-read-error.js";
 import { isRecord } from "../shared/is-record.js";
+import { parseStrictJsonText } from "../shared/strict-json.js";
 import { dlpSafeCandidate, isSafeStructuralId } from "../shared/dlp-safe-id.js";
 import { sha256Hex } from "../lib/hex-digest-equal.js";
 import { parseJsonlLines } from "../lib/jsonl-record-file.js";
@@ -774,7 +777,7 @@ const VALID_CHECKPOINT_TRIGGERS = new Set<CheckpointTrigger>([
   "manual",
 ]);
 
-export function normalizeSessionKind(value: unknown): SessionKind {
+function normalizeSessionKind(value: unknown): SessionKind {
   if (value === "main" || value === "routine" || value === "subagent") return value;
   return "main";
 }
@@ -1002,6 +1005,29 @@ export class SessionMetadataCorruptError extends SyntaxError {
 }
 export class SessionTranscriptCorruptError extends SyntaxError {}
 
+const SESSION_METADATA_FORBIDDEN_KEYS: ReadonlySet<string> = new Set();
+
+export function parseCheckedSessionMetadata(raw: string): Record<string, unknown> {
+  const parsed = parseStrictJsonText(raw, {
+    maxDepth: 32,
+    forbiddenKeys: SESSION_METADATA_FORBIDDEN_KEYS,
+    nullPrototypeObjects: true,
+    rejectNonFiniteNumbers: true,
+    fail: reason => {
+      // Only syntax failures identify a damaged file. Do not reparse over a
+      // duplicate key, numeric constraint, or nesting limit.
+      const syntax = reason.startsWith("expected ") || [
+        "invalid string", "control character in string", "unterminated string", "unexpected token", "trailing content",
+      ].includes(reason);
+      throw new SessionMetadataCorruptError("invalid session metadata", syntax);
+    },
+  });
+  if (!isRecord(parsed)) {
+    throw new SessionMetadataCorruptError("session metadata must be an object");
+  }
+  return parsed;
+}
+
 function parseSessionMetadataObject(raw: string): Record<string, unknown> {
   let parsed: Record<string, unknown>;
   try {
@@ -1186,6 +1212,7 @@ export class SessionRepository {
   }
 
   closeSearchIndex(): void {
+    this.cancelSearchReconciliation();
     this.writeOwedSearchRows();
     this.lastProjection = undefined;
     this.searchIndex.close();
@@ -1664,6 +1691,19 @@ export class SessionRepository {
     };
   }
 
+  protected normalizeSearchMetadata(metadata: Record<string, unknown>): SessionMetadata {
+    const { sessionKind, routineId, projectRoot } = metadata;
+    if (sessionKind !== undefined && sessionKind !== normalizeSessionKind(sessionKind)
+      || routineId !== undefined && (typeof routineId !== "string" || routineId.trim().length === 0)
+      || projectRoot !== undefined && (
+        typeof projectRoot !== "string" || projectRoot.includes("\0")
+        || projectRoot.trim().length === 0 || projectRoot.trim().length > MAX_PROJECT_ROOT_CHARS
+      )) {
+      throw new TypeError("invalid search scope");
+    }
+    return normalizeSessionMetadata(metadata);
+  }
+
   protected readSessionMetadataForSearch(sessionId: string): SessionMetadata | null {
     return this.loadSessionMetadata(sessionId);
   }
@@ -1919,7 +1959,10 @@ export class SessionRepository {
         for (const id of owed) if (!this.owedSearchRows.has(id)) this.owedSearchRows.set(id, undefined);
         this.writeOwedSearchRows();
       }
-      if (owed || !pending) return;
+      if (owed || !pending) {
+        this.scheduleSearchReconciliation();
+        return;
+      }
     }
     const sessionFiles = this.listSessionJsonlFiles();
     if (rows !== undefined && this.reuseIndex) this.searchIndex.close();
@@ -1940,6 +1983,151 @@ export class SessionRepository {
     } finally {
       this.searchIndex.close();
     }
+  }
+
+  private cancelReconciliation?: () => void;
+
+  protected cancelSearchReconciliation(): void {
+    this.cancelReconciliation?.();
+    this.cancelReconciliation = undefined;
+  }
+
+  // A restored, older database can pass the ordinary boot check even when
+  // there is no crash marker. Do not enumerate transcripts on the startup path.
+  protected scheduleSearchReconciliation(): void {
+    this.cancelSearchReconciliation();
+    const controller = new AbortController();
+    const idleMs = 15_000;
+    let interruptions = 0;
+    // Arm only after the previous pass settled, and always reacquire admission
+    // and inventory. Keep neither transcript bytes nor a write grant between runs.
+    const run = async () => {
+      let delay = 0;
+      try {
+        if (await this.reconcileMissingSearchRows(controller.signal)) {
+          interruptions = 0;
+          delay = idleMs;
+        }
+      } catch (error) {
+        if (controller.signal.aborted) return;
+        if (error instanceof SearchReconciliationInterrupted && interruptions < 5) {
+          delay = idleMs * 2 ** interruptions;
+          interruptions++;
+        } else log.debug("Deferred session index reconciliation stopped");
+      }
+      if (controller.signal.aborted) return;
+      if (delay) timer = setTimeout(run, delay).unref();
+      else this.cancelReconciliation = undefined;
+    };
+    let timer = setTimeout(run, idleMs).unref();
+    this.cancelReconciliation = () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }
+
+  protected reconcileMissingSearchRows(signal: AbortSignal): Promise<boolean> {
+    return this.reconcileAdmittedRows(() => signal.throwIfAborted());
+  }
+
+  protected async reconcileAdmittedRows(assertLive: () => void, owner?: {
+    page(afterRowId: string): Promise<unknown>;
+    publish(rows: IndexedSessionInput[], validate: () => void): Promise<void>;
+  }): Promise<boolean> {
+    // The host never opens the index alongside an attached owner. Locally,
+    // check both database and WAL across yields, including under the final
+    // write lock. Opening a read connection can create an empty WAL.
+    const generation = () => {
+      const path = this.searchIndex.getDbPath();
+      const db = regularTranscript(path);
+      const wal = lstatSync(`${path}-wal`, { bigint: true, throwIfNoEntry: false });
+      if (wal && (!wal.isFile() || wal.nlink !== 1n)) throw new Error("Invalid session index WAL");
+      // Opening applies private mode bits again and can update ctime.
+      return `${db.dev}:${db.ino}:${db.birthtimeNs}:${db.size}:${db.mtimeNs}|${wal?.size ? versionOf(wal) : ""}`;
+    };
+    assertLive();
+    // A cached POSIX connection can still point to an unlinked predecessor.
+    // Open against the observed path, and drop a handle if the pass loses it.
+    if (!owner && this.reuseIndex) this.searchIndex.close();
+    try {
+      // Each successful publication changes the generation. Start a new
+      // inventory for further rows, never retry a refused or interrupted one.
+      for (let batch = 0; batch < 3; batch++) {
+        const local = owner ? undefined : generation();
+        const current = () => {
+          assertLive();
+          if (local !== undefined && local !== generation()) throw new SearchReconciliationInterrupted("Session index changed");
+          if (this.hasSearchRepairIntent() || this.savingSearchRows.size || this.owedSearchRows.size) {
+            throw new SearchReconciliationInterrupted("Session source changed");
+          }
+          if (realpathSync(this.sessionsDir) !== this.sessionDirectoryIdentity) throw new Error("Session source changed");
+        };
+        const ids = await missingSessionIds(this.sessionsDir, current, after => owner
+          ? owner.page(after) : this.withOpenIndex(index => index.sessionIdsAfter(after)));
+        const pending: Array<{ row: IndexedSessionInput; validate: () => void }> = [];
+        let size = 0;
+        let inspected = 0;
+        for (const id of ids) {
+          await yieldToHost();
+          current();
+          inspected++;
+          let candidate: (typeof pending)[number] | undefined;
+          try { candidate = this.missingSearchRow(id); }
+          catch { continue; } // Never classify an unreadable source as unscoped.
+          if (!candidate) continue;
+          pending.push(candidate);
+          size += candidate.row.content.length;
+          if (pending.length === 128 || size >= 512 * 1024) break;
+        }
+        if (!pending.length) return false;
+        const rows = pending.map(item => item.row);
+        const validate = () => {
+          current();
+          for (const item of pending) item.validate();
+        };
+        current();
+        if (owner) await owner.publish(rows, validate);
+        else if (!this.withOpenIndex(index => {
+          index.insertMissingSessions(rows, validate);
+          return true;
+        })) throw new Error("Session index unavailable");
+        if (inspected === ids.size) return false;
+      }
+      return true;
+    } catch (error) {
+      if (!owner && this.reuseIndex) this.searchIndex.close();
+      throw error;
+    }
+  }
+
+  private missingSearchRow(sessionId: string) {
+    const path = join(this.sessionsDir, `${sessionId}.jsonl`);
+    const sidecar = join(this.sessionsDir, `${sessionId}.meta.json`);
+    const journal = turnInflightPath(this.sessionsDir, sessionId);
+    const source = regularTranscript(path);
+    const metadataFile = lstatSync(sidecar, { bigint: true, throwIfNoEntry: false });
+    if (metadataFile && (!metadataFile.isFile() || metadataFile.nlink !== 1n || metadataFile.size > 512n * 1024n)) return;
+    const validate = () => {
+      const meta = lstatSync(sidecar, { bigint: true, throwIfNoEntry: false });
+      if (this.isTurnJournalLive(sessionId) || this.isSessionDeletionActive(sessionId)
+        || this.isSessionDeletionPending?.(sessionId) || this.isIsolatedChild(sessionId)
+        || lstatSync(journal, { throwIfNoEntry: false }) || lstatSync(this.deletionMarkerPath(sessionId), { throwIfNoEntry: false })
+        || versionOf(regularTranscript(path)) !== versionOf(source)
+        || (meta && versionOf(meta)) !== (metadataFile && versionOf(metadataFile))) throw new Error("Session source changed");
+    };
+    validate();
+    const metadata = metadataFile ? this.normalizeSearchMetadata(parseCheckedSessionMetadata(readSearchSource(sidecar, metadataFile))) : null;
+    if (metadata?.sessionKind !== "subagent" && SESSION_ID_NAMESPACE_KINDS.some(kind => sessionId.startsWith(`${kind}-`))) return;
+    // History searches already stream uncovered sources. Avoid synchronous
+    // multi-MiB parses and checkpoint recovery in a background maintenance job.
+    const raw = source.size > 512n * 1024n || metadata?.checkpoints?.length ? undefined : readSearchSource(path, source);
+    // Even a small file can contain hundreds of thousands of broken records.
+    // Never decode or warn for each one on the foreground thread.
+    const row: IndexedSessionInput | null = raw === undefined || hasExcessiveSearchRows(raw)
+      ? { sessionId, unavailable: true, content: "", timestamp: "", sessionKind: metadata?.sessionKind ?? "main",
+        routineId: metadata?.routineId, projectRoot: metadata?.projectRoot }
+      : this.buildIndexInput(sessionId, this.decodeSession(sessionId, raw, () => metadata).messages, metadata);
+    if (row) return { row, validate };
   }
 
   protected listSessionJsonlFiles(): string[] {
