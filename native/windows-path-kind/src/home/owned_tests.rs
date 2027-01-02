@@ -732,6 +732,11 @@ fn session_replacement(
         b'X'
     );
     assert!(stages().is_empty());
+    snapshot_transaction(
+        home,
+        &checkpoints,
+        &format!("{sid}\n{root_id}\n{directory_id}"),
+    )?;
     super::archive_publish::exercise(
         home,
         &directory,
@@ -772,6 +777,172 @@ fn session_replacement(
         &format!("{sid}\n{root_id}\n{directory_id}"),
     )?;
     assert!(stages().is_empty());
+    Ok(())
+}
+
+fn snapshot_transaction(
+    home: &str,
+    checkpoints: &std::path::Path,
+    proof: &str,
+) -> std::io::Result<()> {
+    use super::{configuration::digest_base64, replace::stamp};
+    let digest =
+        |mut bytes: &[u8]| digest_base64(crate::directory::hash_config_source(&mut bytes).unwrap());
+    let id = "12345678-1234-1111-2222-333333333333";
+    let folder = checkpoints.join(id);
+    fs::create_dir(&folder)?;
+    let target = folder.join("4.jsonl");
+    let open = |path: &std::path::Path| {
+        open_absolute(
+            &path.as_os_str().encode_wide().collect::<Vec<_>>(),
+            super::handles::READ_ONLY,
+            SHARE_ALL,
+            0x02000000 | OPEN_REPARSE,
+        )
+        .unwrap()
+    };
+    let key =
+        |path: &std::path::Path| admission::identity_key(admission::identity(&open(path)).unwrap());
+    let prior = || stamp(&open(&target)).unwrap();
+    let bound = format!("{proof}\n{id}\n{}\n{}\n4", key(checkpoints), key(&folder));
+    let body = "{\"text\":\"snapshot\"}\n";
+    let hash = digest(body.as_bytes());
+    let request = |before: &str| {
+        format!(
+            "snapshot-v1\n{bound}\n{before}\n{}\n{hash}\n{body}",
+            body.len()
+        )
+    };
+    let create = request("");
+    let denied = || panic!("unexpected snapshot grant");
+    let unterminated = format!("{} ", body.trim_end());
+    for bad in [
+        create.replace(id, "../untrusted"),
+        create.replace(&key(checkpoints), "stale"),
+        create.replace(&key(&folder), "stale"),
+        create.replace("\n4\n", "\n04\n"),
+        create.replace("\n4\n", "\n0\n"),
+        create.replace("\n4\n", "\n9007199254740992\n"),
+        create.replace("\n4\n", "\n../4\n"),
+        create.replace("snapshot-v1", "session-v1"),
+        create.replace("snapshot-v1", "snapshot-stream-v1"),
+        create
+            .replace(body, &unterminated)
+            .replace(&hash, &digest(unterminated.as_bytes())),
+        create.replace(&hash, &"0".repeat(44)),
+    ] {
+        assert_eq!(replace_configuration(home, &bad, denied), b'X');
+    }
+    assert_eq!(
+        replace_configuration(home, &create, || {
+            assert!(
+                crate::faults::move_fixture_entry(&folder, &checkpoints.join("moved")).is_err()
+            );
+            false
+        }),
+        b'X'
+    );
+    assert!(!target.exists());
+    assert_eq!(
+        replace_configuration(home, &create, || {
+            fs::write(&target, b"foreign").unwrap();
+            true
+        }),
+        b'X'
+    );
+    assert_eq!(fs::read(&target)?, b"foreign");
+    assert_eq!(
+        replace_configuration(home, &request(&prior()), || true),
+        b'C'
+    );
+    assert_eq!(fs::read(&target)?, body.as_bytes());
+    assert_eq!(replace_configuration(home, &create, denied), b'X');
+    assert_eq!(
+        replace_configuration(home, &request(&format!("{}@4", prior())), denied),
+        b'X'
+    );
+    let max = create.replace("\n4\n", "\n9007199254740991\n");
+    assert_eq!(replace_configuration(home, &max, || true), b'C');
+    assert_eq!(
+        fs::read(folder.join("9007199254740991.jsonl"))?,
+        body.as_bytes()
+    );
+    let saved = folder.join("prior");
+    assert_eq!(
+        replace_configuration(home, &request(&prior()), || {
+            crate::faults::move_fixture_entry(&target, &saved).unwrap();
+            fs::write(&target, b"replacement").unwrap();
+            true
+        }),
+        b'X'
+    );
+    assert_eq!(fs::read(&target)?, b"replacement");
+    assert_eq!(fs::read(&saved)?, body.as_bytes());
+
+    let bytes = format!("{}\n", "x".repeat(1 << 20));
+    let hash = digest(bytes.as_bytes());
+    let header = format!(
+        "snapshot-stream-v1\n{bound}\n{}\n{}\n{hash}",
+        prior(),
+        bytes.len()
+    );
+    let chunks = || bytes.as_bytes().chunks(1 << 20).map(<[u8]>::to_vec);
+    assert_eq!(replace_configuration(home, &header, denied), b'X');
+    assert_eq!(
+        replace_session_stream(
+            home,
+            &header.replace(&hash, &"0".repeat(44)),
+            chunks(),
+            denied
+        ),
+        b'X'
+    );
+    for bad in [
+        format!("{header}\n"),
+        header.replace(&key(&folder), "stale"),
+    ] {
+        let unread = std::iter::from_fn(|| panic!("invalid snapshot consumed data"));
+        assert_eq!(replace_session_stream(home, &bad, unread, denied), b'X');
+    }
+    assert_eq!(
+        replace_session_stream(home, &header, chunks().take(1), denied),
+        b'X'
+    );
+    assert_eq!(
+        replace_session_stream(home, &header, chunks(), || false),
+        b'X'
+    );
+    assert_eq!(fs::read(&target)?, b"replacement");
+    assert_eq!(
+        replace_session_stream(home, &header, chunks(), || true),
+        b'C'
+    );
+    assert_eq!(fs::read(&target)?, bytes.as_bytes());
+    assert_eq!(
+        replace_session_stream(home, &header, chunks(), denied),
+        b'X'
+    );
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&target)?
+        .set_len(128 * 1024 * 1024)?;
+    assert_eq!(
+        replace_configuration(home, &request(&prior()), denied),
+        b'X'
+    );
+    fs::write(&target, b"protected")?;
+    crate::faults::link_fixture_entry(&target, &folder.join("alias"))?;
+    assert_eq!(
+        replace_configuration(home, &request(&prior()), denied),
+        b'X'
+    );
+    assert_eq!(fs::read(&target)?, b"protected");
+    assert!(fs::read_dir(&folder)?.all(|file| {
+        file.unwrap()
+            .path()
+            .extension()
+            .is_none_or(|ext| ext != "tmp")
+    }));
     Ok(())
 }
 

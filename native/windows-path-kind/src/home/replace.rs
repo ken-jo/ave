@@ -200,6 +200,26 @@ pub(super) fn verify_sessions(
     private_acl(admission::read(sessions)?.1, user, Some((&root_acl, true)))
 }
 
+fn checkpoint_name(number: &str) -> Result<String> {
+    require(
+        number
+            .parse::<u64>()
+            .is_ok_and(|n| (1..=9_007_199_254_740_991).contains(&n) && n.to_string() == number),
+    )?;
+    Ok(format!("{number}.jsonl"))
+}
+
+fn checkpoint_folders(
+    creation: &Creation,
+    sessions: &Handle,
+    id: &str,
+) -> Result<(Handle, Handle)> {
+    require(valid_session_id(id))?;
+    let root = open_directory(creation, sessions, ".checkpoints", false)?;
+    let folder = open_directory(creation, &root, id, false)?;
+    Ok((root, folder))
+}
+
 // The archive transfer has one short interval with two names for the
 // original. Derive the only admissible second name from the session id and
 // checkpoint number. Pin both directories across the grant and publication.
@@ -212,19 +232,9 @@ struct ArchivePair {
 impl ArchivePair {
     fn pin(sessions: &Handle, name: &str, number: &str, creation: &Creation) -> Result<Self> {
         let id = name.strip_suffix(".jsonl").ok_or(REFUSED)?;
-        require(
-            valid_session_id(id)
-                && number.parse::<u64>().is_ok_and(|n| {
-                    (1..=9_007_199_254_740_991).contains(&n) && n.to_string() == number
-                }),
-        )?;
-        let root = open_directory(creation, sessions, ".checkpoints", false)?;
-        let folder = open_directory(creation, &root, id, false)?;
-        Ok(Self {
-            root,
-            folder,
-            leaf: ascii(&format!("{number}.jsonl")),
-        })
+        let leaf = ascii(&checkpoint_name(number)?);
+        let (root, folder) = checkpoint_folders(creation, sessions, id)?;
+        Ok(Self { root, folder, leaf })
     }
 
     fn verify(
@@ -477,12 +487,15 @@ fn replace(
     let streamed_journal = message.starts_with("journal-stream-v1\n");
     let streamed_metadata = message.starts_with("metadata-stream-v1\n");
     let streamed_transcript = message.starts_with("session-stream-v1\n");
-    let stream = streamed_journal || streamed_metadata || streamed_transcript;
+    let streamed_snapshot = message.starts_with("snapshot-stream-v1\n");
+    let stream = streamed_journal || streamed_metadata || streamed_transcript || streamed_snapshot;
     require(stream == chunks.is_some())?;
     let journal = streamed_journal || message.starts_with("journal-v1\n");
     let metadata = streamed_metadata || message.starts_with("metadata-v1\n");
     let transcript = streamed_transcript || message.starts_with("session-v1\n");
-    let session = transcript || metadata || journal || fixed;
+    let snapshot = streamed_snapshot || message.starts_with("snapshot-v1\n");
+    let session = transcript || metadata || journal || fixed || snapshot;
+    let mut snapshot_proof = None;
     let mut folder_proof = None;
     let session_name;
     let (
@@ -500,7 +513,9 @@ fn replace(
         // Only the private core has a launch-bound home. Neither body
         // variant accepts a path or a caller-selected stage.
         let home = home_hex.ok_or(REFUSED)?;
-        let count = if copy_record {
+        let count = if snapshot {
+            12
+        } else if copy_record {
             11
         } else if journal {
             10
@@ -549,7 +564,11 @@ fn replace(
         } else if session {
             let (sessions, id) = (next()?, next()?);
             require(valid_session_id(id))?;
-            if journal {
+            if snapshot {
+                snapshot_proof = Some((id, next()?, next()?));
+                session_name = checkpoint_name(next()?)?;
+                (sessions, session_name.as_str())
+            } else if journal {
                 folder_proof = Some((id, next()?));
                 (sessions, journal::NAME)
             } else {
@@ -572,7 +591,7 @@ fn replace(
             require(
                 bytes > MAX_BODY_BYTES as u64
                     && bytes <= 9_007_199_254_740_991
-                    && (transcript || bytes <= journal::MAX_BYTES as u64)
+                    && (transcript || snapshot || bytes <= journal::MAX_BYTES as u64)
                     && bytes.to_string() == length,
             )?;
             Source::Stream(bytes)
@@ -582,7 +601,7 @@ fn replace(
             require(if repair {
                 // A complete rebuild also covers legacy markers naming individual rows.
                 body == "true\n"
-            } else if transcript {
+            } else if transcript || snapshot {
                 body.ends_with('\n')
             } else {
                 body.trim().starts_with('{') && body.trim().ends_with('}')
@@ -658,9 +677,19 @@ fn replace(
     } else {
         None
     };
-    let directory = session_folder
-        .as_ref()
-        .map_or(boundary, |folder| &folder.handle);
+    let checkpoint = if let Some((id, outer, inner)) = snapshot_proof {
+        let (checkpoints, folder) = checkpoint_folders(&creation, boundary, id)?;
+        Some((checkpoints, outer, folder, inner))
+    } else {
+        None
+    };
+    let directory = if let Some((_, _, folder, _)) = &checkpoint {
+        folder
+    } else {
+        session_folder
+            .as_ref()
+            .map_or(boundary, |folder| &folder.handle)
+    };
     let (target_stamp, archive) = match target_stamp.split_once('@') {
         Some((stamp, number)) if transcript && !stamp.is_empty() => (
             stamp,
@@ -723,10 +752,21 @@ fn replace(
                     private_acl(read_descriptor(file)?.1, &user, Some((&acl, false)))?;
                 }
             }
-            Some(match &session_folder {
-                Some(folder) => folder.verify(&acl, &user)?,
-                None => acl,
-            })
+            Some(
+                if let Some((checkpoints, outer, folder, inner)) = &checkpoint {
+                    super::checkpoint_retirement::verify_directories(
+                        &user,
+                        &acl,
+                        (checkpoints, outer),
+                        (folder, inner),
+                    )?
+                    .1
+                } else if let Some(folder) = &session_folder {
+                    folder.verify(&acl, &user)?
+                } else {
+                    acl
+                },
+            )
         } else {
             if let Some(marker) = &marker {
                 regular(marker)?;
@@ -755,6 +795,11 @@ fn replace(
                         &creation,
                         target_stamp,
                     )?;
+                } else if snapshot {
+                    // Ordinary pre-compact writes never consume a transfer link or
+                    // replace a large history archive (session-history-page.ts).
+                    let facts = regular(&handle)?;
+                    require(facts.size_high == 0 && facts.size_low < 128 * 1024 * 1024)?;
                 } else if session && !fixed {
                     // Only a transcript, its metadata or its turn journal can reach this arm.
                     data_owner.verify(&handle, &user, session_acl.as_ref().ok_or(REFUSED)?)?;
@@ -918,6 +963,24 @@ mod tests {
         let direct = format!("metadata-v1\n{proof}\n2\n{hash}\n{{}}");
         let header = format!("metadata-stream-v1\n{proof}\n1048577\n{hash}");
         let denied = || panic!("unbound metadata");
+        assert!(replace(None, &direct, None, denied).is_err());
+        assert!(replace(None, &header, Some(&mut std::iter::empty()), denied).is_err());
+    }
+
+    #[test]
+    fn snapshots_are_private_to_the_core_and_use_canonical_numbers() {
+        assert_eq!(
+            checkpoint_name("9007199254740991").unwrap(),
+            "9007199254740991.jsonl"
+        );
+        for number in ["0", "+1", "01", "../1", "9007199254740992"] {
+            assert!(checkpoint_name(number).is_err());
+        }
+        let proof = "S-1\nr\nd\n12345678-1234-1234-1234-123456789abc\nouter\ninner\n1\n";
+        let hash = "AbpHGcgLb+kRsJGnwFEktk7uzpZOCcBY74+YBdrKVGs=";
+        let direct = format!("snapshot-v1\n{proof}\n1\n{hash}\n\n");
+        let header = format!("snapshot-stream-v1\n{proof}\n1048577\n{hash}");
+        let denied = || panic!("unbound snapshot");
         assert!(replace(None, &direct, None, denied).is_err());
         assert!(replace(None, &header, Some(&mut std::iter::empty()), denied).is_err());
     }
