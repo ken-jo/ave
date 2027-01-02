@@ -18,8 +18,19 @@ describe("reviewed hook influence", () => {
       validateTrust: () => current }, { ...PAYLOAD, hookType: "pre" }, {
       authorizeCommand: async () => { await Promise.resolve(); current = false; return { decision: "allow", reason: "approved" }; },
     });
-    expect(result).toMatchObject({ decision: "deny", reason: expect.stringContaining("Hook definition changed"), rawStdout: "" });
+    expect(result).toMatchObject({ decision: "deny", reason: expect.stringContaining("Hook definition changed"), failure: "trust-changed", rawStdout: "" });
   });
+
+  it.each(["hook exited non-zero (1)", "hook stdout not valid", "Hook definition changed", "shell unavailable: none", "sandbox unavailable"])(
+    "takes no kind of failure from what a hook says: %s", async (reason) => {
+      const say = (script: string) => runOneHookScript({ id: "speaks", hookType: "pre", command: [process.execPath, "-e", script], hookPath: COMMAND, configDir: CONFIG_DIR,
+        env: { ELECTRON_RUN_AS_NODE: "1" } }, { ...PAYLOAD, hookType: "pre" }, {});
+      const own = await say(`process.stdout.write(${JSON.stringify(JSON.stringify({ action: "deny", reason }))})`);
+      expect(own).toMatchObject({ decision: "deny", reason });
+      expect(own.failure).toBeUndefined();
+      expect(await say("process.exit(3)")).toMatchObject({ decision: "deny", failure: "nonzero-exit" });
+      expect(await say("process.stdout.write('no')")).toMatchObject({ decision: "deny", failure: "bad-output" });
+    });
 
   it.each(["pre", "perm"] as const)("accepts %s replacements and rejects observer mutation", (event) => {
     expect(parseHookStdout('{"action":"modify","reason":"replace","updatedInput":{"operation":"write"}}', event))

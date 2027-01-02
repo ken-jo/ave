@@ -29,7 +29,7 @@ describe("tool lifecycle hook logging", () => {
     vi.spyOn(manager, "runLifecycleEvent").mockResolvedValue({ decision: "allow", reason: "private-hook-output", results: [{
       hookPath: "project-hook", hookType: event, source: "config", hookSource: "project", handlerType: "http", matcher: "probe_tool",
       decision: "deny", reason: "HTTP hook request failed", commandIdentity: "reviewed-definition", additionalContext: "private-hook-output",
-      rawStdout: "private-header-value", durationMs: 7, timedOut: false,
+      rawStdout: "private-header-value", durationMs: 7, timedOut: false, failure: "request-failed",
     }] });
     const writer = new AuditWriter(manager);
     expect(await fire(writer, event)).toMatchObject({ status: "executed" });

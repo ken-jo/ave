@@ -1,6 +1,7 @@
+import { ensureSessionDirectory } from "./session-directory.js";
 import { createHash } from "node:crypto";
 import {
-  closeSync, constants, fstatSync, fsyncSync, linkSync, lstatSync, mkdirSync,
+  closeSync, constants, fstatSync, fsyncSync, linkSync, lstatSync,
   openSync, readSync, readdirSync, realpathSync, unlinkSync, write, writeSync,
   type BigIntStats,
 } from "node:fs";
@@ -44,7 +45,7 @@ function safeFile(stat: BigIntStats): boolean {
 
 function ensureDirectory(path: string, create: boolean, privateMode: boolean): OwnedPath {
   if (create) {
-    try { mkdirSync(path, { mode: PRIVATE_DIR_MODE }); }
+    try { ensureSessionDirectory(path, { mode: PRIVATE_DIR_MODE }); }
     catch (error) { if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error; }
   }
   const stat = lstatSync(path, { bigint: true });
