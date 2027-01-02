@@ -19,6 +19,8 @@ vi.mock("../../handlers/chat-stream.js", async (original) => ({
   runStreamedTurn: vi.fn(async (_loop: unknown, input: string, sink: ConversationStreamEventSink, options: Record<string, unknown>) => {
     await Promise.resolve();
     streamed.push({ input, options, withheld: sessionAuthorityWithheld() });
+    if (typeof options.onInputAccepted !== "function") throw new Error("Missing schedule admission callback");
+    options.onInputAccepted();
     if (refusal) {
       sink({
         kind: "tool.completed", ...refusal,
@@ -75,7 +77,7 @@ describe("waking a chat for a connected schedule", () => {
     expect(await wakeRoutineChat(SESSION, turn)).toEqual({ status: "ran" });
     expect(streamed).toEqual([{
       input: "check the build",
-      options: { settingsService: expect.anything(), inputOrigin: "agent-message", displayText: "Scheduled prompt · Build", hostSubmitted: true, routineScope: turn.scope, watchedSchedule: true },
+      options: { settingsService: expect.anything(), inputOrigin: "agent-message", displayText: "Scheduled prompt · Build", hostSubmitted: true, routineScope: turn.scope, watchedSchedule: true, onInputAccepted: expect.any(Function) },
       withheld: false,
     }]);
   });
