@@ -518,6 +518,8 @@ export interface CommandLineText {
   actsElsewhere: boolean;
   /** Hands shell text to another shell: `bash -c`, `eval`, `npx -c`, a shell that reads its standard input. */
   handsOnShellText: boolean;
+  /** Each cmd or PowerShell with the text that the line shows on its standard input. */
+  fed: readonly { readonly argv: readonly string[]; readonly text: string }[];
 }
 
 /** The commands that a program starts from its own language: `sed` with `e`, `sqlite3` with `.shell`. The path reading knows the same programs. */
@@ -527,7 +529,7 @@ function languageTexts(argv: readonly string[]): string[] {
 
 /** The reading by the grammar of each runner and shell. */
 function readStartedCommands(program: ShellStatement | WorkPlan): CommandLineText {
-  const commands: (readonly string[])[] = [], handedOn: (readonly string[])[] = [], carried: (readonly string[])[] = [];
+  const commands: (readonly string[])[] = [], handedOn: (readonly string[])[] = [], carried: (readonly string[])[] = [], fed: { argv: readonly string[]; text: string }[] = [];
   // `unshown`: the programs and the shell texts that the line does not show.
   let elsewhere = false, handsOn = false, unshown = 0;
   // The same text in the same place says the same, however many parameters lead to it: it is read once. Kept is what it adds to `unshown`.
@@ -568,6 +570,7 @@ function readStartedCommands(program: ShellStatement | WorkPlan): CommandLineTex
         if (parameters && index === 0 && /\s/u.test(argv[0] ?? "")) visitText(argv[0] ?? "", false, input, true);
         if (runs && (depth > 0 || parameters || find >= 0 && index >= find)) handedOn.push(started);
         if (runs && (depth > 0 || parameters || index > 0)) carried.push(started);
+        if (runs && typeof input === "object" && OTHER_SHELLS.has(name)) fed.push({ argv: started, text: input.text });
         elsewhere ||= actsElsewhere(started);
         const given = textForShell(started, input);
         const text = given === "none" ? undefined : given;
@@ -597,7 +600,7 @@ function readStartedCommands(program: ShellStatement | WorkPlan): CommandLineTex
     }
   };
   visit(program, 0, undefined, true);
-  return { commands, handedOn, carried, actsElsewhere: elsewhere, handsOnShellText: handsOn };
+  return { commands, handedOn, carried, actsElsewhere: elsewhere, handsOnShellText: handsOn, fed };
 }
 
 const DATA_RUNNERS = new Set(["flock", "timeout", "nice", "nohup", "stdbuf", "setsid", "time", "caffeinate"]);
@@ -636,7 +639,7 @@ export function readCommandLineText(program: ShellStatement | WorkPlan): Command
   if (keepsItsWords(program)) return read;
   const held = readCommandLineFloor(program);
   return { commands: [...read.commands, ...held.commands], handedOn: [...read.handedOn, ...held.handedOn], carried: [...read.carried, ...held.handedOn],
-    actsElsewhere: read.actsElsewhere || held.actsElsewhere, handsOnShellText: read.handsOnShellText || held.handsOnShellText };
+    actsElsewhere: read.actsElsewhere || held.actsElsewhere, handsOnShellText: read.handsOnShellText || held.handsOnShellText, fed: read.fed };
 }
 
 const SEARCHES_TEXT = new Set(["grep", "egrep", "fgrep", "rg"]);
