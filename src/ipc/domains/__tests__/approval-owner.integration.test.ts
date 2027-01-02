@@ -1,3 +1,5 @@
+import { WriteFileTool } from "../../../tools/file-tools.js";
+import { aveHome } from "../../../shared/ave-home.js";
 import { createCardAnswerRecorder } from "../../../permissions/approval-record.js";
 import type { RequestedOutputPage } from "../../../permissions/requested-output-approval.js";
 import type { RequestedOutputCardChoice } from "../../../shared/requested-output-card.js";
@@ -1415,8 +1417,9 @@ describe("live native approval ownership", () => {
 
   describe("the approval card on a paired page", () => {
     /** A phone paired on paper that shows the conversation; what its answers remember is saved as the host saves it. */
-    const phoneAt = (f: { gate: ApprovalGate; manager: PermissionManager }) => {
-      f.gate.setCardAnswerRecorder(createCardAnswerRecorder({ approvalGate: f.gate, conversationLoop: { permissionManager: f.manager }, configChanged: () => undefined }));
+    const phoneAt = (f: { gate: ApprovalGate; manager: PermissionManager }, beforeSaving?: () => Promise<void>) => {
+      const save = createCardAnswerRecorder({ approvalGate: f.gate, conversationLoop: { permissionManager: f.manager }, configChanged: () => undefined });
+      f.gate.setCardAnswerRecorder(async (body, surface) => { await beforeSaving?.(); return save(body, surface); });
       const phone = remoteConnectionFixture({ phone: true });
       const isCurrent = () => phone.pairing.current;
       const page: RequestedOutputPage = {
@@ -1443,14 +1446,60 @@ describe("live native approval ownership", () => {
 
     it("keeps nothing when the window refuses while the page's answer is being saved", async () => {
       const f = await subject();
-      const phone = phoneAt(f);
+      const saving = deferred<void>();
+      const held = f.hold();
+      const phone = phoneAt(f, () => { saving.resolve(); return held.promise; });
       const { request, result } = f.queueCard();
       const card = await f.waitForCard();
       const late = phone.answer("allow-session");
+      await saving.promise;
       await invoke(PERMISSIONS.approvalRespond, frameEvent(f.windowA), { requestId: request.id, choice: "deny-once", nonce: card.nonce, hmac: card.hmac });
-      await expect(late).resolves.toBe("approval-already-resolved");
       await expect(result).resolves.toMatchObject({ choice: "deny-once" });
+      held.resolve();
+      await expect(late).resolves.toBe("approval-already-resolved");
       expect(approvals.listSessionApprovals()).toEqual([]);
+    });
+
+    it("leaves the window's late click as it was when nobody answered a listed card", async () => {
+      const f = await subject();
+      const phone = phoneAt(f);
+      const gone = new AbortController();
+      const { request, result } = f.queueCard({ abortSignal: gone.signal });
+      const card = await f.waitForCard();
+      expect(f.gate.listRequestedOutputCards(phone.page)).toHaveLength(1);
+      gone.abort();
+      await result.catch(() => undefined);
+      await expect(invoke(PERMISSIONS.approvalRespond, frameEvent(f.windowA), { requestId: request.id, choice: "deny-once", nonce: card.nonce, hmac: card.hmac })).resolves.toEqual({ ok: true });
+    });
+
+    it.each([
+      ["the mode and the rules", "write_file", (home: string) => ({ path: join(home, "permissions.json"), content: "{}" })],
+      ["the settings", "write_file", (home: string) => ({ path: join(home, "settings.json"), content: "{}" })],
+      ["an extension", "write_file", (home: string) => ({ path: join(home, "plugins", "new", "plugin.json"), content: "{}" })],
+      ["a skill", "write_file", (home: string) => ({ path: join(home, "skills", "new", "SKILL.md"), content: "{}" })],
+      ["the servers of the project", "write_file", (_home: string, root: string) => ({ path: join(root, ".mcp.json"), content: "{}" })],
+      ["the mode and the rules, by a command", "bash", (home: string) => ({ command: `printf x > ${join(home, "permissions.json")}` })],
+      ["an extension, by a command that also changes Git's hooks", "bash", (home: string) => ({ command: `cp a .git/hooks/pre-commit && cp a ${join(home, "plugins", "a")}` })],
+    ] as const)("leaves a change of %s to the computer", async (_what, tool, input) => {
+      const f = await subject();
+      const phone = phoneAt(f);
+      const execute = vi.fn();
+      const registered = tool === "bash" ? new BashTool() : new WriteFileTool();
+      vi.spyOn(registered, "execute").mockImplementation(execute);
+      f.registry.register(registered);
+      const running = f.executeAll([{ id: "change", name: tool, input: input(aveHome(), f.root) }], {
+        sessionId: SESSION_ID, executionCwd: f.root, permissionContext: userPermissionContext({ additionalDirectories: [f.root] }),
+      });
+      const card = await f.waitForCard();
+      const [view] = f.gate.listRequestedOutputCards(phone.page);
+      if (!("handle" in view) || !("choices" in view.content)) throw new Error("Expected an approval card on the page");
+      expect(view.content.choices).toEqual([]);
+      for (const choice of ["allow-session", "allow-once", "deny-once"] as const) {
+        await expect(f.gate.resolveWithFreshIdentity(view.handle, choice, phone.page)).resolves.toBe("requested-output-card-unavailable");
+      }
+      await invoke(PERMISSIONS.approvalRespond, frameEvent(f.windowA), { requestId: card.id, choice: "deny-once", nonce: card.nonce, hmac: card.hmac });
+      await running;
+      expect(execute).not.toHaveBeenCalled();
     });
 
     it("tells the window that the page was first", async () => {

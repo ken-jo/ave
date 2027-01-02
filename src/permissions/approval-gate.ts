@@ -1060,7 +1060,7 @@ function requestedOutputContent(entry: PendingEntry): RequestedOutputCardContent
 
 interface PendingEntry {
   /** The card as a page shows it that may answer for the conversation, built once from the masked renderer request. */
-  pageCard?: PageApprovalCard & { resolvedBy?: RequestedOutputCardResolution };
+  pageCard?: PageApprovalCard & { resolvedBy?: RequestedOutputCardResolution; listed?: boolean };
   /** A card the Tailnet owner page may also answer: a requested output, or a host app-control card (`appControl`). */
   requestedOutput?: {
     invocation: RequestedOutputSlotInvocation;
@@ -1448,6 +1448,7 @@ export class ApprovalGate implements ApprovalPort {
       const offered = offers.get(requestId);
       const deadline = offered !== undefined && offered > now ? offered : Math.min(entry.requestedOutput?.deadline ?? Number.POSITIVE_INFINITY, now + REQUESTED_OUTPUT_OFFER_TTL_MS);
       offers.set(requestId, deadline);
+      if (!entry.requestedOutput && entry.pageCard) entry.pageCard.listed = true;
       cards.push({ requestId, content, handle: this.requestedOutputHandle(page.id, requestId, deadline, entry) });
     }
     for (const [requestId, resolution] of this.requestedOutputResolutions) {
@@ -1523,8 +1524,8 @@ export class ApprovalGate implements ApprovalPort {
 
   hasRecentRequestedOutputResolution(requestId: string): boolean {
     const resolution = this.requestedOutputResolutions.get(requestId);
-    // A conversation's card that the window itself answered: its second click is the same answer, not a late one.
-    return resolution !== undefined && Date.now() < resolution.expiresAt && !(resolution.conversationId !== undefined && resolution.by === "desk");
+    // For a conversation's card only the page's answer makes the window's click a late one.
+    return resolution !== undefined && Date.now() < resolution.expiresAt && (resolution.conversationId === undefined || resolution.by === "tailnet-surface");
   }
 
   private readonly ruleSaveTokens = new WeakMap<object, { requestId: string; entry: PendingEntry; before: string }>();
@@ -2578,7 +2579,7 @@ export class ApprovalGate implements ApprovalPort {
           const by = outputEntry.resolvedBy ?? "expired";
           this.rememberResolution(fullReq.id, { by, projectRoot: outputEntry.invocation.projectRoot });
         }
-        if (pageCard) this.rememberResolution(fullReq.id, { by: pageCard.resolvedBy ?? "expired", conversationId: fullReq.sessionId });
+        if (pageCard?.listed) this.rememberResolution(fullReq.id, { by: pageCard.resolvedBy ?? "expired", conversationId: fullReq.sessionId });
         if (!outputEntry || outputEntry.appControl) this.notifyPendingSettled(fullReq.id, decision);
         const refetchers = this.refetchedBy.get(fullReq.id) ?? [];
         this.refetchedBy.delete(fullReq.id);

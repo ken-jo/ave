@@ -5,6 +5,7 @@ import { makeMockWebContents, settledProbe } from "../../__tests__/test-helpers.
 import { ApprovalGate } from "../../permissions/approval-gate.js";
 import type { RequestedOutputPage } from "../../permissions/requested-output-approval.js";
 import type { TailnetControllerAuthority } from "../../shared/chat-origin.js";
+import { turnExtensionPolicyContext } from "../../shared/turn-extension-policy.js";
 import { AskUserQuestionGate } from "../ask-user-question-gate.js";
 
 const CHAT = "chat-on-the-page";
@@ -82,6 +83,28 @@ describe("questions of the conversation a paired page shows", () => {
 
   it("asks nobody on a host without a window while no page is there", async () => {
     await expect(host(false).ask()).resolves.toMatchObject({ dismissed: true });
+  });
+
+  it.each([
+    ["a turn the paired person did not send", { approvalSurface: "unavailable" }],
+    ["a schedule", { headless: true }],
+  ] as const)("asks nobody in %s, also while a page shows the conversation", async (_what, turn) => {
+    const { questions, connect, ask } = host(false);
+    connect();
+    await expect(turnExtensionPolicyContext.run({ allowExternalHooks: true, ...turn }, ask)).resolves.toMatchObject({ dismissed: true });
+    expect(questions.pendingCount).toBe(0);
+  });
+
+  it("is passed over once the turn has nobody left to ask, though another page still shows the conversation", async () => {
+    const { questions, connect, ask } = host(false);
+    connect();
+    let approvalSurface: "interactive" | "unavailable" = "interactive";
+    const answered = turnExtensionPolicyContext.run({ allowExternalHooks: true, get approvalSurface() { return approvalSurface; } }, ask);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(questions.pendingCount).toBe(1);
+    approvalSurface = "unavailable";
+    await vi.advanceTimersByTimeAsync(1_000);
+    await expect(answered).resolves.toMatchObject({ dismissed: true });
   });
 
   it("is passed over on a host without a window once the page's authority ends", async () => {

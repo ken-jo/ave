@@ -4,6 +4,8 @@ import { remoteConnectionFixture } from "../../__tests__/support/remote-connecti
 import { setLocale } from "../../i18n/index.js";
 import type { TailnetControllerAuthority } from "../../shared/chat-origin.js";
 import type { ApprovalCardContent, RequestedOutputCardView } from "../../shared/requested-output-card.js";
+import { buildSingleFlightAgentActionApprover } from "../agent-action-approver.js";
+import { applyPermissionModeCommand } from "../permission-mode-apply.js";
 import { ApprovalGate, type ApprovalDecision, type ApprovalRequest, type ApprovalRequestInput } from "../approval-gate.js";
 import type { RequestedOutputPage } from "../requested-output-approval.js";
 
@@ -159,6 +161,31 @@ describe("approval cards of the conversation a paired page shows", () => {
       await expect(gate.resolveWithFreshIdentity(card.handle, choice, page)).resolves.toBe("requested-output-card-unavailable");
     }
     expect(gate.pendingCount).toBe(1);
+  });
+
+  it("does not list a change of the mode, nor what another program or a pairing asks for", async () => {
+    const { gate } = desk();
+    const { page } = phone();
+    void applyPermissionModeCommand({ mode: "auto", durable: true }, {
+      permissionManager: { getMode: () => "default", setModePersist: vi.fn() }, approvalGate: gate,
+    } as never);
+    void buildSingleFlightAgentActionApprover(gate)?.({ toolName: "a2a-remote-pair", args: { peer: "another computer" }, reason: "Pair", trustOrigin: "user-keyboard" });
+    await vi.waitFor(() => expect(gate.pendingCount).toBe(2));
+    expect(gate.listRequestedOutputCards(page)).toEqual([]);
+  });
+
+  it.each([
+    ["a new connection", { kind: "egress-host", toolName: "bash", source: "builtin", toolCategory: "network", egressHost: { host: "registry.example.com", port: 443, network: "public", scopes: ["once", "session", "always"] }, allowedChoices: ["allow-once", "deny-once"], durableApprovalRecordAllowed: false }, ["allow-session", "deny-once", "allow-once"], { choice: "allow-once", egressScope: "session" }],
+    ["a site", { toolName: "browser_navigate", source: "builtin", browserSite: "https://example.test:443", toolCategory: "network", args: { url: "https://example.test" }, forceExplicit: true, durableApprovalRecordAllowed: false, allowedChoices: ["allow-once", "deny-once"] }, ["allow-session", "deny-once"], { choice: "allow-once", browserSiteChoice: "this-site" }],
+    ["the person's own tab", { toolName: "browser_click", source: "builtin", userOwnedSurface: "browser" }, ["allow-session", "deny-once", "allow-once"], { choice: "allow-once", userOwnedSurfaceChoice: "allow" }],
+  ] as const)("answers %s for the conversation as the window does", async (_what, extra, choices, decision) => {
+    const { gate } = desk();
+    const { page } = phone();
+    const decided = gate.requestAndWait(ask(extra as unknown as Partial<ApprovalRequestInput>));
+    const card = shown(gate, page);
+    expect(card.content.choices).toEqual(choices);
+    await expect(gate.resolveWithFreshIdentity(card.handle, "allow-session", page)).resolves.toBe("accepted");
+    await expect(decided).resolves.toMatchObject(decision);
   });
 
   it("does not answer for the conversation where the window does not offer it", async () => {

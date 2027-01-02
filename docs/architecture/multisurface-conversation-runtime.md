@@ -207,7 +207,9 @@ There is one gate and one pending card: the page gets a second drawing of it,
 and its answer passes the same saving and the same checks. The choices reach at
 most to the end of the conversation. What switches the isolation off, changes
 the mode or the rules, installs an extension or pairs a device stays at the
-computer; a card of that kind is listed without choices. A page that may only
+computer; a card of that kind is listed without choices, also when a file
+tool or a command would do it by writing Ave's own folder, `.mcp.json` or
+`.agents`. A page that may only
 send messages is given no cards. On a host without a window the person who sent
 the turn is there while their page may answer: the turn asks at each call, and
 an open card closes as refused when that authority ends.

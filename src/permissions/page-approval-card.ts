@@ -10,6 +10,7 @@ import {
   conversationAskDecisionModel, folderScopesOf, isMcpElicitationRequest, networkAnswer, networkDecisionModel, requestDecisionModel, shellRuleSaveFor,
 } from "./approval-decision-model.js";
 import type { ApprovalDecision, ApprovalRequest } from "./approval-gate.js";
+import { protectedControlEntryFor } from "./sensitive-paths.js";
 
 /** What one button of the card does: what is saved first, if anything, and the answer the gate gets. */
 interface PageCardAnswer {
@@ -23,11 +24,26 @@ export interface PageApprovalCard {
   readonly answers: Partial<Record<RequestedOutputCardChoice, PageCardAnswer>>;
 }
 
-/** Cards that are answered at the computer: starting an extension without isolation, and a form, which the page does not draw. */
-export function answeredAtComputer(request: Pick<ApprovalRequest, "kind" | "source" | "toolName" | "args">): boolean {
-  return request.kind === "extension-start"
+// Ave's own folder holds the mode, the rules and what is installed; the other two name the servers and skills of a project.
+const SETTINGS_ENTRIES = ["application-home", "runtime-settings-file", ".mcp.json", ".agents"];
+const namesSettings = (entry: string | undefined): boolean => entry !== undefined && SETTINGS_ENTRIES.includes(entry.split("/")[0]);
+
+/** Whether an allowed card would change Ave's mode, rules or installed extensions by writing their files. */
+function changesSettings(request: Pick<ApprovalRequest, "toolCategory" | "reasonDetail" | "shellReasons" | "target" | "evaluationContext">): boolean {
+  if (request.toolCategory === "read") return false;
+  if (namesSettings(request.reasonDetail?.protectedEntry)) return true;
+  if (request.shellReasons?.some(({ code, names, more }) => code === "protected-path" && (more === true || names === undefined || names.some(namesSettings)))) return true;
+  // Another reason may stand on the card in place of the protected one, so the targets are looked at themselves.
+  return [request.target?.filePath, request.target?.canonicalPath, ...request.evaluationContext?.targetFilePaths ?? []]
+    .some((path) => path !== undefined && namesSettings(protectedControlEntryFor(path, undefined, { inspectHostFiles: false })));
+}
+
+/** Cards that are answered at the computer: a start without isolation, a change of Ave's own settings, and a form, which the page does not draw. */
+export function answeredAtComputer(request: ApprovalRequestFacts): boolean {
+  return request.kind === "extension-start" || changesSettings(request)
     || isMcpElicitationRequest(request as ApprovalRequest) && isRecord(request.args) && request.args.requestedSchema !== undefined;
 }
+type ApprovalRequestFacts = Pick<ApprovalRequest, "kind" | "source" | "toolName" | "args" | "toolCategory" | "reasonDetail" | "shellReasons" | "target" | "evaluationContext">;
 
 const DENY: PageCardAnswer = { decision: { choice: "deny-once" } };
 

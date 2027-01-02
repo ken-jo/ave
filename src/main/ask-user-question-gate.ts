@@ -1,5 +1,7 @@
 // FIFO questions appear in the composer dock; this broker does not enforce permission policy.
 import { approvalPresentationDenial, requireApprovalCardPresenters, UnattendedApprovalPresentationError } from "../permissions/approval-presentation.js";
+import { turnExtensionPolicyContext } from "../shared/turn-extension-policy.js";
+import { nobodyToAsk } from "../shared/turn-start.js";
 import { unansweredCardCloseMs } from "../shared/unanswered-card-close.js";
 import { randomUUID } from "node:crypto";
 import { ASK_USER_QUESTION_RESPOND_CHANNEL, ASK_USER_QUESTION_TIMEOUT_CHANNEL } from "../contract/app-contract.js";
@@ -274,7 +276,9 @@ export class AskUserQuestionGate {
       });
     }
     const recipient = this.recipientFor(req);
-    const atPage = () => this.pages?.hasPageRecipient(req.sessionId) === true;
+    // On a host without a window a page counts only in the turn of the person who sits at it; the turn itself knows, and may learn otherwise later.
+    const turn = turnExtensionPolicyContext.getStore();
+    const atPage = () => (turn === undefined || !nobodyToAsk(turn)) && this.pages?.hasPageRecipient(req.sessionId) === true;
     if (!recipient && !atPage()) {
       return Promise.resolve({ requestId: req.id, dismissed: true });
     }
