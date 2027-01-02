@@ -2818,6 +2818,9 @@ function findShellPathPolicyViolationInDecision(
       // Whether `find` deletes a whole root depends on its tests too, and is read where those are known.
       if (nested.deletesDriveRoot && targetProof && !(runner === "find" && known.some((word) => word.includes("{}")))) targetProof.deletesDriveRoot = true;
       if (nested.unknownProtectedWrite) onUnknownWrite?.(nested.unknownProtectedWrite);
+      // What makes a repository does so behind a runner too; an isolated shell that cannot hold one says so for both.
+      if (nested.createsRepository && targetProof) targetProof.createsRepository = true;
+      for (const folder of nested.clonedInto ?? []) repositories.clonedInto.add(folder);
     }
   };
   const checkPath = (path: string, label: string, cwd: string | null, effect: PathEffect, deleting = false, role?: "directory" | "git-revision"): void => {
