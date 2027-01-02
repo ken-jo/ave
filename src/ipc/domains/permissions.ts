@@ -1,7 +1,7 @@
 import { desktopCalls, desktopProxy, wireObject } from "../../boot/desktop-loopback.js";
 import { createCoreChannels, createCoreCommands, GESTURE_REFUSED } from "../core-command.js";
 import { announcePermissionChange } from "../permission-changes.js";
-import type { SurfaceRef } from "../../permissions/approval-surface-registry.js";
+import { connectionOf, isRemoteSurface, type SurfaceRef } from "../../permissions/approval-surface-registry.js";
 import { surfaceForContents } from "../../main/approval-surfaces.js";
 import { isWindowsPathKindHelperUnavailable, RESTART } from "../../shared/windows-paths/path-kind-errors.js";
 import { logPermissionEvent, permissionLogId } from "../../lib/permission-log.js";
@@ -239,7 +239,8 @@ function createPermissionReviewSuggestionTracker() {
   };
 }
 
-function conversationShellRouteStatus(manager: PermissionManager, sessionId: string): ConversationShellRouteStatus {
+/** What holds for the turns of the window that asks. */
+function conversationShellRouteStatus(manager: PermissionManager, sessionId: string, surface: SurfaceRef | null): ConversationShellRouteStatus {
   const supported = process.platform === "darwin" || process.platform === "linux";
   const blocker = manager.conversationShellRouteBlocker(sessionId);
   const availability = !supported ? "hidden"
@@ -248,7 +249,7 @@ function conversationShellRouteStatus(manager: PermissionManager, sessionId: str
     : envForcedValueForSettingsPath("features.osToolSandbox") === true ? "environment-forced"
     : isAveHomeTrustPendingAtBoot() ? "home-trust-pending"
     : blocker ?? "available";
-  return { sessionId, route: manager.conversationShellRoute(sessionId), availability };
+  return { sessionId, route: manager.conversationShellRoute(sessionId, connectionOf(surface)), availability };
 }
 
 export function registerPermissionsHandlers(deps: IpcDeps): void {
@@ -285,14 +286,14 @@ export function registerPermissionsHandlers(deps: IpcDeps): void {
     return { ok: true, sessionId } as const;
   }
 
-  const readRoute = command(PERMISSIONS.getConversationShellRoute, ({ sessionId }: { sessionId: string }): ConversationShellRouteResult => {
+  const readRoute = command(PERMISSIONS.getConversationShellRoute, ({ sessionId, surface }: { sessionId: string; surface: SurfaceRef | null }): ConversationShellRouteResult => {
     const manager = conversationLoop.permissionManager;
     if (!manager) return { ok: false, error: "conversation-shell-route-unavailable" };
-    return { ok: true, status: conversationShellRouteStatus(manager, sessionId) };
+    return { ok: true, status: conversationShellRouteStatus(manager, sessionId, surface) };
   });
   ipcMain.handle(PERMISSIONS.getConversationShellRoute, (event, sessionId: unknown) => {
     const admitted = admitConversationRouteRequest(event, PERMISSIONS.getConversationShellRoute, sessionId);
-    return admitted.ok ? readRoute(admitted) : admitted;
+    return admitted.ok ? readRoute({ sessionId: admitted.sessionId, surface: surfaceForContents(event.sender) }) : admitted;
   });
 
   const setRoute = command(PERMISSIONS.setConversationShellRoute, (
@@ -300,15 +301,14 @@ export function registerPermissionsHandlers(deps: IpcDeps): void {
   ): ConversationShellRouteResult => {
     const manager = conversationLoop.permissionManager;
     if (!manager) return { ok: false, error: "conversation-shell-route-unavailable" };
-    const { availability } = conversationShellRouteStatus(manager, sessionId);
+    const { availability } = conversationShellRouteStatus(manager, sessionId, null);
     if (availability !== "available") {
       return { ok: false, error: availability === "hidden" ? "conversation-shell-route-unavailable" : availability };
     }
-    if (securitySettingsGestures.redeemSurface(decision, { channel: PERMISSIONS.setConversationShellRoute, payload: [sessionId, route] }) instanceof Error) {
-      return { ok: false, error: "user-keyboard-required" };
-    }
-    manager.setConversationShellRoute(sessionId, route);
-    return { ok: true, status: conversationShellRouteStatus(manager, sessionId) };
+    const surface = securitySettingsGestures.redeemSurface(decision, { channel: PERMISSIONS.setConversationShellRoute, payload: [sessionId, route] });
+    if (surface instanceof Error) return { ok: false, error: "user-keyboard-required" };
+    manager.setConversationShellRoute(sessionId, route, connectionOf(surface));
+    return { ok: true, status: conversationShellRouteStatus(manager, sessionId, surface) };
   });
   ipcMain.handle(PERMISSIONS.setConversationShellRoute, async (event, payload: unknown): Promise<ConversationShellRouteResult> => {
     const { sessionId, route, intent } = payloadRecord(payload);
@@ -664,13 +664,14 @@ export function registerPermissionsHandlers(deps: IpcDeps): void {
   let securitySettingsWrite: Promise<unknown> = Promise.resolve();
   const saveSecuritySettings = command(PERMISSIONS.updateSecuritySettings, async (body: { patch: unknown; decision?: SecuritySettingsDecision }) => {
     // Spent on arrival: a write waiting in the queue below must not outlive the input that allowed it.
-    if (securitySettingsGestures.redeemSurface(body.decision, { channel: PERMISSIONS.updateSecuritySettings, payload: body.patch }) instanceof Error) {
+    const surface = securitySettingsGestures.redeemSurface(body.decision, { channel: PERMISSIONS.updateSecuritySettings, payload: body.patch });
+    if (surface instanceof Error) {
       logPermissionEvent("security_settings_refused", { reasonCode: "user-keyboard-required" });
       return { ok: false, error: "user-keyboard-required" };
     }
     if (!isSecuritySettingsPatch(body.patch)) return { ok: false, error: "invalid-security-settings" };
     const patch = body.patch;
-    const fields = { ...patch.features, ...patch.system };
+    const fields = { ...patch.features, ...patch.system, ...(isRemoteSurface(surface) && { from: "own-computer" }) };
     const write = securitySettingsWrite.then(async () => {
       logPermissionEvent("security_settings_changed", { phase: "requested", ...fields });
       const updated = await deps.settingsService.patch(patch.system === undefined

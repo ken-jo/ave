@@ -1,4 +1,5 @@
 import { contentsForSurface, surfaceForContents } from "../main/approval-surfaces.js";
+import { takePressFromAfar } from "../main/remote-press.js";
 import type { CoreNativeInputAttestation } from "../core-protocol/messages.js";
 import { registeredSurface, sameSurface, type SurfaceRef } from "../permissions/approval-surface-registry.js";
 import type { WebContents } from "electron";
@@ -116,6 +117,12 @@ function createSecuritySettingsGestureTracker() {
       receipt.spent = true;
       return isFresh(receipt.receivedAt);
     },
+    /** The press that a paired computer's own main process saw, as an input of the window that is shown there. */
+    consumeFromAfar(contents: WebContents, operation: SecuritySettingsOperation): SecuritySettingsGestureProof | null {
+      if (!takePressFromAfar(contents, operation.channel)) return null;
+      record(contents, "pointer");
+      return this.consume(contents, operation);
+    },
     matches(contents: WebContents, proof: SecuritySettingsGestureProof, operation: SecuritySettingsOperation): boolean {
       return registeredSurface(surfaceForContents(contents), true) !== null
         && isFresh(proof.receivedAt) && matchesOperation(contents, proof, operation);
@@ -173,6 +180,7 @@ export const securitySettingsGestures = createSecuritySettingsGestureTracker();
 
 /** Main's half of a security change: spend the window's latest native input on exactly this operation. The core redeems the record. */
 export function attestNativeInput(contents: WebContents, intent: unknown, operation: SecuritySettingsOperation): SecuritySettingsDecision | undefined {
-  const proof = hasUserKeyboardIntent(intent) ? securitySettingsGestures.consume(contents, operation) : null;
+  const proof = hasUserKeyboardIntent(intent)
+    ? securitySettingsGestures.consume(contents, operation) ?? securitySettingsGestures.consumeFromAfar(contents, operation) : null;
   return proof ? securitySettingsGestures.attest({ surface: contents, proof }, operation) : undefined;
 }

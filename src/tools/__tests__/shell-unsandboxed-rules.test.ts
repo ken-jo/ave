@@ -1,3 +1,4 @@
+import { remoteConnectionFixture } from "../../__tests__/support/remote-connection.js";
 import { testSurface } from "../../__tests__/support/approval-surface.js";
 import { withCurrentShellRuleVersion } from "../../shared/shell-rule-version.js";
 /** Host shells use ordinary rules and modes; mandatory floors and deny rules retain precedence. */
@@ -564,6 +565,32 @@ describe.skipIf(process.platform !== "darwin" && process.platform !== "linux")("
     substrate: "sandbox-active", command: "printf conversation", rules: [],
     executionMode: "default", answer: "allow-once", conversationHost: true,
   } as const;
+  const SESSION = "unsandboxed-rules";
+
+  it.each(["this computer", "computer A", "computer B", "a phone", "a messenger", "computer A, pairing ended"])(
+    "after computer A turned isolation off, a turn of %s runs where its window says", async (sender) => {
+      const a = remoteConnectionFixture({ share: "a" });
+      const senders: Record<string, RemoteControllerAuthority | undefined> = {
+        "computer A": a.in(SESSION), "computer A, pairing ended": a.in(SESSION),
+        "computer B": remoteConnectionFixture({ share: "b" }).in(SESSION), "a phone": remoteConnectionFixture({ share: "c", phone: true }).in(SESSION),
+        "a messenger": bindRemoteControllerToSession({ kind: "platform-bridge", actorId: "m",
+          bridgeBinding: { bridgeId: "b", bridgeEpoch: 1, routeId: "r", routeEpoch: 1, scope: "s" }, bridgeGuard: { isCurrent: () => true } }, SESSION),
+      };
+      const pm = new PermissionManager(join(dir, "permissions.json"));
+      pm.setMode("allow");
+      pm.setConversationShellRoute(SESSION, "host", a.authority);
+      if (sender.endsWith("ended")) a.pairing.current = false;
+      const expected = sender === "this computer" || sender === "computer A" ? "host" : "contained";
+      const plans: unknown[] = [];
+      const check = vi.spyOn(pm, "selectConversationShellRoute");
+      const { execute } = await run({ ...common, conversationHost: false, pm, mockOutput: "ok", remoteControllerAuthority: senders[sender] });
+      for (const [, context] of execute.mock.calls) plans.push(context.hostShellExecutionPlan?.sandboxed);
+      expect(pm.conversationShellRoute(SESSION, senders[sender])).toBe(expected);
+      if (!sender.endsWith("ended")) {
+        expect(check.mock.results.map(({ value }) => value.route)).toEqual([expected]);
+        expect(plans).toEqual([expected === "contained"]);
+      }
+    });
 
   it.each([
     { ShellTool: BashTool, rule: "Bash", command: "touch route-marker" },

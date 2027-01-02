@@ -133,6 +133,16 @@ describe("work after reading a file", () => {
     await expectNotAsked();
   });
 
+  it.runIf(process.platform !== "win32").each([
+    ["this computer", undefined, true], ["the computer that turned it off", "a", true], ["another computer", "b", false],
+  ] as const)("tells the model that isolation is off only in a turn that it is off for: %s", async (_name, share, off) => {
+    const loop = makeLoop([END]);
+    (loop.deps.permissionManager as PermissionManager).setConversationShellRoute(loop.sessionId, "host", remoteConnectionFixture({ share: "a" }).authority);
+    await turn(loop, "go on", share === undefined ? userKeyboardTurn()
+      : { inputOrigin: "tailnet-surface", remoteControllerAuthority: remoteConnectionFixture({ share }).in(loop.sessionId) });
+    expect(JSON.stringify(loop.getHistory().getMessages()).includes(t("shellExecution.conversationHostContext"))).toBe(off);
+  });
+
   it("writes without a card in a turn from the user's queued message", async () => {
     await turn(makeLoop([READ, WRITE, END]), "update the notes", { inputOrigin: "queue-auto" });
     await expectNotAsked();

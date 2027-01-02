@@ -1275,7 +1275,7 @@ async function runToolInvocationAttempt(
       : parseHostShellExecutionInput(finalInput);
     if (hostShellInput !== undefined && sessionId !== undefined &&
       (process.platform === "darwin" || process.platform === "linux")) {
-      conversationRouteSelection = services.permissionManager?.selectConversationShellRoute(sessionId);
+      conversationRouteSelection = services.permissionManager?.selectConversationShellRoute(sessionId, permissionContext?.remoteControllerAuthority);
     }
     // Tree U3: a shell waits for a pending container start check instead of taking a host route, and its row says so meanwhile.
     // Past the bound its plan stays blocked and the permission check refuses it with the retry notice.
