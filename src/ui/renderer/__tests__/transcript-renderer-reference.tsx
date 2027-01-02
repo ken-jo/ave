@@ -580,19 +580,19 @@ export function TranscriptRenderer({
                     className="flex translate-x-1 gap-1 opacity-0 pointer-events-none transition-[opacity,transform] duration-(--motion-fast) ease-enter group-hover:translate-x-0 group-hover:opacity-100 group-hover:pointer-events-auto group-focus-within:translate-x-0 group-focus-within:opacity-100 group-focus-within:pointer-events-auto motion-reduce:transition-none motion-reduce:transform-none"
                   >
                     {handleEdit ? (
-                      <Button type="button" variant="ghost" size="icon-xs" className="text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:ring-ring" title={t("chatView.editButtonTitle")} onClick={() => handleEdit(idx)}>
+                      <Button type="button" variant="ghost" size="icon-sm" className="text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:ring-ring" title={t("chatView.editButtonTitle")} onClick={() => handleEdit(idx)}>
                         <Pencil className="h-3 w-3" />
                       </Button>
                     ) : null}
                     {onFork ? (
-                      <Button type="button" variant="ghost" size="icon-xs" className="text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:ring-ring" title={t("chatView.forkButtonTitle")} onClick={() => void onFork(idx)}>
+                      <Button type="button" variant="ghost" size="icon-sm" className="text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:ring-ring" title={t("chatView.forkButtonTitle")} onClick={() => void onFork(idx)}>
                         <GitBranch className="h-3 w-3" />
                       </Button>
                     ) : null}
                     {/* Rewinding drops the turns after this message, so it is
                         offered only when no turn is producing more of them. */}
                     {onReturnHere ? (
-                      <Button type="button" variant="ghost" size="icon-xs" disabled={streaming} className="text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:ring-ring" title={t("chatView.returnHereButtonTitle")} onClick={() => void onReturnHere(idx)}>
+                      <Button type="button" variant="ghost" size="icon-sm" disabled={streaming} className="text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:ring-ring" title={t("chatView.returnHereButtonTitle")} onClick={() => void onReturnHere(idx)}>
                         <Undo2 className="h-3 w-3" />
                       </Button>
                     ) : null}
@@ -1384,7 +1384,7 @@ function CheckpointDivider({
         >
           {onEnterView !== undefined && compactNum !== undefined && (
             <Button
-              variant="secondary"
+              variant="outline"
               size="sm"
               type="button"
               data-testid="ck-btn-view"
@@ -1396,7 +1396,7 @@ function CheckpointDivider({
           )}
           {onBranchFrom !== undefined && compactNum !== undefined && (
             <Button
-              variant="secondary"
+              variant="outline"
               size="sm"
               type="button"
               data-testid="ck-btn-fork"

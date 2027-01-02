@@ -74,11 +74,11 @@ const ACTIVITY_PREVIEW_LIMIT = 5;
 function statusClass(status: ToolActivityItem["status"]): string {
   switch (status) {
     case "running":
-      return "bg-warning/(--opacity-faint) text-warning";
+      return "bg-warning-wash text-foreground [&>svg]:text-warning-fill";
     case "error":
-      return "bg-destructive/(--opacity-faint) text-destructive";
+      return "bg-destructive-wash text-foreground [&>svg]:text-destructive-fill";
     case "done":
-      return "bg-success/(--opacity-faint) text-success";
+      return "bg-success-wash text-foreground [&>svg]:text-success-fill";
     default:
       return "bg-muted text-muted-foreground";
   }
@@ -93,9 +93,9 @@ function statusLabel(status: ToolActivityItem["status"], t: ReturnType<typeof us
 function operationClass(operation: FileChangeOperation): string {
   switch (operation) {
     case "create":
-      return "bg-success/(--opacity-faint) text-success";
+      return "bg-success-wash text-foreground [&>svg]:text-success-fill";
     case "delete":
-      return "bg-destructive/(--opacity-faint) text-destructive";
+      return "bg-destructive-wash text-foreground [&>svg]:text-destructive-fill";
     default:
       return "bg-primary/(--opacity-faint) text-primary";
   }
@@ -323,7 +323,7 @@ export function ToolActivityBody({
             type="button"
             variant="ghost"
             size="sm"
-            className="w-full justify-start gap-2 text-micro"
+            className="w-full justify-start gap-2"
             data-testid="tool-activity-open-tab"
             onClick={onOpenActivityTab}
           >

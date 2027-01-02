@@ -294,7 +294,7 @@ describe("ChatView", () => {
     });
   });
 
-  it("keeps tasks first in the action row and the context ring below the composer", async () => {
+  it("keeps tasks first in the action row and the context ring beside the turn control", async () => {
     const { container, emitSessionTasksChanged } = await renderApp({
       hasApiKey: true,
       history: {
@@ -334,8 +334,8 @@ describe("ChatView", () => {
       expect(statusRow?.contains(chip)).toBe(true);
       expect(statusRow?.firstElementChild).toBe(chip);
       expect(ring).not.toBeNull();
-      expect(frame?.contains(ring)).toBe(false);
-      expect(within(container).getByTestId("iab-sandbox-row").firstElementChild).toBe(ring);
+      expect(frame?.contains(ring)).toBe(true);
+      expect(within(container).getByTestId("iab-trailing").firstElementChild).toBe(ring);
     });
   });
 
@@ -747,7 +747,8 @@ describe("ChatView", () => {
     });
 
     await waitFor(() => {
-      expect(container.textContent).toContain("first_permission_tool");
+      // The waiting verdict is drawn as the tool row it will join: the tool by its display name, its raw name on hover.
+      expect(container.querySelector('[title="first_permission_tool"]')).not.toBeNull();
       expect(container.textContent).toContain("익스텐션");
       expect(container.textContent).toContain("첫 번째 승인 목적");
     });
@@ -772,10 +773,10 @@ describe("ChatView", () => {
     });
 
     await waitFor(() => {
-      expect(container.textContent).toContain("second_permission_tool");
+      expect(container.querySelector('[title="second_permission_tool"]')).not.toBeNull();
       expect(container.textContent).toContain("내장");
       expect(container.textContent).toContain("두 번째 승인 목적");
-      expect(container.textContent).not.toContain("first_permission_tool");
+      expect(container.querySelector('[title="first_permission_tool"]')).toBeNull();
       expect(container.textContent).not.toContain("첫 번째 승인 목적");
     });
   });

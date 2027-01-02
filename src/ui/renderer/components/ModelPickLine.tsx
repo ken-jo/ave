@@ -139,7 +139,7 @@ function PickLine({ step, text, probabilityLabel, other, chosen, choose, onConne
             {t("modelPick.why")}
           </button>
         ) : null}
-        {refusal ? <span role="alert" className="text-destructive">{refusal}</span> : null}
+        {refusal ? <span role="alert" className="ave-mark-destructive">{refusal}</span> : null}
       </div>
       {judge && open ? (
         <dl id={detailsId} className="mt-1 grid grid-cols-[auto_1fr] gap-x-3 gap-y-0.5" data-testid="model-pick-details">

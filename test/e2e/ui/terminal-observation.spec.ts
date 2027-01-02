@@ -151,7 +151,8 @@ test(`agent shell output streams locally while user terminal commands stay outsi
     const runningScreenshot = test.info().outputPath(`agent-terminal-running-${locale}.png`);
     await ctx.page.screenshot({ path: runningScreenshot });
     await test.info().attach("agent-terminal-running", { path: runningScreenshot, contentType: "image/png" });
-    await expect(ctx.page.getByTestId("terminal-observation-status")).toHaveText(locale === "en" ? "Agent execution finished" : "에이전트 실행 완료", { timeout: 30_000 });
+    // The command exits 7: the line on top says that it failed, not that the agent's run finished.
+    await expect(ctx.page.getByTestId("terminal-observation-status")).toHaveText(locale === "en" ? "Failed" : "실패", { timeout: 30_000 });
     await expect(row.getByTestId("terminal-observation-output")).toContainText("agent final line");
     await expect(row).toContainText(locale === "en" ? "Exit 7" : "종료 코드 7");
     await expect(ctx.page.getByTestId("terminal-observation-command-row")).toHaveCount(1);

@@ -167,7 +167,7 @@ export function SettingsEditorProvider({ api, modifiedOnly, reloadEpoch = 0, onR
   const value = useMemo(() => ({ settings, settingsCurrent, defaults, modifiedOnly, reloadEpoch: epoch, register, unregister, reset, cache, refreshSettings }), [settings, settingsCurrent, defaults, modifiedOnly, epoch, register, unregister, reset, cache, refreshSettings]);
   const controlsValue = useMemo(() => ({ controls, sections, locked }), [controls, sections, locked]);
   return <SettingsEditorContext.Provider value={value}><SettingsEditorControlsContext.Provider value={controlsValue}>
-    {(failed || controlLoadError) && <div role="alert" className="p-3 text-body-sm text-destructive">{controlLoadError ?? t("settingsEditor.defaultsFailed")} <Button size="sm" variant="outline" onClick={() => { if (onRetryLoad) onRetryLoad(); else setLocalReload((epoch) => epoch + 1); }}>{t("settingsEditor.retry")}</Button></div>}
+    {(failed || controlLoadError) && <div role="alert" className="p-3 text-body-sm ave-mark-destructive">{controlLoadError ?? t("settingsEditor.defaultsFailed")} <Button size="sm" variant="outline" onClick={() => { if (onRetryLoad) onRetryLoad(); else setLocalReload((epoch) => epoch + 1); }}>{t("settingsEditor.retry")}</Button></div>}
     {children}
   </SettingsEditorControlsContext.Provider></SettingsEditorContext.Provider>;
 }
@@ -280,12 +280,12 @@ export function SettingsControlActions({ section }: { section: string }) {
         const disabledReason = control.disabledReason ?? control.loadError ?? (control.loading ? t("settingsEditor.loadingPresence") : undefined) ?? (!control.reset && effectiveSettingValue(editor.defaults, control.id) === undefined ? t("settingsEditor.noDefault") : undefined);
         return <div key={control.id} data-setting-id={control.id} data-setting-registered="true" data-setting-modified={changed ? "true" : "false"} className="flex min-w-0 flex-wrap items-center gap-2">
           <span className="min-w-0 flex-1 break-words [overflow-wrap:anywhere]">{control.label}{changed && <span className="ml-2 text-primary">{t("settingsEditor.modified")}</span>}</span>
-          <Button size="sm" variant="ghost" className="h-7 text-micro" disabled={busy !== null || !changed || !!disabledReason} aria-label={t("settingsEditor.resetLabel", { label: control.label })} onClick={() => void reset(control.id)}>{t("settingsEditor.reset")}</Button>
-          <Button size="sm" variant="ghost" className="h-7 text-micro" aria-label={t("settingsEditor.copyLabel", { label: control.label })} onClick={() => void copyId(control.id)}>{t("settingsEditor.copyId")}</Button>
+          <Button size="sm" variant="ghost" disabled={busy !== null || !changed || !!disabledReason} aria-label={t("settingsEditor.resetLabel", { label: control.label })} onClick={() => void reset(control.id)}>{t("settingsEditor.reset")}</Button>
+          <Button size="sm" variant="ghost" aria-label={t("settingsEditor.copyLabel", { label: control.label })} onClick={() => void copyId(control.id)}>{t("settingsEditor.copyId")}</Button>
           {disabledReason && <p className="w-full text-micro text-muted-foreground">{disabledReason}</p>}
         </div>;
       })}
-      {failed && <p role="alert" className="text-destructive">{t("settingsEditor.actionFailed")}</p>}
+      {failed && <p role="alert" className="ave-mark-destructive">{t("settingsEditor.actionFailed")}</p>}
     </div>
   </details></>;
 }

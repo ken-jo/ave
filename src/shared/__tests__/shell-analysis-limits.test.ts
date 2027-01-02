@@ -130,6 +130,11 @@ describe("complete grammar wire fields", () => {
 });
 
 describe("pipeline lowering", () => {
+  it.each(["time", "time -p", "time; ls"])("reads a line in which `time` stands alone: %s", (command) => {
+    const analysis = analyzeShell(command);
+    expect(analysis.ok && analysis.program.kind === "sequence" && analysis.program.statements[0]).toMatchObject({ kind: "command", words: [{ parts: [{ kind: "literal", value: "time" }] }] });
+  });
+
   it.each([32, 100, 120])("visits a %i-stage pipeline without copying accumulated statements", (stages) => {
     const source = Array.from({ length: stages }, () => "printf x").join(" | ");
     const original = Array.prototype[Symbol.iterator];

@@ -160,7 +160,7 @@ export function HomeNextDayCard({ loaded, errors, day, onOpen }: {
     }
     return (
       <>
-        {errors.map((error) => <p key={error} role="alert" className="text-micro text-destructive" data-testid="home-next-day-error">{error}</p>)}
+        {errors.map((error) => <p key={error} role="alert" className="text-micro ave-mark-destructive" data-testid="home-next-day-error">{error}</p>)}
         {day.events.length === 0 ? (
           <p className="text-body-sm text-muted-foreground" data-testid="home-next-day-empty">{t("projectHome.nextDayEmpty")}</p>
         ) : (

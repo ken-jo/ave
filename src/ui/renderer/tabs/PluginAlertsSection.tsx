@@ -91,14 +91,14 @@ function AlertKindControl({ row, api, refresh }: { row: AlertKindRow; api: Alert
       <p>{t("alerts.waiting", { label: row.predecessor?.label ?? row.blockedByPredecessor })}</p>
       {row.predecessor?.locked && <p>{t("alerts.managed")}</p>}
       {row.predecessor?.restartRequired && <p>{t("alerts.restart")}</p>}
-      {row.predecessor?.removable && <Button size="sm" variant="outline" disabled={working} onClick={() => setConfirming(true)}>{t("alerts.remove")}</Button>}
+      {row.predecessor?.removable && <Button variant="outline" disabled={working} onClick={() => setConfirming(true)}>{t("alerts.remove")}</Button>}
     </div>}
-    {error && <p role="alert" className="text-micro text-destructive">{error}</p>}
+    {error && <p role="alert" className="text-micro ave-mark-destructive">{error}</p>}
     <Dialog open={confirming} onOpenChange={(open) => !working && setConfirming(open)}>
       <DialogContent>
         <DialogHeader><DialogTitle>{t("alerts.removeTitle")}</DialogTitle><DialogDescription>{t("alerts.removeDescription", { label: row.predecessor?.label ?? row.blockedByPredecessor ?? "" })}</DialogDescription></DialogHeader>
-        {error && <p role="alert" className="text-micro text-destructive">{error}</p>}
-        <DialogFooter><Button variant="secondary" disabled={working} onClick={() => setConfirming(false)}>{t("alerts.cancel")}</Button><Button variant="destructive" disabled={working} onClick={() => void remove()}>{t("alerts.remove")}</Button></DialogFooter>
+        {error && <p role="alert" className="text-micro ave-mark-destructive">{error}</p>}
+        <DialogFooter><Button variant="outline" disabled={working} onClick={() => setConfirming(false)}>{t("alerts.cancel")}</Button><Button variant="destructive" disabled={working} onClick={() => void remove()}>{t("alerts.remove")}</Button></DialogFooter>
       </DialogContent>
     </Dialog>
   </div>;
@@ -130,7 +130,7 @@ export function PluginAlertsSection({ pluginId, rows, api, osEnabled, refresh }:
   return <section data-testid={`plugin-alerts:${pluginId}`} className="min-w-0 space-y-3 border-t border-border pt-3">
     <h3 className="text-body-sm font-semibold">{t(builtIn ? "alerts.builtIn" : "alerts.title")}</h3>
     {builtIn && <label data-setting-row="alerts.osNotificationsEnabled" className="flex items-center justify-between gap-3 text-micro"><span>{t("alerts.osMaster")}</span><Switch data-setting-id="alerts.osNotificationsEnabled" className="shrink-0" aria-label={t("alerts.osMaster")} checked={osEnabled} disabled={working} onCheckedChange={(enabled) => void setMaster(enabled)} /></label>}
-    {error && <p role="alert" className="text-micro text-destructive">{error}</p>}
+    {error && <p role="alert" className="text-micro ave-mark-destructive">{error}</p>}
     {!builtIn && kinds[0]?.reasoning && <p className="break-words [overflow-wrap:anywhere] text-micro text-muted-foreground">{kinds[0].reasoning}</p>}
     {kinds.map((row) => <AlertKindControl key={`${row.kindKey}:${row.declaration.visibility}`} row={row} api={api} refresh={refresh} />)}
   </section>;

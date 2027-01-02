@@ -55,11 +55,11 @@ export function ApprovalEditDiff({ request }: { request: ApprovalRequest }) {
     >
       <div className="flex min-w-0 items-center gap-2 border-b border-border bg-muted/(--opacity-muted) px-3 py-1 text-tiny">
         <span className="min-w-0 flex-1 truncate font-semibold">{t("toolApprovalDialog.rowChange")}</span>
-        <span className="shrink-0 rounded bg-success/(--opacity-subtle) px-1 font-semibold">
+        <span className="shrink-0 rounded bg-success-wash px-1 font-semibold">
           <span aria-hidden="true">+{view.added}</span>
           <span className="sr-only">{t("fileEditDiff.addedLinesAriaLabel", { count: String(view.added) })}</span>
         </span>
-        <span className="shrink-0 rounded bg-destructive/(--opacity-subtle) px-1 font-semibold">
+        <span className="shrink-0 rounded bg-destructive-wash px-1 font-semibold">
           <span aria-hidden="true">−{view.removed}</span>
           <span className="sr-only">{t("fileEditDiff.removedLinesAriaLabel", { count: String(view.removed) })}</span>
         </span>

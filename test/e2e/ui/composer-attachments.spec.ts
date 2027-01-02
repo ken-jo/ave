@@ -245,7 +245,7 @@ test("at five attachments the attach button is disabled and the composer says wh
   await attachButton(mainWindow).click();
 
   await expect(attachButton(mainWindow)).toBeDisabled();
-  await expect(mainWindow.locator('[data-testid="composer-limit-warning"]')).toHaveText(t("composer.attachLimitWarning", { max: 5 }));
+  await expect(mainWindow.locator('[data-testid="composer-limit-warning"]')).toHaveText(t("composer.attachLimitHint", { max: 5 }));
   await expect(notice(mainWindow)).toContainText(
     t("attachmentRejected.one", { name: "6.txt", reason: t("attachmentRejected.reason.tooMany", { max: 5 }) }),
   );

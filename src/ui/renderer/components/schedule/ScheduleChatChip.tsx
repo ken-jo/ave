@@ -164,7 +164,7 @@ export function ScheduleChatChip({ api, sessionId, refreshKey, onOpenRoutine }: 
     </span>
   ) : null;
   const noticeRow = notice ? (
-    <span role="alert" className="max-w-56 shrink truncate text-micro text-destructive" title={notice} data-testid="schedule-chip-notice">{notice}</span>
+    <span role="alert" className="max-w-56 shrink truncate text-micro ave-mark-destructive" title={notice} data-testid="schedule-chip-notice">{notice}</span>
   ) : null;
   if (shown.length === 0) return undo || noticeRow ? <>{undo}{noticeRow}</> : null;
 
@@ -186,13 +186,13 @@ export function ScheduleChatChip({ api, sessionId, refreshKey, onOpenRoutine }: 
     : one ? t("schedulePanel.chip", { when: chipSchedule(one) })
     : t("schedulePanel.chipCount", { count: String(shown.length) });
   const needsYouTone = anyNeedsYou && !anyRunning;
-  const tone = anyFailed && !anyRunning ? "border-destructive/(--opacity-strong) text-destructive"
+  const tone = anyFailed && !anyRunning ? "border-destructive-fill text-foreground [&>svg]:text-destructive-fill"
     : needsYouTone ? "border-transparent bg-signal-wash text-foreground"
     : allPaused && !anyRunning ? "border-border text-muted-foreground"
-    : "border-info/(--opacity-medium) bg-info/(--opacity-subtle) text-info";
+    : "border-info-fill bg-info-wash text-foreground [&>svg]:text-info-fill";
   const latest = shown.flatMap((routine) => routine.runs?.at(-1) ?? []).sort((a, b) => b.firedAt.localeCompare(a.firedAt))[0];
   const dot = !anyRunning && !anyFailed && !anyNeedsYou
-    ? latest?.status === "done" ? "bg-success" : latest?.status === "skipped" ? "bg-warning" : undefined
+    ? latest?.status === "done" ? "bg-success-fill" : latest?.status === "skipped" ? "bg-warning-fill" : undefined
     : undefined;
   const Icon = anyFailed && !anyRunning ? AlertCircle : needsYouTone ? CircleDot : allPaused && !anyRunning ? Pause : AlarmClock;
 
@@ -224,7 +224,7 @@ export function ScheduleChatChip({ api, sessionId, refreshKey, onOpenRoutine }: 
               <Fragment key={routine.id}>
                 {index > 0 && <DropdownMenuSeparator />}
                 <div className="space-y-0.5 px-2 py-1.5">
-                  <div className="flex items-center gap-1 text-body-sm font-semibold text-info">
+                  <div className="flex items-center gap-1 text-body-sm font-semibold ave-mark-info">
                     <AlarmClock className="h-3.5 w-3.5 shrink-0" aria-hidden />
                     <span className="truncate">{routineTitle(routine)} · {chipSchedule(routine)}</span>
                   </div>
@@ -235,7 +235,7 @@ export function ScheduleChatChip({ api, sessionId, refreshKey, onOpenRoutine }: 
                     {" · "}{t("schedulePanel.chipConnected")}
                   </p>
                   {routine.chatDeletionStatus === "failed" && (
-                    <p className="text-micro text-warning" role="status">{t("schedulePanel.chatDeletionFailed")}</p>
+                    <p className="text-micro ave-mark-warning" role="status">{t("schedulePanel.chatDeletionFailed")}</p>
                   )}
                   {routine.prePrompt ? <p className="line-clamp-2 text-micro text-foreground">{routine.prePrompt}</p> : null}
                 </div>
@@ -272,7 +272,7 @@ export function ScheduleChatChip({ api, sessionId, refreshKey, onOpenRoutine }: 
                   <Unlink className="mr-2 h-4 w-4" aria-hidden />
                   <span className="flex flex-col"><span>{t("schedulePanel.chipUnlink")}</span><span className="text-micro text-muted-foreground">{t("schedulePanel.chipUnlinkHint")}</span></span>
                 </DropdownMenuItem>
-                <DropdownMenuItem className="text-destructive focus:text-destructive" onSelect={() => startDelete(routine.id)}>
+                <DropdownMenuItem className="ave-mark-destructive" onSelect={() => startDelete(routine.id)}>
                   <Trash2 className="mr-2 h-4 w-4" aria-hidden />
                   <span className="flex flex-col"><span>{t("schedulePanel.chipDelete")}</span><span className="text-micro text-muted-foreground">{t("schedulePanel.chipDeleteHint")}</span></span>
                 </DropdownMenuItem>
@@ -382,7 +382,7 @@ export function ScheduleToolResultLine({ name, input, result, failed, onOpenRout
     ...(at ? [t("schedulePanel.chipNext", { when: formatMediumDateTime(at, locale) })] : []),
   ];
   return (
-    <div className="mx-3 my-1 flex min-w-0 items-center gap-2 rounded-md border border-info/(--opacity-medium) bg-info/(--opacity-subtle) px-2 py-1 text-micro text-info">
+    <div className="mx-3 my-1 flex min-w-0 items-center gap-2 rounded-md border border-info-fill bg-info-wash px-2 py-1 text-micro text-foreground [&>svg]:text-info-fill">
       <AlarmClock className="h-3.5 w-3.5 shrink-0" aria-hidden />
       <span className="min-w-0 flex-1 truncate" data-testid="schedule-tool-line">{parts.join(" · ")}</span>
       {onOpenRoutine ? (

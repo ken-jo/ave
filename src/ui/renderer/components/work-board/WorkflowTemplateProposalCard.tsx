@@ -127,7 +127,7 @@ function Proposal({ id }: { id: string }) {
             <>
               {proposal && <WorkflowTemplateDetails projects={projects} {...proposal} />}
               {busy && <p role="status" className="text-body-sm">{t(proposal ? "workflowTemplates.saving" : "workBoard.loadingLabel")}</p>}
-              {error && <p role="alert" className="text-body-sm text-destructive">{t(error)}</p>}
+              {error && <p role="alert" className="text-body-sm ave-mark-destructive">{t(error)}</p>}
             </>
           )}
           <DialogFooter>

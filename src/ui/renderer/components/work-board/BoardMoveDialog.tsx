@@ -1,5 +1,6 @@
-import { useState } from "react";
+import { useId, useState } from "react";
 import { t } from "../../../../i18n/runtime.js";
+import { NativeSelect } from "../../../../components/ui/native-select.js";
 import { Button } from "../../../../components/ui/button.js";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "../../../../components/ui/dialog.js";
 import { WORK_BOARD_STAGES, workBoardMoveRefusal, workBoardStage, type WorkBoardStage } from "../../../../shared/work-board-lifecycle.js";
@@ -18,6 +19,7 @@ export function BoardMoveDialog({ item, target, api, onClose, onChanged }: {
   onChanged: () => void;
 }) {
   const [destination, setDestination] = useState<WorkBoardStage | "">(target ?? "");
+  const destinationId = useId();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const source = workBoardStage(item);
@@ -48,20 +50,20 @@ export function BoardMoveDialog({ item, target, api, onClose, onChanged }: {
       <DialogContent data-testid="work-board-move-dialog">
         <DialogHeader><DialogTitle>{t("workBoard.moveTitle")}</DialogTitle></DialogHeader>
         <p className="text-body-sm">{item.title}</p>
-        <label className="space-y-1 text-body-sm">
+        <label htmlFor={destinationId} className="space-y-1 text-body-sm">
           <span>{t("workBoard.moveDestination")}</span>
-          <select className="w-full rounded border bg-background p-2" aria-label={t("workBoard.moveDestination")} value={destination}
+          <NativeSelect id={destinationId} className="w-full" aria-label={t("workBoard.moveDestination")} value={destination}
             disabled={busy} onChange={(event) => { setDestination(event.target.value as WorkBoardStage); setError(null); }}>
             <option value="" disabled>{t("workBoard.moveChoose")}</option>
             {allowed.map((stage) => <option key={stage} value={stage}>{t(BOARD_STAGE_LABELS[stage])}</option>)}
-          </select>
+          </NativeSelect>
         </label>
         <ul className="space-y-1 text-body-sm text-muted-foreground" data-testid="work-board-unavailable-lanes">
           {unavailable.map(({ stage, reason }) => <li key={stage}>{t(BOARD_STAGE_LABELS[stage])}: {t(`workBoard.${reason}`)}</li>)}
         </ul>
         {source === "review" && destination === "completed" && item.output && <pre className="max-h-56 overflow-auto whitespace-pre-wrap break-words rounded border p-2 text-body-sm">{item.output}</pre>}
-        {refusal && <p role="alert" className="text-body-sm text-warning">{t(`workBoard.${refusal}`)}</p>}
-        {error && <p role="alert" className="text-body-sm text-destructive">{error}</p>}
+        {refusal && <p role="alert" className="text-body-sm ave-mark-warning">{t(`workBoard.${refusal}`)}</p>}
+        {error && <p role="alert" className="text-body-sm ave-mark-destructive">{error}</p>}
         <DialogFooter>
           <Button variant="outline" disabled={busy} onClick={onClose}>{t("workBoard.cancelButton")}</Button>
           <Button disabled={busy || !destination || refusal !== null || destination === source} onClick={() => void move()} data-testid="work-board-move-confirm">{t("workBoard.moveConfirm")}</Button>

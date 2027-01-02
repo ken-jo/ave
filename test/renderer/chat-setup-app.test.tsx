@@ -44,19 +44,19 @@ describe("what the composer says is missing", () => {
   });
 
   it.each([["the selected provider has no key", false], ["the selected provider has a key", true]])(
-    "asks for a model, and the chip opens the model list, when %s", async (_label, hasApiKey) => {
+    "asks for a model in the placeholder and the model cell, with no chip repeating it, when %s", async (_label, hasApiKey) => {
       const { find, box } = await openWindow("no-model-selected", hasApiKey);
-      await waitFor(() => expect(find("composer-model-needed-chip")?.textContent).toBe(t("chatView.modelNeededTitle")));
-      expect(box()).toBe(t("composerPlaceholder.modelMissing"));
+      await waitFor(() => expect(box()).toBe(t("composerPlaceholder.modelMissing")));
+      expect(find("composer-model-needed-chip")).toBeNull();
       expect(find("iab-status-model")?.getAttribute("aria-expanded")).toBe("false");
-      fireEvent.click(find("composer-model-needed-chip") as HTMLElement);
+      fireEvent.click(find("iab-status-model") as HTMLElement);
       await waitFor(() => expect(find("iab-status-model")?.getAttribute("aria-expanded")).toBe("true"));
     });
 
   it.each([["has no key", false], ["has a key", true]])(
-    "Enter leads where the chip leads and keeps the text when the provider %s", async (_label, hasApiKey) => {
+    "Enter leads where the model cell or the chip leads and keeps the text when the provider %s", async (_label, hasApiKey) => {
       const model = await openWindow("no-model-selected", hasApiKey);
-      await waitFor(() => expect(model.find("composer-model-needed-chip")).not.toBeNull());
+      await waitFor(() => expect(model.box()).toBe(t("composerPlaceholder.modelMissing")));
       model.enter("Keep this.");
       await waitFor(() => expect(model.find("iab-status-model")?.getAttribute("aria-expanded")).toBe("true"));
       expect(model.field().value).toBe("Keep this.");

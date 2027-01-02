@@ -796,7 +796,7 @@ describe("SubscriptionLlmProvider", () => {
   it("forwards controlled Ave tool calls and their round boundary", async () => {
     const { session, stop } = sessionWith([
       { type: "tool_call", id: "subscription_tool_1", name: "list_directory", input: { path: "src" } },
-      { type: "message_complete", stopReason: "tool_use", usage: { inputTokens: 5, outputTokens: 8 } },
+      { type: "message_complete", stopReason: "tool_use", callsMayBeMissing: true, usage: { inputTokens: 5, outputTokens: 8 } },
     ]);
     const service = {
       openTextSession: vi.fn(async () => session),
@@ -812,7 +812,7 @@ describe("SubscriptionLlmProvider", () => {
 
     expect(events).toEqual([
       { type: "tool_call", id: "subscription_tool_1", name: "list_directory", input: { path: "src" } },
-      { type: "message_complete", stopReason: "tool_use" },
+      { type: "message_complete", stopReason: "tool_use", callsMayBeMissing: true },
     ]);
     expect(service.openTextSession).toHaveBeenCalledWith(provider.subscriptionRuntime, { tools, continuation: true });
     expect(stop).toHaveBeenCalledOnce();

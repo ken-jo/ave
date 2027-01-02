@@ -76,7 +76,7 @@ describe("banner history during retained notification replay", () => {
     expect(required(holder.current).getSnapshot().map((record) => record.id)).toEqual(expectedIds);
     expect(screen.getByTestId("marketplace-announcement-banner")).toBeVisible();
     expect(screen.getByTestId("notification-bell")).toHaveAccessibleName(/알림 51개$/);
-    expect(screen.getByTestId("notification-bell-error")).toHaveClass("bg-destructive");
+    expect(screen.getByTestId("notification-bell-error")).toHaveClass("bg-destructive-fill");
 
     fireEvent.click(screen.getByTestId("notification-bell"));
     expect(screen.getAllByTestId("notification-history-row").map((row) => row.getAttribute("data-notice-id"))).toEqual(expectedIds);
@@ -97,7 +97,7 @@ describe("banner history during retained notification replay", () => {
     const historyIds = records.toReversed().map((record) => `notification:${record.id}`);
     expect(history.getSnapshot().map((record) => record.id)).toEqual([...historyIds, BANNER_ID]);
     expect(screen.getByTestId("notification-bell")).toHaveAccessibleName(/알림 51개$/);
-    expect(screen.getByTestId("notification-bell-error")).toHaveClass("bg-destructive");
+    expect(screen.getByTestId("notification-bell-error")).toHaveClass("bg-destructive-fill");
 
     if (removal === "dismissal") fireEvent.click(screen.getByTestId("marketplace-announcement-dismiss"));
     else rerender(<NoticeWindow api={api} holder={holder} onAction={onAction} mounted={false} />);
@@ -159,7 +159,7 @@ describe("banner history during retained notification replay", () => {
     expect(history.getLatestError()?.message).toBe("Maintenance A restart is required");
     expect(screen.getByTestId("marketplace-announcement-banner")).toBeVisible();
     expect(screen.getByTestId("notification-bell")).toHaveAccessibleName(/알림 51개$/);
-    expect(screen.getByTestId("notification-bell-error")).toHaveClass("bg-destructive");
+    expect(screen.getByTestId("notification-bell-error")).toHaveClass("bg-destructive-fill");
   });
 
   it("restores an evicted banner snapshot during synchronous retained replay without announcing it twice", () => {
@@ -197,7 +197,7 @@ describe("banner history during retained notification replay", () => {
     expect(history.getSnapshot().map((record) => record.id)).toEqual(expectedIds);
     expect(screen.getByTestId("marketplace-announcement-banner")).toBeVisible();
     expect(screen.getByTestId("notification-bell")).toHaveAccessibleName(/알림 51개$/);
-    expect(screen.getByTestId("notification-bell-error")).toHaveClass("bg-destructive");
+    expect(screen.getByTestId("notification-bell-error")).toHaveClass("bg-destructive-fill");
     fireEvent.click(screen.getByTestId("notification-bell"));
     expect(screen.getAllByTestId("notification-history-row").map((row) => row.getAttribute("data-notice-id"))).toEqual(expectedIds);
   });
@@ -217,7 +217,7 @@ describe("banner history during retained notification replay", () => {
     expect(history.getLatestError()?.message).toBe("Maintenance A restart is required");
     expect(screen.getByTestId("marketplace-announcement-banner")).toBeVisible();
     expect(screen.getByTestId("notification-bell")).toHaveAccessibleName(/알림 51개$/);
-    expect(screen.getByTestId("notification-bell-error")).toHaveClass("bg-destructive");
+    expect(screen.getByTestId("notification-bell-error")).toHaveClass("bg-destructive-fill");
     fireEvent.click(screen.getByTestId("notification-bell"));
     expect(screen.getAllByTestId("notification-history-row").map((row) => row.getAttribute("data-notice-id"))).toEqual(expectedIds);
     expect(history.getSnapshot().every((record) => record.read)).toBe(true);
