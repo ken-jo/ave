@@ -17,13 +17,14 @@ const launch = {
   },
 } as const;
 
-function pair(options: { turn?: boolean; profile?: boolean; windowsConfiguration?: boolean; windowsQuery?: boolean; badReceipt?: boolean; wrongId?: boolean; badReady?: boolean } = {}) {
+function pair(options: { localApi?: boolean; turn?: boolean; profile?: boolean; windowsConfiguration?: boolean; windowsQuery?: boolean; badReceipt?: boolean; wrongId?: boolean; badReady?: boolean } = {}) {
   const [a, b] = LoopbackTransport.pair();
   const session = new CoreSession(a);
   const peer = new CoreFrameChannel(b, "core");
   const requests: CoreRequestId[] = [];
   const queries: unknown[] = [];
   const capabilities: Record<string, boolean> = { lifecycle: true };
+  if (options.localApi) capabilities.windowsLocalApi = true;
   if (options.turn) capabilities.windowsTurn = true;
   if (options.profile) capabilities.windowsProfile = true;
   if (options.windowsQuery) capabilities.windowsQuery = true;
@@ -45,6 +46,7 @@ function pair(options: { turn?: boolean; profile?: boolean; windowsConfiguration
         break;
       case "core/windowsSessionIndex":
       case "core/windowsSessionSearch":
+      case "core/windowsLocalApi":
       case "core/windowsTurn":
       case "core/windowsProfile":
       case "core/windowsPolicy":
@@ -124,6 +126,37 @@ describe("Windows configuration ownership", () => {
     await Promise.resolve();
     peer.send({ jsonrpc: "2.0", id: requests[1], result: { response: "[]", extra: true } });
     await expect(next).rejects.toMatchObject({ code: "frame-malformed" });
+    session.close();
+  });
+
+  it("negotiates local API ownership separately and sends only well-formed digests", async () => {
+    const digest = "ab".repeat(32);
+    for (const options of [{ profile: true }, { localApi: true }]) {
+      const { session, requests } = pair({ windowsConfiguration: true, ...options });
+      await session.start(configured);
+      await expect(session.windowsLocalApi("open", digest, 500)).rejects.toMatchObject({ code: "channel-closed" });
+      expect(requests).toEqual([]);
+      await session.shutdown(500);
+    }
+    const { session, peer, queries, requests } = pair({ windowsConfiguration: true, profile: true, localApi: true });
+    await session.start(configured);
+    for (const invalid of [digest.toUpperCase(), digest.slice(1), digest + "0", "g".repeat(64)]) {
+      await expect(session.windowsLocalApi("check", invalid, 500)).rejects.toMatchObject({ code: "frame-malformed" });
+    }
+    await expect(session.windowsLocalApi("reset" as "close", digest, 500)).rejects.toMatchObject({ code: "frame-malformed" });
+    expect(requests).toEqual([]);
+    for (const operation of ["open", "check", "close"] as const) {
+      const reply = session.windowsLocalApi(operation, digest, 500);
+      await Promise.resolve();
+      expect(queries.at(-1)).toEqual({ operation, digest, deadlineMs: 500 });
+      const accepted = operation !== "check";
+      peer.send({ jsonrpc: "2.0", id: requests.at(-1)!, result: { accepted } });
+      await expect(reply).resolves.toBe(accepted);
+    }
+    const invalid = session.windowsLocalApi("open", digest, 500);
+    await Promise.resolve();
+    peer.send({ jsonrpc: "2.0", id: requests.at(-1)!, result: { accepted: true, extra: true } });
+    await expect(invalid).rejects.toMatchObject({ code: "frame-malformed" });
     session.close();
   });
 

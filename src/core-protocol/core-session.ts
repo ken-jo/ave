@@ -2,7 +2,7 @@ import { CoreProtocolError } from "./errors.js";
 import { coreNotification, coreRequest, type CoreOutboundFrame, type DecodedCoreFrame } from "./framing.js";
 import { acceptInitializeReply } from "./handshake.js";
 import type { JsonObject, JsonValue } from "./json.js";
-import type { CoreWindowsConfigurationParams, CoreWindowsConfigurationResult, CoreWindowsQueryParams, InitializeParams } from "./messages.js";
+import type { CoreWindowsConfigurationParams, CoreWindowsConfigurationResult, CoreWindowsLocalApiOperation, CoreWindowsQueryParams, InitializeParams } from "./messages.js";
 import { CoreFrameChannel, type CoreCloseReason, type CoreTransport } from "./transport.js";
 import { CORE_PROTOCOL_VERSION } from "./version.js";
 
@@ -96,6 +96,7 @@ export class CoreSession {
   #windowsQuery = false;
   #windowsConfiguration = false;
   #windowsProfile = false;
+  #windowsLocalApi = false;
   #windowsTurn = false;
 
   constructor(transport: CoreTransport, onClosed?: (reason: CoreCloseReason) => void) {
@@ -184,6 +185,7 @@ export class CoreSession {
         this.#windowsQuery = result.capabilities.windowsQuery === true;
         this.#windowsConfiguration = configuration === true;
         this.#windowsProfile = this.#windowsConfiguration && result.capabilities.windowsProfile === true;
+        this.#windowsLocalApi = this.#windowsProfile && result.capabilities.windowsLocalApi === true;
         this.#windowsTurn = this.#windowsProfile && result.capabilities.windowsTurn === true;
         return result.coreVersion;
       });
@@ -260,6 +262,20 @@ export class CoreSession {
     });
     if (issued === null) throw new CoreProtocolError("core-internal", "Turn ownership refused");
     return issued;
+  }
+
+  async windowsLocalApi(operation: CoreWindowsLocalApiOperation, digest: string, deadlineMs: number): Promise<boolean> {
+    if (!this.#windowsLocalApi || this.#state !== "ready") throw new CoreProtocolError("channel-closed", "Local API owner unavailable");
+    if ((operation !== "open" && operation !== "check" && operation !== "close") ||
+        typeof digest !== "string" || !/^[0-9a-f]{64}$/u.test(digest)) {
+      throw new CoreProtocolError("frame-malformed", "Invalid local API request");
+    }
+    const id = this.#nextId++;
+    return this.#exchange(id, coreRequest("main", id, "core/windowsLocalApi", { operation, digest, deadlineMs }), deadlineMs, reply => {
+      const result = reply.kind === "result" ? reply.frame.result : undefined;
+      if (record(result) && Object.keys(result).length === 1 && typeof result.accepted === "boolean") return result.accepted;
+      throw new CoreProtocolError("frame-malformed", "Invalid local API receipt");
+    });
   }
 
   windowsSessionSearch(request: string, deadlineMs: number): Promise<string> {

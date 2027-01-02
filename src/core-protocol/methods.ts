@@ -18,6 +18,8 @@ export interface MainToCoreRequests {
   "core/windowsProfile": { params: M.CoreRequestParams & { readonly operation: "reserve" | "resume" | "confirm" }; result: { readonly status: "reserved" | "held" | "refused" } };
   /** Ticket zero claims the session. A nonzero ticket releases that exact turn. */
   "core/windowsTurn": { params: M.CoreRequestParams & { readonly sessionId: string; readonly ticket: number }; result: { readonly ticket: number | null } };
+  /** The profile owner checks a SHA-256 digest without receiving the local API credential. */
+  "core/windowsLocalApi": { params: M.CoreRequestParams & { readonly operation: M.CoreWindowsLocalApiOperation; readonly digest: string }; result: { readonly accepted: boolean } };
   /** Searches the reserved profile index without accepting a database path or SQL. */
   "core/windowsSessionSearch": { params: M.CoreRequestParams & { readonly request: string }; result: { readonly response: string } };
   /** Stages and commits bounded index work for the reserved profile. */
@@ -232,6 +234,7 @@ const MAIN_TO_CORE_REQUESTS = {
   "core/ping": true,
   "core/windowsQuery": true,
   "core/windowsProfile": true,
+  "core/windowsLocalApi": true,
   "core/windowsTurn": true,
   "core/windowsSessionSearch": true,
   "core/windowsSessionIndex": true,

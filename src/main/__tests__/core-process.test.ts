@@ -41,7 +41,7 @@ function fixture(windowsQuery = false, profile = false, policyReply = "reviewer-
         peer.nonce = params.nonce;
         send({ id, result: {
           protocolVersion: params.protocolVersion, coreVersion: "test",
-          capabilities: { lifecycle: true, windowsQuery: windowsQuery && children.length === 1, windowsConfiguration: profile, windowsProfile: profile, windowsTurn: profile }, instanceLock: "refused:not-requested",
+          capabilities: { lifecycle: true, windowsQuery: windowsQuery && children.length === 1, windowsConfiguration: profile, windowsProfile: profile, windowsLocalApi: profile, windowsTurn: profile }, instanceLock: "refused:not-requested",
         } });
       } else if (method === "initialized") {
         send({ method: "core/ready", params: { services: "ready", bootStatus: { lifecycleOnly: !profile && (!windowsQuery || children.length > 1) } } });
@@ -49,6 +49,8 @@ function fixture(windowsQuery = false, profile = false, policyReply = "reviewer-
         // A shared core can still be letting go of its lock when the host returns.
         const refused = refuseProfile() || (params.operation === "resume" && refusals-- > 0);
         send({ id, result: { status: refused ? "refused" : params.operation === "confirm" ? "held" : "reserved" } });
+      } else if (method === "core/windowsLocalApi") {
+        send({ id, result: { accepted: true } });
       } else if (method === "core/windowsTurn") {
         send({ id, result: { ticket: 1 } });
       } else if (method === "core/windowsPolicy") {
@@ -80,6 +82,7 @@ describe("private core lifetime", () => {
       const count = methods.length;
       const epoch = core.epoch;
       await expect(core.windowsPolicy(epoch, "{}")).rejects.toMatchObject({ code: "channel-closed" });
+      await expect(core.windowsLocalApi(epoch, "open", "ab".repeat(32))).rejects.toMatchObject({ code: "channel-closed" });
       await expect(core.windowsTurn(epoch, "s", 0)).rejects.toMatchObject({ code: "channel-closed" });
       await expect(core.windowsSessionSearch(epoch, "{}")).rejects.toMatchObject({ code: "channel-closed" });
       await expect(core.windowsSessionIndex(epoch, "{}")).rejects.toMatchObject({ code: "channel-closed" });
@@ -108,6 +111,8 @@ describe("private core lifetime", () => {
     await denied();
     await core.windowsProfile(2, "confirm");
     await expect(core.windowsPolicy(2, "{}")).resolves.toBe("reviewer-allow");
+    await expect(core.windowsLocalApi(1, "close", "ab".repeat(32))).rejects.toMatchObject({ code: "channel-closed" });
+    expect(children[1].methods).not.toContain("core/windowsLocalApi");
     await expect(core.windowsTurn(1, "s", 1)).rejects.toMatchObject({ code: "channel-closed" });
     expect(children[1].methods).not.toContain("core/windowsTurn");
     await expect(core.windowsTurn(2, "s", 0)).resolves.toBe(1);
@@ -212,6 +217,31 @@ describe("private core lifetime", () => {
         expect(await owner.profileRestored()).toBe(i < 3);
         expect(owner.profileSignal.aborted).toBe(i === 3);
       }
+    } finally {
+      await owner.shutdown();
+      verified.launch = undefined;
+    }
+  });
+
+  it("does not accept or replay local API calls across profile lifetimes", async () => {
+    const { children, launch } = fixture(false, true);
+    verified.launch = launch;
+    const owner = new WindowsQueryCore(process.execPath, "", "C:\\test");
+    const digest = "ab".repeat(32);
+    try {
+      await owner.acquireProfile(() => {});
+      const active = owner.profileSignal;
+      await expect(owner.localApi("open", digest, new AbortController().signal)).rejects.toThrow("owner unavailable");
+      expect(children[0].methods).not.toContain("core/windowsLocalApi");
+      await expect(owner.localApi("open", digest, active)).resolves.toBe(true);
+      const pending = owner.localApi("check", digest, active);
+      children[0].exit(1);
+      await expect(pending).rejects.toThrow();
+      expect(children[0].methods.filter(method => method === "core/windowsLocalApi")).toHaveLength(2);
+      expect(await owner.profileRestored()).toBe(true);
+      await expect(owner.localApi("close", digest, active)).rejects.toThrow("owner unavailable");
+      expect(children[1].methods).not.toContain("core/windowsLocalApi");
+      await expect(owner.localApi("open", digest, owner.profileSignal)).resolves.toBe(true);
     } finally {
       await owner.shutdown();
       verified.launch = undefined;

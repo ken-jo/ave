@@ -5,7 +5,7 @@ import { Duplex } from "node:stream";
 import type { EpochEvent } from "../lib/core-lifecycle.js";
 import { CoreSession } from "../core-protocol/core-session.js";
 import { CoreProtocolError } from "../core-protocol/errors.js";
-import type { CoreWindowsConfigurationParams, CoreWindowsConfigurationResult, CoreWindowsQueryParams } from "../core-protocol/messages.js";
+import type { CoreWindowsConfigurationParams, CoreWindowsConfigurationResult, CoreWindowsLocalApiOperation, CoreWindowsQueryParams } from "../core-protocol/messages.js";
 import type { CoreCloseReason } from "../core-protocol/transport.js";
 import { StdioTransport } from "./core-stdio-transport.js";
 import { killChild } from "../shared/process-signal.js";
@@ -199,6 +199,16 @@ export class CoreProcess {
       throw new CoreProtocolError("channel-closed", "Turn owner unavailable");
     }
     return this.#active.session.windowsTurn(sessionId, ticket, this.deadlineMs);
+  }
+
+  async windowsLocalApi(epoch: number, operation: CoreWindowsLocalApiOperation, digest: string): Promise<boolean> {
+    const active = this.#active;
+    if (this.#state !== "ready" || epoch !== this.#epoch || active?.profile !== "held") {
+      throw new CoreProtocolError("channel-closed", "Local API owner unavailable");
+    }
+    const accepted = await active.session.windowsLocalApi(operation, digest, this.deadlineMs);
+    if (this.#state !== "ready" || this.#active !== active) throw new CoreProtocolError("channel-closed", "Local API owner changed");
+    return accepted;
   }
 
   windowsSessionSearch(epoch: number, request: string): Promise<string> {

@@ -2702,6 +2702,41 @@
             ]
           }
         },
+        "core/windowsLocalApi": {
+          "description": "The profile owner checks a SHA-256 digest without receiving the local API credential.",
+          "params": {
+            "additionalProperties": false,
+            "properties": {
+              "deadlineMs": {
+                "type": "number"
+              },
+              "digest": {
+                "type": "string"
+              },
+              "operation": {
+                "$ref": "#/$defs/types/CoreWindowsLocalApiOperation"
+              }
+            },
+            "required": [
+              "deadlineMs",
+              "digest",
+              "operation"
+            ],
+            "type": "object"
+          },
+          "result": {
+            "additionalProperties": false,
+            "properties": {
+              "accepted": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "accepted"
+            ],
+            "type": "object"
+          }
+        },
         "core/windowsPolicy": {
           "description": "Resolves a reviewed request using the current profile owner.",
           "params": {
@@ -4017,6 +4052,14 @@
             "type": "object"
           }
         ]
+      },
+      "CoreWindowsLocalApiOperation": {
+        "enum": [
+          "open",
+          "check",
+          "close"
+        ],
+        "type": "string"
       },
       "DockAppearance": {
         "additionalProperties": false,
