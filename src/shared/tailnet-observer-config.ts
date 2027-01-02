@@ -38,6 +38,11 @@ export interface TailnetObserverConfigView {
   readonly webOrigin: string;
 }
 
+/** Paired devices reach this computer but cannot send messages or answer cards: the state earlier setups left behind. */
+export function isTailnetWatchOnly(config: TailnetObserverConfigView): boolean {
+  return config.enabled && config.pairedSharingEnabled && !config.controllerEnabled;
+}
+
 /** Report probed install states explicitly; never invent an account or DNS name. */
 const TAILSCALE_ENVIRONMENT_STATES = [
   "ready",

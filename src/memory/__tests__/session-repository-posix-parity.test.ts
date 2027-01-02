@@ -59,9 +59,16 @@ it.each(['linux', 'darwin'] as const)('keeps host file storage and uses the sele
     expect(live?.aborted).toBe(false);
     const id = '7a48ef89-cfe9-4981-afcb-8de6544c5442';
     const finish = await store.beginOwnedTurn(id);
-    expect(begin).toHaveBeenCalledWith(id);
+    expect(begin).toHaveBeenCalledWith(id, undefined);
     await finish?.();
     expect(release).toHaveBeenCalledOnce();
+    const stop = new AbortController();
+    const finishCancellable = await store.beginOwnedTurn(id, stop.signal);
+    expect(begin).toHaveBeenCalledTimes(2);
+    expect(begin.mock.calls[1][0]).toBe(id);
+    expect(begin.mock.calls[1][1]).toBe(stop.signal);
+    await finishCancellable?.();
+    expect(release).toHaveBeenCalledTimes(2);
     epoch.abort();
     expect(live?.aborted).toBe(true);
   } finally {

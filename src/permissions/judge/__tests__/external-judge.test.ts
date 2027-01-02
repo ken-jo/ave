@@ -335,12 +335,13 @@ describe("buildExternalJudgeEnv", () => {
       PATH: "/usr/bin",
       HOME: "/home/example",
       LANG: "en_US.UTF-8",
+      LC_CTYPE: "en_US.UTF-8",
       TMPDIR: "/tmp",
       JEV_ENDPOINT: "local",
       AVE_HOME: "/secret",
       GITHUB_TOKEN: "t",
       ANTHROPIC_API_KEY: "k",
     }, "linux");
-    expect(env).toEqual({ PATH: "/usr/bin", HOME: "/home/example", LANG: "en_US.UTF-8", TMPDIR: "/tmp", JEV_ENDPOINT: "local" });
+    expect(env).toEqual({ PATH: "/usr/bin", HOME: "/home/example", LANG: "en_US.UTF-8", LC_CTYPE: "en_US.UTF-8", TMPDIR: "/tmp", JEV_ENDPOINT: "local" });
   });
 });

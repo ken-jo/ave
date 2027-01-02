@@ -58,7 +58,7 @@ async function setup(options: { owner?: ReturnType<typeof ownerFixture>; include
   const send = vi.fn();
   const { registerTailnetSharingHandlers } = await import("../tailnet-sharing.js");
   registerTailnetSharingHandlers({
-    tailnetSharingOwnerService: f.owner,
+    tailnetSharing: { owner: () => f.owner, subscribe: f.owner.subscribe },
     getMainWindow: () => options.includeWindow
       ? { isDestroyed: () => false, webContents: { send } }
       : null,

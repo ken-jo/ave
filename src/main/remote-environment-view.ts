@@ -92,8 +92,10 @@ export interface RemoteEnvironmentViews {
 
 export function createRemoteEnvironmentViews(sender: Pick<OwnComputerSender, "open">): RemoteEnvironmentViews {
   const views = new Map<string, ReturnType<typeof openViewWindow>>();
+  const wanted = new Set<string>();
   return {
     async open(pairingId) {
+      wanted.add(pairingId);
       const opened = await sender.open(pairingId);
       if (!opened.ok) return opened;
       const { origin } = new URL(opened.url);
@@ -101,6 +103,7 @@ export function createRemoteEnvironmentViews(sender: Pick<OwnComputerSender, "op
       const own = session.fromPartition(`remote-environment:${pairingId}`);
       // The tailnet reaches the computer; a proxy of this one, set by hand, by the system or by a PAC file, does not. Nothing else is loaded here.
       await desktopProxy().setOwnProxy(own, { mode: "direct" });
+      if (!wanted.has(pairingId)) return { ok: false, error: "not-paired" };
       const pressed = `${origin}/environment/${REMOTE_PRESS_PATH}`;
       own.webRequest.onBeforeRequest({ urls: ["http://*/*", "https://*/*", "ws://*/*", "wss://*/*"] }, ({ url, webContentsId }, answer) => {
         const to = new URL(url);
@@ -145,6 +148,7 @@ export function createRemoteEnvironmentViews(sender: Pick<OwnComputerSender, "op
       return { ok: true };
     },
     keep(pairingIds) {
+      for (const id of wanted) if (!pairingIds.includes(id)) wanted.delete(id);
       for (const [id, { window }] of [...views]) if (!pairingIds.includes(id) && !window.isDestroyed()) window.destroy();
     },
   };
