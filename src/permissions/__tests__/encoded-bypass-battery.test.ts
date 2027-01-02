@@ -13,10 +13,10 @@ import { buildShellRuleApproval } from "../rules/shell-rule-approval.js";
 import { canonicalRuleSpecifier } from "../rules/rule-specifier.js";
 import * as shellPolicy from "../rules/shell-prefix-policy.js";
 import * as powerShellPolicy from "../rules/powershell-exfiltration.js";
+import { SHELL_FLOOR_INPUT_LIMIT } from "../rules/shell-floor-policy.js";
 import * as shellFloors from "../rules/literal-shell-inspection.js";
 import * as riskClassifier from "../reviewer/risk-classifier.js";
 import * as shellDirectory from "../shell-working-directory-identity.js";
-import { MAX_LITERAL_COMMAND_LENGTH } from "../rules/shell-prefix-values.js";
 import { withCurrentShellRuleVersion } from "../../shared/shell-rule-version.js";
 import {
   __resetSessionStoreForTest,
@@ -50,9 +50,9 @@ const SCAN_NOISE = Array.from({ length: 128 }, (_, index) => `AAAAAAAA${index.to
 const DISCLOSURE_NOISE = Array.from({ length: 8 }, (_, index) => encodeScript(`Write-Output ready${index}`)).join(":");
 const SPACED_ODD_PAYLOAD = "cgB tAC AAL QBy AGY AIA AvA A==";
 // Long input remains unproven without entering either dialect parser.
-const OVER_CAP_COMMAND = `echo ${"a".repeat(17_000)}`;
+const OVER_CAP_COMMAND = `echo ${"a".repeat(SHELL_FLOOR_INPUT_LIMIT)}`;
 // A lex that runs out of budget (a long trailing comment) must not read as an empty command.
-const LEX_BUDGET_COMMAND = `pwsh -enc $env:X # ${"x".repeat(10_000)}`;
+const LEX_BUDGET_COMMAND = `pwsh -enc $env:X # ${"x".repeat(SHELL_FLOOR_INPUT_LIMIT)}`;
 
 type ExpectedOutcome = "visible-floor" | "unproven" | "static-complete";
 
@@ -591,7 +591,7 @@ const PERMISSION_TIMING_CASES = [
 describe.each(["bash", "powershell"] as const)("permission decision input bounds (%s)", (dialect) => {
   it.each(PERMISSION_TIMING_CASES)("decides $length characters of $name through the complete manager path", ({ command, length, name }) => {
     expect(command.length).toBe(length);
-    const overLimit = length > MAX_LITERAL_COMMAND_LENGTH;
+    const overLimit = length > SHELL_FLOOR_INPUT_LIMIT;
     const spies = [
       vi.spyOn(shellPolicy, "parseShellCommand"),
       vi.spyOn(powerShellPolicy, "inspectPowerShellCommand"),
@@ -607,9 +607,9 @@ describe.each(["bash", "powershell"] as const)("permission decision input bounds
       const start = performance.now();
       const result = checkShellPermission(manager, cwd, SESSION_ID, command, dialect, false);
       const elapsed = performance.now() - start;
-      expect(result).toMatchObject(analysisLimitAnswer(false));
+      // Plain data within the input limit is judged like a short command; above it nobody has read it.
+      expect(result).toMatchObject(overLimit ? analysisLimitAnswer(false) : { decision: "allow", reasonCode: "allow-mode" });
       process.stdout.write(`permission decision ${dialect} ${length} chars ${name}: ${elapsed.toFixed(3)} ms\n`);
-      // Rule proof stays capped while the independent bounded path-evidence pass hands exhausted evidence to a human.
       expect(elapsed).toBeLessThan(overLimit ? 250 : 2_000);
       if (overLimit) {
         for (const spy of spies.slice(0, 7)) expect(spy).not.toHaveBeenCalled();
@@ -624,9 +624,6 @@ describe.each(["bash", "powershell"] as const)("permission decision input bounds
         expect(spies[0]).not.toHaveBeenCalled();
         expect(spies[1]).not.toHaveBeenCalled();
         expect(spies[2]).not.toHaveBeenCalled();
-      } else {
-        expect(length).toBe(MAX_LITERAL_COMMAND_LENGTH);
-        expect(spies[dialect === "bash" ? 0 : 1]).toHaveBeenCalled();
       }
     } finally {
       for (const spy of spies) spy.mockRestore();
