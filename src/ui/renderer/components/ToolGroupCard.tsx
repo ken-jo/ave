@@ -304,6 +304,37 @@ function fileDiffFor(tool: ToolItem) {
   return diff;
 }
 
+/** Everything after the name of a tool row, for a row of its own and a row inside an open group alike. */
+function ToolRowTail({ tool, open, review, sandbox }: {
+  tool: Extract<ChatEntry, { kind: "tool_group" }>["tools"][number];
+  open: boolean;
+  review: PermissionReviewEntry | undefined;
+  sandbox: ToolSandboxDisplay | undefined;
+}) {
+  const isRunning = tool.status === "running";
+  return (
+    <>
+      {/* What comes later stands after what is already there, in the order it comes: the verdict, then where the call runs.
+          So neither pushes anything aside when it arrives. */}
+      {review && <PermissionReviewStatusCard entry={review} variant="attached" />}
+      <ToolSandboxBadge mode={sandbox} />
+      {open ? null : <LiveOutputLine tools={[tool]} />}
+      {/* State, time and the fold mark keep the row's right end from the first moment: a late label on the left cannot move them. */}
+      <span className="ml-auto flex shrink-0 items-center gap-2">
+        {isRunning ? (
+          <Loader size={12} />
+        ) : (
+          tool.safetyFilter ? <SafetyFilterBadge mark={tool.safetyFilter} /> : <ToolStatusBadge status={tool.status} />
+        )}
+        {isRunning
+          ? <RunningDurationBadge startedAt={tool.startedAt} />
+          : <ToolDurationBadge durationMs={tool.durationMs} />}
+        {open ? <ChevronDown className="h-3 w-3 flex-shrink-0" /> : <ChevronRight className="h-3 w-3 flex-shrink-0" />}
+      </span>
+    </>
+  );
+}
+
 /** Single-tool inline indicator — no collapsible wrapper */
 function SingleToolInline({
   control,
@@ -385,23 +416,7 @@ function SingleToolInline({
           <span className="min-w-0 truncate font-medium">{getToolCallLabel(tool.name, tool.input)}</span>
           <ToolSourceBadge tool={tool} />
         </button>
-        {/* What comes later stands after what is already there, in the order it comes: the verdict, then where the call runs.
-            So neither pushes anything aside when it arrives. */}
-        {review && <PermissionReviewStatusCard entry={review} variant="attached" />}
-        <ToolSandboxBadge mode={sandbox} />
-        {open ? null : <LiveOutputLine tools={[tool]} />}
-        {/* State, time and the fold mark keep the row's right end from the first moment: a late label on the left cannot move them. */}
-        <span className="ml-auto flex shrink-0 items-center gap-2">
-          {isRunning ? (
-            <Loader size={12} />
-          ) : (
-            tool.safetyFilter ? <SafetyFilterBadge mark={tool.safetyFilter} /> : <ToolStatusBadge status={tool.status} />
-          )}
-          {isRunning
-            ? <RunningDurationBadge startedAt={tool.startedAt} />
-            : <ToolDurationBadge durationMs={tool.durationMs} />}
-          {open ? <ChevronDown className="h-3 w-3 flex-shrink-0" /> : <ChevronRight className="h-3 w-3 flex-shrink-0" />}
-        </span>
+        <ToolRowTail tool={tool} open={open} review={review} sandbox={sandbox} />
       </div>
       <WorkflowOutputRefusal tool={tool} />
       <SafetyFilterNote mark={tool.safetyFilter} sessionId={sessionId} open={open} />
@@ -592,21 +607,10 @@ export const ToolGroupCard = memo(function ToolGroupCard({
                     className="flex min-w-0 max-w-full items-center gap-2 text-left"
                     aria-expanded={isExpanded}
                   >
-                    {isExpanded ? <ChevronDown className="h-3 w-3 flex-shrink-0" /> : <ChevronRight className="h-3 w-3 flex-shrink-0" />}
                     <span className="min-w-0 truncate">{getToolCallLabel(tool.name, tool.input)}</span>
                     <ToolSourceBadge tool={tool} />
-                    <ToolSandboxBadge mode={sandboxModes?.get(tool.toolUseId)} />
                   </button>
-                  {review && <PermissionReviewStatusCard entry={review} variant="attached" />}
-                  {tool.status === "running" ? (
-                    <Loader size={12} />
-                  ) : (
-                    tool.safetyFilter ? <SafetyFilterBadge mark={tool.safetyFilter} /> : <ToolStatusBadge status={tool.status} />
-                  )}
-                  {tool.status === "running"
-                    ? <RunningDurationBadge startedAt={tool.startedAt} />
-                    : <ToolDurationBadge durationMs={tool.durationMs} />}
-                  {isExpanded ? null : <LiveOutputLine tools={[tool]} />}
+                  <ToolRowTail tool={tool} open={isExpanded} review={review} sandbox={sandboxModes?.get(tool.toolUseId)} />
                 </div>
                 <SafetyFilterNote mark={tool.safetyFilter} sessionId={sessionId} open={isExpanded} />
                 {isExpanded ? <LiveToolOutput tool={tool} /> : null}

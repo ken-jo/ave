@@ -120,3 +120,28 @@ test("a running tool row keeps its box while it enters and prints, and the answe
     await teardownSeededElectron(ctx);
   }
 });
+
+test("the state and time of a row in an open group keep their place when its verdict arrives", async () => {
+  const ctx = await launch();
+  try {
+    const { page } = ctx;
+    const other = { ...TOOL, toolUseId: "t2", displayOrder: 1 };
+    await boxesAfter(page, [
+      { type: "tool_start", ...TOOL, input: { command: "bun run build" } },
+      { type: "tool_start", ...other, input: { command: "bun run test" } },
+      // The last row is the one measured; the other is done, so the group stays one of two calls.
+      { type: "tool_end", ...TOOL, result: "ok", isError: false, durationMs: 900 },
+    ], '[data-testid="work-group"]');
+    await page.locator("button").filter({ hasText: "1/2" }).last().click();
+    const end = '[data-testid="tool-row-header"] > span:last-child';
+    await expect(page.locator(end)).toHaveCount(2);
+    const before = last(await boxesAfter(page, [], end));
+    const after = last(await boxesAfter(page, [
+      { type: "permission_review", ...other, reviewStatus: "auto_approved", toolCategory: "shell", source: "builtin", verdictLevel: "low" },
+    ], end));
+    await expect(page.getByTestId("permission-review-status-card")).toBeVisible();
+    expect(after.x).toBe(before.x);
+  } finally {
+    await teardownSeededElectron(ctx);
+  }
+});
