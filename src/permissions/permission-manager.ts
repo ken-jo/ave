@@ -1498,7 +1498,8 @@ export class PermissionManager {
   }
 
   conversationShellRoute(sessionId: string | undefined): ConversationShellRoute {
-    return sessionId !== undefined && this.conversationShellRoutes.get(sessionId) === "host" && this.conversationShellRouteBlocker(sessionId) === undefined
+    return sessionId !== undefined && this.holdersFor(sessionId, undefined).some((holder) => this.conversationShellRoutes.get(holder) === "host")
+      && this.conversationShellRouteBlocker(sessionId) === undefined
       ? "host"
       : "contained";
   }
@@ -1507,11 +1508,15 @@ export class PermissionManager {
     return this.conversationShellRoutes.select(sessionId, () => this.conversationShellRoute(sessionId));
   }
 
-  setConversationShellRoute(sessionId: string, route: ConversationShellRoute): void {
+  /** Turned off over a remote connection, isolation is off while that connection lasts; whoever turns it on turns it on for the conversation. */
+  setConversationShellRoute(sessionId: string, route: ConversationShellRoute, connection?: RemoteControllerAuthority): void {
     const blocker = this.conversationShellRouteBlocker(sessionId);
     if (blocker === "workload-broker-active") throw new Error("The workload broker requires isolated commands");
     if (blocker !== undefined) throw new Error("Conversation shell route authority is withheld");
-    if (!this.conversationShellRoutes.set(sessionId, route)) return;
+    const changed = route === "host"
+      ? this.conversationShellRoute(sessionId) !== "host" && this.conversationShellRoutes.set(sessionId, route, this.holderFor(sessionId, connection))
+      : this.conversationShellRoutes.clearMatching((holder) => scopeOfHolder(holder) === sessionId);
+    if (!changed) return;
     this.policyGeneration += 1;
     this.broadcastConfigChanged?.();
   }

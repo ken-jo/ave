@@ -1,7 +1,7 @@
 import { desktopCalls, desktopProxy, wireObject } from "../../boot/desktop-loopback.js";
 import { createCoreChannels, createCoreCommands, GESTURE_REFUSED } from "../core-command.js";
 import { announcePermissionChange } from "../permission-changes.js";
-import { isRemoteSurface, type SurfaceRef } from "../../permissions/approval-surface-registry.js";
+import { connectionOf, isRemoteSurface, type SurfaceRef } from "../../permissions/approval-surface-registry.js";
 import { surfaceForContents } from "../../main/approval-surfaces.js";
 import { isWindowsPathKindHelperUnavailable, RESTART } from "../../shared/windows-paths/path-kind-errors.js";
 import { logPermissionEvent, permissionLogId } from "../../lib/permission-log.js";
@@ -319,10 +319,9 @@ export function registerPermissionsHandlers(deps: IpcDeps): void {
     if (availability !== "available") {
       return { ok: false, error: availability === "hidden" ? "conversation-shell-route-unavailable" : availability };
     }
-    if (securitySettingsGestures.redeemSurface(decision, { channel: PERMISSIONS.setConversationShellRoute, payload: [sessionId, route] }) instanceof Error) {
-      return { ok: false, error: "user-keyboard-required" };
-    }
-    manager.setConversationShellRoute(sessionId, route);
+    const surface = securitySettingsGestures.redeemSurface(decision, { channel: PERMISSIONS.setConversationShellRoute, payload: [sessionId, route] });
+    if (surface instanceof Error) return { ok: false, error: "user-keyboard-required" };
+    manager.setConversationShellRoute(sessionId, route, connectionOf(surface));
     return { ok: true, status: conversationShellRouteStatus(manager, sessionId) };
   });
   ipcMain.handle(PERMISSIONS.setConversationShellRoute, async (event, payload: unknown): Promise<ConversationShellRouteResult> => {

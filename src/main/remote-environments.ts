@@ -10,7 +10,7 @@ import { createLogger } from "../lib/logger.js";
 import { isRecord } from "../shared/is-record.js";
 import { type MainLayoutSnapshot, parseMainLayout } from "../shared/main-layout.js";
 import { parseTerminalDataEvent, parseTerminalExitEvent } from "../shared/terminal-session.js";
-import { REMOTE_CALLS, REMOTE_EMPTY_ANSWERS, REMOTE_EVENTS, REMOTE_PRESSED_CALLS } from "../shared/remote-environment-access.js";
+import { remoteCallAllowed, REMOTE_EMPTY_ANSWERS, REMOTE_EVENTS, REMOTE_PRESSED_CALLS } from "../shared/remote-environment-access.js";
 import { decodeRemote, encodeRemote, ONLY_AT_THIS_COMPUTER, REMOTE_PRESS_HEADER, REMOTE_PRESS_PATH, type RemoteCall, type RemoteStreamLine } from "../shared/remote-environment-wire.js";
 import type { RemoteUse } from "../shared/own-computers.js";
 import type { AppearanceSettings } from "../shared/appearance-settings.js";
@@ -220,7 +220,7 @@ export function createRemoteEnvironments({ appearance, openWindow = openRemoteWi
   };
 
   const forPage = (screen: OpenScreen, channel: string, value: unknown): unknown => {
-    if ((channel === CHANNELS.settings.get || channel === SETTINGS.updated) && isRecord(value) && isRecord(value.llm)) {
+    if ((channel === CHANNELS.settings.get || channel === SETTINGS.updated || channel === PERMISSIONS.updateSecuritySettings) && isRecord(value) && isRecord(value.llm)) {
       return settingsForRemoteScreen(value as unknown as RendererSettingsSnapshot, layouts.get(screen.environment));
     }
     if (channel === CHANNELS.app.info && isRecord(value)) return { ...value, userDataPath: "" };
@@ -304,7 +304,7 @@ export function createRemoteEnvironments({ appearance, openWindow = openRemoteWi
       screen.push({ id, value: { ok: true } });
       return;
     }
-    if (!REMOTE_CALLS.has(channel)) {
+    if (!remoteCallAllowed(channel, args)) {
       log.debug({ channel }, "refused from another computer");
       screen.push({ id, error: ONLY_AT_THIS_COMPUTER });
       return;

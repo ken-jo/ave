@@ -1,3 +1,4 @@
+import { notePressFromAfar } from "../../../main/remote-press.js";
 import { testSurface } from "../../../__tests__/support/approval-surface.js";
 import { updateApprovalSurface } from "../../../permissions/approval-surface-registry.js";
 import { watchPermissionEvents } from "../../../__tests__/support/permission-events.js";
@@ -62,6 +63,16 @@ describe('security settings user consent boundary', () => {
       event: "security_settings_changed", phase: "committed", osToolSandbox: false,
     });
     expect(await f.call({ features: { osToolSandbox: false } })).toMatchObject({ ok: false });
+  });
+  it("takes a press that a paired computer vouched for, once and for this call only", async () => {
+    const f = setup();
+    const patch = { features: { osToolSandbox: false } };
+    notePressFromAfar(f.contents as never, PERMISSIONS.setConversationShellRoute);
+    expect(await f.call(patch)).toMatchObject({ ok: false, error: "user-keyboard-required" });
+    notePressFromAfar(f.contents as never, PERMISSIONS.updateSecuritySettings);
+    await f.call(patch);
+    expect(await f.call(patch)).toMatchObject({ ok: false, error: "user-keyboard-required" });
+    expect(f.settingsService.patch).toHaveBeenCalledExactlyOnceWith(patch);
   });
   it("requires a native gesture and audits the enclosing repository setting", async () => {
     const f = setup();
