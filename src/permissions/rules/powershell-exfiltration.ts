@@ -2691,7 +2691,9 @@ export interface PlainTransfer {
 }
 
 /** What curl prints about a request: its own values and plain text. `%output{FILE}` and `@FILE` are out. */
-const PRINTED_FACTS = /^(?:%\{[a-z_]+\}|\\n|[\w .:,/-])*$/u;
+const PRINTED_FACTS = /^(?:%\{[a-z_]+\}|\\n|[\w .:,/=-])*$/u;
+/** How long and how often curl tries. wget has other meanings for some of these. */
+const CURL_NUMBERS: ReadonlySet<string> = new Set(["-m", "--max-time", "--connect-timeout", "--retry"]);
 
 /** One curl or wget in the short form below. Every option that is not in these lists is out. */
 function plainTransferIn(argv: readonly string[], piped: boolean): PlainTransfer | undefined {
@@ -2704,7 +2706,16 @@ function plainTransferIn(argv: readonly string[], piped: boolean): PlainTransfer
   };
   for (let index = 1; index < argv.length; index += 1) {
     const word = argv[index] ?? "";
-    if (PLAIN_FLAGS.has(word) || /^-[sSfLq]+$/u.test(word) || name === "curl" && /^(?:-[sSfLqI]+|--head)$/u.test(word)) continue;
+    if (PLAIN_FLAGS.has(word) || /^-[sSfLq]+$/u.test(word) || name === "curl" && /^(?:-[sSfLqIiv]+|--head|--include|--verbose)$/u.test(word)) continue;
+    if (name === "wget" && word === "--spider") {
+      savesAnswer = false;
+      continue;
+    }
+    if (name === "curl" && CURL_NUMBERS.has(word)) {
+      index += 1;
+      if (!/^\d+(?:\.\d+)?$/u.test(argv[index] ?? "")) return undefined;
+      continue;
+    }
     const printed = name === "wget" ? /^(?:-[sSfLq]*O|--output-document=?)(-?)$/u.exec(word) : null;
     if (printed) {
       if (printed[1] === "") index += 1;
@@ -2713,7 +2724,7 @@ function plainTransferIn(argv: readonly string[], piped: boolean): PlainTransfer
       continue;
     }
     // Only as a Bash word: to a Windows program in a PowerShell line this is an ordinary path.
-    if (argv[0] === "curl" && /^(?:-[sSfLqI]*o|--output)$/u.test(word)) {
+    if (argv[0] === "curl" && /^(?:-[sSfLqIiv]*o|--output)$/u.test(word)) {
       index += 1;
       if (argv[index] !== "/dev/null") return undefined;
       continue;
@@ -2770,7 +2781,7 @@ function plainWebCmdlet(argv: readonly string[], piped: boolean): PlainTransfer 
 /** What a Bash line does that is one curl or wget, alone or behind `cat FILE |`, or with `< FILE`, or a fetch behind `cd FOLDER &&`.
  * It does not follow a line: with any other command, a variable, a substitution or a pattern there is no answer. */
 export function onePlainTransfer(program: ShellStatement): PlainTransfer | undefined {
-  const word = ({ parts, source }: ShellWord): string | undefined => parts.every((part) => part.kind === "literal") && !/[[\]{}~$`\\]|\.\./u.test(source.raw.replace(/%\{[a-z_]+\}(?:\\n)?/gu, ""))
+  const word = ({ parts, source }: ShellWord): string | undefined => parts.every((part) => part.kind === "literal") && !/[[\]{}~$`\\]|\.\./u.test(source.raw.replace(/%\{[a-z_]+\}|(?<!\\)\\n/gu, ""))
     ? parts.map((part) => part.kind === "literal" ? part.value : "").join("") : undefined;
   const line = program.kind === "sequence" && program.statements.length === 1 ? program.statements[0] : program;
   if (line?.kind === "and") {
@@ -2786,7 +2797,7 @@ export function onePlainTransfer(program: ShellStatement): PlainTransfer | undef
   if (sender === undefined || commands.length !== stages.length || commands.length > 2) return undefined;
   const argvs = commands.map(({ words }) => words.map(word));
   if (argvs.some((argv) => argv.includes(undefined))) return undefined;
-  const redirects = sender.redirects.filter(({ effect, target }) => effect !== "write" || target === undefined || word(target) !== "/dev/null");
+  const redirects = sender.redirects.filter(({ effect, target, descriptorTarget }) => effect !== "write" || descriptorTarget !== "1" && descriptorTarget !== "2" && (target === undefined || word(target) !== "/dev/null"));
   const [input] = redirects, source = argvs.length === 2 ? argvs[0] : undefined;
   if (source && (source.length !== 2 || source[0] !== "cat" || !isPlainFileName(source[1] ?? "") || commands[0]?.redirects.length !== 0)) return undefined;
   if (input && (source || redirects.length > 1 || input.effect !== "read" || input.descriptor || input.data || input.fileDescriptor || input.target === undefined || !isPlainFileName(word(input.target) ?? ""))) return undefined;
