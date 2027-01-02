@@ -788,7 +788,7 @@ function losesWork(argv: readonly string[]): boolean {
 const PLAIN_RUNNERS = new Set(["timeout", "nice", "nohup", "env"]);
 
 /** Where the command behind a plain runner starts, and the variables that `env` sets for it. Any other form has no answer. */
-function behindPlainRunner(argv: readonly string[]): { start: number; sets: (readonly [string, string])[] } | undefined {
+export function behindPlainRunner(argv: readonly string[]): { start: number; sets: (readonly [string, string])[] } | undefined {
   const name = argv[0] ?? "";
   if (!PLAIN_RUNNERS.has(name)) return undefined;
   const { index, code, ordinaryAsk, candidateRange } = wrapperCommand(argv, 1, 0);
