@@ -75,7 +75,7 @@ import type { FloorSessionGrant } from "./permission-manager.js";
 import { isWindowsNetworkOrDevicePath } from "../shared/windows-paths/spelling.js";
 import { posix, resolve as pathResolve, win32 } from "node:path";
 import { caseFoldForMatch, createSensitivePathMatcher, foldCanonicalPathSeparators, protectedControlEntryFor } from "./sensitive-paths.js";
-import { type CommandText, patternNameTest } from "./command-pattern-names.js";
+import { type CommandText, gitCommandWords, patternNameTest } from "./command-pattern-names.js";
 import { POWERSHELL_DRIVE_REMOVAL_REASON } from "./rules/powershell-exfiltration.js";
 import { CLONES_REPOSITORY, CREATES_REPOSITORY, isGitSshRepository, MUTATES_REPOSITORY_SETTINGS, POSSIBLY_PROTECTED_WRITE, UNNAMED_OPERAND, UNRESOLVED_WRITE } from "../tools/shell-path-policy.js";
 import { maskGitCommandForApproval } from "../shared/dlp.js";
@@ -241,16 +241,15 @@ export interface ProtectedWriteFacts {
 // no such name with it, unless the command turns that on.
 const PLAIN_PATTERN = /^(?:\.\/)?(?:[\p{L}\p{N}_-][\p{L}\p{N}_. -]*\/)*[\p{L}\p{N}_*?-][\p{L}\p{N}_.*? -]*$/u;
 const DOT_NAMES_MATCH = /dotglob|GLOBIGNORE/iu;
-// Anything the shell fills in itself. A repository change names no target, so the whole line is read for it.
-const FILLED_IN = /[$`~*?[{%]/u;
-// A quoted text without any of it, such as a commit message.
-const PLAIN_QUOTE = /(["'])[^"'$`~]*\1/gu;
-const OTHER_FOLDER = /\b(?:submodule|worktree)\b/u;
 
-function leavesTargetOpen(reason: string, { command, powerShell }: CommandText): boolean {
+// What one word of a git command can name: itself, or the value of an option (`--output=x`, `-ox`).
+const namedByGitWord = (word: string): string[] => [word, word.slice(word.indexOf("=") + 1), ...(/^-[^-]/u.test(word) ? [word.slice(2)] : [])];
+
+function leavesTargetOpen(reason: string, { command, powerShell }: CommandText, hasGitWords: boolean): boolean {
   if (typeof command !== "string") return true;
   const said = floorReason(reason, true);
-  if (said?.code !== "uncertain-target") return FILLED_IN.test(command.replace(PLAIN_QUOTE, "")) || OTHER_FOLDER.test(command);
+  // A repository change names no target here; the words of its git command are judged by themselves.
+  if (said?.code !== "uncertain-target") return !hasGitWords;
   const target = said.names?.[0];
   return powerShell === true || target === undefined || target === UNNAMED_OPERAND || !/[*?]/u.test(target) || !PLAIN_PATTERN.test(target) || DOT_NAMES_MATCH.test(command);
 }
@@ -259,8 +258,10 @@ function protectedWriteFacts({ pathFacts, paths }: ShellReasonFacts, commandText
   const written = (paths ?? []).filter(({ effect }) => effect === "write")
     // A repository's folder can lie in a protected place itself, which its `.git` would hide.
     .flatMap(({ lexical, canonical }) => [lexical, canonical].flatMap((path) => [path, path.replace(/[\\/]\.git(?:[\\/].*)?$/iu, "")]).map((path) => protectedControlEntryFor(path, (value) => value)));
-  const entries = [...new Set([pathFacts?.protectedEntry, ...written].filter((entry) => entry !== undefined))];
-  const openTarget = pathFacts?.openWrites?.some((reason) => leavesTargetOpen(reason, commandText)) === true;
+  const gitWords = gitCommandWords(commandText);
+  const named = (gitWords ?? []).flatMap((word) => word === undefined ? [] : namedByGitWord(word)).map((name) => protectedControlEntryFor(name, (value) => value));
+  const entries = [...new Set([pathFacts?.protectedEntry, ...written, ...named].filter((entry) => entry !== undefined))];
+  const openTarget = gitWords?.includes(undefined) === true || pathFacts?.openWrites?.some((reason) => leavesTargetOpen(reason, commandText, gitWords !== undefined)) === true;
   return entries.length === 0 && !openTarget ? undefined : { entries, ...(openTarget ? { openTarget } : {}) };
 }
 

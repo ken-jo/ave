@@ -14,7 +14,7 @@ it("documents the F decision as implemented", () => {
   const tree = readFileSync(new URL("../../../docs/architecture/permission-decision-tree.md", import.meta.url), "utf8");
   expect(tree).toMatch(/^ {2}EP -->\|"예, 이 정의를 이미 신뢰함"\| V$/mu);
   const rule = tree.split("\n").find(line => line.startsWith("- **Starts without isolation**"));
-  expect(rule).toContain("On Windows, where the container itself cannot hold a program, the person at this computer may also trust its exact definition");
+  expect(rule).toContain("On Windows, where the container itself cannot hold a program, the person may also trust its exact definition, here or on a paired device or computer of their own (2027-01-02)");
   expect(rule).not.toMatch(/구현 대기|pending implementation/iu);
 });
 
