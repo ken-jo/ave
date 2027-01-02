@@ -10,6 +10,7 @@ import { spawnProcessSync } from "./sync-process.js";
 
 type HomeBootOperation =
   | { operation: "create-private-directory"; parent?: string }
+  | { operation: "create-session-child"; parent: string }
   | { operation: "recover-configuration-marker" }
   | { operation: "acknowledge-home-repair"; name: string }
   | { operation: "upgrade-legacy-directory"; elevated: boolean };
@@ -42,7 +43,8 @@ function* homeBootChecks<const Code extends string>(
     const input = JSON.stringify({
       version: 1, operation, path: Buffer.from(path, "utf16le").toString("hex"), ...fields,
     });
-    const timeout = TOOL_TIMEOUT_POLICY.windowsAclHostStartupMs + TOOL_TIMEOUT_POLICY.windowsAclRequestMs;
+    const timeout = operation === "create-session-child" ? TOOL_TIMEOUT_POLICY.windowsSessionFolderCreateMs
+      : TOOL_TIMEOUT_POLICY.windowsAclHostStartupMs + TOOL_TIMEOUT_POLICY.windowsAclRequestMs;
     const output = yield* check(() => withWindowsPathKindHelper(helper => {
       const result = spawnProcessSync(helper, ["--home-boot-v1"], {
         input,

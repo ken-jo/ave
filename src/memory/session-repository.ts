@@ -1,8 +1,9 @@
+import { ensureSessionDirectory } from "./session-directory.js";
 import { preserveRecoveryCopy } from "../lib/recovery-copy.js";
 import { isValidStoredRun } from "../routines/run-shape.js";
 import { mergeScheduleRunRecords, scheduleRunKey, type RoutineRun, type ScheduleRunRecord } from "../shared/routines-types.js";
 import { hash } from "node:crypto";
-import { type BigIntStats, closeSync, constants, fchmodSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, statSync, utimesSync, writeFileSync, unlinkSync, rmSync } from "node:fs";
+import { type BigIntStats, closeSync, constants, fchmodSync, fstatSync, lstatSync, openSync, readFileSync, readdirSync, realpathSync, statSync, utimesSync, writeFileSync, unlinkSync, rmSync } from "node:fs";
 import { open, readFile, rm, stat } from "node:fs/promises";
 import { basename, join, resolve } from "node:path";
 import { resolveConversationTitle, transcriptConversationTitle, unwrapStagedText } from "../shared/conversation-title.js";
@@ -1105,7 +1106,7 @@ export class SessionRepository {
     this.sessionNamespace = openFeatureNamespace("sessions", this.aveDir, { role: "ordinary" });
     this.toolOutputArtifacts = new ToolOutputArtifactStore(this.sessionsDir);
     this.searchIndex = new SessionSearchIndex(this.aveDir);
-    mkdirSync(this.sessionsDir, { recursive: true });
+    ensureSessionDirectory(this.sessionsDir, { recursive: true });
     this.restrictSessionsDirWrites();
     this.sessionDirectoryIdentity = realpathSync(this.sessionsDir);
     this.unpublishedOutputCaptures = unpublishedCapturesByDirectory.get(this.sessionDirectoryIdentity) ?? new Map();
@@ -1950,7 +1951,7 @@ export class SessionRepository {
       throw new Error(`saveCheckpointSnapshot: invalid sessionId "${sessionId}"`);
     }
     const sessionSnapshotDir = join(this.checkpointsDir, sessionId);
-    mkdirSync(sessionSnapshotDir, { recursive: true });
+    ensureSessionDirectory(sessionSnapshotDir, { recursive: true });
     const targetPath = join(sessionSnapshotDir, `${compactNum}.jsonl`);
     await withFileLock(targetPath, async () => {
       if (isLargeSessionFile(targetPath)) throw new Error("Cannot replace a large session checkpoint");
@@ -3586,7 +3587,7 @@ export class SessionRepository {
         return;
       }
       const directory = this.toolResultArtifactsDir(sessionId);
-      mkdirSync(directory, { recursive: true, mode: 0o700 });
+      ensureSessionDirectory(directory, { recursive: true, mode: 0o700 });
       writeFileSync(join(directory, `${key}.txt`), content, { encoding: "utf-8", mode: 0o600 });
       writeFileSync(join(directory, `${key}.json`), metadata, { encoding: "utf-8", mode: 0o600 });
     };

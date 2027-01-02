@@ -2,6 +2,8 @@ import { createHash, hash } from "node:crypto";
 import { constants, lstatSync, type BigIntStats } from "node:fs";
 import { dirname, join } from "node:path";
 import { bindAveHomeFiles, openReadOnlyFile, withAveHomeAuthorityLock } from "../shared/ave-home-authority.js";
+import { runAveHomeAuthorityEffect } from "../shared/ave-home.js";
+import { ensureSessionDirectory } from "./session-directory.js";
 import { assertHostArchiveWriter } from "../shared/ave-home-configuration-access.js";
 import type { ScheduleRunRecord } from "../shared/routines-types.js";
 import { regularTranscript } from "./large-session-resume.js";
@@ -70,7 +72,11 @@ export async function archiveAndPublish(input: ArchiveInput) {
   if (!input.prepare?.transfer) assertHostArchiveWriter();
   const { folder, disk, intent, pending } = locations(home, root, id);
   for (const dir of [root, folder]) {
-    await disk.mkdir(dir, { recursive: true, mode: 0o700 });
+    if (process.platform === "win32") {
+      runAveHomeAuthorityEffect(home, folder, () => ensureSessionDirectory(dir, { recursive: true, mode: 0o700 }));
+    } else {
+      await disk.mkdir(dir, { recursive: true, mode: 0o700 });
+    }
     if (!lstatSync(dir).isDirectory()) throw new Error("Invalid checkpoint directory");
   }
   if (inspect(intent)) throw new Error("Interrupted archive requires recovery");

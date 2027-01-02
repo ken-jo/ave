@@ -1,4 +1,7 @@
 import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
+import * as home from "../../shared/ave-home.js";
+import { readWindowsDacls } from "../../shared/windows-path-facts.js";
+import { ensureSessionDirectory } from "../session-directory.js";
 import fsPromises from "node:fs/promises";
 import { createHash } from "node:crypto";
 import * as windows from "../../main/windows-paths/query-core.js";
@@ -59,6 +62,7 @@ describe("SessionRepository", () => {
 
   afterEach(async () => {
     vi.restoreAllMocks();
+    _resetAveHomePrivacyForTest();
     vi.mocked(sleep).mockReset();
     appendFault.datasync = false;
     vi.mocked(syncExistingFile).mockReset();
@@ -68,6 +72,80 @@ describe("SessionRepository", () => {
     vi.mocked(writeUtf8FileAtomic).mockImplementation(actual.writeUtf8FileAtomic);
     repository.closeSearchIndex();
     await cleanupTmpDir(temp);
+  });
+
+  describe.runIf(process.platform === "win32")("new directories under the verified home", () => {
+    const boot = (defaultOwnerIsUser?: boolean) => {
+      setAveHomePrivacyAtBoot({ home: dir, enforcement: "win32-dacl", rootIdentity: "1:2", sid: "S-1-5-21-1", defaultOwnerIsUser });
+      return vi.spyOn(home, "createWindowsSessionChild");
+    };
+
+    it.each([true, undefined])("keeps ordinary mkdir when the default is the account or unknown (%s)", async value => {
+      const create = boot(value);
+      const path = join(dir, "search");
+      ensureSessionDirectory(path, { recursive: true });
+      expect(statSync(path).isDirectory()).toBe(true);
+      const junction = join(dir, "sessions", "old-link");
+      await fsPromises.symlink(path, junction, "junction");
+      try {
+        ensureSessionDirectory(junction, { recursive: true });
+        expect(statSync(junction).ino).toBe(statSync(path).ino);
+      } finally {
+        await fsPromises.unlink(junction);
+      }
+      expect(create).not.toHaveBeenCalled();
+    });
+
+    it("keeps an existing directory link and accepts a concurrent folder without changing its ACL", async () => {
+      const create = boot(false);
+      const junction = join(dir, "legacy-link");
+      await fsPromises.symlink(join(dir, "sessions"), junction, "junction");
+      try {
+        ensureSessionDirectory(junction, { recursive: true });
+      } finally {
+        await fsPromises.unlink(junction);
+      }
+      expect(create).not.toHaveBeenCalled();
+      const destination = join(dir, "search");
+      create.mockImplementationOnce(path => {
+        mkdirSync(path);
+        writeFileSync(join(path, "survivor"), "old");
+        return "already-exists";
+      });
+      ensureSessionDirectory(destination, { recursive: true });
+      expect(create).toHaveBeenCalledExactlyOnceWith(destination, "1:2");
+      expect(readFileSync(join(destination, "survivor"), "utf8")).toBe("old");
+    });
+
+    it("uses the native user descriptor for a group default and distinguishes an existing child", () => {
+      setFixtureOwner(temp);
+      const root = join(temp, ".ave");
+      const privacy = ensureAveHomePrivate(root);
+      if (privacy.enforcement !== "win32-dacl" || !privacy.rootIdentity) throw new Error("Expected protected root");
+      expect(typeof privacy.defaultOwnerIsUser).toBe("boolean");
+      setAveHomePrivacyAtBoot({ ...privacy, defaultOwnerIsUser: false });
+      const folder = join(root, "sessions");
+      const child = join(folder, ".checkpoints");
+      ensureSessionDirectory(child, { recursive: true });
+      const facts = readWindowsDacls([folder, child]);
+      for (const entry of facts) {
+        expect(entry.dacl?.owner).toBe(privacy.sid);
+        expect(entry.dacl?.protected).toBe(true);
+      }
+      const existing = statSync(folder, { bigint: true });
+      expect(home.createWindowsSessionChild(folder, privacy.rootIdentity)).toBe("already-exists");
+      expect(statSync(folder, { bigint: true }).ino).toBe(existing.ino);
+      expect(() => home.createWindowsSessionChild(join(root, "search"), "0x0000000000000000:0x00000000000000000000000000000000")).toThrow();
+      expect(existsSync(join(root, "search"))).toBe(false);
+    });
+
+    it("surfaces an unavailable helper without silently retrying mkdir", () => {
+      const create = boot(false).mockImplementationOnce(() => { throw new Error("unavailable"); });
+      const path = join(dir, "search");
+      expect(() => ensureSessionDirectory(path, { recursive: true })).toThrow(home.WindowsSessionDirectoryError);
+      expect(create).toHaveBeenCalledExactlyOnceWith(path, "1:2");
+      expect(existsSync(path)).toBe(false);
+    });
   });
 
   describe("profile-owned transcripts", () => {

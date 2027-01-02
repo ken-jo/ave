@@ -12,7 +12,7 @@ import { DesktopImportError, DesktopIpcLoadError, loadMainStartupDependencies, o
 import { closeNativeDialogs, showNativeError } from "../desktop-approval-presentation.js";
 import { getLocale, setLocale, t, tryLoadLocaleMessages } from "../../i18n/index.js";
 import { _resetForTest } from "../../boot/dev-flags.js";
-import { AveHomeConfigurationUntrustedError } from "../../shared/ave-home.js";
+import { AveHomeConfigurationUntrustedError, WindowsSessionDirectoryError } from "../../shared/ave-home.js";
 import { LlmProviderSettingsError } from "../../shared/custom-provider.js";
 import { showConfigurationBootError } from "../configuration-boot-error.js";
 import { showProviderSettingsStartupError } from "../provider-settings-startup-error.js";
@@ -428,6 +428,11 @@ describe("configuration boot refusal", () => {
       expect(caller).toContain("await acquireHostInstanceLock()");
     }
   });
+  it("shows restart guidance for a private folder failure without disclosing the path", async () => {
+    await showConfigurationBootError(new WindowsSessionDirectoryError("private path"));
+    expect(dialog.showErrorBox).toHaveBeenCalledExactlyOnceWith(t("homePrivacy.contentPendingTitle"), t("homePrivacy.helperUnavailableNotice"));
+  });
+
   it("shows the path cause and recovery instructions in English", async () => {
     setLocale("en");
     const path = join(import.meta.dirname, "fixture-home", "config");
