@@ -12,7 +12,7 @@ import { hostScriptInvocationReadPaths, isHostScriptReadPath, isWindowsWorkbookS
 import { t } from "../i18n/index.js";
 import { analyzeShell, displayShellWord, shellWordHasSingleField, staticShellWord, type PreparedShellAnalysis, type ShellWord } from "../shared/shell-analysis.js";
 import { commandLeaf, effectiveShellWords, namesCommandPath, stripCommandPath } from "../shared/shell-effective-command.js";
-import { assertStableShellEnvironmentVariable, inspectShellExecution, resolveGuestShellPath, ShellExecutionError, type EverydayGitFacts, type ShellExecutionFacts, type ShellCommandEvent } from "../shared/shell-execution.js";
+import { assertStableShellEnvironmentVariable, inspectShellExecution, resolveGuestShellPath, SHELL_STATE_COMMANDS, ShellExecutionError, type EverydayGitFacts, type ShellExecutionFacts, type ShellCommandEvent } from "../shared/shell-execution.js";
 import { pinSandboxLookups, validateSandboxPath, validateSandboxPaths } from "../sandbox/path-validator.js";
 import type { VerifiedReadPath } from "../permissions/rules/verified-read-inputs.js";
 import { observeWindowsShellDirectories } from "../permissions/admitted-obligation.js";
@@ -2826,6 +2826,8 @@ function findShellPathPolicyViolationInDecision(
         if (next === undefined || others.length > 0) break;
         started = next;
       }
+      // A runner starts programs: behind `corepack`, `enable` is its own word and no command of the shell.
+      if (SHELL_STATE_COMMANDS.has(started[0] ?? "") && runner !== "command" && runner !== "builtin") continue;
       if (runner === "find") started = started.flatMap((word) => word.includes("{}") ? found.map((name) => word.replaceAll("{}", name)) : [word]);
       // What `xargs` reads goes into the words that the transfer sends.
       if (targetProof && runner === "xargs" && ["curl", "wget"].includes(commandName(started[0] ?? ""))) targetProof.unreadTransfer = true;

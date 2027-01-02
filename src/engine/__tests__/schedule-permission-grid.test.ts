@@ -108,7 +108,7 @@ const TABLE: readonly [string, readonly [string, string, string, string, windowO
   ["wget that saves what it gets", ["XXX XXX", "XXX XXX", "AVR AAA", "XXX XXX"]],
   ["check a site", ["XVR XXX", "XVR XXX", "AVR AAA", "XVR XXX"]],
   ["check a site with a time limit", ["XVR XXX", "XVR XXX", "AVR AAA", "XVR XXX"]],
-  ["check a site behind a time limit of the shell", ["XVR XXX", "XVR XXX", "AVR AAA", "XVR XXX"]],
+  ["check a site behind a time limit of the shell", ["XVR XXX", "XVR XXX", "AVR AAA", "XXX XXX"]],
   ["check a site behind a proxy of its own", ["XXX XXX", "XXX XXX", "AVR AAA", "XXX XXX"]],
   ["check a site with wget, in no list", ["XVR XXX", "XVR XXX", "AVR AAA", "XXX XXX"]],
   // The stage's list has no `cd`.

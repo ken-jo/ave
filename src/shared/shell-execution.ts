@@ -9,6 +9,9 @@ import { modelShellPath } from "./shell-native-path.js";
 import { classifyWindowsSpelling } from "./windows-paths/spelling.js";
 import { analyzeShellTestExpression, parseProvenShellInteger, type ShellTestExpression } from "./shell-test-expression.js";
 
+/** Commands that only a shell has, and that change how it reads what follows. */
+export const SHELL_STATE_COMMANDS: ReadonlySet<string> = new Set(["eval", "source", ".", "exec", "builtin", "shopt", "trap", "alias", "unalias", "pushd", "popd", "continue", "return", "shift", "getopts", "mapfile", "readarray", "let", "enable", "hash"]);
+
 export interface ShellCommandEvent {
   original: ShellCommand;
   node: ShellCommand;
@@ -700,7 +703,7 @@ function inspectShellExecutionInDecision(command: string, cwd: string, facts: Sh
       else if (head === "rm" && effective.wrappers.length === 0) state.removed = [...state.removed ?? [], ...removedBy(argv, commandState)];
     }
     const knownArgv = argv.map((argument) => argument ?? "");
-    if (["eval", "source", ".", "exec", "builtin", "shopt", "trap", "alias", "unalias", "pushd", "popd", "continue", "return", "shift", "getopts", "mapfile", "readarray", "let", "enable", "hash"].includes(verb)) decline(`unsupported execution-state operation: ${verb}`, effective.words[0]);
+    if (SHELL_STATE_COMMANDS.has(verb)) decline(`unsupported execution-state operation: ${verb}`, effective.words[0]);
     if (breakControl) return [{ state, status: "success", control: breakControl }];
     if (testAnalysis?.ok) return [{ state, status: testAnalysis.expression.status }];
     if (shellBuiltin && verb === "set") {
