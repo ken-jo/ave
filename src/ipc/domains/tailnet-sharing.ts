@@ -23,18 +23,19 @@ const OPERATION_REJECTED = Object.freeze({
 });
 const UNAVAILABLE = Object.freeze({ ok: false as const, error: "tailnet-sharing-unavailable" as const });
 
-type Owner = NonNullable<IpcDeps["tailnetSharingOwnerService"]>;
+type Owner = NonNullable<ReturnType<NonNullable<IpcDeps["tailnetSharing"]>["owner"]>>;
 
 export function registerTailnetSharingHandlers(deps: IpcDeps): void {
-  const owner = deps.tailnetSharingOwnerService;
+  const current = () => deps.tailnetSharing?.owner();
   const commands = createCoreCommands();
   const { handleRead, handleChange } = createCoreChannels(commands);
   /** Main refuses what it will not send. That the service is off is the core's answer, and it comes first. */
-  const off = commands.command(`${CHANNELS.tailnetSharing.snapshot}:off`, () => owner ? null : DISABLED);
+  const off = commands.command(`${CHANNELS.tailnetSharing.snapshot}:off`, () => current() ? null : DISABLED);
   const refused = async (refusal: object) => await off({}) ?? refusal;
-  owner?.subscribe(() => announceStateChange(deps, { change: "tailnetSharing" }));
+  deps.tailnetSharing?.subscribe(() => announceStateChange(deps, { change: "tailnetSharing" }));
 
   handleRead(CHANNELS.tailnetSharing.snapshot, async () => {
+    const owner = current();
     if (!owner) return DISABLED;
     try {
       const snapshot = parseTailnetSharingSnapshot(await owner.snapshot());
@@ -47,6 +48,7 @@ export function registerTailnetSharingHandlers(deps: IpcDeps): void {
 
   const change = <A>(channel: string, accepts: (payload: unknown) => payload is A, run: (owner: Owner, input: A) => Promise<object | null>) =>
     handleChange(channel, async (body: CommandBody) => {
+      const owner = current();
       if (!owner) return DISABLED;
       try {
         return await run(owner, body as A) ?? OPERATION_REJECTED;

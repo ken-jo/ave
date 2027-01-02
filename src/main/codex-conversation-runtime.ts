@@ -372,7 +372,7 @@ interface NormalizedDynamicTools {
   readonly keys: ReadonlySet<string>;
 }
 
-const SAFE_LOCALE_ENV_NAMES = ["LANG", "LC_ALL"] as const;
+const SAFE_LOCALE_ENV_NAMES = ["LANG", "LC_ALL", "LC_CTYPE"] as const;
 // Host tools own execution; the private runtime workspace is not a model environment.
 const NO_NATIVE_ENVIRONMENTS = Object.freeze([]);
 // Descriptive lifecycle items neither authorize execution nor establish turn identity.

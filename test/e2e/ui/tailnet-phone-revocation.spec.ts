@@ -158,9 +158,7 @@ test("revoking a paired phone closes its stream and denies subsequent requests",
     const { csrf: guidanceCsrf } = await visitPhone(webUrl);
     expect(guidanceCsrf).toBeUndefined();
 
-    await access.getByTestId("tailnet-access-share-permission").selectOption("control");
     await access.getByTestId("tailnet-access-create-share").click();
-    await access.getByTestId("tailnet-access-control-confirm-accept").click();
     // The store persists the grant before publishing it to the listener's in-memory state.
     await expect(access.getByTestId("tailnet-access-shares").getByRole("button", { name: "Revoke share", exact: true })).toBeEnabled();
     await expect.poll(readState).toMatchObject({
@@ -249,6 +247,60 @@ test("revoking a paired phone closes its stream and denies subsequent requests",
     });
   } finally {
     streamAbort.abort();
+    await teardownSeededElectron(ctx);
+  }
+});
+
+test("the guide, switching off and switching on again work in one run", async () => {
+  test.setTimeout(120_000);
+  const bin = test.info().outputPath("phone-cli");
+  await mkdir(bin, { recursive: true });
+  await writeFile(join(bin, process.platform === "win32" ? "tailscale.exe" : "tailscale"), "", { mode: 0o700 });
+  const port = await availableLoopbackPort();
+  const ctx = await launchSeededElectron({
+    mainEntry: fileURLToPath(new URL("./tailnet-phone-cli-fixture.mjs", import.meta.url)),
+    historyRows: [{ role: "user", content: "Phone sharing fixture", createdAt: Date.now() }],
+    sessionTitle: "Phone sharing fixture",
+    settings: buildE2eBaseSettings(true, "en"),
+    launchArgs: process.platform === "linux" ? ["--password-store=basic"] : [],
+    launchEnv: {
+      PATH: [bin, process.env.PATH].filter(Boolean).join(delimiter),
+      AVE_TAILNET_FIXTURE_ENTRY: MAIN_ENTRY,
+      AVE_TAILNET_FIXTURE_LOGIN: PHONE_LOGIN,
+      AVE_TAILNET_OBSERVER_PORT: String(port),
+      AVE_TAILNET_WEB_ORIGIN: PHONE_ORIGIN,
+    },
+  });
+  const webUrl = `http://127.0.0.1:${port}${WEB_PATH}`;
+  try {
+    await setWindowSize(ctx.app, 1200, 860, ctx.page);
+    const settings = await openInlineSettings(ctx.app, ctx.page, "remote-surfaces");
+    await settings.getByTestId("connections-tab-remote").click();
+    await settings.getByTestId("connection:tailnet:toggle").click();
+    const access = settings.getByTestId("tailnet-access-content");
+    await access.getByTestId("tailnet-setup-connect").click();
+    await expect(access.getByTestId("tailnet-setup-done")).toBeVisible();
+    await visitPhone(webUrl);
+    await access.getByTestId("tailnet-access-pairings").getByRole("button", { name: "Activate", exact: true }).click();
+    await access.getByTestId("tailnet-access-create-share").click();
+    await expect(access.getByTestId("tailnet-access-shares")).toBeVisible();
+    expect((await visitPhone(webUrl)).canControl).toBe(true);
+
+    await access.getByTestId("tailnet-setup-close").click();
+    await expect(access).toBeHidden();
+    await settings.getByTestId("connection:tailnet:toggle").click();
+    await access.getByTestId("tailnet-setup-manual-toggle").click();
+    await access.getByTestId("tailnet-observer-enabled").click();
+    await access.getByTestId("tailnet-observer-apply").click();
+    await expect.poll(() => visitPhone(webUrl).then(() => "open", () => "closed")).toBe("closed");
+    await expect(access.getByTestId("tailnet-access-shares")).toHaveCount(0);
+    await expect(access.getByTestId("tailnet-setup-status")).toHaveCount(0);
+
+    await access.getByTestId("tailnet-observer-enabled").click();
+    await access.getByTestId("tailnet-observer-apply").click();
+    await expect.poll(() => visitPhone(webUrl).then(({ canControl }) => canControl, () => "closed")).toBe(true);
+    await expect(access.getByTestId("tailnet-access-shares")).toBeVisible();
+  } finally {
     await teardownSeededElectron(ctx);
   }
 });
