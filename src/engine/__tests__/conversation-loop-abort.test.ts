@@ -163,7 +163,7 @@ describe("turn owner lifetime", () => {
     Object.defineProperty(loop.deps.memoryManager.sessions, "turnOwnerSignal", { get: () => owner.signal });
     return {
       lose() { owner.abort(new Error("Profile owner lost")); },
-      confirm() { owner = new AbortController(); },
+      restoreOwner() { owner = new AbortController(); },
     };
   }
 
@@ -198,7 +198,7 @@ describe("turn owner lifetime", () => {
     const claim = vi.fn(async () => async () => {});
     Object.defineProperty(loop.deps.memoryManager.sessions, "beginOwnedTurn", { value: claim });
     owner.lose();
-    owner.confirm();
+    owner.restoreOwner();
     const result = await turnExtensionPolicyContext.run({ allowExternalHooks: true, ownerSignal: parent },
       () => loop.runTurn("ask", undefined, undefined, userKeyboardTurn()));
     expect(result.stopReason).toBe("interrupted");
@@ -255,7 +255,7 @@ describe("turn owner lifetime", () => {
       expect(loop.getHistory().getMessages().at(-1)?.meta).toMatchObject({ interrupted: true });
       expect((await run()).stopReason).toBe("interrupted");
       expect(requests).toHaveLength(1);
-      owner.confirm();
+      owner.restoreOwner();
       expect(await run()).toMatchObject({ text: "next", stopReason: "end_turn" });
       expect(owners[0]?.aborted).toBe(true);
       expect(owners[1]?.aborted).toBe(false);

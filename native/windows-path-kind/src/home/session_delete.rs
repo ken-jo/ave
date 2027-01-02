@@ -347,7 +347,7 @@ pub(super) fn retire_session(
             }
         }
         for dir in pinned.into_iter().flatten() {
-            dir.remove()?;
+            dir.discard_tree()?;
         }
     } else {
         require(grant())?;

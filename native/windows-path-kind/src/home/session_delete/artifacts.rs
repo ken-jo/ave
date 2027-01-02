@@ -227,9 +227,9 @@ impl Folder {
         Ok(())
     }
 
-    pub(super) fn remove(mut self) -> Result<()> {
+    pub(super) fn discard_tree(mut self) -> Result<()> {
         for child in self.subfolders {
-            child.remove()?;
+            child.discard_tree()?;
         }
         if let Some(i) = self.files.iter().position(|file| file.journal.is_some()) {
             let last = self.files.len() - 1;
