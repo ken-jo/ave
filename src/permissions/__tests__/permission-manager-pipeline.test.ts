@@ -757,6 +757,8 @@ describe("permission manager pipeline integration", () => {
     ["rm -rf .", ["X='rm -rf .'; $X", "X='rm -rf'; $X .", "X='-rf .'; rm $X"]],
     ["rm -rf .git", ["X='rm -rf .git'; $X"]],
     ["cat .env", ["X='cat .env'; $X"]],
+    ["cp a.txt b.txt", ["X='cp a.txt b.txt'; $X"]],
+    ["cp a.txt .mcp.json", ["X='cp a.txt .mcp.json'; $X"]],
     // These filters leave nothing out.
     ["rm -rf .", ["find . -name '*' -exec rm -rf {} +", "find . ! -name keep -exec rm -rf {} +", "find . -not -name keep -type d -exec rm -rf {} +"]],
     // What is read counts like what is deleted, and so does a file that is sent.
@@ -773,6 +775,11 @@ describe("permission manager pipeline integration", () => {
       return ([undefined, "unavailable"] as const).map((approvalSurface) => manager.checkDetailed("bash", "builtin", "shell", undefined, { ruleSubject: { kind: "shell", dialect: "bash", command, cwd: directory }, invocationCwd: directory, shellExecution: { runsSandboxed: true }, ...(approvalSurface ? { approvalSurface } : {}) }).decision);
     });
     for (const line of lines) expect(answers(line), line).toEqual(answers(bare));
+  });
+
+  it.each(["X='mkdir -p d'; $X", "X='touch a'; $X", "X='tar xf a.tar'; $X"])("runs %s in Allow mode, where the line shows the whole command", (command) => {
+    manager.setMode("allow");
+    expect(manager.checkDetailed("bash", "builtin", "shell", undefined, { ruleSubject: { kind: "shell", dialect: "bash", command, cwd: directory }, invocationCwd: directory, shellExecution: { runsSandboxed: true } }).decision).toBe("allow");
   });
 
   it("does not read a line of many thousand characters, and asks or refuses instead", () => {
