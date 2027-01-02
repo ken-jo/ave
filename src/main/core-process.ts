@@ -40,6 +40,7 @@ export class CoreProcess {
     private readonly shared = false,
     private readonly onReplaced?: () => void,
     private readonly observe?: (event: EpochEvent, epoch: number) => void,
+    private readonly sessionControl = false,
   ) {
     if (!isAbsolute(executable) || !Number.isSafeInteger(deadlineMs) || deadlineMs < 1 || deadlineMs > 0x7fff_ffff) {
       throw new Error("Invalid core launch parameters");
@@ -113,6 +114,7 @@ export class CoreProcess {
       await session.start({
         deadlineMs: this.deadlineMs, epoch, nonce: key.toString("hex"),
         ...(this.windowsConfigurationRoot !== undefined ? { windowsConfigurationRoot: this.windowsConfigurationRoot } : {}),
+        ...(this.sessionControl === true ? { sessionControl: true } : {}),
         latchedBootVerdict: null,
         capabilities: { browser: false, dialogs: false, terminal: "main" },
         host: {
@@ -192,6 +194,29 @@ export class CoreProcess {
       throw new CoreProtocolError("channel-closed", "Upload owner changed");
     }
     return this.#active.transport.sendUploadPart(transaction, index, part, signal, scratch);
+  }
+
+  sessionTurn(epoch: number, sessionId: string, ticket: number): Promise<number> {
+    return this.#control(epoch, session => session.sessionTurn(sessionId, ticket, this.deadlineMs));
+  }
+
+  sessionLocalApi(epoch: number, operation: CoreWindowsLocalApiOperation, digest: string): Promise<boolean> {
+    return this.#control(epoch, session => session.sessionLocalApi(operation, digest, this.deadlineMs));
+  }
+
+  sessionRemoteTurn(epoch: number, operation: CoreWindowsRemoteTurnOperation, binding: string, ticket: number): Promise<number | null> {
+    return this.#control(epoch, session => session.sessionRemoteTurn(operation, binding, ticket, this.deadlineMs));
+  }
+
+  async #control<T>(epoch: number, call: (session: CoreSession) => Promise<T>): Promise<T> {
+    const active = this.#active;
+    if (!this.sessionControl || this.#state !== "ready" || epoch !== this.#epoch || !active ||
+        (this.windowsConfigurationRoot !== undefined && active.profile !== "held")) {
+      throw new CoreProtocolError("channel-closed", "Session control unavailable");
+    }
+    const result = await call(active.session);
+    if (this.#state !== "ready" || this.#active !== active) throw new CoreProtocolError("channel-closed", "Session control changed");
+    return result;
   }
 
   async windowsTurn(epoch: number, sessionId: string, ticket: number): Promise<number> {

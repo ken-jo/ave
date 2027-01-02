@@ -113,6 +113,7 @@ export class CoreSession {
   #windowsLocalApi = false;
   #windowsRemoteTurn = false;
   #windowsTurn = false;
+  #sessionControl = false;
 
   constructor(transport: CoreTransport, onClosed?: (reason: CoreCloseReason) => void) {
     this.#channel = new CoreFrameChannel(transport, "main");
@@ -177,6 +178,10 @@ export class CoreSession {
     if (this.#state !== "new" || params.host.singleInstanceLock || params.latchedBootVerdict !== null) {
       throw new CoreProtocolError("core-internal", "Control session cannot take ownership");
     }
+    const control = params.sessionControl;
+    if (control !== undefined && control !== true) {
+      throw new CoreProtocolError("frame-malformed", "Invalid session control request");
+    }
     const root = params.windowsConfigurationRoot;
     if (root !== undefined && (typeof root !== "string" || !root || root.length > 32767 * 4 || root.length % 4 !== 0 ||
       !/^[0-9a-f]+$/u.test(root))) {
@@ -197,6 +202,11 @@ export class CoreSession {
         if (configuration !== undefined && typeof configuration !== "boolean" || (configuration === true) !== (root !== undefined)) {
           throw new CoreProtocolError("frame-malformed", "Unexpected Windows configuration capability");
         }
+        const offered = result.capabilities.sessionControl;
+        if (offered !== undefined && typeof offered !== "boolean" || (offered === true) !== (control === true)) {
+          throw new CoreProtocolError("frame-malformed", "Unexpected session control capability");
+        }
+        this.#sessionControl = offered === true;
         this.#windowsQuery = result.capabilities.windowsQuery === true;
         this.#windowsConfiguration = configuration === true;
         this.#windowsProfile = this.#windowsConfiguration && result.capabilities.windowsProfile === true;
@@ -205,7 +215,7 @@ export class CoreSession {
         this.#windowsTurn = this.#windowsProfile && result.capabilities.windowsTurn === true;
         return result.coreVersion;
       });
-      const lifecycleOnly = !this.#windowsQuery && !this.#windowsConfiguration;
+      const lifecycleOnly = !this.#windowsQuery && !this.#windowsConfiguration && !this.#sessionControl;
       this.#waitingReady = this.#nextId++;
       await this.#exchange(this.#waitingReady, coreNotification("main", "initialized", { epoch }), deadlineMs, reply => {
         if (reply.kind !== "notification" || reply.frame.method !== "core/ready" || reply.frame.params.services !== "ready" ||
@@ -260,42 +270,70 @@ export class CoreSession {
     if (status === "refused") throw new CoreProtocolError("core-internal", "Profile lock refused");
   }
 
-  async windowsTurn(sessionId: string, ticket: number, deadlineMs: number): Promise<number> {
-    if (!this.#windowsTurn || this.#state !== "ready") throw new CoreProtocolError("channel-closed", "Turn owner unavailable");
+  windowsTurn(sessionId: string, ticket: number, deadlineMs: number): Promise<number> {
+    return this.#turn("core/windowsTurn", sessionId, ticket, deadlineMs);
+  }
+
+  sessionTurn(sessionId: string, ticket: number, deadlineMs: number): Promise<number> {
+    return this.#turn("core/sessionTurn", sessionId, ticket, deadlineMs);
+  }
+
+  async #turn(method: "core/windowsTurn" | "core/sessionTurn", sessionId: string, ticket: number, deadlineMs: number): Promise<number> {
+    const enabled = method === "core/sessionTurn" ? this.#sessionControl : this.#windowsTurn;
+    if (!enabled || this.#state !== "ready") throw new CoreProtocolError("channel-closed", "Turn owner unavailable");
     if (typeof sessionId !== "string" || !sessionId || sessionId.length > 249 ||
         !Number.isInteger(ticket) || ticket < 0 || ticket > 0xffff_ffff) {
       throw new CoreProtocolError("frame-malformed", "Invalid turn request");
     }
     const id = this.#nextId++;
-    const issued = await this.#exchange(id, coreRequest("main", id, "core/windowsTurn", { sessionId, ticket, deadlineMs }),
+    const issued = await this.#exchange(id, coreRequest("main", id, method, { sessionId, ticket, deadlineMs }),
       deadlineMs, reply => turnReceipt(reply, ticket));
     if (issued === null) throw new CoreProtocolError("core-internal", "Turn ownership refused");
     return issued;
   }
 
-  async windowsLocalApi(operation: CoreWindowsLocalApiOperation, digest: string, deadlineMs: number): Promise<boolean> {
-    if (!this.#windowsLocalApi || this.#state !== "ready") throw new CoreProtocolError("channel-closed", "Local API owner unavailable");
+  windowsLocalApi(operation: CoreWindowsLocalApiOperation, digest: string, deadlineMs: number): Promise<boolean> {
+    return this.#localApi("core/windowsLocalApi", operation, digest, deadlineMs);
+  }
+
+  sessionLocalApi(operation: CoreWindowsLocalApiOperation, digest: string, deadlineMs: number): Promise<boolean> {
+    return this.#localApi("core/sessionLocalApi", operation, digest, deadlineMs);
+  }
+
+  async #localApi(method: "core/windowsLocalApi" | "core/sessionLocalApi", operation: CoreWindowsLocalApiOperation, digest: string, deadlineMs: number): Promise<boolean> {
+    const enabled = method === "core/sessionLocalApi" ? this.#sessionControl : this.#windowsLocalApi;
+    if (!enabled || this.#state !== "ready") throw new CoreProtocolError("channel-closed", "Local API owner unavailable");
     if ((operation !== "open" && operation !== "check" && operation !== "close") ||
         !validDigest(digest)) {
       throw new CoreProtocolError("frame-malformed", "Invalid local API request");
     }
     const id = this.#nextId++;
-    return this.#exchange(id, coreRequest("main", id, "core/windowsLocalApi", { operation, digest, deadlineMs }), deadlineMs, reply => {
+    return this.#exchange(id, coreRequest("main", id, method, { operation, digest, deadlineMs }), deadlineMs, reply => {
       const result = reply.kind === "result" ? reply.frame.result : undefined;
       if (record(result) && Object.keys(result).length === 1 && typeof result.accepted === "boolean") return result.accepted;
       throw new CoreProtocolError("frame-malformed", "Invalid local API receipt");
     });
   }
 
-  async windowsRemoteTurn(operation: CoreWindowsRemoteTurnOperation, binding: string, ticket: number, deadlineMs: number): Promise<number | null> {
-    if (!this.#windowsRemoteTurn || this.#state !== "ready") throw new CoreProtocolError("channel-closed", "Remote turn owner unavailable");
+  windowsRemoteTurn(operation: CoreWindowsRemoteTurnOperation, binding: string, ticket: number, deadlineMs: number): Promise<number | null> {
+    return this.#remoteTurn("core/windowsRemoteTurn", operation, binding, ticket, deadlineMs);
+  }
+
+  sessionRemoteTurn(operation: CoreWindowsRemoteTurnOperation, binding: string, ticket: number, deadlineMs: number): Promise<number | null> {
+    return this.#remoteTurn("core/sessionRemoteTurn", operation, binding, ticket, deadlineMs);
+  }
+
+  async #remoteTurn(method: "core/windowsRemoteTurn" | "core/sessionRemoteTurn", operation: CoreWindowsRemoteTurnOperation,
+    binding: string, ticket: number, deadlineMs: number): Promise<number | null> {
+    const enabled = method === "core/sessionRemoteTurn" ? this.#sessionControl : this.#windowsRemoteTurn;
+    if (!enabled || this.#state !== "ready") throw new CoreProtocolError("channel-closed", "Remote turn owner unavailable");
     if ((operation !== "register" && operation !== "cancel" && operation !== "finish") ||
         !validDigest(binding) || !Number.isInteger(ticket) || ticket > 0xffff_ffff ||
         (operation === "register" ? ticket !== 0 : ticket <= 0)) {
       throw new CoreProtocolError("frame-malformed", "Invalid remote turn request");
     }
     const id = this.#nextId++;
-    return this.#exchange(id, coreRequest("main", id, "core/windowsRemoteTurn", { operation, binding, ticket, deadlineMs }),
+    return this.#exchange(id, coreRequest("main", id, method, { operation, binding, ticket, deadlineMs }),
       deadlineMs, reply => turnReceipt(reply, ticket));
   }
 

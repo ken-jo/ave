@@ -17,13 +17,15 @@ const launch = {
   },
 } as const;
 
-function pair(options: { localApi?: boolean; remoteTurn?: boolean; turn?: boolean; profile?: boolean; windowsConfiguration?: boolean; windowsQuery?: boolean; badReceipt?: boolean; wrongId?: boolean; badReady?: boolean } = {}) {
+function pair(options: { sessionControl?: boolean | string; localApi?: boolean; remoteTurn?: boolean; turn?: boolean; profile?: boolean;
+  windowsConfiguration?: boolean; windowsQuery?: boolean; badReceipt?: boolean; wrongId?: boolean; badReady?: boolean } = {}) {
   const [a, b] = LoopbackTransport.pair();
   const session = new CoreSession(a);
   const peer = new CoreFrameChannel(b, "core");
   const requests: CoreRequestId[] = [];
   const queries: unknown[] = [];
-  const capabilities: Record<string, boolean> = { lifecycle: true };
+  const capabilities: Record<string, boolean | string> = { lifecycle: true };
+  if (options.sessionControl !== undefined) capabilities.sessionControl = options.sessionControl;
   if (options.localApi) capabilities.windowsLocalApi = true;
   if (options.remoteTurn) capabilities.windowsRemoteTurn = true;
   if (options.turn) capabilities.windowsTurn = true;
@@ -33,7 +35,7 @@ function pair(options: { localApi?: boolean; remoteTurn?: boolean; turn?: boolea
   peer.onFrame(message => {
     if (message.kind === "notification" && message.frame.method === "initialized") {
       peer.send(coreNotification("core", "core/ready", {
-        services: "ready", bootStatus: { lifecycleOnly: Boolean(options.windowsQuery || options.windowsConfiguration) === Boolean(options.badReady) },
+        services: "ready", bootStatus: { lifecycleOnly: Boolean(options.windowsQuery || options.windowsConfiguration || options.sessionControl) === Boolean(options.badReady) },
       }));
     }
     if (message.kind !== "request") return;
@@ -47,6 +49,9 @@ function pair(options: { localApi?: boolean; remoteTurn?: boolean; turn?: boolea
         break;
       case "core/windowsSessionIndex":
       case "core/windowsSessionSearch":
+      case "core/sessionLocalApi":
+      case "core/sessionRemoteTurn":
+      case "core/sessionTurn":
       case "core/windowsLocalApi":
       case "core/windowsRemoteTurn":
       case "core/windowsTurn":
@@ -68,6 +73,72 @@ function pair(options: { localApi?: boolean; remoteTurn?: boolean; turn?: boolea
   });
   return { session, peer, requests, queries, transport: a };
 }
+
+describe("session control negotiation", () => {
+  const requested = { ...launch, sessionControl: true } as const;
+  const malformed = { code: "frame-malformed" };
+  const digest = "ab".repeat(32);
+
+  it("accepts only explicit opt-in and requires matching capabilities before initialized", async () => {
+    const invalid = pair();
+    const send = vi.spyOn(invalid.transport, "send");
+    for (const value of [false, null, "true"]) {
+      await expect(invalid.session.start({ ...launch, sessionControl: value as true })).rejects.toMatchObject(malformed);
+    }
+    expect(send).not.toHaveBeenCalled();
+    invalid.session.close();
+    for (const offered of [undefined, false, "true", true]) {
+      const { session, transport } = pair({ sessionControl: offered });
+      const sent = vi.spyOn(transport, "send");
+      await expect(session.start(offered === true ? launch : requested)).rejects.toMatchObject(malformed);
+      expect(sent).toHaveBeenCalledTimes(1);
+    }
+    await expect(pair({ sessionControl: true, badReady: true }).session.start(requested)).rejects.toMatchObject(malformed);
+  });
+
+  it("keeps control and Windows capabilities independent and validates requests before sending", async () => {
+    const legacy = pair({ windowsConfiguration: true, profile: true, turn: true, remoteTurn: true, localApi: true });
+    await legacy.session.start({ ...launch, windowsConfigurationRoot: "4300" });
+    const closed = { code: "channel-closed" };
+    await expect(legacy.session.sessionTurn("s", 0, 500)).rejects.toMatchObject(closed);
+    await expect(legacy.session.sessionLocalApi("open", digest, 500)).rejects.toMatchObject(closed);
+    await expect(legacy.session.sessionRemoteTurn("register", digest, 0, 500)).rejects.toMatchObject(closed);
+    expect(legacy.requests).toEqual([]);
+    await legacy.session.shutdown(500);
+
+    const { session, requests, peer, queries } = pair({ sessionControl: true });
+    await session.start(requested);
+    await expect(session.windowsTurn("s", 0, 500)).rejects.toMatchObject(closed);
+    await expect(session.windowsLocalApi("open", digest, 500)).rejects.toMatchObject(closed);
+    await expect(session.windowsRemoteTurn("register", digest, 0, 500)).rejects.toMatchObject(closed);
+    await expect(session.sessionTurn("", 0, 500)).rejects.toMatchObject(malformed);
+    await expect(session.sessionLocalApi("open", digest.toUpperCase(), 500)).rejects.toMatchObject(malformed);
+    await expect(session.sessionRemoteTurn("cancel", digest, 0, 500)).rejects.toMatchObject(malformed);
+    expect(requests).toEqual([]);
+    const turn = session.sessionTurn("s", 0, 500);
+    const api = session.sessionLocalApi("check", digest, 500);
+    const remote = session.sessionRemoteTurn("cancel", digest, 7, 500);
+    await Promise.resolve();
+    expect(queries).toEqual([
+      { sessionId: "s", ticket: 0, deadlineMs: 500 },
+      { operation: "check", digest, deadlineMs: 500 },
+      { operation: "cancel", binding: digest, ticket: 7, deadlineMs: 500 },
+    ]);
+    peer.send({ jsonrpc: "2.0", id: requests[0], result: { ticket: null } });
+    peer.send({ jsonrpc: "2.0", id: requests[1], result: { accepted: false } });
+    peer.send({ jsonrpc: "2.0", id: requests[2], result: { ticket: null } });
+    await expect(turn).rejects.toMatchObject({ code: "core-internal" });
+    await expect(api).resolves.toBe(false);
+    await expect(remote).resolves.toBeNull();
+    const settle = session.sessionTurn("s", 7, 500);
+    await Promise.resolve();
+    peer.send({ jsonrpc: "2.0", id: requests[3], result: { ticket: 8 } });
+    await expect(settle).rejects.toMatchObject(malformed);
+    await expect(session.sessionTurn("s", 0, 500)).rejects.toMatchObject(closed);
+    expect(requests).toHaveLength(4);
+    session.close();
+  });
+});
 
 describe("Windows configuration ownership", () => {
   const configured = { ...launch, windowsConfigurationRoot: "43003a005c006100" };

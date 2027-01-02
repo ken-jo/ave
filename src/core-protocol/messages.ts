@@ -78,6 +78,8 @@ export interface InitializeParams extends CoreRequestParams {
   readonly host: CoreHostFacts;
   /** Windows opt-in only. The host binds this epoch to the configuration root encoded as lowercase UTF-16LE hex. */
   readonly windowsConfigurationRoot?: string;
+  /** Request the three session control methods for this epoch. */
+  readonly sessionControl?: true;
   readonly capabilities: CoreMainCapabilities;
   /** The first core's latched boot confinement verdict, or null on the first start. A restarted core may only narrow it. */
   readonly latchedBootVerdict: JsonObject | null;
@@ -119,6 +121,16 @@ export type CoreWindowsQueryResult =
 
 export type CoreWindowsLocalApiOperation = "open" | "check" | "close";
 export type CoreWindowsRemoteTurnOperation = "register" | "cancel" | "finish";
+
+export type CoreTurnParams = CoreRequestParams & { readonly sessionId: string; readonly ticket: number };
+export type CoreTurnResult = { readonly ticket: number | null };
+export type CoreLocalApiParams = CoreRequestParams & { readonly operation: CoreWindowsLocalApiOperation; readonly digest: string };
+export type CoreLocalApiResult = { readonly accepted: boolean };
+export type CoreRemoteTurnParams = CoreRequestParams & {
+  readonly operation: CoreWindowsRemoteTurnOperation;
+  readonly binding: string;
+  readonly ticket: number;
+};
 
 /** A fresh 128-bit lowercase hex transaction binds a prepare to its grant or cancellation. */
 export type CoreWindowsConfigurationParams = CoreRequestParams & { readonly transaction: string } & (

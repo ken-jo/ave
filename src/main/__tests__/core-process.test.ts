@@ -13,6 +13,7 @@ vi.mock("../../../scripts/lib/windows-locked-executable.mjs", () => ({ withVerif
 import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
 
 function fixture(windowsQuery = false, profile = false, policyReply = "reviewer-allow", onReplaced?: () => void, refusals = 0, indexReply = () => "ok") {
+  const controlRequests: unknown[] = [];
   const refuseProfile = vi.fn(() => false);
   const children: {
     owner: PassThrough;
@@ -37,23 +38,28 @@ function fixture(windowsQuery = false, profile = false, policyReply = "reviewer-
       peer.methods.push(method);
       const send = (body: object) => stdout.write(`${JSON.stringify({ jsonrpc: "2.0", ...body })}\n`);
       if (method === "initialize") {
+        controlRequests.push(params.sessionControl);
         peer.epoch = params.epoch;
         peer.nonce = params.nonce;
         send({ id, result: {
           protocolVersion: params.protocolVersion, coreVersion: "test",
-          capabilities: { lifecycle: true, windowsQuery: windowsQuery && children.length === 1, windowsConfiguration: profile, windowsProfile: profile, windowsLocalApi: profile, windowsRemoteTurn: profile, windowsTurn: profile }, instanceLock: "refused:not-requested",
+          capabilities: { lifecycle: true, windowsQuery: windowsQuery && children.length === 1, windowsConfiguration: profile,
+            windowsProfile: profile, windowsLocalApi: profile, windowsRemoteTurn: profile, windowsTurn: profile,
+            ...(params.sessionControl === true ? { sessionControl: true } : {}) }, instanceLock: "refused:not-requested",
         } });
       } else if (method === "initialized") {
-        send({ method: "core/ready", params: { services: "ready", bootStatus: { lifecycleOnly: !profile && (!windowsQuery || children.length > 1) } } });
+        send({ method: "core/ready", params: { services: "ready", bootStatus: {
+          lifecycleOnly: !profile && (!windowsQuery || children.length > 1) && !controlRequests.at(-1),
+        } } });
       } else if (method === "core/windowsProfile") {
         // A shared core can still be letting go of its lock when the host returns.
         const refused = refuseProfile() || (params.operation === "resume" && refusals-- > 0);
         send({ id, result: { status: refused ? "refused" : params.operation === "confirm" ? "held" : "reserved" } });
-      } else if (method === "core/windowsLocalApi") {
+      } else if (method === "core/windowsLocalApi" || method === "core/sessionLocalApi") {
         send({ id, result: { accepted: true } });
-      } else if (method === "core/windowsRemoteTurn") {
+      } else if (method === "core/windowsRemoteTurn" || method === "core/sessionRemoteTurn") {
         send({ id, result: { ticket: params.operation === "register" ? 42 : params.ticket } });
-      } else if (method === "core/windowsTurn") {
+      } else if (method === "core/windowsTurn" || method === "core/sessionTurn") {
         send({ id, result: { ticket: 1 } });
       } else if (method === "core/windowsPolicy") {
         send({ id, result: { decision: policyReply } });
@@ -72,12 +78,62 @@ function fixture(windowsQuery = false, profile = false, policyReply = "reviewer-
   };
   const observe = vi.fn();
   const core = new CoreProcess(process.execPath, 5000, launch, profile ? "43003a005c006100" : undefined, false, onReplaced, observe);
-  return { core, children, launch, observe, refuseProfile };
+  return { core, children, launch, observe, refuseProfile, controlRequests };
 }
 
 describe("private core lifetime", () => {
+  it("discards a control reply when its owner exits in the same turn", async () => {
+    const { launch, children } = fixture();
+    const core = new CoreProcess(process.execPath, 5000, launch, undefined, false, undefined, undefined, true);
+    await core.start();
+    const accepted = core.sessionLocalApi(1, "check", "ab".repeat(32));
+    children[0].exit(1);
+    await expect(accepted).rejects.toMatchObject({ code: "channel-closed" });
+    await setImmediate();
+    expect(children[1].methods).toEqual(["initialize", "initialized"]);
+    await core.shutdown();
+  });
+
+  it.each([false, true])("renegotiates the session owner after replacement with profile=%s", async profile => {
+    const { children, launch, controlRequests } = fixture(profile, profile);
+    const core = new CoreProcess(process.execPath, 5000, launch, profile ? "43003a005c006100" : undefined,
+      false, undefined, undefined, true);
+    const digest = "ab".repeat(32);
+    const denied = async (epoch: number) => {
+      const methods = children.at(-1)?.methods;
+      const count = methods?.length;
+      const closed = { code: "channel-closed" };
+      await expect(core.sessionTurn(epoch, "s", 0)).rejects.toMatchObject(closed);
+      await expect(core.sessionLocalApi(epoch, "open", digest)).rejects.toMatchObject(closed);
+      await expect(core.sessionRemoteTurn(epoch, "register", digest, 0)).rejects.toMatchObject(closed);
+      expect(methods?.length).toBe(count);
+    };
+    await core.start();
+    for (const epoch of [1, 2]) {
+      if (epoch === 2) {
+        children[0].exit(1);
+        await setImmediate();
+      }
+      expect(core.epoch).toBe(epoch);
+      await denied(epoch - 1);
+      if (profile) {
+        await denied(epoch);
+        await core.windowsProfile(epoch, epoch === 1 ? "reserve" : "resume");
+        await denied(epoch);
+        await core.windowsProfile(epoch, "confirm");
+      }
+      await expect(core.sessionTurn(epoch, "s", 0)).resolves.toBe(1);
+      await expect(core.sessionLocalApi(epoch, "open", digest)).resolves.toBe(true);
+      await expect(core.sessionRemoteTurn(epoch, "register", digest, 0)).resolves.toBe(42);
+      expect(children[epoch - 1].methods.slice(-3)).toEqual(["core/sessionTurn", "core/sessionLocalApi", "core/sessionRemoteTurn"]);
+    }
+    expect(controlRequests).toEqual([true, true]);
+    await core.shutdown();
+    await denied(2);
+  });
+
   it("keeps every profile operation off the wire until the reader is confirmed in this epoch", async () => {
-    const { core, children } = fixture(true, true);
+    const { core, children, controlRequests } = fixture(true, true);
     const transaction = "a".repeat(32);
     const denied = async () => {
       const methods = children[children.length - 1].methods;
@@ -95,6 +151,7 @@ describe("private core lifetime", () => {
       expect(methods).toHaveLength(count);
     };
     await core.start();
+    expect(controlRequests).toEqual([undefined]);
     await expect(core.windowsProfile(1, "resume")).rejects.toMatchObject({ code: "channel-closed" });
     await expect(core.windowsProfile(1, "confirm")).rejects.toMatchObject({ code: "channel-closed" });
     expect(children[0].methods).toEqual(["initialize", "initialized"]);

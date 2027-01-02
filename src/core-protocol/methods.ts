@@ -17,14 +17,17 @@ export interface MainToCoreRequests {
   /** Reserves the profile writer and confirms the host's lifetime read guard. The same host resumes after a lost core. */
   "core/windowsProfile": { params: M.CoreRequestParams & { readonly operation: "reserve" | "resume" | "confirm" }; result: { readonly status: "reserved" | "held" | "refused" } };
   /** Ticket zero claims the session. A nonzero ticket releases that exact turn. */
-  "core/windowsTurn": { params: M.CoreRequestParams & { readonly sessionId: string; readonly ticket: number }; result: { readonly ticket: number | null } };
+  "core/windowsTurn": { params: M.CoreTurnParams; result: M.CoreTurnResult };
   /** The profile owner checks a SHA-256 digest without receiving the local API credential. */
-  "core/windowsLocalApi": { params: M.CoreRequestParams & { readonly operation: M.CoreWindowsLocalApiOperation; readonly digest: string }; result: { readonly accepted: boolean } };
+  "core/windowsLocalApi": { params: M.CoreLocalApiParams; result: M.CoreLocalApiResult };
   /** Register an opaque binding with ticket zero. Cancellation and completion require the issued ticket. */
-  "core/windowsRemoteTurn": {
-    params: M.CoreRequestParams & { readonly operation: M.CoreWindowsRemoteTurnOperation; readonly binding: string; readonly ticket: number };
-    result: { readonly ticket: number | null };
-  };
+  "core/windowsRemoteTurn": { params: M.CoreRemoteTurnParams; result: M.CoreTurnResult };
+  /** Claim or release a turn on the negotiated session control connection. */
+  "core/sessionTurn": { params: M.CoreTurnParams; result: M.CoreTurnResult };
+  /** Open, check or close a local API digest on the negotiated session control connection. */
+  "core/sessionLocalApi": { params: M.CoreLocalApiParams; result: M.CoreLocalApiResult };
+  /** Register, cancel or finish a remote turn on the negotiated session control connection. */
+  "core/sessionRemoteTurn": { params: M.CoreRemoteTurnParams; result: M.CoreTurnResult };
   /** Searches the reserved profile index without accepting a database path or SQL. */
   "core/windowsSessionSearch": { params: M.CoreRequestParams & { readonly request: string }; result: { readonly response: string } };
   /** Stages and commits bounded index work for the reserved profile. */
@@ -242,6 +245,9 @@ const MAIN_TO_CORE_REQUESTS = {
   "core/windowsLocalApi": true,
   "core/windowsRemoteTurn": true,
   "core/windowsTurn": true,
+  "core/sessionTurn": true,
+  "core/sessionLocalApi": true,
+  "core/sessionRemoteTurn": true,
   "core/windowsSessionSearch": true,
   "core/windowsSessionIndex": true,
   "core/windowsPolicy": true,
