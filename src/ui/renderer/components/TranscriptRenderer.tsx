@@ -22,12 +22,12 @@ import { Bot, Brain, ChevronDown, ChevronRight, GitBranch, Pencil, Undo2 } from 
 import type { ChatEntry, CheckpointTrigger } from "../../../lib/chat-stream-state.js";
 import type { LLMVendor } from "../../../shared/llm-vendor-defaults.js";
 import { debugLog } from "../../../lib/debug-stream.js";
-import { formatDuration, KOREAN_DURATION_UNITS } from "../../../lib/turn-summary-format.js";
+import { formatDuration } from "../../../lib/turn-summary-format.js";
 import { highlightText } from "../utils/html-preview.js";
 import { trustOriginLabel } from "../utils/trust-origin-label.js";
 import { isTurnStartEntry } from "../utils/classify-turn-entries.js";
 import { formatHhMm } from "../../../shared/format-time.js";
-import { TerminalObservationCommands, TerminalObservationPending, awaitsObservation, type ObservedTool, useTerminalObservation } from "./TerminalObservationContent.js";
+import { TerminalObservationCommands, WorkTerminalCommands, TerminalObservationPending, awaitsObservation, type ObservedTool, useTerminalObservation } from "./TerminalObservationContent.js";
 import { BrowserToolPageLines, browserPageTrail } from "./BrowserToolPageLine.js";
 import { SafetyFilterSummary } from "./SafetyFilterNote.js";
 import { AssistantCard } from "./AssistantCard.js";
@@ -543,12 +543,14 @@ function renderTurn({
   // Cached turns contribute siblings to one list. A schedule line can cross a turn boundary
   // and a filtered group can disappear without reparenting any surviving row.
   const rendered: React.ReactElement[] = [];
-  const pushTerminalCommands = (groups: ChatEntry[], key: string): void => {
+  const pushTerminalCommands = (groups: ChatEntry[], key: string,
+    work?: Pick<React.ComponentProps<typeof WorkTerminalCommands>, "work" | "streaming" | "forceOpen">): void => {
     const tools = groups.flatMap((entry) => entry.kind === "tool_group" ? entry.tools : []);
     const toolIds = new Set(tools.flatMap((tool) => tool.toolUseId ? [tool.toolUseId] : []));
     const commands = terminalObservation.commands.filter((command) => toolIds.has(command.toolUseId));
     if (commands.length > 0) {
-      rendered.push(<TerminalObservationCommands view={view} key={key} observation={terminalObservation} commands={commands} />);
+      const shown = { view, observation: terminalObservation, commands };
+      rendered.push(work ? <WorkTerminalCommands key={key} {...shown} {...work} /> : <TerminalObservationCommands key={key} {...shown} />);
       return;
     }
     // A running shell call's commands arrive a moment after its row. Their place is kept from the start, so they move nothing when they come.
@@ -1028,6 +1030,7 @@ function renderTurn({
       // but must not remount a surviving group or move focus out of its rows.
       const groupKey = windowed ? `${turn.messageKey}:${groupStart - start}` : groupStart;
       const work = control(groupStart, "work");
+      let workRow: Parameters<typeof pushTerminalCommands>[2];
       if (groupEntries.length > 0 || groupIsActiveTurn) {
         // Prefer the turn_summary's authoritative `toolCount` over
         // groupEntries.length — the latter includes reasoning /
@@ -1064,6 +1067,8 @@ function renderTurn({
         const groupSearchRevision = groupEntries
           .map((groupEntry) => `${groupEntry.idx}:${ringClassFor(groupEntry.idx)}`)
           .join("|");
+        const forceOpen = workGroupsForceOpen || groupHasPermissionReview || groupHasCurrentSearchMatch;
+        workRow = { work, streaming: groupIsActiveTurn, forceOpen };
         rendered.push(
           <WorkGroup
             key={`wg-${currentSessionId}:${groupKey}`}
@@ -1078,7 +1083,7 @@ function renderTurn({
             )}
             progressLabel={groupIsActiveTurn ? progressLabel : undefined}
             revision={JSON.stringify([currentSessionId, processingDisplayLevel, searchHighlight, groupSearchRevision, groupRevisions])}
-            forceOpen={workGroupsForceOpen || groupHasPermissionReview || groupHasCurrentSearchMatch}
+            forceOpen={forceOpen}
           >
             {groupEntries.map((ge) => (
               <div
@@ -1094,7 +1099,7 @@ function renderTurn({
         );
       }
       const steps = activeEntries.slice(groupStart - start, i - start);
-      pushTerminalCommands(steps, `terminal-${groupKey}`);
+      pushTerminalCommands(steps, `terminal-${groupKey}`, workRow);
       pushBrowserPages(steps, `pages-${groupKey}`);
       continue;
     }
@@ -1459,7 +1464,7 @@ export function ReasoningCard({
     : entry.durationMs !== undefined && entry.durationMs >= 1000
       // Sub-second thinking says nothing a duration would add.
       ? t("reasoningCard.thoughtForDuration", {
-          duration: formatDuration(entry.durationMs, locale.startsWith("ko") ? KOREAN_DURATION_UNITS : undefined),
+          duration: formatDuration(entry.durationMs, locale),
         })
       : t("reasoningCard.thoughtCompleteTitle");
   const hasBody = entry.text.trim().length > 0;

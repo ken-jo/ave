@@ -3,9 +3,9 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { requestTerminalAt } from "../utils/app-shell-requests.js";
 import { Ban, CircleX } from "lucide-react";
 import { cn } from "../../../lib/utils.js";
-import { formatDuration, KOREAN_DURATION_UNITS } from "../../../lib/turn-summary-format.js";
+import { formatDuration } from "../../../lib/turn-summary-format.js";
 import { useTranslation } from "../../../i18n/react.js";
-import type { TranscriptView } from "../state/transcript-view.js";
+import { type TranscriptControl, type TranscriptView, useExpansion } from "../state/transcript-view.js";
 import { KeptDetails } from "./KeptDetails.js";
 import type { EgressDecisionBasis } from "../../../permissions/egress-observation.js";
 import { TOOL_TIMEOUT_POLICY } from "../../../shared/tool-timeout-policy.js";
@@ -56,11 +56,9 @@ interface TerminalObservationView {
 /** A command's state and time at the right end of its row: the one place that shows them. */
 function CommandProgress({ status, label, ms }: { status: TerminalObservedCommand["status"]; label: string; ms: number | undefined }) {
   const { locale } = useTranslation();
-  const units = locale.startsWith("ko") ? KOREAN_DURATION_UNITS : undefined;
   const running = status === "running";
   const failed = status === "failed";
   const unfinished = status === "cancelled" || status === "interrupted";
-  const seconds = Math.max(0, Math.floor((ms ?? 0) / 1_000));
   return <>
     <span data-testid="terminal-observation-status" className={cn("flex shrink-0 items-center gap-1 rounded",
       running ? "text-agent" : "text-muted-foreground",
@@ -71,8 +69,10 @@ function CommandProgress({ status, label, ms }: { status: TerminalObservedComman
           : unfinished ? <Ban aria-hidden="true" className="h-3 w-3 shrink-0" /> : null}
       {label}
     </span>
-    {ms === undefined ? null : <span className="shrink-0 tabular-nums text-muted-foreground" data-testid="terminal-observation-duration">
-      {running && seconds < 60 ? `${seconds}${units?.second ?? "s"}` : formatDuration(running ? seconds * 1_000 : ms, units)}
+    {ms === undefined ? null : <span className="shrink-0 tabular-nums text-muted-foreground" data-testid="terminal-observation-duration"
+      // A tick every second is not something to read aloud.
+      aria-hidden={running || undefined}>
+      {formatDuration(running ? Math.floor(ms / 1_000) * 1_000 : ms, locale)}
     </span>}
   </>;
 }
@@ -274,9 +274,31 @@ function commandStatusKey(command: TerminalObservedCommand): string {
       : `terminalObservation.status.${command.status}`;
 }
 
-export function TerminalObservationCommands({ observation, commands = observation.commands, view }: {
-  observation: TerminalObservationState; commands?: TerminalObservedCommand[]; view?: TranscriptView;
+/**
+ * The commands that still show while their turn's work is folded: all but the ones that finished well. One whose details the
+ * person had open when it would have folded stays until the work row is opened or closed again.
+ */
+function useUnfoldedCommands(commands: TerminalObservedCommand[], folded: boolean, view: TranscriptView | undefined): TerminalObservedCommand[] {
+  const folding = folded ? commands.filter((command) => command.status === "completed" && !command.cleanupUnverified) : [];
+  const keep = (before?: ReadonlyMap<string, boolean>) => new Map(folding.map(({ id }) =>
+    [id, before?.get(id) ?? view?.folds.get(`command:${id}`) === true]));
+  const [kept, setKept] = useState<ReadonlyMap<string, boolean>>(() => keep());
+  if (kept.size !== folding.length || folding.some(({ id }) => !kept.has(id))) setKept(keep(kept));
+  return folding.length === 0 ? commands : commands.filter((command) => !folding.includes(command) || kept.get(command.id) === true);
+}
+
+/** A settled or running turn's commands, folding with that turn's work row: both read the one open state of `work`. */
+export function WorkTerminalCommands({ work, streaming, forceOpen, ...rest }: Parameters<typeof TerminalObservationCommands>[0] & {
+  work: TranscriptControl; streaming: boolean; forceOpen: boolean;
 }) {
+  const { open } = useExpansion(work, streaming);
+  return <TerminalObservationCommands {...rest} folded={!open && !forceOpen} />;
+}
+
+export function TerminalObservationCommands({ observation, commands: all = observation.commands, view, folded = false }: {
+  observation: TerminalObservationState; commands?: TerminalObservedCommand[]; view?: TranscriptView; folded?: boolean;
+}) {
+  const commands = useUnfoldedCommands(all, folded, view);
   const { t } = useTranslation();
   const { sessionId, error } = observation;
   const running = commands.findLast((command) => command.status === "running");

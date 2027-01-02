@@ -91,7 +91,7 @@ describe("agent terminal observation view", () => {
     await open();
     await emit(snapshot(1, [command({ status: "not-run", outputTail: "", finishedAt: Date.now(), durationMs: 0,
       route: { kind: "not-run", reason: "container-runtime-unavailable", selectedRoute: { kind: "contained", backend: "seatbelt" } } })]));
-    expect(screen.getByTestId("terminal-observation-status").textContent).toBe("에이전트 명령 실행 안 됨");
+    expect(screen.getByTestId("terminal-isolated-identity").textContent).toContain("실행 안 됨");
     expect(screen.getByTestId("terminal-isolated-identity").textContent).toContain("격리 실행 폴더를 쓸 수 없음 · 다시 시작하면 대개 해결됩니다");
   });
 
@@ -177,7 +177,7 @@ describe("agent terminal observation view", () => {
       snapshot(4, [command({ command: "foreign session" })], { sessionId: "other-session" }),
       { source: "document", actor: "agent", sessionId: SESSION, target: { id: TARGET, path: "document" },
         seq: 5, ts: Date.now(), kind: "status", before: null, after: { code: "live" } });
-    expect(screen.getByTestId("terminal-observation-command").textContent).toBe("approved command");
+    expect(screen.getByTestId("terminal-observation-command-row").querySelector("summary")?.textContent).toContain("approved command");
     expect(acknowledge.mock.calls.filter(([request]) => request.action === "rendered").map(([request]) => request.seq)).toEqual([2]);
   });
 
@@ -320,6 +320,80 @@ describe("conversation-owned inline terminal commands", () => {
     { kind: "tool_group", groupId: "second-group", groupIds: ["second-group"], status: "done", tools: [{ toolUseId: "tool-two", name: "bash", displayOrder: 0, status: "done" }] },
     { kind: "assistant", text: "second answer", phase: "final", createdAt: 450 },
   ];
+  const openWork = () => {
+    for (const group of screen.getAllByTestId("work-group")) fireEvent.click(within(group).getAllByRole("button")[0]!);
+  };
+  const shownCommands = () => screen.queryAllByTestId("terminal-observation-command-row").map((row) => row.getAttribute("data-command-id"));
+
+  describe("folding with the turn's work", () => {
+    const turn = (done: boolean): ChatEntry[] => [
+      { kind: "user", text: "build it", createdAt: 100 },
+      { kind: "tool_group", groupId: "g", groupIds: ["g"], status: done ? "done" : "running",
+        tools: [{ toolUseId: "tool-one", name: "bash", displayOrder: 0, status: done ? "done" : "running" }] },
+      ...(done ? [{ kind: "assistant", text: "built", phase: "final", createdAt: 200 } as ChatEntry] : []),
+    ];
+    const chat = (done: boolean) => <TooltipProvider><TranscriptRenderer entries={turn(done)} streaming={!done} currentSessionId={SESSION} observeTerminal /></TooltipProvider>;
+    const start = async () => {
+      const view = render(chat(false));
+      await waitFor(() => expect(acknowledge).toHaveBeenCalledWith({ action: "subscribe-terminal", sessionId: SESSION }));
+      await emit(snapshot(1));
+      expect(shownCommands()).toEqual(["command-one"]);
+      return view;
+    };
+    const done = { status: "completed", exitCode: 0, finishedAt: Date.now(), durationMs: 900, canPrefill: true } as const;
+
+    it("keeps a finished command while the turn runs, folds it with the work and shows it again with the work", async () => {
+      const view = await start();
+      await emit(snapshot(2, [command(done)]));
+      expect(shownCommands()).toEqual(["command-one"]);
+      view.rerender(chat(true));
+      expect(screen.queryByTestId("terminal-observation-content")).toBeNull();
+      openWork();
+      expect(shownCommands()).toEqual(["command-one"]);
+      expect(screen.getByRole("button", { name: ko["terminalObservation.openInTerminal"] })).toBeTruthy();
+      openWork();
+      expect(shownCommands()).toEqual([]);
+    });
+
+    it("keeps a background command and folds it when it finishes after the turn", async () => {
+      const view = await start();
+      await emit(snapshot(2, [command({ backgroundShellId: "shell-one" })]));
+      view.rerender(chat(true));
+      expect(shownCommands()).toEqual(["command-one"]);
+      expect(screen.getByTestId("terminal-observation-status").textContent).toBe(ko["terminalObservation.backgroundRunning"]);
+      await emit(snapshot(3, [command(done)]));
+      expect(shownCommands()).toEqual([]);
+    });
+
+    it.each([
+      ["failed", { status: "failed", exitCode: 1 }],
+      ["cancelled", { status: "cancelled" }],
+      ["interrupted", { status: "interrupted" }],
+      ["not known to have stopped", { status: "completed", cleanupUnverified: true }],
+    ] as const)("keeps a command that is %s", async (_name, end) => {
+      const view = await start();
+      await emit(snapshot(2, [command({ ...done, ...end }), command({ ...done, id: "fine" })]));
+      view.rerender(chat(true));
+      expect(shownCommands()).toEqual(["command-one"]);
+    });
+
+    it("leaves a command whose details the person opened until they fold the work themselves", async () => {
+      const view = await start();
+      const row = screen.getByTestId<HTMLDetailsElement>("terminal-observation-command-row");
+      row.open = true;
+      fireEvent(row, new Event("toggle"));
+      await emit(snapshot(2, [command(done)]));
+      view.rerender(chat(true));
+      expect(shownCommands()).toEqual(["command-one"]);
+      row.open = false;
+      fireEvent(row, new Event("toggle"));
+      expect(shownCommands()).toEqual(["command-one"]);
+      openWork();
+      openWork();
+      expect(shownCommands()).toEqual([]);
+    });
+  });
+
   it("places commands beside their turns and schedule records between turns", async () => {
     render(<TooltipProvider><TranscriptRenderer
       entries={entries}
@@ -344,6 +418,8 @@ describe("conversation-owned inline terminal commands", () => {
         route: { kind: "not-run", reason: "denied" } }),
       command({ id: "foreign", toolUseId: "not-in-transcript", command: "foreign-command" }),
     ]));
+    expect(shownCommands()).toEqual(["second", "refused"]);
+    openWork();
     const rows = screen.getAllByTestId("terminal-observation-command-row");
     expect(rows).toHaveLength(3);
     const [first, second, refused] = rows;
@@ -367,7 +443,7 @@ describe("conversation-owned inline terminal commands", () => {
     expect(secondBlock.getByRole("button", { name: ko["terminalObservation.openInTerminal"] })).toBeTruthy();
   });
 
-  it("marks each tool row with how its observed command ran", async () => {
+  it("says how a command ran on the command, not again on its tool row", async () => {
     render(<TooltipProvider><TranscriptRenderer entries={entries} streaming={false} currentSessionId={SESSION} observeTerminal /></TooltipProvider>);
     await waitFor(() => expect(acknowledge).toHaveBeenCalledWith({ action: "subscribe-terminal", sessionId: SESSION }));
     expect(screen.queryByTestId("tool-sandbox")).toBeNull();
@@ -375,8 +451,11 @@ describe("conversation-owned inline terminal commands", () => {
       command({ status: "completed", exitCode: 0 }),
       command({ id: "second", toolUseId: "tool-two", turnId: "turn-two", status: "completed", exitCode: 0, sandbox: { mode: "unconfined", detail: "explicit-host" } }),
     ]));
-    for (const group of screen.getAllByTestId("work-group")) fireEvent.click(within(group).getAllByRole("button")[0]!);
-    expect(screen.getAllByTestId("tool-sandbox").map((chip) => chip.getAttribute("data-sandbox-mode"))).toEqual(["isolated", "unconfined"]);
+    openWork();
+    expect(screen.getAllByTestId("tool-row-header")).toHaveLength(2);
+    expect(screen.queryByTestId("tool-sandbox")).toBeNull();
+    expect(screen.getAllByTestId("terminal-isolated-identity")).toHaveLength(1);
+    expect(screen.getAllByTestId("terminal-approved-host-identity")).toHaveLength(1);
   });
 
   it("keeps the output of a command open while its row is out of the page", async () => {
@@ -390,6 +469,7 @@ describe("conversation-owned inline terminal commands", () => {
       await emit(snapshot(1, [command({ status: "completed", exitCode: 0 })]));
       const row = () => screen.queryByTestId<HTMLDetailsElement>("terminal-observation-command-row");
       act(() => windowNavigation(host)?.around(1));
+      openWork();
       await act(async () => {
         row()?.querySelector("summary")?.click();
         await new Promise((done) => setTimeout(done)); // The details element reports its change in a later task.
@@ -410,6 +490,7 @@ describe("conversation-owned inline terminal commands", () => {
     const { rerender } = render(view(true));
     await waitFor(() => expect(subscriptions()).toBe(1));
     await emit(snapshot(1, [command({ command: "first-command", status: "completed", exitCode: 0, outputTail: "kept output\n" })]));
+    openWork();
     const row = screen.getByTestId("terminal-observation-command-row") as HTMLDetailsElement;
     fireEvent.click(row.querySelector("summary")!);
     expect(row.open).toBe(true);

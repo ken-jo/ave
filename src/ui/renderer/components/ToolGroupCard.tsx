@@ -154,10 +154,11 @@ function LiveToolOutput({ tool }: { tool: Extract<ChatEntry, { kind: "tool_group
  * predates the per-tool timer instrumentation).
  */
 function ToolDurationBadge({ durationMs }: { durationMs?: number }) {
+  const { locale } = useTranslation();
   // Hiding on a missing or nonsensical duration is this badge's own rule, not the formatter's — `formatDuration` renders
   // `0s` for those, which would put a meaningless stopwatch on the row.
   if (typeof durationMs !== "number" || !Number.isFinite(durationMs) || durationMs < 0) return null;
-  const label = formatDuration(durationMs);
+  const label = formatDuration(durationMs, locale);
   return (
     <span
       className="shrink-0 font-mono text-tiny tabular-nums opacity-70"
@@ -178,7 +179,7 @@ function ToolDurationBadge({ durationMs }: { durationMs?: number }) {
  * (legacy stream events without per-tool start timestamps).
  */
 function RunningDurationBadge({ startedAt }: { startedAt?: number }) {
-  const { t } = useTranslation();
+  const { locale, t } = useTranslation();
   const [now, setNow] = useState<number>(() => Date.now());
   useEffect(() => {
     if (typeof startedAt !== "number") return;
@@ -187,7 +188,7 @@ function RunningDurationBadge({ startedAt }: { startedAt?: number }) {
   }, [startedAt]);
   if (typeof startedAt !== "number") return null;
   const elapsed = Math.max(0, now - startedAt);
-  const label = formatDuration(elapsed);
+  const label = formatDuration(elapsed, locale);
   return (
     <span
       className="shrink-0 font-mono text-tiny tabular-nums opacity-70"

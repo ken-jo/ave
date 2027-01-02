@@ -2,7 +2,7 @@ import { test, expect } from './fixtures';
 import { TEST_IDS, testIdSelector } from "../../../src/shared/test-ids.js";
 
 // Inject stream pairs through the production reducer to verify duration badges without live tool timing.
-test('tool duration badge renders ⏱ X.Ys after a tool completes', async ({ mainWindow }) => {
+test('tool duration badge renders its whole seconds after a tool completes', async ({ mainWindow }) => {
   await expect(mainWindow.locator(testIdSelector(TEST_IDS.composer)).first()).toBeVisible();
   await mainWindow.waitForFunction(
     () => typeof (window as unknown as { __aveChatStream?: { _emit?: unknown } })
@@ -21,5 +21,5 @@ test('tool duration badge renders ⏱ X.Ys after a tool completes', async ({ mai
   const badge = mainWindow.locator('[data-testid="tool-duration"]').first();
   await expect(badge).toBeVisible();
   await expect(badge).toContainText('⏱');
-  await expect(badge).toContainText('1.4s');
+  await expect(badge).toContainText(/⏱ 1(s|초)$/);
 });

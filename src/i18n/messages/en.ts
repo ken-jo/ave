@@ -6353,9 +6353,6 @@ export const en = {
   "savedToast.saved": "Saved",
 
   // schedulePanel
-  "schedulePanel.durationHour": "h",
-  "schedulePanel.durationMinute": "m",
-  "schedulePanel.durationSecond": "s",
   "schedulePanel.runMetrics": "{duration} · {tokens} tokens",
   "schedulePanel.add": "Add schedule",
   "schedulePanel.addShort": "Add",

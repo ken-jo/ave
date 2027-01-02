@@ -6355,9 +6355,6 @@ export const ko: Record<MessageCatalogKey, string> = {
   "savedToast.saved": "저장되었습니다",
 
   // schedulePanel
-  "schedulePanel.durationHour": "시간",
-  "schedulePanel.durationMinute": "분",
-  "schedulePanel.durationSecond": "초",
   "schedulePanel.runMetrics": "{duration} · {tokens} 토큰",
   "schedulePanel.add": "스케줄 추가",
   "schedulePanel.addShort": "추가",
