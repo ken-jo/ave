@@ -925,6 +925,7 @@ export function normalizeSessionMetadata(raw: Record<string, unknown>): SessionM
     : undefined;
   const subAgentSuspensionReason = raw.subAgentSuspensionReason === "budget"
     || raw.subAgentSuspensionReason === "question"
+    || raw.subAgentSuspensionReason === "provider"
     ? raw.subAgentSuspensionReason
     : undefined;
   const subAgentSuspensionPrompt = normalizeMetadataString(

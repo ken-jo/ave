@@ -929,7 +929,7 @@ async function runTurnInSpan(
         : undefined;
     // Only a sent guidance row survives retirement. Persist its receipts with
     // the row so a failed save cannot consume mail the next attempt still needs.
-    if (result.initialProviderUnavailable && options.resumeGuidanceReceipts && reportRow?.meta?.failedTurn
+    if ((result.initialProviderUnavailable || result.providerFailurePasses) && options.resumeGuidanceReceipts && reportRow?.meta?.failedTurn
       && reportRow.meta.hostInputKind === "guidance") {
       self.history.updateRowMeta(reportRow, { resumeGuidanceReceipts: options.resumeGuidanceReceipts });
     }

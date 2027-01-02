@@ -75,7 +75,8 @@ function backgroundResultText(
   if (!result.suspension) return summary;
   const requestedInput = result.suspension.reason === "question"
     ? result.suspension.prompt ?? "answer the sub-agent question"
-    : "send any message to continue, or treat this partial result as done";
+    : result.suspension.reason === "provider" ? `${t("be_agentSpawn.providerPausedGuidance")} resumeId: ${childSessionId}`
+      : "send any message to continue, or treat this partial result as done";
   return `${summary}\n\n[Input required: ${requestedInput}]`;
 }
 
@@ -384,6 +385,7 @@ export function createAgentSpawnTool(deps: AgentSpawnToolDeps): Tool {
                 parentAuthoredTask: instructions,
                 originSessionId,
                 background,
+                continuable: true,
                 projectRoot: ctx.cwd,
                 ...(ctx.conversationAnswers && { conversationAnswers: ctx.conversationAnswers }),
               },
@@ -476,11 +478,14 @@ export function createAgentSpawnTool(deps: AgentSpawnToolDeps): Tool {
         const result = await run();
         // FAILED and REJECTED remain errors even when runTurn returns a result.
         const { taskState, status } = emitTerminalFrame(result);
-        if (status === "error") {
+        if (status === "error" || !result.ok && result.suspension) {
           // Preserve the same child for authorized resume failures; only transient causes invite identical retries.
           // Host refusals are permanent, while deterministic remote rejection requires changed request conditions.
           const resumeFields = ((): Record<string, unknown> => {
             const { resumeRefusal } = result;
+            if (result.suspension) {
+              return { resumeId: result.suspension.resumeId, resumeGuidance: t("be_agentSpawn.providerPausedGuidance") };
+            }
             if (resumeRefusal !== undefined) {
               return { resumeRefusal, resumeGuidance: t(refusalGuidance[resumeRefusal]) };
             }

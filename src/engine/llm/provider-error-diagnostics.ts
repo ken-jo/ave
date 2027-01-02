@@ -1,5 +1,5 @@
 import type { StreamEvent } from "./types.js";
-import type { ErrorCategory } from "./error-classifier.js";
+import { isPermanentProxyFailure, type ErrorCategory } from "./error-classifier.js";
 import { isRecord } from "../../shared/is-record.js";
 import { errorMessageOrSerialized } from "../../shared/error-message.js";
 import { scrubDiagnosticSecrets } from "../../shared/dlp.js";
@@ -11,6 +11,16 @@ export function confirmedUnavailable(event: Extract<StreamEvent, { type: "error"
     && !event.usage && [classification, event.classification, info.classification].every(
       value => value === undefined || value === "network" || value === "unknown",
     );
+}
+
+/** A failure that passes by itself: the service is down or busy, the connection broke, or a limit holds for a while. */
+export function isPassingProviderFailure({ classification, providerError: info }: {
+  classification?: string; providerError?: ProviderErrorDiagnostics;
+}): boolean {
+  if (info?.isRetryable === false || isPermanentProxyFailure(info?.messagePreview ?? "")) return false;
+  const status = info?.statusCode;
+  return classification === "network" || classification === "rate-limit"
+    || classification === "unknown" && status !== undefined && (status >= 500 || status === 408);
 }
 
 // Keep the structured event when the fallback chain exhausts its attempts.

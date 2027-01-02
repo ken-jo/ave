@@ -237,7 +237,7 @@ export function projectSubAgentResultState(
     runState = "rejected";
   } else if (result.stopReason === "interrupted") {
     runState = "interrupted";
-  } else if (!result.ok) {
+  } else if (!result.ok && result.suspension?.reason !== "provider") {
     runState = "error";
   } else if (result.suspension || result.incomplete === true || result.stopReason === "round-cap") {
     runState = "waiting";

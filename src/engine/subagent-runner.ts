@@ -209,6 +209,8 @@ export function fromPersistedToolScope(
 export interface SubAgentSpawnInput {
   title: string;
   instructions: string;
+  /** The caller can continue the child by its id, so a passing failure of the model service pauses it. */
+  continuable?: boolean;
   /** Host-visible run id created by the `agent_spawn` tool. */
   spawnId?: string;
   /** Parent `agent_spawn` tool_use id, persisted as the reload join key. */
@@ -843,6 +845,9 @@ const QUESTION_SUSPENSION_PROMPT_FALLBACK =
 const BUDGET_SUSPENSION_PROMPT =
   "Send any message to continue, or treat the partial result as done.";
 
+const PROVIDER_SUSPENSION_PROMPT =
+  "The model service failed in passing. The sub-agent's history and finished tool calls are saved. Say what is left to do, and it goes on from there.";
+
 function createBudgetSuspension(resumeId: string): SubAgentSuspension {
   return {
     reason: "budget",
@@ -879,7 +884,7 @@ function normalizeResultSuspension(result: SubAgentSpawnResult): void {
       suspension.prompt,
       suspension.reason === "question"
         ? QUESTION_SUSPENSION_PROMPT_FALLBACK
-        : BUDGET_SUSPENSION_PROMPT,
+        : suspension.reason === "provider" ? PROVIDER_SUSPENSION_PROMPT : BUDGET_SUSPENSION_PROMPT,
     ),
   };
 }
@@ -3111,6 +3116,8 @@ export class SubAgentRunner {
     signal: AbortSignal;
     callbacks: SubAgentSpawnCallbacks | undefined;
     unregister: () => void;
+    /** Rounds the child may still run, now and later. Undefined: nobody can continue this child. */
+    roundsLeft?: number;
     options: Pick<RunTurnOptions,
       "maxRounds" | "claimRound" | "delegatedTask" | "initialGuidance" | "resumeGuidanceReceipts"
       | "a2aCausalContext" | "approvalReasonPrefix" | "inputOrigin">;
@@ -3212,6 +3219,11 @@ export class SubAgentRunner {
       failureReason = summary;
     }
     const suspensionSessionId = spawn ? child.sessionId : childSessionId;
+    const initialProviderUnavailable = !spawn && stopReason === "stream-error" && output?.initialProviderUnavailable
+      && !output.projectWorkRevoked && toolCallCount === 0 && turnCount === 0;
+    // A failed run, and yet one that goes on: the history holds every finished round, so nothing is sent or run again.
+    const pausedByProvider = !initialProviderUnavailable && stopReason === "stream-error" && output?.providerFailurePasses === true
+      && !output.projectWorkRevoked && args.roundsLeft !== undefined && turnCount < args.roundsLeft;
     return {
       summary,
       toolCallCount,
@@ -3221,8 +3233,9 @@ export class SubAgentRunner {
       ok,
       ...(ok ? {} : { error: failureReason ?? summary }),
       ...(stopReason ? { stopReason } : {}),
-      ...(!spawn && stopReason === "stream-error" && output?.initialProviderUnavailable && !output.projectWorkRevoked
-        && toolCallCount === 0 && turnCount === 0 ? { initialProviderUnavailable: true } : {}),
+      ...(initialProviderUnavailable ? { initialProviderUnavailable: true as const } : {}),
+      ...(pausedByProvider
+        ? { suspension: { reason: "provider" as const, prompt: PROVIDER_SUSPENSION_PROMPT, resumeId: suspensionSessionId } } : {}),
       ...(spawn && output?.endTrustOrigin ? { endTrustOrigin: output.endTrustOrigin } : {}),
       ...(spawn && output?.onlyFileReads ? { onlyFileReads: true as const } : {}),
       ...(spawn && output?.allToolCallsRefused ? { allToolCallsRefused: true as const } : {}),
@@ -3679,6 +3692,7 @@ export class SubAgentRunner {
       callbacks,
       unregister: unregisterSpawnChild,
       spawn: { input, stageScope, stageChild: !!stageParent },
+      ...(input.continuable && !executionPolicy && !stageParent && !input.unattendedStage ? { roundsLeft: this.cumulativeRoundsCeiling() } : {}),
       options: {
         maxRounds: cappedRounds,
         claimRound,
@@ -4511,6 +4525,7 @@ export class SubAgentRunner {
       signal: cancellation.signal,
       callbacks,
       unregister: unregisterResumeChild,
+      ...(executionPolicy ? {} : { roundsLeft: remainingRounds }),
       options: {
         maxRounds: cappedRounds,
         claimRound,

@@ -1,3 +1,4 @@
+import { isPassingProviderFailure } from "../llm/provider-error-diagnostics.js";
 import { floorFromFileReads, type TurnContent } from "../../shared/turn-content.js";
 import { nobodyToAsk, startedOnCommandLine, type TurnStart } from "../../shared/turn-start.js";
 import { reasonToLeave, refusesImages, type StuckWatch } from "../orchestrator.js";
@@ -200,6 +201,7 @@ export async function queryLoop(
     toolCalls: TurnToolCall[];
     allToolCallsRefused?: true;
     initialProviderUnavailable?: true;
+    providerFailurePasses?: true;
     guidanceStepLimitReached?: true;
     usage?: TokenUsage;
     stopReason?: TurnStopReason;
@@ -350,6 +352,7 @@ export async function queryLoop(
         toolCalls: TurnToolCall[];
         allToolCallsRefused?: true;
         initialProviderUnavailable?: true;
+        providerFailurePasses?: true;
         guidanceStepLimitReached?: true;
         usage?: TokenUsage;
         stopReason?: TurnStopReason;
@@ -1501,6 +1504,7 @@ export async function queryLoop(
               toolCalls: allToolCalls,
               usage: turnUsage,
               stopReason: "stream-error",
+              ...(self.sessionKind === "subagent" ? { providerFailurePasses: true } : {}),
             });
           }
         }
@@ -1521,6 +1525,7 @@ export async function queryLoop(
         return withServingIdentity({
           text: stream.userMessage, toolCalls: allToolCalls, usage: turnUsage, stopReason: "stream-error",
           ...(self.sessionKind === "subagent" && initialProviderUnavailable ? { initialProviderUnavailable: true } : {}),
+          ...(self.sessionKind === "subagent" && isPassingProviderFailure(stream) ? { providerFailurePasses: true } : {}),
         });
       }
 

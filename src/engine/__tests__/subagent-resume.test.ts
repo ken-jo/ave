@@ -3584,7 +3584,7 @@ describe("SubAgentRunner.resume — re-hydration (PR-C)", () => {
   });
 
   it.each(["unverified", "non-retryable", "partial", "reasoning", "tool", "completed", "after execution", "storage failure"])(
-    "does not reopen a helper on an unsafe provider 503 (%s)", async mode => {
+    "does not put a helper back to where it waited on an unsafe provider 503 (%s)", async mode => {
       const { subStore, runner, toolRegistry } = makeNoopRunner();
       const origin = "5ac841fb-8d77-4d14-8003-94d151fa5346";
       const spawn = patchProvider(waitingSpawnProvider());
@@ -3617,16 +3617,65 @@ describe("SubAgentRunner.resume — re-hydration (PR-C)", () => {
       expect(result).toMatchObject(mode === "storage failure"
         ? { ok: false, error: "cannot restore suspension" } : { ok: false, stopReason: "stream-error" });
       if (mode === "after execution") expect(result.toolCallCount).toBe(1);
-      expect(subStore.sessions.loadSessionMetadata(id)?.subAgentTaskState).toBe("TASK_STATE_FAILED");
-      if (mode === "after execution" || mode === "partial") {
-        const blocked = cleanSpawnProvider();
-        const restore = patchProvider(blocked);
-        const retry = await makeRunner(toolRegistry, makeSubStore()).resume(id, "retry", "waiting", undefined, origin).finally(restore);
-        expect(retry).toMatchObject({ ok: false, resumeRefusal: "invalid" });
-        expect(blocked.turnsServed).toBe(0);
-      }
+      // It has begun: it goes on from its history then. Without a sure sign that the failure passes, it has ended.
+      const goesOn = !["unverified", "non-retryable", "storage failure"].includes(mode);
+      const saved = subStore.sessions.loadSessionMetadata(id);
+      expect(saved?.subAgentTaskState).toBe(goesOn ? "TASK_STATE_INPUT_REQUIRED" : "TASK_STATE_FAILED");
+      expect(saved?.subAgentSuspensionReason).toBe(goesOn ? "provider" : undefined);
+      const later = cleanSpawnProvider();
+      const restore = patchProvider(later);
+      const retry = await makeRunner(toolRegistry, makeSubStore()).resume(id, "retry", "waiting", undefined, origin).finally(restore);
+      expect(retry).toMatchObject(goesOn ? { ok: true } : { ok: false, resumeRefusal: "invalid" });
+      expect(later.turnsServed).toBe(goesOn ? 1 : 0);
     },
   );
+
+  const lost = { type: "error", error: "fetch failed: ECONNRESET" } as const;
+  const limited = {
+    type: "error", error: "HTTP 429 Too Many Requests",
+    providerError: { origin: "provider", statusCode: 429, isRetryable: true, messagePreview: "Too Many Requests" },
+  } as const;
+  it.each([["503", unavailable, "live"], ["lost connection", lost, "restart"], ["limit", limited, "live"]] as const)(
+    "goes on with the same helper after a passing failure in the middle of its work (%s)", async (_name, failure, mode) => {
+      const { subStore, toolRegistry } = makeNoopRunner();
+      const noop = vi.fn(async () => ({ output: "ok", isError: false }));
+      toolRegistry.register({ ...noopTool("step"), execute: noop });
+      const start = (store: MemoryManager) => new SubAgentRunner({
+        parentDeps: { ...buildLoopDeps(toolRegistry), permissionManager: new PermissionManager(join(tmpHome, "passing-failure-permissions.json")) },
+        toolRegistry, subAgentMemoryManager: store,
+      });
+      const runner = start(subStore);
+      const origin = "5ac841fb-8d77-4d14-8003-94d151fa5346";
+      const call = (id: string): StreamEvent[] => [{ type: "tool_call", id, name: "step", input: {} }, { type: "message_complete", stopReason: "tool_use" }];
+      const context = { cwd: process.cwd(), extraAllowedDirectories: [], metadata: { sessionId: origin, spawnDepth: 0 } };
+      const run = async (on: typeof runner, input: Record<string, unknown>, provider: ScriptedProvider) => {
+        const restore = patchProvider(provider);
+        return createAgentSpawnTool({ getRunner: () => on, emit: () => {} }).execute(input, context).finally(restore);
+      };
+      // The second answer breaks off inside a call, which must not run.
+      const first = await run(runner, { title: "work", instructions: "original work", sourceTools: ["step"] },
+        new ScriptedProvider([call("one"), [{ type: "text_delta", text: "half an answer" }, { type: "tool_call", id: "two", name: "step", input: {} }, failure]]));
+      const told = JSON.parse(first.output);
+      expect(first.isError).toBe(true);
+      expect(told).toMatchObject({ taskState: "TASK_STATE_INPUT_REQUIRED", resumeGuidance: t("be_agentSpawn.providerPausedGuidance") });
+      expect(told).not.toHaveProperty("freshSpawnFailed");
+      expect(noop).toHaveBeenCalledTimes(1);
+      expect(subStore.sessions.loadSessionMetadata(told.resumeId)).toMatchObject({ subAgentSuspensionReason: "provider" });
+
+      const store = mode === "restart" ? makeSubStore() : subStore;
+      const next = mode === "restart" ? start(store) : runner;
+      // It can fail again after more work, and still goes on.
+      const again = await run(next, { resumeId: told.resumeId, instructions: "the rest" }, new ScriptedProvider([call("three"), [failure]]));
+      expect(JSON.parse(again.output)).toMatchObject({ resumeId: told.resumeId, resumeGuidance: t("be_agentSpawn.providerPausedGuidance") });
+      const last = cleanSpawnProvider();
+      const done = await run(next, { resumeId: told.resumeId, instructions: "finish it" }, last);
+      expect(done.isError).toBe(false);
+      expect(JSON.parse(done.output)).toMatchObject({ childSessionId: told.resumeId, taskState: "TASK_STATE_COMPLETED" });
+      expect(noop).toHaveBeenCalledTimes(2);
+      const sent = JSON.stringify(last.observedMessages[0]);
+      for (const part of ["original work", "half an answer", "the rest", "finish it"]) expect(sent).toContain(part);
+      expect(sent.match(/"toolUseId":"(?:one|three)"/g)).toHaveLength(2);
+    });
 
   it.each(["missing", "scope", "correctable answer", "question 503", "background missing"])(
     "bases agent_spawn retry guidance on the saved child state (%s)", async mode => {
