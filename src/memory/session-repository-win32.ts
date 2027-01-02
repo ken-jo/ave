@@ -1,8 +1,9 @@
+import { runIndexTransaction, indexTransactionsIdle } from "./session-index-queue.js";
 import { SearchReconciliationInterrupted } from "./session-search-reconcile.js";
 import { WindowsSearchAdmission, type SearchIndexWork } from "./session-search-admission-win32.js";
 import { lstatSync, readFileSync, statSync } from "node:fs";
 import { bindWindowsActiveSession, bindWindowsCheckpointRetirement, bindWindowsDeletionMarker, bindWindowsJournal, bindWindowsMetadataOwner, bindWindowsMetadataWrite, bindWindowsSessionAppend, bindWindowsSessionDeletion, bindWindowsSessionTouch, bindWindowsSessionSearch, bindWindowsSearchRepair, bindWindowsSessionWrite, bindWindowsToolResult, hasWindowsSessionOwner, windowsJournalIdentity, withRestoredSessionOwner } from "../shared/ave-home-configuration-access.js";
-import { publishWindowsIndex, readWindowsSearchIndex, runWindowsIndex, windowsIndexIdle, type SearchOwner } from "./session-search-core-win32.js";
+import { publishWindowsIndex, readWindowsSearchIndex, type SearchOwner } from "./session-search-core-win32.js";
 import { join } from "node:path";
 import { isValidSessionId } from "../shared/session-id.js";
 import type { ScheduleRunRecord } from "../shared/routines-types.js";
@@ -31,11 +32,11 @@ function readSessionMetadataObject(path: string): Record<string, unknown> | null
   return parseCheckedSessionMetadata(raw);
 }
 
-// The probe epoch belongs to the process, not the repository. runWindowsIndex
+// The probe epoch belongs to the process, not the repository. runIndexTransaction
 // serializes native transactions, so at most one can be publishing at a time.
 let publishingIndex = false;
 function waitForPublication(): Promise<void> | undefined {
-  return publishingIndex ? windowsIndexIdle() : undefined;
+  return publishingIndex ? indexTransactionsIdle() : undefined;
 }
 
 export class WindowsSessionRepository extends SessionRepository {
@@ -100,7 +101,7 @@ export class WindowsSessionRepository extends SessionRepository {
 
   async searchIndexIdle(): Promise<void> {
     await this.admission?.idle();
-    await windowsIndexIdle();
+    await indexTransactionsIdle();
   }
 
   /** A scheduling hint only. The read still claims and checks its own admission. */
@@ -136,7 +137,7 @@ export class WindowsSessionRepository extends SessionRepository {
       };
       const owner = scope;
       if (owner && policy === "paused") {
-        return runWindowsIndex(async (): Promise<SessionSearchUnanswered> => {
+        return runIndexTransaction(async (): Promise<SessionSearchUnanswered> => {
           try { await this.syncNativeIndex(owner, policy, assertLive, readPolicy); } catch { return { unanswered: "unavailable" }; }
           return { unanswered: "off" };
         });
@@ -144,7 +145,7 @@ export class WindowsSessionRepository extends SessionRepository {
       onAdmission?.(assertLive);
       // Both sides of the asynchronous read must use the same project and kind.
       const filter = owner ? { ...options } : options;
-      return this.searchAdmittedHistory(query, filter, assertLive, signal, owner ? () => runWindowsIndex(async () => {
+      return this.searchAdmittedHistory(query, filter, assertLive, signal, owner ? () => runIndexTransaction(async () => {
         assertLive();
         if (this.needsNativeSync(policy)) await this.syncNativeIndex(owner, policy, assertLive, readPolicy);
         assertLive();
@@ -451,7 +452,7 @@ export class WindowsSessionRepository extends SessionRepository {
       owner.current();
       if (admit() !== policy || this.searchSourceWrites || revision !== this.searchSourceRevision) throw new Error("Session projection changed");
     };
-    return runWindowsIndex(async () => {
+    return runIndexTransaction(async () => {
       // The marker already covers queued projections. Only a publication
       // that began before shutdown may use the remaining owner lifetime.
       if (this.searchClosed && reason === "write") return;
@@ -754,7 +755,7 @@ export class WindowsSessionRepository extends SessionRepository {
       if (!owner) return this.reconcileAdmittedRows(current);
       let generation: string | undefined;
       return this.reconcileAdmittedRows(current, {
-        page: afterRowId => runWindowsIndex(async () => {
+        page: afterRowId => runIndexTransaction(async () => {
           current();
           const raw = await owner.read(JSON.stringify({ afterRowId }));
           current();
@@ -775,7 +776,7 @@ export class WindowsSessionRepository extends SessionRepository {
         }),
         // No source mutation or marker completion. Interrupted repairs can
         // safely leave the original missing rows for a later idle pass.
-        publish: (rows, validate) => runWindowsIndex(async () => {
+        publish: (rows, validate) => runIndexTransaction(async () => {
           if (!generation) throw new Error("Missing session index generation");
           await publishWindowsIndex(owner, validate, false, rows, generation);
         }),

@@ -1,3 +1,4 @@
+import { beginIndexPublication } from "./session-index-queue.js";
 import { randomBytes } from "node:crypto";
 import { isRecord } from "../shared/is-record.js";
 import { isValidSessionId } from "../shared/session-id.js";
@@ -8,35 +9,6 @@ import type { bindWindowsSessionSearch } from "../shared/ave-home-configuration-
 
 export type SearchOwner = NonNullable<ReturnType<typeof bindWindowsSessionSearch>>;
 type Projection = IndexedSessionInput | { remove: string };
-
-// A batch may contain several commands. Serialize at the transaction boundary,
-// including reads, so a queued command never observes an unpublished generation.
-let pending: Promise<void> | undefined;
-let publication: Promise<void> | undefined;
-let finishPublication: (() => void) | undefined;
-
-function finishTransaction(): void {
-  finishPublication?.();
-  finishPublication = undefined;
-  publication = undefined;
-}
-
-export function runWindowsIndex<T>(work: () => Promise<T>): Promise<T> {
-  const result = pending ? pending.then(work) : work();
-  const tail = result.then(finishTransaction, finishTransaction);
-  pending = tail;
-  void tail.then(() => { if (pending === tail) pending = undefined; });
-  return result;
-}
-
-/** Do not wait for a read, an inventory pass, a rebuild or the rest of the queue. */
-export function activeWindowsPublication(): Promise<void> | undefined {
-  return publication;
-}
-
-export async function windowsIndexIdle(): Promise<void> {
-  while (pending) await pending;
-}
 
 export async function publishWindowsIndex(owner: SearchOwner, current: (phase?: "begin" | "seal") => void, rebuild: boolean,
   changes: Iterable<Projection>, generation?: string): Promise<void> {
@@ -50,7 +22,7 @@ export async function publishWindowsIndex(owner: SearchOwner, current: (phase?: 
     // marker retirement in the same bounded wait, never the queued successor.
     if (op === "begin") {
       started = true;
-      if (!rebuild && generation === undefined) publication = new Promise<void>(resolve => { finishPublication = resolve; });
+      if (!rebuild && generation === undefined) beginIndexPublication();
     }
     if (await owner.update(message) !== "ok") invalid();
     current();

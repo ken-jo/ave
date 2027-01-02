@@ -1,4 +1,4 @@
-import { activeWindowsPublication } from "../memory/session-search-core-win32.js";
+import { activeIndexPublication } from "../memory/session-index-queue.js";
 import { runWithAbortableDeadline } from "../shared/abortable-deadline.js";
 import { windowsQueryCore } from "./windows-paths/query-core.js";
 import { getServiceShutdown, requireServiceShutdown } from "./service-shutdown.js";
@@ -244,7 +244,7 @@ function stopQueriesOnAbort(signal: AbortSignal): void {
 // retirement revokes it. A stalled owner must not consume the quit deadline.
 // Expiry leaves the durable repair marker and the ordinary shutdown backstop.
 async function settleSessionIndex(signal: AbortSignal): Promise<void> {
-  const pending = activeWindowsPublication();
+  const pending = activeIndexPublication();
   if (!pending || !windowsQueryCore()?.ownsProfile || signal.aborted) return;
   const result = await runWithAbortableDeadline(() => pending, { deadlineMs: 1_000, callerAbortSignal: signal });
   if (!result.ok && result.reason === "deadline") log.warn("shutdown: session index still pending at owner retirement");

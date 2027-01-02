@@ -1,4 +1,5 @@
-import { publishWindowsIndex, runWindowsIndex, activeWindowsPublication, type SearchOwner } from "../session-search-core-win32.js";
+import { runIndexTransaction, activeIndexPublication } from "../session-index-queue.js";
+import { publishWindowsIndex, type SearchOwner } from "../session-search-core-win32.js";
 import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import * as home from "../../shared/ave-home.js";
 import { readWindowsDacls } from "../../shared/windows-path-facts.js";
@@ -58,15 +59,15 @@ it.each(["row", "rebuild", "inventory", "revoked"])("only joins an incremental c
     repairStamp: () => null,
     update: async raw => {
       const { op } = JSON.parse(raw);
-      if (activeWindowsPublication()) events.push(op);
+      if (activeIndexPublication()) events.push(op);
       return kind === "revoked" && op === "seal" ? "refused" : "ok";
     },
   };
-  const work = runWindowsIndex(async () => {
+  const work = runIndexTransaction(async () => {
     await publishWindowsIndex(owner, owner.current, kind === "rebuild", [{ remove: "a" }], kind === "inventory" ? "v" : undefined);
-    if (activeWindowsPublication()) events.push("retire");
+    if (activeIndexPublication()) events.push("retire");
   });
-  const next = runWindowsIndex(async () => { expect(activeWindowsPublication()).toBeUndefined(); });
+  const next = runIndexTransaction(async () => { expect(activeIndexPublication()).toBeUndefined(); });
   if (kind === "revoked") await expect(work).rejects.toThrow();
   else await work;
   await next;

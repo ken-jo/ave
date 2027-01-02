@@ -637,14 +637,14 @@ describe("runAppShutdownCleanup ordering (critic M1)", () => {
     vi.resetModules();
     const shutdown = await configuredShutdown();
     const windows = await import("../windows-paths/query-core.js");
-    const index = await import("../../memory/session-search-core-win32.js");
+    const index = await import("../../memory/session-index-queue.js");
     const core = new windows.WindowsQueryCore("unused", "");
     const active = vi.spyOn(core, "ownsProfile", "get").mockReturnValue(true);
     const retire = vi.spyOn(core, "shutdown").mockImplementation(async () => { calls.push("ownerClosed"); });
     const selected = vi.spyOn(windows, "windowsQueryCore").mockReturnValue(core);
     const admitted = deferred<void>();
     const settling = deferred<void>();
-    const snapshot = vi.spyOn(index, "activeWindowsPublication").mockImplementation(() => {
+    const snapshot = vi.spyOn(index, "activeIndexPublication").mockImplementation(() => {
       settling.resolve();
       return admitted.promise;
     });
