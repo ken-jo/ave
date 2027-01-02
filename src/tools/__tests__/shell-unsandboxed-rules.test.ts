@@ -570,8 +570,9 @@ describe.skipIf(process.platform !== "darwin" && process.platform !== "linux")("
   it("holds what the phone page turned off for that phone and this computer until its pairing ends", () => {
     const phone = remoteConnectionFixture({ share: "phone", phone: true });
     const others = [remoteConnectionFixture({ share: "other", phone: true }), remoteConnectionFixture({ share: "a" })].map((other) => other.in(SESSION));
+    const senders = [undefined, phone.in(SESSION), ...others];
     const pm = new PermissionManager(join(dir, "permissions.json"));
-    const routes = () => [undefined, phone.in(SESSION), ...others].map((sender) => pm.conversationShellRoute(SESSION, sender));
+    const routes = () => senders.map((sender) => pm.conversationShellRoute(SESSION, sender));
     pm.setConversationShellRoute(SESSION, "host", phone.authority);
     expect(routes()).toEqual(["host", "host", "contained", "contained"]);
     pm.setConversationShellRoute(SESSION, "contained");

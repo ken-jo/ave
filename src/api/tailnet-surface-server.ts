@@ -161,8 +161,7 @@ export interface TailnetSurfaceServerOptions {
   readonly projectionStore: SharedConversationProjectionStore;
   readonly getCurrentConversationId: () => string;
   readonly isConversationBusy: () => boolean;
-  /** How many messages wait at this computer until the running answer ends, or until the person goes on after a Stop. */
-  readonly waitingMessageCount?: (conversationId: string) => number;
+  readonly waitingMessages?: (conversationId: string) => TailnetWorkReviewSnapshot["waitingMessages"];
   readonly maxConnections?: number;
   readonly maxStreamLifetimeMs?: number;
   readonly maxRequestsPerWindow?: number;
@@ -1167,14 +1166,14 @@ async function routeTailnetWebSnapshot(
     }
   }
   const output = outputSnapshot?.();
-  const waitingMessages = options.waitingMessageCount?.(scope.conversationId) ?? 0;
+  const waitingMessages = options.waitingMessages?.(scope.conversationId);
   const snapshot: TailnetObserverSnapshot = {
     ...toTailnetObserverSnapshot(options.projectionStore.snapshot(scope.conversationId, { busy: options.isConversationBusy() }), scope.value),
     ...(workReviews === undefined ? {} : { workReviews }),
     ...output,
     ...(output?.outputCards === undefined ? {} : { outputCards: nameOutputCardFiles(output.outputCards) }),
     ...(output?.questionCards === undefined ? {} : { questionCards: output.questionCards }),
-    ...(waitingMessages > 0 && { waitingMessages }),
+    ...(waitingMessages !== undefined && waitingMessages.count > 0 && { waitingMessages }),
   };
   sendTailnetWebJson(res, web, 200, {
     ok: true,
@@ -1903,6 +1902,11 @@ function renderTailnetWebDocument(nonce: string, state: TailnetWebPageState): st
     "#compose-more :is(button, label) { display: inline-flex; align-items: center; min-height: 44px; padding: 0; border: 0; background: none; font-size: 12px; font-weight: 400; cursor: pointer; color: inherit; }",
     "#compose-more label:focus-within { outline: 2px solid hsl(var(--primary)); outline-offset: 2px; }",
     "#logout { margin-inline-start: auto; }",
+    "#waiting, #isolation-effect { margin: 0; font-size: 12px; word-break: keep-all; overflow-wrap: anywhere; }",
+    "#waiting { margin-block-end: 8px; }",
+    "#compose-more #isolation { gap: 8px; }",
+    "#isolation input { inline-size: 16px; block-size: 16px; margin: 0; flex: none; accent-color: hsl(var(--primary)); }",
+    "#isolation:has(:checked) { color: hsl(var(--foreground)); }",
     ".visually-hidden { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip-path: inset(50%); border: 0; white-space: nowrap; }",
     TAILNET_WORK_REVIEW_STYLE,
     "</style>",
@@ -1928,6 +1932,7 @@ function renderTailnetWebDocument(nonce: string, state: TailnetWebPageState): st
     "<div id=\"output-retries\"></div>",
     "</section>",
     "<div id=\"compose\">",
+    "<p id=\"waiting\" class=\"muted\" role=\"status\" hidden></p>",
     "<form id=\"command\" hidden>",
     "<label class=\"visually-hidden\" for=\"input\" data-web-message=\"message\"></label>",
     "<textarea id=\"input\" rows=\"1\" autocomplete=\"off\" maxlength=\"24000\"></textarea>",
@@ -1935,10 +1940,12 @@ function renderTailnetWebDocument(nonce: string, state: TailnetWebPageState): st
     "</form>",
     "<div id=\"compose-more\" class=\"muted\">",
     "<label id=\"attach\" hidden><span id=\"attach-text\" data-web-message=\"attachImages\"></span><input id=\"attachments\" class=\"visually-hidden\" type=\"file\" accept=\"image/png,image/jpeg,image/gif,image/webp,image/bmp\" multiple></label>",
+    "<label id=\"isolation\" hidden><input id=\"isolation-off\" type=\"checkbox\" aria-describedby=\"isolation-effect\"><span id=\"isolation-text\"></span></label>",
     "<button id=\"cancel-turn\" type=\"button\" data-web-message=\"cancelTurn\" hidden></button>",
     "<span id=\"command-status\" aria-live=\"polite\"></span>",
     "<button id=\"logout\" type=\"button\" data-web-message=\"logout\"></button>",
     "</div>",
+    "<p id=\"isolation-effect\" class=\"muted\" hidden></p>",
     "</div>",
     "</div>",
     "</main>",
@@ -2026,6 +2033,42 @@ function renderTailnetWebDocument(nonce: string, state: TailnetWebPageState): st
     "    stream = null;",
     "    activeScope = null;",
     "  }",
+    "  const waiting = document.getElementById(\"waiting\");",
+    "  const isolation = document.getElementById(\"isolation\");",
+    "  const isolationOff = document.getElementById(\"isolation-off\");",
+    "  const isolationEffect = document.getElementById(\"isolation-effect\");",
+    "  document.getElementById(\"isolation-text\").textContent = message(\"inputActionBar.conversationIsolationLabel\");",
+    "  isolationEffect.textContent = message(\"inputActionBar.conversationIsolationEffect\");",
+    "  function showCompose() {",
+    "    const held = snapshot?.waitingMessages;",
+    "    const line = held ? workText(held.count === 1 ? \"waitingOne\" : \"waitingMany\", { count: held.count }) + (held.held ? \" · \" + workText(\"waitingHeld\") : \"\") : \"\";",
+    "    if (waiting.textContent !== line) waiting.textContent = line;",
+    "    waiting.hidden = line === \"\";",
+    "    isolation.hidden = snapshot?.isolationOff === undefined;",
+    "    if (!isolationOff.disabled) isolationOff.checked = snapshot?.isolationOff === true;",
+    "    isolationEffect.hidden = isolation.hidden || !isolationOff.checked;",
+    "  }",
+    "  isolationOff.addEventListener(\"change\", async () => {",
+    "    const scope = snapshot?.scope;",
+    "    if (!scope) { showCompose(); return; }",
+    "    isolationOff.disabled = true;",
+    "    showCompose();",
+    "    commandStatus.textContent = \"\";",
+    "    try {",
+    "      const response = await request(boot.workDecisionPath, {",
+    "        method: \"POST\", headers: { \"content-type\": \"application/json\" },",
+    "        body: JSON.stringify({ id: crypto.randomUUID(), scope, kind: \"isolation\", input: { off: isolationOff.checked } }),",
+    "      });",
+    "      const result = await response.json();",
+    "      if (snapshot && response.ok && result.ok) snapshot.isolationOff = isolationOff.checked;",
+    "      else if (!response.ok || !result.ok) commandStatus.textContent = workText(\"isolationFailed\");",
+    "    } catch {",
+    "      commandStatus.textContent = workText(\"submissionUnknown\");",
+    "    }",
+    "    isolationOff.disabled = false;",
+    "    showCompose();",
+    "    scheduleRefresh(false, 0);",
+    "  });",
     "  async function refresh(restart) {",
     "    try {",
     "      snapshotSequence++;",
@@ -2040,11 +2083,13 @@ function renderTailnetWebDocument(nonce: string, state: TailnetWebPageState): st
     "      if (!snapshot.busy) activeTurnId = null;",
     "      cancelTurn.hidden = activeTurnId === null || !snapshot.busy;",
     "      if (boot.canControl) command.hidden = attach.hidden = false;",
+    "      showCompose();",
     "      if (restart || activeScope !== snapshot.scope) startEvents(snapshot.scope, snapshot.cursor);",
     "    } catch (error) {",
     "      if (pageEnded) return;",
     "      snapshot = null;",
     "      command.hidden = attach.hidden = true;",
+    "      showCompose();",
     "      stopStream();",
     "      const code = error instanceof Error ? error.message : \"snapshot failed\";",
     "      const text = workText(\"snapshotFailed\", { code });",

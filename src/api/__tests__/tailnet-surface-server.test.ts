@@ -88,7 +88,7 @@ afterEach(async () => {
 });
 
 interface FixtureOptions {
-  readonly waitingMessageCount?: (conversationId: string) => number;
+  readonly waitingMessages?: Parameters<typeof startTailnetSurfaceServer>[0]["waitingMessages"];
   readonly port?: number;
   readonly probeOwnerIdentity?: () => Promise<import("../../main/tailnet-owner-policy.js").TailnetOwnerIdentityEvidence>;
   readonly ownerIdentityError?: (login: string, evidence: import("../../main/tailnet-owner-policy.js").TailnetOwnerIdentityEvidence) => import("../../shared/tailnet-sharing.js").TailnetOwnerIdentityErrorCode | null;
@@ -134,7 +134,7 @@ async function fixture(options: FixtureOptions = {}) {
     ...(options.maxWebReadRequestsPerWindow === undefined
       ? {} : { maxWebReadRequestsPerWindow: options.maxWebReadRequestsPerWindow }),
     isConversationBusy: () => false,
-    ...(options.waitingMessageCount === undefined ? {} : { waitingMessageCount: options.waitingMessageCount }),
+    ...(options.waitingMessages === undefined ? {} : { waitingMessages: options.waitingMessages }),
     ...(options.maxConnections === undefined ? {} : { maxConnections: options.maxConnections }),
     ...(options.maxStreamLifetimeMs === undefined
       ? {}
@@ -2363,7 +2363,7 @@ it("refuses the live listener through an agent egress relay while the paired Web
 interface PairedWorkOptions {
   askUserQuestionGate?: AskUserQuestionGate;
   permissionManager?: PermissionManager;
-  waitingMessageCount?: FixtureOptions["waitingMessageCount"];
+  waitingMessages?: FixtureOptions["waitingMessages"];
   readonly verifyServeTarget?: () => Promise<boolean>;
   readonly probeOwnerIdentity?: FixtureOptions["probeOwnerIdentity"];
   readonly ownerIdentityError?: FixtureOptions["ownerIdentityError"];
@@ -2390,7 +2390,7 @@ async function pairedWorkFixture(h: Awaited<ReturnType<typeof stageRunHarness>>,
   const list = vi.fn(runtime.list);
   const { server } = await fixture({
     pairedSharing: sharing.authorizer,
-    ...(options.waitingMessageCount ? { waitingMessageCount: options.waitingMessageCount } : {}),
+    ...(options.waitingMessages ? { waitingMessages: options.waitingMessages } : {}),
     ...(options.probeOwnerIdentity ? { probeOwnerIdentity: options.probeOwnerIdentity } : {}),
     ...(options.ownerIdentityError ? { ownerIdentityError: options.ownerIdentityError } : {}),
     web: { origin: WEB_ORIGIN, workDecisions: { ...runtime, list, verifyServeTarget: options.verifyServeTarget ?? (async () => true), receipts: createReceiptStore() } },
@@ -2607,10 +2607,10 @@ describe("app-control cards on the paired owner page", () => {
   }));
 
   it("says how many messages wait at the computer, and nothing when none does", async () => {
-    let waiting = 2;
-    await withPage({ waitingMessageCount: (conversationId) => conversationId === CONVERSATION_ID ? waiting : 9 }, async (page) => {
-      expect((await page.read()).waitingMessages).toBe(2);
-      waiting = 0;
+    let waiting = { count: 2, held: true };
+    await withPage({ waitingMessages: (conversationId) => conversationId === CONVERSATION_ID ? waiting : undefined }, async (page) => {
+      expect((await page.read()).waitingMessages).toEqual({ count: 2, held: true });
+      waiting = { count: 0, held: true };
       expect((await page.read()).waitingMessages).toBeUndefined();
     });
   });
@@ -2636,7 +2636,7 @@ describe("app-control cards on the paired owner page", () => {
         expect((await page.read(sendsOnly)).isolationOff).toBeUndefined();
         expect((await change({ off: true }, sendsOnly)).status).toBe(403);
         expect((await change({ off: true }, noCsrf)).status).toBe(403);
-        expect((await change({ off: true }, page.outputHeaders, "other-scope")).status).toBe(409);
+        expect((await change({ off: true }, page.outputHeaders, (await page.read()).scope.replace(/.$/u, (last) => last === "0" ? "1" : "0"))).status).toBe(409);
         for (const malformed of [{}, { off: "yes" }, { off: true, conversationId: "other" }]) expect((await change(malformed)).status).toBe(400);
         expect(permissionManager.conversationShellRoute(CONVERSATION_ID)).toBe("contained");
 
@@ -3361,11 +3361,13 @@ describe("phone work reviews", () => {
     language = "en-US",
     grantedRoles: readonly ("observer" | "controller" | "work-decision")[] = roles,
     outputSnapshot?: NonNullable<TailnetWebOptions["workDecisions"]>["outputSnapshot"],
+    waitingMessages?: FixtureOptions["waitingMessages"],
   ) {
     const sharing = pairedSharing({ observe: true, control: true });
     const received: TailnetWorkDecisionRequest[] = [];
     const decisions = new EventTarget();
     const { server } = await fixture({
+      waitingMessages,
       pairedSharing: sharing.authorizer,
       web: { origin: WEB_ORIGIN, workDecisions: {
         decide: async decision => {
@@ -3472,6 +3474,43 @@ describe("phone work reviews", () => {
       expect(browser.window.document.getElementById("work-reviews")?.hidden).toBe(true);
       expect(browser.window.document.querySelector("[data-work-kind]")).toBeNull();
       expect(requests.filter(request => request.method === "POST")).toHaveLength(0);
+    } finally {
+      browser.window.close();
+    }
+  });
+
+  it("shows what waits and the isolation switch with its warning, and asks for the change once", async () => {
+    let off: boolean | undefined = false;
+    let waiting = { count: 2, held: true };
+    let answer: () => TailnetWorkDecisionResponse = () => ({ ok: false, error: "isolation-unavailable" });
+    const { browser, received, waitForDecisions } = await openPhoneReviews([], () => answer(), "ko-KR", roles,
+      async () => () => ({ outputCards: [], isolationOff: off }), () => waiting);
+    try {
+      const at = (id: string) => browser.window.document.getElementById(id);
+      const box = at("isolation-off") as HTMLInputElement;
+      const shown = () => ({ waiting: at("waiting")?.hidden ? "" : at("waiting")?.textContent, isolation: !at("isolation")?.hidden, off: box.checked, warning: !at("isolation-effect")?.hidden });
+      const HELD = "메시지 2개 대기 중 · 메시지를 보내면 그 답변 뒤에 이어서 보냅니다";
+      await waitForPhoneDom(browser, () => expect(shown()).toEqual({ waiting: HELD, isolation: true, off: false, warning: false }));
+      expect(at("isolation")?.textContent).toBe("이 대화의 명령을 격리 없이 실행");
+
+      box.click();
+      await waitForDecisions(1);
+      expect(received[0]).toMatchObject({ kind: "isolation", input: { off: true } });
+      await waitForPhoneDom(browser, () => expect(at("command-status")?.textContent).toBe("격리 설정을 바꾸지 못했습니다. 다시 시도하세요."));
+      await waitForPhoneDom(browser, () => expect(shown()).toMatchObject({ off: false, warning: false }));
+
+      answer = () => { off = true; return { ok: true, kind: "isolation" }; };
+      box.click();
+      await waitForDecisions(2);
+      await waitForPhoneDom(browser, () => expect(shown()).toEqual({ waiting: HELD, isolation: true, off: true, warning: true }));
+      expect(at("isolation-effect")?.textContent).toContain("외부 통신 프록시는 적용되지 않으며");
+
+      waiting = { count: 1, held: false };
+      answer = () => { off = undefined; return { ok: true, kind: "isolation" }; };
+      await waitForPhoneDom(browser, () => expect(box.disabled).toBe(false));
+      box.click();
+      await waitForDecisions(3);
+      await waitForPhoneDom(browser, () => expect(shown()).toEqual({ waiting: "메시지 1개 대기 중", isolation: false, off: false, warning: false }));
     } finally {
       browser.window.close();
     }
@@ -4284,6 +4323,7 @@ describe("phone work reviews", () => {
         case "join":
         case "output-execution-card":
         case "question-card":
+        case "isolation":
         case "output-retry":
         case "requested-output": return { ok: true, kind: decision.kind };
         case "template-confirmation": return { ok: true, kind: decision.kind, pin };

@@ -107,7 +107,7 @@ describe("ConversationActivityCoordinator", () => {
       const next = activity.trackTurn(async () => { await answer.promise; return stopReason === undefined ? { ok: false, error: "no-provider" } : { ok: true, stopReason }; });
       binding.releaseAfterAnswer();
       binding.reconcile();
-      expect([deliveries, binding.waitingCount()]).toEqual([[], 1]);
+      expect([deliveries, binding.waiting()]).toEqual([[], { count: 1, held: true }]);
       answer.resolve();
       await next;
       expect(deliveries).toEqual(sent);

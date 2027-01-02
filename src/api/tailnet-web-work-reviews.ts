@@ -92,6 +92,7 @@ export async function loadTailnetWebMessages(locale: Locale): Promise<Record<str
   return Object.fromEntries(Object.entries(messages).filter(([key]) => REVIEW_MESSAGE_KEYS.has(key)
     || key.startsWith("tailnetWorkReviews.") || key.startsWith("reasonCodes.")
     || key.startsWith("workflowSchedule.") || key.startsWith("workflowTemplates.joinReason.")
+    || key === "inputActionBar.conversationIsolationLabel" || key === "inputActionBar.conversationIsolationEffect"
     || key === "toolApprovalDialog.allowOnce" || key === "toolApprovalDialog.showFullInput" || key === "toolApprovalDialog.decisionDeny"
     || key === "toolApprovalDialog.decisionAllowSession" || key === "toolApprovalDialog.rowSandbox" || key === "extensionStartCard.denyAll" || key === "extensionStartCard.confirm"));
 }

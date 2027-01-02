@@ -160,7 +160,7 @@ export interface StartTailnetObserverServerOptions {
   readonly getCurrentConversationId: () => string;
   readonly workDecisions?: Pick<TailnetWorkDecisions, "decide" | "list">;
   readonly isConversationBusy: () => boolean;
-  readonly waitingMessageCount?: (conversationId: string) => number;
+  readonly waitingMessages?: Parameters<typeof startTailnetSurfaceServer>[0]["waitingMessages"];
   // Present only in main-process composition; controller stays OFF without it.
   readonly conversationCommandPort?: ConversationCommandPort;
   // Host-owned durable controller receipt store; injectable only for lifecycle tests.
@@ -673,7 +673,7 @@ async function startForBoot(
     projectionStore: options.conversationSurfaceRuntime.sharedProjection,
     getCurrentConversationId: options.getCurrentConversationId,
     isConversationBusy: options.isConversationBusy,
-    ...(options.waitingMessageCount && { waitingMessageCount: options.waitingMessageCount }),
+    ...(options.waitingMessages && { waitingMessages: options.waitingMessages }),
     ...(pairedSharingRuntime === undefined ? {} : { pairedSharing: {
       ...pairedSharingRuntime.authorizer,
       authorize: (...args) => {

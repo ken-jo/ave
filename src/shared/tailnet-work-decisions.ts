@@ -93,7 +93,8 @@ export interface TailnetWorkReviewSnapshot {
   readonly questionCards?: readonly QuestionCardView[];
   /** Whether the commands of a turn from this page run without isolation. Absent where the person cannot choose it. */
   readonly isolationOff?: boolean;
-  readonly waitingMessages?: number;
+  /** What waits at this computer; `held` until the person goes on after a Stop or a failed answer. */
+  readonly waitingMessages?: { readonly count: number; readonly held: boolean };
   readonly outputRetries?: readonly { itemId: number; input: StageOutputRetryInput; summary: string; detail?: string; refusal?: string }[];
 }
 

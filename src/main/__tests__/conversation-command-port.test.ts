@@ -277,7 +277,7 @@ describe("ConversationCommandPort", () => {
         (args[2] as AbortSignal).addEventListener("abort", () => { resolve(completedTurn); }, { once: true });
         started();
       }));
-      const waiting = { waitingCount: () => 1, pauseForStop: vi.fn(() => { expect(runtime.activity.activeTurn()).not.toBeNull(); }), releaseAfterAnswer: vi.fn() };
+      const waiting = { waiting: () => ({ count: 1, held: false }), pauseForStop: vi.fn(() => { expect(runtime.activity.activeTurn()).not.toBeNull(); }), releaseAfterAnswer: vi.fn() };
       runtime.waitingMessages = (sessionId) => sessionId === "surface-command-session" ? waiting : undefined;
       const authority = { pairedShare: pairedShareFixture(), pairedShareGuard: { isCurrent: () => true, refreshCurrent: async () => true }, ...mark };
       const actor = createTailnetControllerActor("e".repeat(64), authority);

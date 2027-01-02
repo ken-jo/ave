@@ -222,8 +222,9 @@ export class ConversationInputBinding {
     } else if (release && !stopped && stopReason === "end_turn") queue.resume();
   }
 
-  waitingCount(): number {
-    return this.current().snapshot().rows.length;
+  waiting() {
+    const { rows, paused } = this.current().snapshot();
+    return { count: rows.length, held: paused };
   }
 
   releaseAfterAnswer(): void {
