@@ -1241,9 +1241,12 @@ export function registerChatHandlers(deps: IpcDeps): ChatRegistration {
     const { inputQueue } = group;
     if (!inputQueue) throw new ChatGroupAddressError("chat-group-closed");
     const intent = receiveUserKeyboardIntent(keyboard, keyboardTextOfCommand(command));
-    const remoteUser = environmentOf(group)?.remoteUser;
-    const typed = intent !== undefined || (typedAfar === true && remoteUser !== undefined && isRemoteConnection(remoteControllerAuthorityFor(remoteUser)));
-    return { reply: wireObject(inputQueue.command(command, true, intent, typed)) };
+    const environment = typedAfar === true ? environmentOf(group) : undefined;
+    const remote = environment && remoteControllerAuthorityFor(environment.remoteUser);
+    const ownWindow = environment && isRemoteConnection(remote)
+      ? () => environmentOf(group) === environment && !environment.ended.aborted && isRemoteControllerAuthorityCurrent(remote)
+      : undefined;
+    return { reply: wireObject(inputQueue.command(command, true, intent, intent !== undefined || ownWindow !== undefined, ownWindow)) };
   });
   ipcMain.handle(CHANNELS.chat.queueInput, async (event, command: unknown, chatGroupId: unknown, keyboard?: unknown) => {
     if (!admitHostRendererSender(event, CHANNELS.chat.queueInput)) return UNAUTHORIZED_FRAME;

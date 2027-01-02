@@ -1743,6 +1743,45 @@ describe("ave:chat:* across several main windows", () => {
       expect(typedText()).toEqual(own ? ["next"] : []);
     });
 
+    it.each(["owner", "guest", "revoked", "disconnected"] as const)("reserves fresh input during the final save only for a live owner window (%s)", async scenario => {
+      const { call, runTurn, loop, pairing, cut } = await pairedComputer(undefined, scenario === "guest" ? undefined : true);
+      const save = deferred<void>();
+      runTurn.mockImplementationOnce(async (_input, callbacks) => {
+        callbacks.onInputAdmitted?.();
+        await save.promise;
+        return { text: "", toolCalls: [], route: "default", stopReason: "interrupted" };
+      });
+      const queue = (command: unknown, keyboard = false) => call(CHANNELS.chat.queueInput, command, MAIN_CHAT_GROUP_ID, keyboard);
+      const { snapshot } = await queue({ kind: "snapshot" }) as { snapshot: { generation: string } };
+      const original = call(CHANNELS.chat.send, { ...KEYBOARD_GESTURE, input: "first" }, MAIN_CHAT_GROUP_ID);
+      await vi.waitFor(() => expect(runTurn).toHaveBeenCalledOnce());
+      const stop = call(CHANNELS.chat.abort, MAIN_CHAT_GROUP_ID);
+      try {
+        await vi.waitFor(async () => expect(await queue({ kind: "snapshot" })).toMatchObject({ stopping: true }));
+        const draft = { kind: "interrupt", ids: [], generation: snapshot.generation, draft: { text: "next" } };
+        const refused = { ok: false, error: "user-keyboard-required" };
+        expect(await queue(draft, true)).toEqual(refused);
+        const reserve = { ...draft, afterStop: true };
+        expect(await queue(reserve)).toEqual(refused);
+        expect(await queue(reserve, true)).toMatchObject(scenario === "guest" ? refused : { ok: true });
+        expect(runTurn).toHaveBeenCalledOnce();
+        if (scenario === "revoked") pairing.current = false;
+        if (scenario === "disconnected") cut.abort();
+      } finally {
+        save.resolve();
+        await Promise.all([stop, original]);
+      }
+      if (scenario === "owner") {
+        await vi.waitFor(() => expect(runTurn).toHaveBeenCalledTimes(2));
+        const options = runTurn.mock.lastCall?.find(arg => typeof arg === "object" && arg !== null && "inputOrigin" in arg) as { remoteControllerAuthority?: RemoteControllerAuthority };
+        expect(options).toMatchObject({ inputOrigin: "tailnet-surface", typedText: ["next"] });
+        expect(isRemoteControllerBoundToSession(options.remoteControllerAuthority, loop.sessionId)).toBe(true);
+      } else {
+        await new Promise(resolve => setImmediate(resolve));
+        expect(runTurn).toHaveBeenCalledOnce();
+      }
+    });
+
     it("runs a queued message as the remote user too", async () => {
       const { call, runTurn, turnOptions } = await pairedComputer();
       const { snapshot } = await call(CHANNELS.chat.queueInput, { kind: "snapshot" }, MAIN_CHAT_GROUP_ID) as { snapshot: { generation: number } };

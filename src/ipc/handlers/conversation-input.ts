@@ -168,7 +168,7 @@ function queueRefusal(result: unknown): string | undefined {
 export class ConversationInputBinding {
   private queue = new ConversationInputQueue();
   private epoch: number;
-  private intent: { ids: ReadonlySet<string>; keyboardIntent?: VerifiedUserKeyboardIntent; interrupting: boolean; afterStopId?: string } | undefined;
+  private intent: { ids: ReadonlySet<string>; keyboardIntent?: VerifiedUserKeyboardIntent; interrupting: boolean; afterStopId?: string; ownWindow?: () => boolean } | undefined;
   private stopRequested = false;
   private settlementStopRequested = false;
   private releaseRequested = false;
@@ -298,6 +298,11 @@ export class ConversationInputBinding {
     if (busy) {
       if (!this.intent) this.owner.steer?.(queue);
     } else {
+      // Do not transfer a pending remote reservation to a different window or a revoked pairing.
+      if (this.intent?.ownWindow && !this.intent.ownWindow()) {
+        this.intent = undefined;
+        queue.pause();
+      }
       const intent = this.intent;
       const claimNext = (selected?: typeof intent) => queue.tryClaim(claim => {
         const sendFromPage = this.pageSenders.get(claim.rows[0].id);
@@ -308,7 +313,7 @@ export class ConversationInputBinding {
           ...(displayText === undefined ? {} : { displayText }),
           typedText: queueTypedText(claim.rows),
           typedAddresses: queueTypedAddresses(claim.rows),
-          canEnter: () => this.canDispatch(queue),
+          canEnter: () => this.canDispatch(queue) && (selected?.ownWindow?.() ?? true),
           enter: () => {
             if (!queue.admit(claim.requestId)) return;
             if (selected && this.intent === selected) {
@@ -366,7 +371,7 @@ export class ConversationInputBinding {
   };
 
   /** `typed`: the person typed the command's words. A proof says so too, but it alone also lets a command stop a turn. */
-  command(raw: unknown, allowAppSource: boolean, keyboardIntent?: VerifiedUserKeyboardIntent, typed = keyboardIntent !== undefined) {
+  command(raw: unknown, allowAppSource: boolean, keyboardIntent?: VerifiedUserKeyboardIntent, typed = keyboardIntent !== undefined, ownWindow?: () => boolean) {
     const parsed = ConversationInputCommandSchema.safeParse(raw);
     if (!parsed.success) return { ok: false as const, error: "invalid-input" };
     const command = parsed.data;
@@ -402,7 +407,10 @@ export class ConversationInputBinding {
       case "resume": queue.resume(); break;
       case "clear": queue.clear(); break;
       case "interrupt": {
-        if (!keyboardIntent || !this.owner.stop) return { ok: false as const, error: "user-keyboard-required" };
+        // An owner on a paired desktop may reserve fresh text, never interrupt with a remote gesture.
+        if (!this.owner.stop || (!keyboardIntent && !(command.afterStop && ownWindow?.()))) {
+          return { ok: false as const, error: "user-keyboard-required" };
+        }
         if (this.intent || !this.canReserve(queue)) return { ok: false as const, error: "queue-blocked" };
         // Stop owns the old lease until persistence settles. Only a fresh, explicitly typed draft
         // may reserve the next turn. If Stop just settled, never interrupt a replacement turn.
@@ -428,7 +436,7 @@ export class ConversationInputBinding {
           return { ok: false as const, error: "invalid-input" };
         }
         const interrupting = !command.afterStop && this.owner.isBusy();
-        this.intent = { ids, keyboardIntent, interrupting, afterStopId };
+        this.intent = { ids, keyboardIntent, interrupting, afterStopId, ownWindow };
         if (interrupting) this.owner.stop();
         break;
       }
