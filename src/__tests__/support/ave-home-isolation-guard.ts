@@ -93,10 +93,15 @@ export function testSandboxPrivateBase(): string | undefined {
   return base;
 }
 
+// Every resolution of the home asks for the account home, which costs a system call. Only Node's own answer is kept: a test that
+// replaces `userInfo` may change it later.
+let accountFolder: string | undefined;
+
 function accountAveHome(): string {
   let accountHome: string;
   try {
-    accountHome = userInfo().homedir;
+    accountHome = accountFolder ?? userInfo().homedir;
+    if (userInfo === process.getBuiltinModule("node:os").userInfo) accountFolder = accountHome;
   } catch (error) {
     // Without an account-database entry, HOME is the only available home.
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
