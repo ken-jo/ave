@@ -185,6 +185,8 @@ class Lexer {
   private depth = 0;
   private grammarRecords = 0;
   private memberCalls = 0;
+  private awaitsMember = false;
+  private namesMember = false;
   // Complete command tokens remain usable for positive effects after refusal.
   readonly readable: PsCommand[] = [];
   private nullRedirects: boolean | undefined;
@@ -225,6 +227,9 @@ class Lexer {
     const pushToken = (token: PsToken): void => {
       chargeToken(token);
       tokens.push(token);
+      // Space, a line break or a comment may stand between `.` or `::` and the member.
+      this.namesMember = this.awaitsMember;
+      this.awaitsMember = token.kind === "word" && !token.quoted && /(?:\.|::)$/u.test(token.raw);
       if (this.depth === 1) this.rootPartial = tokens;
     };
     const endCommand = (): void => {
@@ -320,7 +325,7 @@ class Lexer {
       }
       const open = groupOpenAt(src, this.index);
       if (open) {
-        if (this.callsMember(open, tokens.at(-1))) this.memberCalls += 1;
+        if (this.mayCallMember(open, tokens)) this.memberCalls += 1;
         pushToken(this.parseGroup(open));
         continue;
       }
@@ -357,11 +362,17 @@ class Lexer {
     return this.rootPartial.length === 0 ? undefined : { tokens: [...this.rootPartial] };
   }
 
-  // `$x.Invoke(`, `$x.${name}(`, `$x.Invoke{`: an argument list is glued to the member. `if(`, `[Parameter(`, `]param(` and `[int](` call none.
-  private callsMember(open: PsGroup["open"], before: PsToken | undefined): boolean {
+  // A member call glues its arguments to the member. So whatever a `(` or `{` is glued to may be one, except what is known to call none:
+  // a separator, a keyword, a word operator, an attribute (`[Parameter(`) and a cast (`[int](`).
+  private mayCallMember(open: PsGroup["open"], tokens: readonly PsToken[]): boolean {
     if (open !== "(" && open !== "{" || /[\s;|&({,=+*/%<>!?.:-]/u.test(this.source[this.index - 1] ?? " ")) return false;
-    if (before?.kind !== "word") return open === "(";
-    return !/^(?:\]?[\w-]*|\[[\w.]+|(?:\[[\w.,\s[\]]+\])+)$/u.test(before.raw);
+    const before = tokens.at(-1);
+    const keyword = (token: PsToken | undefined): boolean => token?.kind === "word" && !token.quoted && CALLS_NO_MEMBER.has(token.raw.toLowerCase().replace(/^\]/u, ""));
+    // `if (…){`
+    if (before?.kind === "group") return !(open === "{" && before.open === "(" && keyword(tokens.at(-2)));
+    if (before === undefined || this.namesMember) return true;
+    const starts = /[\s;|&({,=+*/%<>!]/u.test(this.source[this.index - before.raw.length - 1] ?? " ");
+    return !(keyword(before) || WORD_OPERATOR.test(before.raw) || starts && /^(?:\[[\w.]+|(?:\[[\w.,\s[\]]+\])+)$/u.test(before.raw));
   }
 
   private parseGroup(open: PsGroup["open"]): PsGroup {
@@ -2435,6 +2446,9 @@ export function _inspectPowerShellForTest(input: ShellCommandInput, cwd?: string
 
 const POWERSHELL_KEYWORDS = new Set(["begin", "break", "catch", "continue", "data", "do", "dynamicparam", "else", "elseif", "end", "exit",
   "filter", "finally", "for", "foreach", "function", "if", "param", "process", "return", "switch", "throw", "trap", "try", "until", "while", "workflow"]);
+// What may stand glued before a `(` or `{` without a member call: the keywords and the word operators of the language.
+const CALLS_NO_MEMBER = new Set([...POWERSHELL_KEYWORDS, "in"]);
+const WORD_OPERATOR = /^-(?:not|and|or|xor|bnot|band|bor|bxor|shl|shr|f|as|is|isnot|join|[ci]?(?:eq|ne|gt|ge|lt|le|split|replace|(?:not)?(?:like|match|contains|in)))$/iu;
 // A parameter token, optionally colon-bound (`-Recurse:$x`, or `-Recurse: $x` with the value in the next token).
 const PARAMETER_TOKEN = /^-([A-Za-z_?][\w-]*)(:?)([\s\S]*)$/;
 
