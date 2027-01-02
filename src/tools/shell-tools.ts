@@ -79,7 +79,7 @@ import { resolveShellFilesystemPath } from "../shared/shell-filesystem-path.js";
 import { powerShellProviderPathReadings } from "../shared/shell-native-path.js";
 import { codeArgumentPlaces, codeNamesKeptFile } from "../permissions/rules/project-work.js";
 import { bindsPowerShellProviderPaths } from "../permissions/rules/powershell-command-policy.js";
-import { withLocalityDecision, withSharedLookups } from "../shared/local-path-io.js";
+import { withLocalityDecision, withLookupsSharedOnce, withSharedLookups } from "../shared/local-path-io.js";
 import {
   isDefinitePowerShellRecursion,
   isPowerShellParameterPrefix,
@@ -6297,7 +6297,7 @@ async function spawnPowerShellWithSandbox(
  */
 function powerShellMxcFilesystem(writePaths: readonly string[], readPolicy: ReturnType<typeof getBuiltinShellReadPolicy>,
   sensitiveDenyWrite: Awaited<ReturnType<typeof getDefaultSensitiveWriteDenyPaths>>, project?: string) {
-  const mandatory = withLocalityDecision(() => buildMandatorySandboxWritePolicy(writePaths, undefined, sensitiveDenyWrite, [], undefined, project));
+  const mandatory = withLookupsSharedOnce(() => buildMandatorySandboxWritePolicy(writePaths, undefined, sensitiveDenyWrite, [], undefined, project));
   return {
     filesystem: {
       allowWrite: [...mandatory.allowWrite, ...mandatory.closedGitContainers.flatMap(({ openStores }) => openStores)],
