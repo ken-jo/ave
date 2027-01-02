@@ -22,6 +22,696 @@ type EnBlock =
   | { kind: "list"; items: EnItem[] };
 
 const EN: Record<string, EnBlock[]> = {
+  "v0.18.0": [
+    {
+      kind: "h3",
+      text: "Before you update"
+    },
+    {
+      kind: "list",
+      items: [
+        {
+          title: "If you use Memory MCP from the marketplace, copy its file before you approve the update",
+          points: [
+            "The new Memory MCP keeps its graph in `mcp-data/memory-mcp/memory.jsonl` in Ave’s data folder and needs Ave 0.18.0 or newer. It does not move your earlier graph, so without this file it starts empty.",
+            "Stop Memory, back up the graph file you use now, copy it to that place under the name `memory.jsonl`, and only then approve the update.",
+            "Unless you set another path, the earlier file is next to the installed server program, often inside the npm cache. If you are not sure which file it is, or a file is already in the new place, put the update off. The installed version keeps working.",
+            "This is not the memory Ave uses in conversations; that one does not change."
+          ]
+        },
+        {
+          title: "Local Indexer 0.8.8 and later need Ave 0.18.0 or newer",
+          points: [
+            "Update Ave first; the marketplace then offers the new version.",
+            "A folder you add is indexed right away. Documents you already indexed stay."
+          ]
+        },
+        {
+          title: "Ave now tidies memory while you are away",
+          points: [
+            "The update switches this on once, also if it was off before. Only when saved memories changed, they are sent to the model you set, which writes a new profile and new summaries. This can add model calls.",
+            "The memories themselves stay, and you can undo a change in the memory panel. If you do not want it, switch it off in Settings → Agent setup; it then stays off."
+          ]
+        },
+        {
+          title: "If a schedule you already have changes files of its project, turn its switch on",
+          points: [
+            "In Default and Auto review, a schedule that runs with nobody there changes, deletes and moves files only with “Can change files in this project” on, apart from files that a saved project approval covers.",
+            "The switch is on for a new schedule and off for one that exists. Turn it on in the schedule’s details; for a schedule with a template, attach the template again.",
+            "Allow mode runs them as before."
+          ]
+        }
+      ]
+    },
+    {
+      kind: "h3",
+      text: "New features"
+    },
+    {
+      kind: "list",
+      items: [
+        {
+          title: "Answer approval cards and questions on the phone page",
+          points: [
+            "Open a conversation on a phone paired with this computer, allow or refuse its approval cards and answer its questions there. The first answer counts, in the window or on the phone. If you paired it with the setup guide, turn on “Accept remote commands” at the computer.",
+            "A text message you send from the phone during an answer waits and runs afterwards, and the page shows how many messages wait. A message with a picture cannot wait, so send it after the answer. If the answer to a picture did not start, you can send the same picture again.",
+            "The page also lets you run that conversation’s commands without isolation.",
+            "Changes of the mode or the rules, installing extensions and pairing can only be allowed at the computer; the phone can deny them. A page shared for viewing only gets no cards."
+          ]
+        },
+        {
+          title: "A schedule can change the files of its project and run its builds and tests",
+          points: [
+            "With “Can change files in this project” on, a schedule changes, deletes and moves files of that project without a question, also with nobody there. With its file tools it makes only changes that Ave can undo.",
+            "Protected files, secret files and files outside the project stay as they are. Only a person can turn the switch on, in Ave’s own window.",
+            "The same switch lets a schedule run builds, tests and scripts in the isolated shell, in every approval mode, also where it was on already. Ave cannot undo what a build or a script changes.",
+            "New network connections follow the approval mode, so Default refuses `npm install`. On Windows, scheduled builds and tests with nobody there are not available yet."
+          ]
+        },
+        {
+          title: "Share a result through a link",
+          points: [
+            "Share an HTML page, a picture or Markdown through ngrok, either privately with a six-digit number or publicly for anyone with the link.",
+            "HTML pages now open in the side panel."
+          ]
+        },
+        {
+          title: "Hand work to another of your computers",
+          points: [
+            "Connect it over Tailscale or ngrok in Settings → Connections and send it work for the folders you allowed.",
+            "You can also open Ave on that computer in a window of its own."
+          ]
+        },
+        {
+          title: "Turn isolation off from another computer of your own",
+          points: [
+            "From a paired computer of your own you can run one conversation’s commands without isolation, or change the isolation of shell commands and extensions in Settings → Permissions.",
+            "Isolation that you turned off for a conversation comes back when the pairing ends. A change in the settings stays.",
+            "The approval mode, rules, installing extensions and pairing are changed only at the computer itself."
+          ]
+        },
+        {
+          title: "A model that fits the task",
+          points: [
+            "In Settings → Agent setup you can choose a model for easy tasks. By default one model still does everything.",
+            "You can also pick a whole setup at once, or move yours to another computer as a file.",
+            "A model picked in a conversation now applies to that conversation only."
+          ]
+        },
+        {
+          title: "One proxy setting",
+          points: [
+            "The address you enter in Settings → Connections → Proxy applies to models, web pages, updates, the marketplace and the programs Ave starts. This is the fix announced in the 0.17.0 notes."
+          ]
+        },
+        {
+          title: "A safety filter for outside content",
+          points: [
+            "Choose a model in Agent setup and it checks web, browser, MCP and extension results before the agent reads them. It is off until you choose one."
+          ]
+        },
+        {
+          title: "Undo covers sub-agents",
+          points: [
+            "Undoing a turn also takes back the edits of the sub-agents it started."
+          ]
+        },
+        {
+          title: "The isolated shell on Windows runs your installed Node, Bun and Python",
+          points: [
+            "Their install folders are opened read-only."
+          ]
+        }
+      ]
+    },
+    {
+      kind: "h3",
+      text: "Fewer questions"
+    },
+    {
+      kind: "list",
+      items: [
+        {
+          title: "Project work in the isolated shell no longer asks",
+          points: [
+            "In Default and Auto review, builds, tests and scripts run in the isolated shell without a card.",
+            "In the isolated PowerShell, sorting, filtering, counting, tables and blocks no longer ask either.",
+            "The same holds for starting a command in the background and for shell scripts such as `bash build.sh`.",
+            "It also holds for the sub-agents of an open chat, and when your message has pasted text or an attachment.",
+            "`timeout 60 npm test`, `nice npm test` and `env CI=1 npm test` are judged like `npm test`, and a command no longer asks only because it is long.",
+            "Writing outside the project, a variable that changes which program starts, such as `PATH`, protected files and new network connections still ask."
+          ]
+        },
+        {
+          title: "What you allowed is not asked again",
+          points: [
+            "A folder or file allowed for the conversation stays allowed after Ave has read a file, and for its sub-agents.",
+            "One network connection no longer shows two cards."
+          ]
+        },
+        {
+          title: "Allow mode does not ask about everyday Git work",
+          points: [
+            "This covers add, commit, branch, merge, pull, push and creating a repository.",
+            "Forced pushes, commands that overwrite history and changes to hooks still ask.",
+            "Add, commit, branch, merge and creating a repository also run in the isolated shell with nobody there.",
+            "`git push`, `pull` and `fetch` also run with nobody there, in a schedule too. They connect only to an address the repository had before the conversation began or one that a saved rule allows, and a push that overwrites or deletes something at the remote is refused.",
+            "Pushing from a project with a pre-push hook then needs Git 2.40 or later.",
+            "With nobody there, a fetch does not remove branches that are gone at the remote, and says so where the settings ask for it. Fetching into a branch that is checked out or being rebased is refused, and so is a pull that needs an interactive rebase.",
+            "With nobody there, once a run has read outside content and a file, only a run started on the command line with Allow goes on with Git work."
+          ]
+        },
+        {
+          title: "Auto review makes edits that can be undone at once",
+          points: [
+            "A change to a project file that Ave can undo no longer waits for the reviewing model, as in Default."
+          ]
+        },
+        {
+          title: "An installed skill loads without a question",
+          points: [
+            "Ave asks once, when the skill is installed. Runs with nobody there load installed skills too.",
+            "A skill that an MCP server sends still asks for each new text."
+          ]
+        },
+        {
+          title: "An address of this computer or your home network that you type yourself is opened without a card",
+          points: [
+            "Type an address such as `http://localhost:3000` or `http://192.168.0.5:3000`, or paste one address alone, and Ave can open it in that conversation, also with a `curl` or `wget` that only gets what it holds.",
+            "An address pasted together with other text does not count.",
+            "An address in a message from your paired phone counts too. A schedule opens an address that you wrote in its task. Open and save a schedule once if you already had it or if an agent proposed it."
+          ]
+        },
+        {
+          title: "Installing an extension allows the work its page lists",
+          points: [
+            "The separate approval after an install is gone, and an extension’s own page uses its own tools without asking.",
+            "An update that adds work marks what is new."
+          ]
+        },
+        {
+          title: "Allow behaves like Default after outside content",
+          points: [
+            "After content from the web, an extension or another agent, Allow asked about isolated project work that Default runs without a card. It no longer does.",
+            "Changing, deleting, moving and copying project files also goes on where Ave can undo it."
+          ]
+        },
+        {
+          title: "Text from a hook you set up yourself no longer makes Ave ask more",
+          points: [
+            "When a command hook from your own settings adds text to a message, later changes are judged as they are without the hook.",
+            "Hooks of a project, an organization or an extension, and hooks that call a web address, still count as outside content."
+          ]
+        },
+        {
+          title: "A goal that goes on by itself is judged like your own message",
+          points: [
+            "Each step follows the same approval rules as a message you send in that chat. A goal goes on only while a window shows its chat."
+          ]
+        },
+        {
+          title: "Runs with nobody there keep reading the project",
+          points: [
+            "In Default and Auto review too, they no longer stop after the first file. Secret files are not read."
+          ]
+        },
+        {
+          title: "A command-line Allow run works without a person",
+          points: [
+            "A run started with `--exec-approve=allow` runs commands in the isolated shell and reads, edits, deletes and moves the files of its project, also after it read web pages or files.",
+            "Writing outside the project, changing protected files, reading secret files and new network connections of shell commands are refused.",
+            "Deleting or moving files outside the project and copying or unpacking to a place outside it are refused, like writing."
+          ]
+        },
+        {
+          title: "With nobody there, a command can read a web address or send project files",
+          points: [
+            "This is for schedules and for Ave started without a window, when one `curl`, `wget` or PowerShell web command in the isolated shell only gets what an address holds or only sends ordinary files of the project.",
+            "The connection rule of the mode applies: Default refuses it, in Auto review the review model decides, and Allow runs it. For a template, the command must also be in the list you confirmed.",
+            "A command-line run does it only when started with `--exec-approve=allow`, and sends files only to addresses that are already allowed.",
+            "Secret files, protected files and files outside the project are not sent. A command that also does something else is refused.",
+            "After both outside content and a file were read, and in Auto review after a file alone, only a run started with `--exec-approve=allow` still does it."
+          ]
+        }
+      ]
+    },
+    {
+      kind: "h3",
+      text: "Approval cards and rules"
+    },
+    {
+      kind: "list",
+      items: [
+        {
+          title: "A card you have not answered stays open",
+          points: [
+            "Approval and question cards used to close after five minutes. They now wait for your answer.",
+            "In Settings → Permissions you can let them close after 1, 5 or 10 minutes. The setting also holds for the cards of command-line runs. It replaces the time for when you are away: a time you saved there is carried over to the nearest choice, and one over 10 minutes becomes never.",
+            "In a schedule that no window shows, the model chooses by itself instead of asking."
+          ]
+        },
+        {
+          title: "The approval card says in plain words why it asks",
+          points: [
+            "For a shell command it names the file or place that is the reason.",
+            "For a path outside the project it says whether Ave wants to delete, move, copy or unpack, and which side lies outside.",
+            "When isolation is only partial, it says what is blocked and what is open."
+          ]
+        },
+        {
+          title: "Review screens show what changed",
+          points: [
+            "For hooks, marketplace installs and updates, and extensions, they show what runs and when, where it comes from and what is different from last time, instead of long check codes.",
+            "Buttons such as “Use” and “Do not use” say what happens."
+          ]
+        },
+        {
+          title: "Ave tells you about a hook that changed or cannot run",
+          points: [
+            "When an update changes an extension’s hook, the hook is switched off, and a notice names the extension, the hook and the version. Choose “Use” on the extension’s page to switch it on again.",
+            "When a hook you set up yourself to check work in advance has changed, Ave refuses the work it checks until you confirm the hook or turn it off in Settings → Permissions.",
+            "If a hook’s program is not on this computer, the list of hooks names the program and says what to do."
+          ]
+        },
+        {
+          title: "You can close a file or folder for reading",
+          points: [
+            "Save `Read(path)` as a deny rule, and Ave does not read or search that file, in every approval mode, with a person there or not.",
+            "On macOS and Linux, saved `Read` and `Edit` deny rules also hold for isolated commands, scripts and tests, and for isolated extensions and MCP servers. On Windows they hold for Ave’s file tools.",
+            "A command without isolation is refused only when it names the file. What you open or attach yourself, and versions stored in Git, are not covered."
+          ]
+        },
+        {
+          title: "With nobody there, programs in the isolated shell cannot open secret files",
+          points: [
+            "This holds for schedules and command-line runs on macOS and Linux, for files such as `.env`, private keys and stored sign-ins. The result of the command names the file and the reason.",
+            "`.npmrc` stays open, because package managers need it."
+          ]
+        },
+        {
+          title: "Saved rules and the check of deletions also see a command inside another one",
+          points: [
+            "Saved ask and deny rules also apply to a command wrapped in another shell, such as `bash -c 'git push'`. Deny rules also apply to a command that a program such as `npx` or `uv run` starts.",
+            "The message of a single `git commit` and the pattern of a single `grep` or `rg` are not taken for a command.",
+            "A deletion that picks files by name, such as `find . -name '*.pyc' -delete`, follows the same rules as `rm`, so Allow runs it without a card."
+          ]
+        },
+        {
+          title: "The time limit of a command stands still while Ave asks about a new host",
+          points: [
+            "Before, the command could end before you had answered the card.",
+            "If you let cards close, one command waits for answers up to 15 minutes in all. If nobody answers, the connection is refused and the command’s result names the host."
+          ]
+        },
+        {
+          title: "Deleting the root of a drive is always refused",
+          points: [
+            "No mode, setting or approval allows it. Folders below the root are handled as before."
+          ]
+        }
+      ]
+    },
+    {
+      kind: "h3",
+      text: "Faster"
+    },
+    {
+      kind: "list",
+      items: [
+        {
+          title: "Searching file contents",
+          points: [
+            "On a Windows PC, a search that matches 1,000 files went from 14.9 to 1.1 seconds. With only a few matching files there is little difference.",
+            "Runs with nobody there now search files together too. On a Mac, such a search over 40 files went from 294 to 218 milliseconds."
+          ]
+        },
+        {
+          title: "Isolated commands on macOS",
+          points: [
+            "In a command-line run the first command went from 1.20 to 0.36 seconds, later ones from 0.76 to 0.27 seconds.",
+            "The shell is now prepared while the model is still answering. From one isolated command to the next request to the model it takes about 165 instead of 238 milliseconds."
+          ]
+        },
+        {
+          title: "Isolated commands on Windows",
+          points: [
+            "The rules for the files and folders a command may use are built once per command and then checked, instead of being built several times. If something changed in between, they are built again.",
+            "A command that reads one small file went from 5.0 to 3.5 seconds in a project with 17,000 files, and from 2.9 to 2.7 seconds in a small project."
+          ]
+        },
+        {
+          title: "Command-line runs start sooner",
+          points: [
+            "On a Mac, the time from starting a run to the first request to the model went from about 1.8 to 0.9 seconds."
+          ]
+        },
+        {
+          title: "With a Claude or Codex sign-in, Ave runs all tool calls of an answer",
+          points: [
+            "Before, only the first one ran and the model had to ask again for the others, so such answers now need fewer requests. Three file reads in one answer take 2 model requests instead of 4.",
+            "The approval rules still apply to each call."
+          ]
+        },
+        {
+          title: "The next step after reading files comes sooner",
+          points: [
+            "After an answer that only read files, Ave sends the next request without waiting for the disk.",
+            "After a change or a command it still waits, as before."
+          ]
+        },
+        {
+          title: "Long answers and long chats stay smooth",
+          points: [
+            "Ave no longer processes the finished parts of a growing answer again, and it draws only the visible part of a long chat."
+          ]
+        },
+        {
+          title: "Starting with many chats",
+          points: [
+            "On a Windows PC, the first list of 100 chats of 1.4 MB each went from 0.6 to 0.02 seconds."
+          ]
+        },
+        {
+          title: "Opening the next document and moving many files",
+          points: [
+            "Opening a further Word, PowerPoint or Excel document went from 4.7 to 1.3 seconds, and moving 24 files at once from 1.5 to 1.2 seconds."
+          ]
+        },
+        {
+          title: "More of the prompt can come from the cache",
+          points: [
+            "New conversations share a longer common beginning, and the Claude subscription sign-in can reuse the unchanged part of a chat.",
+            "Descriptions of tools that are rarely used are loaded only when needed.",
+            "How much time and cost this saves depends on the model provider."
+          ]
+        },
+        {
+          title: "Less repeated work when many files are involved",
+          points: [
+            "A permission decision checks each folder and the settings once. On a Mac, preparing the read rules of an isolated command went from about 16 to 13 milliseconds.",
+            "Keeping the undo record takes fewer forced writes to the disk: 5 instead of 6 for an answer with one edit, and 97 instead of 121 for one that moves 24 files.",
+            "Undo works as before."
+          ]
+        }
+      ]
+    },
+    {
+      kind: "h3",
+      text: "Fixes"
+    },
+    {
+      kind: "list",
+      items: [
+        {
+          title: "On macOS, Ave finds your installed programs when started from the Dock",
+          points: [
+            "`node`, `npm` and programs installed with Homebrew that work in your terminal also work in the commands, MCP servers and hooks that Ave starts.",
+            "The same holds for a start from the Finder."
+          ]
+        },
+        {
+          title: "MCP tools of a package installed from the marketplace work",
+          points: [
+            "The tools of an MCP server that comes in a package can be used in a chat.",
+            "If such a server has no connection, the page of MCP servers says whether its program is missing or it could not connect."
+          ]
+        },
+        {
+          title: "Stop ends an answer at once",
+          points: [
+            "This also holds while the model sends nothing. The part you already have stays."
+          ]
+        },
+        {
+          title: "What you read moves less when an answer ends or an approval card appears",
+          points: [
+            "Parts that were there only while something ran now have their place from the start.",
+            "When an answer that used tools ends and its work group folds, the text below still moves up.",
+            "The newest output line of a running tool now stands inside its row, so the chat does not move when it prints.",
+            "In the terminal block, a command that failed or was stopped has its own colour and sign and no longer looks completed."
+          ]
+        },
+        {
+          title: "A summary in the wrong form no longer replaces the chat",
+          points: [
+            "When the model’s summary of a long chat is not usable, the chat stays as it is.",
+            "Summaries now also cover the later part of long messages, and Korean chats are shortened before they reach the model’s limit."
+          ]
+        },
+        {
+          title: "A tool call the model got wrong no longer ends the answer",
+          points: [
+            "On the Claude sign-in, a made-up tool name or a wrong form ended the whole turn with advice to update. The model now gets the reason and can try again.",
+            "After five rounds in a row with only unusable calls, Ave ends the turn and says why."
+          ]
+        },
+        {
+          title: "A goal stops when it runs into an error or makes no progress",
+          points: [
+            "If an answer ends in an error, or two steps in a row use no tool, Ave pauses the goal and shows whether the reason is an error, a usage limit or no progress. You can carry on with it from there.",
+            "Before the model calls a goal reached, it compares each part of it with the present state."
+          ]
+        },
+        {
+          title: "A sub-agent stopped by a passing provider error goes on where it stopped",
+          points: [
+            "If the connection breaks or the provider is overloaded, Ave keeps the sub-agent, and it can go on from its saved conversation. Tool calls that had finished do not run again.",
+            "An error that does not pass, such as a wrong key, still ends it."
+          ]
+        },
+        {
+          title: "Undo still works after Ave was ended in the middle of a file change",
+          points: [
+            "Before, undoing the files was refused for that message and for the earlier ones of the same chat."
+          ]
+        },
+        {
+          title: "Ave does not treat a file it cannot read, or a damaged one, as empty",
+          points: [
+            "If conversation history, the work board, the state of schedules or notifications cannot be read for a while, Ave does not write over them and reads them again later.",
+            "Before Ave saves over a damaged file, it keeps a copy. This also covers conversations that can only be partly read and a damaged permission policy file.",
+            "If a file with hooks or permission rules cannot be read, Ave tells you and refuses what that file may block until it can be read again. In Settings → Permissions you can confirm or disable a hook and set an unreadable file aside.",
+            "A damaged file with the details of a sub-agent’s conversation no longer stops you from removing a project. Ave sets that conversation aside without deleting it, and search does not show it.",
+            "A conversation whose details file is damaged opens without its project and model, and a copy of the file is kept."
+          ]
+        },
+        {
+          title: "Ave opens when there is a problem with its settings file or the list of extensions",
+          points: [
+            "While the settings file cannot be read, Ave sends no model requests, web searches or automatic jobs, and your message stays in the message box. It reads the file again every 30 seconds and tells you when it is back.",
+            "If the settings file is damaged and Ave starts with defaults, it says so once and keeps the earlier file.",
+            "If the list of extensions is damaged, Ave starts without extensions and says so in Settings."
+          ]
+        },
+        {
+          title: "A chat’s name and task list no longer get lost when both change at the same time",
+          points: [
+            "Before, when a chat was renamed while its task list was saved, one of them could fall back to its old value.",
+            "A damaged file with a chat’s details is left as it is and not overwritten."
+          ]
+        },
+        {
+          title: "The marketplace problems named in the 0.17.2 notes",
+          points: [
+            "When a provider chosen before 0.15 cannot be confirmed, only that item is unavailable; everything else can be installed. Removing your only skill or agent no longer pauses installs, and finished updates are no longer counted.",
+            "An extension you switched off stays off after an update."
+          ]
+        },
+        {
+          title: "MCP servers and LibreOffice end with Ave on macOS and Linux",
+          points: [
+            "They could go on running when Ave ended unexpectedly."
+          ]
+        },
+        {
+          title: "A connection you end is ended at once",
+          points: [
+            "This covers sharing with a phone and its pairing, Telegram and remote MCP servers, also when the change cannot be saved. Ave then tells you that it may connect again after a restart."
+          ]
+        },
+        {
+          title: "Isolated commands can commit in a linked Git worktree on macOS and Linux",
+          points: [
+            "This works when the worktree and its main repository name each other.",
+            "Git’s clean-up after a commit is no longer cut off, which left a lock file behind. Ave does not delete a lock file that is already there."
+          ]
+        },
+        {
+          title: "On Linux, isolated commands start in folders whose names hold pattern signs",
+          points: [
+            "Names such as `app/[id]`, `{a,b}` or `all*` were read as patterns, and the command was refused."
+          ]
+        },
+        {
+          title: "On Windows, a chat made while Ave ran as administrator can be saved again",
+          points: [
+            "After such a run, an ordinary start of Ave could no longer save that chat."
+          ]
+        },
+        {
+          title: "After Ave was ended while deleting a chat, the list of chats comes sooner at the next start",
+          points: [
+            "Ave finishes the interrupted deletion by itself after the start.",
+            "The record for undo stays until the deletion is complete."
+          ]
+        },
+        {
+          title: "A template’s task reads its own files after outside content",
+          points: [
+            "The file tool was refused there while a command such as `cat` went on. Both work now."
+          ]
+        },
+        {
+          title: "A program that could not start could, in rare cases, end other programs of the same user",
+          points: [
+            "This no longer happens."
+          ]
+        }
+      ]
+    },
+    {
+      kind: "h3",
+      text: "Smaller improvements"
+    },
+    {
+      kind: "list",
+      items: [
+        {
+          title: "Finding files",
+          points: [
+            "Patterns such as `*.{ts,tsx}` and commands such as `ls *.txt` work, and a search by name without a hit says so.",
+            "A search that takes more than 100 seconds ends with what it found.",
+            "When one of several files read together is wrong, the others are still read."
+          ]
+        },
+        {
+          title: "Long chats and memory",
+          points: [
+            "Very large chats open, load earlier parts and can be searched.",
+            "Memory finds related notes better across Korean and English and brings up fewer unrelated ones."
+          ]
+        },
+        {
+          title: "Screens",
+          points: [
+            "The message box is simpler, and workflows, schedules, notifications and keyboard use are tidied up.",
+            "Buttons and fields share one set of sizes. Danger, caution, success and information show as an icon and a light background, with the words in the normal text colour.",
+            "The sidebar names each place only once.",
+            "The GitHub Light theme no longer uses brown.",
+            "A text prepared for a new chat stays when you click elsewhere while the chat opens."
+          ]
+        },
+        {
+          title: "Marketplace and MCP",
+          points: [
+            "Items with an update come first and have an Updates tab.",
+            "When an MCP server cannot start or isolation blocks it, Ave says why. Your isolation choice stays when a server is updated."
+          ]
+        },
+        {
+          title: "Web and network",
+          points: [
+            "Forms on a fetched web page are read too.",
+            "A command keeps its output when one of its connections is refused."
+          ]
+        },
+        {
+          title: "The shell on Windows",
+          points: [
+            "When Git fails in the isolated PowerShell because `sh` cannot start, Ave says so.",
+            "Listing subfolders (`Get-ChildItem -Recurse`) is judged as in Bash.",
+            "More PowerShell commands get the same answer as in Bash.",
+            "Git also works when a command starts in a subfolder of the project.",
+            "Settings shows correctly whether extensions are isolated."
+          ]
+        },
+        {
+          title: "Text added to an answer keeps its origin",
+          points: [
+            "What a hook, an extension or an app card adds counts as content from there, and the approval rules apply accordingly.",
+            "A sub-agent follows the same rules as the run that started it, also with nobody there."
+          ]
+        },
+        {
+          title: "Under the hood",
+          points: [
+            "Updated components, and less repeated work and memory use at start and during chats."
+          ]
+        }
+      ]
+    },
+    {
+      kind: "h3",
+      text: "Known limits"
+    },
+    {
+      kind: "list",
+      items: [
+        {
+          title: "Git with a remote in the isolated PowerShell on Windows",
+          points: [
+            "`git push`, `git fetch` and `git pull` over SSH or with a repository in a folder fail there, also with a person present, because Git’s own helper programs do not start.",
+            "Git cannot use a saved sign-in there either, so repositories that need one do not work. Fetching from a public HTTPS address works.",
+            "Ave names the cause for a repository in a folder and when Git uses the SSH program that comes with it.",
+            "Use Git Bash, or run the command without isolation."
+          ]
+        },
+        {
+          title: "Searching subfolders with PowerShell",
+          points: [
+            "With nobody there, such a search can be refused where `grep -r` in Bash runs."
+          ]
+        },
+        {
+          title: "Commits in a linked Git worktree on Windows",
+          points: [
+            "An isolated command cannot commit there when the main repository lies outside the folders Ave may write to."
+          ]
+        },
+        {
+          title: "Git Bash on Windows with nobody there",
+          points: [
+            "Its commands are refused, apart from a few simple reads and commands that a saved rule allows."
+          ]
+        },
+        {
+          title: "Git hooks that need `sh` on Windows",
+          points: [
+            "They do not run in the isolated PowerShell. Commit in such a project through the Bash tool.",
+            "With nobody there, `git push` from a project whose pre-push hook needs `sh` is refused before Ave connects, with the reason."
+          ]
+        }
+      ]
+    },
+    {
+      kind: "h3",
+      text: "For extension authors"
+    },
+    {
+      kind: "list",
+      items: [
+        {
+          title: "Mark tools that cannot be undone with `destructiveHint`",
+          points: [
+            "Your page now calls your own tools without a card, except those with `\"destructiveHint\": true` in `annotations`, which ask each time.",
+            "Set `requires.minAppVersion` to `0.18.0` when you use it, because earlier versions refuse the manifest. It cannot be combined with `readOnlyHint: true`."
+          ]
+        },
+        {
+          title: "A worker that cannot start is refused before anyone is asked",
+          points: [
+            "For example, a request that sets a variable the host keeps, such as `PATH`, rejects with `worker-not-launchable`. A retry changes nothing."
+          ]
+        },
+        {
+          title: "The `prompt` of a suggestion card is sent when the person presses it",
+          points: [
+            "It used to be placed in the message box. The sentence on the card becomes the person’s message, so write one that can be sent as it is."
+          ]
+        }
+      ]
+    }
+  ],
   "v0.17.3": [
     {
       kind: "h3",
