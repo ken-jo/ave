@@ -1,4 +1,5 @@
 /** Release initialization is best-effort and must not prevent boot. */
+import { whenSettingsRead } from "../../data/settings-read-state.js";
 import { desktopProxy } from "../desktop-proxy-sessions.js";
 import { signInToProxy } from "./desktop-network-fetch.js";
 import { resolve } from "node:path";
@@ -118,7 +119,7 @@ export function prepareDesktopRelease(input: ReleasePrepInput): ReleasePrepOutpu
         });
       },
     });
-    updater.start();
+    whenSettingsRead(() => updater.start());
     autoUpdaterStop = updater.stop;
     const retainedTelemetry = telemetry;
     registerShutdownHook("auto-updater-and-telemetry-flush", () => {

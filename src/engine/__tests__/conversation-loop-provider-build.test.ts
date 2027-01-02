@@ -64,6 +64,17 @@ describe("ConversationLoop provider builds", () => {
     expect(loop.provider).not.toBeNull();
   });
 
+  it("answers a message with the settings file's path while that file cannot be read", async () => {
+    const { loop, issueUnattendedTurnAuthority } = await loadLoop();
+    await loop.whenProviderReady();
+    const { holdUntilSettingsRead } = await import("../../data/settings-read-state.js");
+    holdUntilSettingsRead("/ave/config/settings.json");
+    const onError = vi.fn();
+    await expect(loop.runTurn("hello", { onError }, undefined, { inputOrigin: "user-keyboard", unattendedAuthority: issueUnattendedTurnAuthority() }))
+      .rejects.toThrow("/ave/config/settings.json");
+    expect(onError).toHaveBeenCalledTimes(1);
+  });
+
   it("keeps serving the previous provider until a rebuild settles", async () => {
     const { loop, setSecret } = await loadLoop();
     await loop.whenProviderReady();

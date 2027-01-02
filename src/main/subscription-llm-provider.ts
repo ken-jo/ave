@@ -1,4 +1,5 @@
 // Only governed conversation input reaches the main-owned subscription transport; credentials stay outside API-key adapters.
+import { assertSettingsRead } from "../data/settings-read-state.js";
 import { resolveSubscriptionImageTokenRoute } from "../shared/context-budget.js";
 import type {
   GenericMessage,
@@ -577,6 +578,7 @@ export class SubscriptionLlmProvider implements LLMProvider {
   }
 
   async *streamTurn(params: StreamTurnParams): AsyncIterable<StreamEvent> {
+    assertSettingsRead();
     let session: SubscriptionTextSession | undefined;
     try {
       const serialized = serializeSubscriptionConversationPayload(
@@ -682,6 +684,7 @@ export function createSubscriptionLlmProvider(
         kind: "chatgpt-plan",
         selection,
         transport: new ChatGptPlanTransport(selection, async () => {
+          assertSettingsRead();
           const service = options.service?.requireChatGptPlan
             ? options.service
             : options.openAuthorizationUrl

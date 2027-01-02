@@ -1,4 +1,5 @@
 // One driver per chat group reclaims a released turn lease while its goal is running and budget remains; no timer or polling.
+import { unreadSettingsPath } from "../data/settings-read-state.js";
 import { turnExtensionPolicyContext } from "../shared/turn-extension-policy.js";
 import { canReviveSessionGoal, type SessionGoal, type SessionGoalPauseReason } from "../shared/session-goal.js";
 import type { SessionGoalStore } from "./session-goal-store.js";
@@ -68,7 +69,7 @@ export function createSessionGoalRevival(deps: SessionGoalRevivalDeps): SessionG
   };
 
   const eligible = (sessionId: string): SessionGoal | null => {
-    if (sessionId.length === 0 || !deps.isAttached()) return null;
+    if (sessionId.length === 0 || !deps.isAttached() || unreadSettingsPath() !== undefined) return null;
     const goal = deps.goals.get(sessionId);
     if (goal === null || !canReviveSessionGoal(goal)) return null;
     return goal;

@@ -1,3 +1,4 @@
+import { assertSettingsRead } from "../data/settings-read-state.js";
 import { createDynamicTool, type Tool } from "./base.js";
 import type { SettingsService } from "../data/settings-store.js";
 import { t } from "../i18n/index.js";
@@ -85,6 +86,7 @@ export function createWebSearchTool(
       const count = typeof rawCount === "number" && Number.isFinite(rawCount)
         ? Math.min(10, Math.max(1, Math.floor(rawCount)))
         : 5;
+      assertSettingsRead();
       const ws = settingsService.get("webSearch");
       const apiKey = await settingsService.getSecret(`web.apiKey.${ws.provider}`);
       try {

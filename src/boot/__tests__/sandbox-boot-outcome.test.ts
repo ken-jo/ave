@@ -3,6 +3,7 @@ vi.mock("../../shared/windows-configuration-handles.js", async original => (awai
 vi.mock("node:fs", async original => (await import("../../__tests__/support/simulated-win32-drive.js")).simulatedConfigurationFs(await original()));
 
 /** Boot outcome distinguishes never-enabled isolation from failed activation even when both publish no runtime capability. */
+import { holdUntilSettingsRead, settingsWereRead } from "../../data/settings-read-state.js";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -177,6 +178,12 @@ describe("boot sandbox outcome", () => {
     expect(isPluginWorkerConfinementRequestedAtBoot()).toBe(true);
     expect(getSandboxBootOutcome()).toMatchObject({ onSignal: "home-trust-pending" });
     expect(h.initialize).toHaveBeenCalled();
+  });
+
+  it("confines plugin workers while the settings cannot be read", async () => {
+    holdUntilSettingsRead("/ave/config/settings.json");
+    try { await initSandboxGate(harness.context(false)); } finally { settingsWereRead(); }
+    expect(isPluginWorkerConfinementRequestedAtBoot()).toBe(true);
   });
 
   it("leaves confinement to the settings when nothing is pending", async () => {

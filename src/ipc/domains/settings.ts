@@ -1,3 +1,4 @@
+import { unreadSettingsPath, whenSettingsRead } from "../../data/settings-read-state.js";
 import { logPermissionEvent, permissionLogId, permissionLogReasonCode } from "../../lib/permission-log.js";
 import { showNativeMessage, pickNativeFiles } from "../../main/desktop-approval-presentation.js";
 import { securitySettingsGestures } from "../security-settings-gesture.js";
@@ -1066,6 +1067,10 @@ export function registerSettingsHandlers(deps: IpcDeps, hooks?: SettingsHandlerH
   });
   settingsPatchApplier = applySettingsPatch;
   settingsBroadcaster = () => broadcastSettingsSnapshot(deps);
+  if (unreadSettingsPath() !== undefined) {
+    const { llm, marketplace } = settingsService.getAll();
+    whenSettingsRead(() => finishProviderPresetMarketplaceMutation(deps, llm, marketplace.installedProviderPresets));
+  }
 
   handleCall(CHANNELS.settings.setApiKey, ["vendor", "apiKey"], async ({ vendor, apiKey }: { vendor: string; apiKey: string }) => {
     const secretKey = llmSecretKeyForInput(deps, vendor);

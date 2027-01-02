@@ -108,9 +108,11 @@ import {
 import { assertBootContextReady, createBootContext } from "./boot/context.js";
 import { assembleAppServices } from "./boot/assemble-services.js";
 import { setupNetworkFetch } from "./boot/steps/network-fetch-setup.js";
+import { retryUnreadSettings } from "./boot/open-settings.js";
+import { whenSettingsRead } from "./data/settings-read-state.js";
 import { setupNotifications } from "./boot/steps/notifications.js";
 import { t } from "./i18n/index.js";
-import { notifyHomeBoundaryRepairs, notifyHomeConfigurationPreserved, notifyHomeTrustPending } from "./boot/steps/home-privacy-notice.js";
+import { notifyHomeBoundaryRepairs, notifyHomeConfigurationPreserved, notifyHomeTrustPending, notifySettingsRead } from "./boot/steps/home-privacy-notice.js";
 import { createBootStepMarks } from "./boot/boot-step-marks.js";
 import { setupTerminalScrollback } from "./boot/steps/terminal-scrollback-setup.js";
 import { setupWorkBoard } from "./boot/steps/work-board-setup.js";
@@ -358,6 +360,9 @@ export async function bootstrap(
       });
     }));
   }
+  registerShutdownHook("settings-retry", retryUnreadSettings(settingsService, (notice, path) => {
+    void notifySettingsRead(notice, path, ctx);
+  }));
   recordBootPhase("notifications");
   // Issue #1075: a Windows boot stalled in this window; the last sub-step mark names the step that never returned.
   const approvalGateSteps = createBootStepMarks(log, "approval-gate", APPROVAL_GATE_WATCHDOG_MS);
@@ -1000,15 +1005,15 @@ export async function bootstrap(
   // run has neither the renderer nor the lifetime, so it does not schedule it.
   // The marketplace's sync and update notices start with the window (main.ts).
   if (!headless) {
-    wireAnnouncementCheck({
+    whenSettingsRead(() => wireAnnouncementCheck({
       getMainWindow,
       settingsService,
       listAnnouncements: () => serviceClient.announcements(),
-    });
+    }));
     // Daily at most, on by default (design model-capability-catalog.md §7);
     // it writes the cache only, and the next launch reads it. A headless run
     // resolves against the cache or its AVE_MODEL_CATALOG pin and fetches nothing.
-    void wireModelCatalogRefresh({ settingsService, fetchImpl: ctx.singleHopNetworkFetch });
+    whenSettingsRead(() => wireModelCatalogRefresh({ settingsService, fetchImpl: ctx.singleHopNetworkFetch }));
   }
   ctx.telemetry = telemetry;
   ctx.pluginTelemetry = pluginTelemetry;

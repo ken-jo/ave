@@ -1,3 +1,4 @@
+import { unreadSettingsPath } from "../../data/settings-read-state.js";
 import { floorFromFileReads, holdsOnlyFiles, takenInBefore, type TurnContent } from "../../shared/turn-content.js";
 import { beganUnseen, nobodyToAsk, wokenForPerson } from "../../shared/turn-start.js";
 import { logPermissionEvent, permissionLogId } from "../../lib/permission-log.js";
@@ -349,6 +350,12 @@ async function runTurnInSpan(
     };
 
     try {
+    const settingsPath = unreadSettingsPath();
+    if (settingsPath !== undefined) {
+      const err = t("be_conversationLoop.settingsNotRead", { path: settingsPath });
+      callbacks?.onError?.(err);
+      throw new Error(err);
+    }
     let routeResult = routeInput(turnInput);
     // The row this turn will add, which a move away from an easy model that lost its provider names before the row exists.
     const userMessageId = options.userMessageId ?? createDlpSafeUuid();

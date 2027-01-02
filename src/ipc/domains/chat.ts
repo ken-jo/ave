@@ -1,3 +1,4 @@
+import { unreadSettingsPath } from "../../data/settings-read-state.js";
 import type { ConversationModelReadResult, ConversationModelRequest, ConversationModelSetResult } from "../../shared/conversation-model.js";
 import { parseTypedAddresses } from "../../shared/typed-own-address.js";
 import { conversationModelView, isSubAgentChoice, routeOfChoice } from "../handlers/conversation-model.js";
@@ -1649,6 +1650,7 @@ export function registerChatHandlers(deps: IpcDeps): ChatRegistration {
     if (!admitHostRendererSender(e, CHANNELS.chat.send)) return UNAUTHORIZED_FRAME;
     const admitted = parseChatSendPayload(payload);
     if (!admitted.ok) return admitted;
+    if (unreadSettingsPath() !== undefined) return { ok: false, error: "settings-not-read" };
     const interrupt = isInterruptSend(payload);
     const typed = hasUserKeyboardIntent(admitted.payload);
     const remoteUser = remoteEnvironmentOf(e.sender)?.remoteUser;

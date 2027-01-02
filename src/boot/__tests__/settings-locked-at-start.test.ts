@@ -4,7 +4,10 @@ import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { settingsFilePath } from "../../data/settings-file-path.js";
-import { openSettings } from "../open-settings.js";
+import { settingsWereRead, unreadSettingsPath, whenSettingsRead } from "../../data/settings-read-state.js";
+import { createWebSearchTool } from "../../tools/web-search.js";
+import { openSettings, retryUnreadSettings } from "../open-settings.js";
+import { holdUntilSettingsAreRead } from "../steps/network-fetch-setup.js";
 import { unavailableSecretEncryption } from "../../__tests__/support/host-runtime.js";
 
 const reads = vi.hoisted(() => ({ path: "", code: "EBUSY", failures: 0, failed: 0 }));
@@ -31,6 +34,8 @@ beforeEach(() => {
   Object.assign(reads, { path, code: "EBUSY", failures: 0, failed: 0 });
 });
 afterEach(async () => {
+  vi.useRealTimers();
+  settingsWereRead();
   vi.unstubAllEnvs();
   await cleanupTmpDir(root);
 });
@@ -59,5 +64,46 @@ describe("settings file held by another program at the start", () => {
     const started = Date.now();
     await open();
     expect(Date.now() - started).toBeLessThan(1_000);
+    expect(unreadSettingsPath()).toBeUndefined();
+  });
+
+  it("sends no model request and no search, and starts nothing by itself, until the file is read", async () => {
+    reads.failures = 1000;
+    const settings = await open();
+    expect(unreadSettingsPath()).toBe(reads.path);
+
+    const send = vi.fn(async () => new Response("ok"));
+    const providerFetch = holdUntilSettingsAreRead(() => send);
+    await expect(providerFetch("vendor")("https://model.example")).rejects.toMatchObject({ code: "AVE_SETTINGS_NOT_READ" });
+    const search = createWebSearchTool(settings, send);
+    await expect(search.execute({ query: "x" }, {} as never)).rejects.toMatchObject({ code: "AVE_SETTINGS_NOT_READ" });
+    expect(send).not.toHaveBeenCalled();
+
+    const started = vi.fn();
+    const changed = vi.fn();
+    const tell = vi.fn();
+    whenSettingsRead(started);
+    settings.onChanged("features", changed);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const stop = retryUnreadSettings(settings, tell);
+    const before = reads.failed;
+    await vi.advanceTimersByTimeAsync(30_000);
+    vi.useRealTimers();
+    await vi.waitFor(() => expect(reads.failed).toBe(before + 1));
+    expect(started).not.toHaveBeenCalled();
+    stop();
+
+    reads.failures = 0;
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    retryUnreadSettings(settings, tell);
+    await vi.advanceTimersByTimeAsync(30_000);
+    vi.useRealTimers();
+    await vi.waitFor(() => expect(started).toHaveBeenCalledTimes(1));
+    expect(changed).toHaveBeenCalledTimes(1);
+    expect(settings.get("features")?.suggestedRepliesEnabled).toBe(false);
+    expect(tell.mock.lastCall).toEqual(["readAgain", reads.path]);
+    await expect(providerFetch("vendor")("https://model.example")).resolves.toBeInstanceOf(Response);
+    await settings.patch({ features: { onboardingCompleted: true } });
+    expect(settings.get("features")).toMatchObject({ suggestedRepliesEnabled: false, onboardingCompleted: true });
   });
 });

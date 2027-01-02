@@ -1,3 +1,4 @@
+import { unreadSettingsPath } from "../../data/settings-read-state.js";
 import { logPermissionEvent, permissionLogId } from "../../lib/permission-log.js";
 
 
@@ -104,15 +105,16 @@ async function confinementRequests(settingsService: BootContext["settingsService
   // While any Ave folder input is pending review, both scopes are requested whatever the settings say; the verdict is the
   // boot's own, never a settings value. Like a settings request, a missing backend degrades visibly instead of aborting.
   const homeTrustPending = isAveHomeTrustPendingAtBoot();
+  const workerSetting = unreadSettingsPath() !== undefined || (features?.pluginWorkerConfinement ?? false);
   const shellRequested = (features?.osToolSandbox ?? false) || shellExplicitEnv || homeTrustPending;
-  const workerRequested = (features?.pluginWorkerConfinement ?? false) || workerExplicitEnv || homeTrustPending;
+  const workerRequested = workerSetting || workerExplicitEnv || homeTrustPending;
   const mcpRequested = !workerRequested && await import("../../mcp/holder-demand.js")
     .then(({ hasMcpHolderDemand }) => hasMcpHolderDemand(key => settingsService.getEncryptedSecret(key)))
     .catch(() => {
       log.warn("boot: MCP holder demand could not be verified");
       return false;
     });
-  return { features, shellExplicitEnv, workerExplicitEnv, homeTrustPending, shellRequested, workerRequested, mcpRequested, holderRequested: workerRequested || mcpRequested };
+  return { features, workerSetting, shellExplicitEnv, workerExplicitEnv, homeTrustPending, shellRequested, workerRequested, mcpRequested, holderRequested: workerRequested || mcpRequested };
 }
 
 /** The private folders every confined process needs, before the first one starts. */
@@ -317,10 +319,10 @@ export async function initSandboxGate(
 
     // Shell and worker signals control independent scopes; either may initialize the shared runtime.
     // Explicit environment activation and settings activation use different failure policies.
-    const { features, shellExplicitEnv, workerExplicitEnv, homeTrustPending, shellRequested, workerRequested, mcpRequested, holderRequested } =
+    const { features, workerSetting, shellExplicitEnv, workerExplicitEnv, homeTrustPending, shellRequested, workerRequested, mcpRequested, holderRequested } =
       await confinementRequests(settingsService);
     const explicitEnv = shellExplicitEnv || workerExplicitEnv;
-    const settingOn = (features?.osToolSandbox ?? false) || (features?.pluginWorkerConfinement ?? false) || homeTrustPending || mcpRequested;
+    const settingOn = (features?.osToolSandbox ?? false) || workerSetting || homeTrustPending || mcpRequested;
     const sandboxOptIn = shellRequested || holderRequested;
     // Freeze activation intent per scope at boot; mutable UI settings must not alter worker confinement or hide requested-but-degraded shell plans.
     setShellSandboxRequestedAtBoot(shellRequested);

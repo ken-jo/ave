@@ -1,3 +1,4 @@
+import { holdUntilSettingsRead, settingsWereRead } from "../../data/settings-read-state.js";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { PlatformConversationEvent } from "../../engine/conversation-platform-protocol.js";
 import { createSessionGoalRevival } from "../session-goal-revival.js";
@@ -55,6 +56,15 @@ describe("session goal revival", () => {
     const h = harness();
     await h.settle();
     expect(h.runTurn).not.toHaveBeenCalled();
+  });
+
+  it("spends no round while the settings cannot be read", async () => {
+    const h = harness();
+    await h.goals.set(SESSION, "ship it");
+    holdUntilSettingsRead("/ave/config/settings.json");
+    try { await h.settle(); } finally { settingsWereRead(); }
+    expect(h.runTurn).not.toHaveBeenCalled();
+    expect(h.goals.get(SESSION)?.round).toBe(0);
   });
 
   it("revives with the round advancing on every settled turn", async () => {

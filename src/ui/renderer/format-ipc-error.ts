@@ -337,6 +337,7 @@ export const COMMON_IPC_ERROR_MESSAGES: Readonly<Record<string, string>> = {
   // `persist-failed` because neither is about the folder the user picked and
   // neither clears by retrying the pick.
   "settings-unreadable": "formatIpcError.settingsUnreadable",
+  "settings-not-read": "formatIpcError.settingsNotRead",
   "ave-home-permissions-unverified": "formatIpcError.aveHomePermissionsUnverified",
   "pending-removals-malformed": "formatIpcError.settingsPendingRemovalsMalformed",
   "lifecycle-failed": "formatIpcError.writeFailed",

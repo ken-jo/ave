@@ -1,3 +1,4 @@
+import { holdUntilSettingsRead, settingsWereRead } from "../../../data/settings-read-state.js";
 import type { TurnCallbacks } from "../../../engine/turn/types.js";
 import { turnExtensionPolicyContext } from "../../../shared/turn-extension-policy.js";
 import { testSurface } from "../../../__tests__/support/approval-surface.js";
@@ -279,6 +280,18 @@ describe("ave:chat:* with chat groups", () => {
     turnReviewOverride.run = undefined;
     vi.clearAllMocks();
     await installNativeChatWindow();
+  });
+
+  it("refuses a send while the settings cannot be read, so the message stays in the composer", async () => {
+    const { invoke, main } = await registerWithGroups();
+    const runTurn = vi.fn();
+    Object.assign(main, { runTurn });
+    holdUntilSettingsRead("/ave/config/settings.json");
+    try {
+      await expect(invoke(CHANNELS.chat.send, { input: "Hello", ...KEYBOARD_GESTURE }, MAIN_CHAT_GROUP_ID))
+        .resolves.toEqual({ ok: false, error: "settings-not-read" });
+    } finally { settingsWereRead(); }
+    expect(runTurn).not.toHaveBeenCalled();
   });
 
   it.each([false, true])("refuses a send for the previous session without starting or interrupting a turn (%s)", async (interrupt) => {
