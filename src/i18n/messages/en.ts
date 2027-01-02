@@ -8362,6 +8362,7 @@ export const en = {
   "tailnetWorkReviews.approvalFolder": "Folder",
   "tailnetWorkReviews.answerAtComputer": "This has to be answered at the computer.",
   "tailnetWorkReviews.approvalUnavailable": "This approval cannot be answered right now. Check whether the card has changed, then try again.",
+  "tailnetWorkReviews.questionUnavailable": "This question has been answered elsewhere or cannot be answered right now.",
   "tailnetWorkReviews.outputRetryAccepted": "Retry requested. Review the execution approval when it appears.",
   "reasonCodes.needs-human-gate": "Requested outputs require a human gate.",
   "reasonCodes.output-remote-local-unsupported": "Requested pushes require an HTTPS or SSH remote.",

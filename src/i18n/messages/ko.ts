@@ -8364,6 +8364,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "tailnetWorkReviews.approvalFolder": "폴더",
   "tailnetWorkReviews.answerAtComputer": "컴퓨터에서 답해야 합니다.",
   "tailnetWorkReviews.approvalUnavailable": "지금은 이 승인에 답할 수 없습니다. 카드가 바뀌었는지 확인하고 다시 시도하세요.",
+  "tailnetWorkReviews.questionUnavailable": "이미 다른 곳에서 답했거나 지금은 답할 수 없는 질문입니다.",
   "tailnetWorkReviews.outputRetryAccepted": "재시도를 요청했습니다. 실행 승인 카드가 표시되면 검토하세요.",
   "reasonCodes.needs-human-gate": "출력 요청에는 사용자 승인이 필요합니다.",
   "reasonCodes.output-remote-local-unsupported": "요청된 푸시에는 HTTPS 또는 SSH 원격이 필요합니다.",

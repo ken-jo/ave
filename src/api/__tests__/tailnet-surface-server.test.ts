@@ -1,4 +1,5 @@
 import { testSurface } from "../../__tests__/support/approval-surface.js";
+import { AskUserQuestionGate } from "../../main/ask-user-question-gate.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Agent as HttpAgent, request as httpRequest } from "node:http";
 import { reserveTailnetFixturePort } from "../../__tests__/support/tailnet-fixture-port.js";
@@ -2356,6 +2357,7 @@ it("refuses the live listener through an agent egress relay while the paired Web
 });
 
 interface PairedWorkOptions {
+  askUserQuestionGate?: AskUserQuestionGate;
   readonly verifyServeTarget?: () => Promise<boolean>;
   readonly probeOwnerIdentity?: FixtureOptions["probeOwnerIdentity"];
   readonly ownerIdentityError?: FixtureOptions["ownerIdentityError"];
@@ -2375,6 +2377,7 @@ async function pairedWorkFixture(h: Awaited<ReturnType<typeof stageRunHarness>>,
   const runtime = createTailnetWorkDecisions({
     workBoardStore: h.board, workBoardEngine: h.engine, workflowTemplateStore: h.templates, routinesStore: routines,
     settingsService: { get: key => DEFAULT_SETTINGS[key] }, toolRegistry: new ToolRegistry(), approvalGate,
+    ...(options.askUserQuestionGate ? { askUserQuestionGate: options.askUserQuestionGate } : {}),
   });
   if (!runtime) throw new Error("Work decision runtime unavailable");
   const list = vi.fn(runtime.list);
@@ -2594,6 +2597,36 @@ describe("app-control cards on the paired owner page", () => {
     expect(refused.status).toBe(403);
     expect(page.gate.pendingCount).toBe(1);
   }));
+
+  it("lists and takes the answer to a question of the conversation it shows", async () => {
+    let pages: ApprovalGate | undefined;
+    const questions = new AskUserQuestionGate(() => null, undefined, undefined, {
+      hasPageRecipient: (sessionId) => pages?.hasPageRecipient(sessionId) === true,
+      pageShowsConversation: (page, sessionId) => pages?.pageShowsConversation(page, sessionId) === true,
+    });
+    await withPage({ askUserQuestionGate: questions }, async (page) => {
+      pages = page.gate;
+      expect((await page.read()).questionCards).toEqual([]);
+      const answered = questions.ask({ sessionId: CONVERSATION_ID, questions: [{ question: "Which <b>one</b>?", choices: ["First", "Second"] }] });
+      const { scope, questionCards } = await page.read();
+      expect(questionCards).toEqual([{ requestId: expect.any(String), questions: [{ question: "Which <b>one</b>?", choices: ["First", "Second"] }] }]);
+      const answer = (input: unknown, headers = page.outputHeaders) => fetch(url(page.server, "/tailnet/v2/web/work-decisions"), {
+        method: "POST", headers: { ...headers, "Content-Type": "application/json" },
+        body: JSON.stringify({ id: crypto.randomUUID(), scope, kind: "question-card", input }),
+      });
+      const requestId = questionCards?.[0]?.requestId;
+      const sendsOnly = { ...page.outputHeaders, ...tailnetRoleHeaders(["observer", "controller"]) };
+      expect((await page.read(sendsOnly)).questionCards).toBeUndefined();
+      expect((await answer({ requestId, answers: [{ choice: "First" }] }, sendsOnly)).status).toBe(403);
+      for (const malformed of [{ requestId }, { requestId, answers: [] }, { requestId, answers: [{ choice: 1 }] }, { requestId, answers: [{ other: "x" }] }, { requestId, dismissed: true, answers: [{}] }]) {
+        expect((await answer(malformed)).status).toBe(400);
+      }
+      expect(await (await answer({ requestId, answers: [{ choice: "Third" }] })).json()).toEqual({ ok: false, error: "question-card-unavailable" });
+      expect(await (await answer({ requestId, answers: [{ choice: "Second" }] })).json()).toEqual({ ok: true, kind: "question-card" });
+      await expect(answered).resolves.toMatchObject({ answers: [{ choice: "Second" }] });
+      expect((await page.read()).questionCards).toEqual([]);
+    });
+  });
 
   it.each(["allow-always", "deny-always", "allow-project"])("does not take \"%s\", which would change the rules", (choice) => withPage({}, async (page) => {
     void page.gate.requestAndWait(ask(CONVERSATION_ID));
@@ -3440,6 +3473,39 @@ describe("phone work reviews", () => {
     } finally { browser.window.close(); }
   });
 
+  it("draws a question, sends the picked labels and keeps what was picked while the page asks for news", async () => {
+    const requestId = crypto.randomUUID();
+    const projection = vi.fn(async (): Promise<TailnetOutputSnapshot> => () => ({ outputCards: [], questionCards: [{ requestId, questions: [
+      { question: "Which one? <img src=x>", choices: ["First", "Second"], recommendedIndex: 1 },
+      { question: "Which of these?", choices: ["A", "B", "C"], allowMultiple: true, allowFreeText: true },
+    ] }] }));
+    const { browser, received, waitForDecisions } = await openPhoneReviews([], () => ({ ok: true, kind: "question-card" }), "ko", roles, projection);
+    try {
+      const { document, Event } = browser.window;
+      const card = document.querySelector("#approval-cards article");
+      expect(card?.querySelector("img")).toBeNull();
+      const [skip, send] = card?.querySelectorAll("button") ?? [];
+      expect([skip?.textContent, send?.textContent]).toEqual(["건너뛰기", "보내기"]);
+      expect(send?.disabled).toBe(true);
+      const input = (index: number) => card?.querySelectorAll<HTMLInputElement>("input")[index];
+      input(1)?.click();
+      expect(send?.disabled).toBe(true);
+      input(2)?.click();
+      input(4)?.click();
+      const typed = input(5);
+      if (!typed) throw new Error("Expected a text field");
+      typed.value = " and one more ";
+      typed.dispatchEvent(new Event("input", { bubbles: true }));
+      document.getElementById("work-review-refresh")?.click();
+      await waitForPhoneDom(browser, () => expect(projection.mock.calls.length).toBeGreaterThan(1));
+      expect(document.querySelector("#approval-cards article")).toBe(card);
+      expect(send?.disabled).toBe(false);
+      send?.click();
+      await waitForDecisions(1);
+      expect(received[0]).toMatchObject({ kind: "question-card", input: { requestId, answers: [{ choice: "Second" }, { choices: ["A", "C"], freeText: "and one more" }] } });
+    } finally { browser.window.close(); }
+  });
+
   it.each([
     ["en", "data, 900 B, image/png, chart.png", "data, 1.2 KB, image/jpeg", "data, 1.5 KB", "Show full input"],
     ["ko", "데이터, 900 B, image/png, chart.png", "데이터, 1.2 KB, image/jpeg", "데이터, 1.5 KB", "전체 입력 보기"],
@@ -4128,6 +4194,7 @@ describe("phone work reviews", () => {
         case "stage": return { ok: true, kind: decision.kind, status: action === "reject" ? "rejected" : "approved" };
         case "join":
         case "output-execution-card":
+        case "question-card":
         case "output-retry":
         case "requested-output": return { ok: true, kind: decision.kind };
         case "template-confirmation": return { ok: true, kind: decision.kind, pin };

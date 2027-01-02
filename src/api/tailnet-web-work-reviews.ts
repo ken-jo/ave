@@ -3,6 +3,11 @@ import { loadLocaleMessages } from "../i18n/messages/index.js";
 
 const REVIEW_MESSAGE_KEYS = new Set([
   "approvalAction.fileData",
+  "askUserQuestionCard.cardTitle",
+  "askUserQuestionCard.badgeRecommend",
+  "askUserQuestionCard.freeTextPlaceholder",
+  "askUserQuestionCard.skipButton",
+  "askUserQuestionCard.sendButton",
   "common.cancel",
   "routinePanel.cronSchedule",
   "routinePanel.repeatLabel",
@@ -122,6 +127,11 @@ export const TAILNET_WORK_REVIEW_STYLE = `
   .approval-actions button { min-block-size: 44px; padding: .45rem .7rem; white-space: nowrap; }
   .approval-actions button[data-choice="allow-session"], .approval-actions button:only-child { grid-column: 1 / -1; }
   .approval-actions button[data-choice="allow-once"]:enabled { background: var(--accent); color: var(--on-accent); border-color: transparent; }
+  .question-item { min-inline-size: 0; margin: 0 0 .8rem; border: 0; padding: 0; }
+  .question-item legend { padding: 0; margin-block-end: .5rem; }
+  .question-item label { display: flex; align-items: center; gap: .6rem; min-block-size: 44px; box-sizing: border-box; margin-block-end: .4rem; border: 1px solid var(--line); border-radius: .5rem; padding: .4rem .7rem; cursor: pointer; }
+  .question-item label:has(input:checked) { border-color: var(--accent); }
+  .question-item input[type="text"] { box-sizing: border-box; inline-size: 100%; min-block-size: 44px; border: 1px solid var(--line); border-radius: .5rem; padding: .4rem .7rem; background: var(--panel); color: inherit; }
   #output-retries .work-review-card { padding: .85rem; margin-block: .75rem; }
   .work-review-body label { display: grid; gap: .25rem; margin-block: .65rem; }
   .work-review-body :is(input, select, textarea) { box-sizing: border-box; inline-size: 100%; min-inline-size: 0; color: inherit; }
@@ -190,6 +200,101 @@ export const TAILNET_WORK_REVIEW_SCRIPT = String.raw`
     function evidence(parent, label, value) {
       if (value === undefined) return;
       parent.append(element("h4", label), element("pre", value));
+    }
+    const questionCards = new Map();
+    function updateQuestionCards(snapshot) {
+      if (!approvalList) return;
+      const asked = snapshot.questionCards ?? [];
+      for (const [id, held] of questionCards) {
+        if (asked.some(({ requestId }) => requestId === id)) continue;
+        held.node.remove();
+        questionCards.delete(id);
+      }
+      for (const { requestId, questions } of asked) {
+        if (questionCards.has(requestId)) continue;
+        const node = element("article");
+        node.className = "question-card";
+        node.append(element("h3", message("askUserQuestionCard.cardTitle")));
+        const readers = questions.map((question, index) => {
+          const field = element("fieldset");
+          field.className = "question-item";
+          field.append(element("legend", question.question));
+          const picks = question.choices.map((choice, position) => {
+            const pick = element("input");
+            pick.type = question.allowMultiple ? "checkbox" : "radio";
+            pick.name = "question-" + requestId + "-" + index;
+            const label = element("label");
+            label.append(pick, element("span", choice));
+            if (position === question.recommendedIndex) {
+              const badge = element("small", message("askUserQuestionCard.badgeRecommend"));
+              badge.className = "muted";
+              label.append(badge);
+            }
+            field.append(label);
+            return { pick, choice };
+          });
+          let typed;
+          if (question.allowFreeText) {
+            typed = element("input");
+            typed.type = "text";
+            typed.maxLength = boot.maxQuestionAnswerLength;
+            typed.placeholder = reveal(question.placeholder ?? message("askUserQuestionCard.freeTextPlaceholder"));
+            typed.setAttribute("aria-label", typed.placeholder);
+            field.append(typed);
+          }
+          node.append(field);
+          return () => {
+            const picked = picks.filter(({ pick }) => pick.checked).map(({ choice }) => choice);
+            const freeText = typed?.value.trim() || undefined;
+            if (picked.length === 0 && freeText === undefined) return undefined;
+            return { ...(picked.length === 0 ? {} : question.allowMultiple ? { choices: picked } : { choice: picked[0] }), ...(freeText === undefined ? {} : { freeText }) };
+          };
+        });
+        const actions = element("div");
+        actions.className = "approval-actions";
+        const status = element("p");
+        status.setAttribute("role", "status");
+        const skip = element("button", message("askUserQuestionCard.skipButton"));
+        const send = element("button", message("askUserQuestionCard.sendButton"));
+        skip.type = send.type = "button";
+        send.dataset.choice = "allow-once";
+        let busy = false;
+        const sync = () => {
+          skip.disabled = busy;
+          send.disabled = busy || readers.some((read) => read() === undefined);
+        };
+        const answer = async (input) => {
+          if (busy || revoked || scope !== snapshot.scope || !node.isConnected) return;
+          busy = true;
+          sync();
+          status.textContent = workText("submitting");
+          try {
+            const response = await request(boot.workDecisionPath, {
+              method: "POST", headers: { "content-type": "application/json" },
+              body: JSON.stringify({ id: crypto.randomUUID(), scope, kind: "question-card", input: { requestId, ...input } }),
+            });
+            const result = await response.json();
+            if (response.ok && result.ok) status.textContent = workText("submitted");
+            else {
+              busy = false;
+              status.textContent = result.error === "question-card-unavailable" ? workText("questionUnavailable") : refusal(result.error);
+            }
+          } catch {
+            busy = false;
+            status.textContent = workText("submissionUnknown");
+          }
+          sync();
+          scheduleRefresh(false, 0);
+        };
+        node.addEventListener("input", sync);
+        skip.addEventListener("click", () => { void answer({ dismissed: true }); });
+        send.addEventListener("click", () => { void answer({ answers: readers.map((read) => read()) }); });
+        actions.append(skip, send);
+        node.append(actions, status);
+        sync();
+        questionCards.set(requestId, { node });
+        approvalList.append(node);
+      }
     }
     function updateExecutionCards(snapshot) {
       if (!outputList || !approvalList) return;
@@ -763,6 +868,7 @@ export const TAILNET_WORK_REVIEW_SCRIPT = String.raw`
     function clear(text) {
       outputList?.replaceChildren();
       approvalList?.replaceChildren();
+      questionCards.clear();
       executionCards.clear();
       retryList?.replaceChildren();
       retries.clear();
@@ -1005,6 +1111,7 @@ export const TAILNET_WORK_REVIEW_SCRIPT = String.raw`
       }
       latestSnapshot = snapshot;
       updateExecutionCards(snapshot);
+      updateQuestionCards(snapshot);
       updateRetries(snapshot);
       reviews = new Map();
       for (const item of snapshot.workReviews) {

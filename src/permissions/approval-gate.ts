@@ -1373,6 +1373,11 @@ export class ApprovalGate implements ApprovalPort {
     return false;
   }
 
+  /** Whether this page shows the conversation and may answer for it now. */
+  pageShowsConversation(page: RequestedOutputPage, sessionId: string): boolean {
+    return !this.lifetime.signal.aborted && isCardPage(page) && this.pageShows(page, sessionId);
+  }
+
   bindRequestedOutput(sessionId: string, invocation: RequestedOutputApproval): () => void {
     if (this.requestedOutputInvocations.has(sessionId)) throw new Error("Requested output invocation already bound");
     this.requestedOutputInvocations.set(sessionId, invocation);

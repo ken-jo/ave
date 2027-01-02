@@ -1,3 +1,4 @@
+import type { AskUserQuestionGate } from "./ask-user-question-gate.js";
 import { logPermissionEvent, permissionLogId } from "../lib/permission-log.js";
 import { redactForLLM } from "../audit/dlp-filter.js";
 import { hasUnsafeDirectiveControlChars } from "../engine/parent-directive.js";
@@ -35,6 +36,7 @@ interface TailnetWorkDecisionServices {
   toolRegistry: Pick<ToolRegistry, "findByName">;
   approvalGate: Pick<ApprovalPort, "resolveWithFreshIdentity"> & Pick<ApprovalGate,
     "hasRequestedOutputPage" | "canReceiveRequestedOutputs" | "listRequestedOutputCards" | "filterCurrentRequestedOutputCards">;
+  askUserQuestionGate: Pick<AskUserQuestionGate, "listForPage" | "resolveFromPage">;
 }
 
 type RequestedOutputDecision = { ok: true } | { ok: false; error: string };
@@ -282,6 +284,11 @@ export function createTailnetWorkDecisions(services: Partial<TailnetWorkDecision
       const result = await gate.resolveWithFreshIdentity(request.input.handle, request.input.choice, page);
       return result === "accepted" ? { ok: true, kind: request.kind } : refused(result);
     }
+    if (request.kind === "question-card") {
+      const page = outputPage(evidence);
+      const taken = page && await services.askUserQuestionGate?.resolveFromPage({ ...request.input, answers: request.input.answers?.map(answer => ({ ...answer })) }, page);
+      return taken ? { ok: true, kind: request.kind } : refused("question-card-unavailable");
+    }
     if (request.kind === "template-confirmation") {
       const { templateId, input } = request;
       const record = isWorkflowTemplateProposalId(templateId) ? null : await templates.get(templateId);
@@ -396,7 +403,13 @@ export function createTailnetWorkDecisions(services: Partial<TailnetWorkDecision
       }
       if (!page.authority.isCurrent()) return;
       const cards = gate.listRequestedOutputCards(page);
-      return () => ({ outputCards: gate.filterCurrentRequestedOutputCards(page, cards), outputRetries });
+      return () => ({
+        outputCards: gate.filterCurrentRequestedOutputCards(page, cards), outputRetries,
+        questionCards: services.askUserQuestionGate?.listForPage(page).map(({ id, questions }) => ({
+          requestId: id,
+          questions: questions.map(({ question, choices, recommendedIndex, allowMultiple, allowFreeText, placeholder }) => ({ question, choices, recommendedIndex, allowMultiple, allowFreeText, placeholder })),
+        })),
+      });
     },
     registerRequestedOutputDecision(handler) {
       if (outputRegistration) throw new Error("Requested output decision handler already registered");
@@ -417,7 +430,7 @@ export function createTailnetWorkDecisions(services: Partial<TailnetWorkDecision
         if (error instanceof WorkflowTemplateError || error instanceof WorkDecisionAuthorityError) return refused(error.code);
         throw error;
       }
-      if (result.ok && request.kind !== "output-execution-card") {
+      if (result.ok && request.kind !== "output-execution-card" && request.kind !== "question-card") {
         logPermissionEvent("remote_work_decision", {
           origin: "tailnet-surface",
           kind: request.kind,
@@ -460,7 +473,7 @@ export function createTailnetWorkDecisions(services: Partial<TailnetWorkDecision
 }
 
 
-function workDecisionLogFields(request: Exclude<TailnetWorkDecisionRequest, { kind: "output-execution-card" }>) {
+function workDecisionLogFields(request: Exclude<TailnetWorkDecisionRequest, { kind: "output-execution-card" | "question-card" }>) {
   switch (request.kind) {
     case "plan":
       return { itemId: request.itemId, runId: permissionLogId(request.input.runId, "uuid"), decision: request.input.decision };

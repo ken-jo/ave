@@ -1,5 +1,6 @@
 import { isPositiveSafeInteger } from "../shared/safe-integer.js";
 import type { TailnetWorkDecisionRequest } from "../shared/tailnet-work-decisions.js";
+import { MAX_QUESTIONS_PER_CARD } from "../shared/ask-user-question-limits.js";
 import { UUID_PATTERN } from "../shared/uuid.js";
 import { hasTemplateKeys, isGraphHash, isStageId, isTemplateId } from "../work-board/template-graph.js";
 import { parseDecidePlanInput, parseDecideStageInput, parseJoinBinding, parseTemplateConfirmInput, parseTemplateRunTuple, RUN_ID_PATTERN } from "../work-board/work-decision-input.js";
@@ -48,6 +49,22 @@ export function parseTailnetWorkDecision(raw: unknown): TailnetWorkDecisionReque
       || !/^[\da-f-]{36}\.\d{1,16}\.[\da-f]{64}$/u.test(input.handle)
       || (input.choice !== "allow-once" && input.choice !== "allow-session" && input.choice !== "deny-once")) return null;
     return { ...base, kind, input: { handle: input.handle, choice: input.choice } };
+  }
+  if (kind === "question-card") {
+    if (!hasTemplateKeys(input, ["requestId", "answers", "dismissed"]) || typeof input.requestId !== "string" || !UUID_PATTERN.test(input.requestId)) return null;
+    const { requestId, answers } = input;
+    if (input.dismissed !== undefined) return input.dismissed === true && answers === undefined ? { ...base, kind, input: { requestId, dismissed: true } } : null;
+    if (!Array.isArray(answers) || answers.length === 0 || answers.length > MAX_QUESTIONS_PER_CARD) return null;
+    const parsed: { choice?: string; choices?: string[]; freeText?: string }[] = [];
+    // The gate compares each label with the question it asked; here only the shape is settled.
+    for (const answer of answers as unknown[]) {
+      if (!hasTemplateKeys(answer, ["choice", "choices", "freeText"])) return null;
+      const { choice, choices, freeText } = answer;
+      if ((choice !== undefined && typeof choice !== "string") || (freeText !== undefined && typeof freeText !== "string")
+        || (choices !== undefined && !(Array.isArray(choices) && choices.every((label): label is string => typeof label === "string")))) return null;
+      parsed.push({ ...(choice === undefined ? {} : { choice }), ...(choices === undefined ? {} : { choices }), ...(freeText === undefined ? {} : { freeText }) });
+    }
+    return { ...base, kind, input: { requestId, answers: parsed } };
   }
   if (kind === "create-and-run") {
     if (!hasTemplateKeys(input, ["templateId", "version", "graphHash", "projectRoot", "title", "detail"])

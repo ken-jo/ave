@@ -1,4 +1,5 @@
 import { reserveTailnetListenerPort } from "../shared/tailnet-listener-port.js";
+import { MAX_FREE_TEXT_LENGTH } from "../shared/ask-user-question-limits.js";
 import { assertTailnetListenerPortAllowed } from "../permissions/tailnet-listener-policy.js";
 import { TAILNET_OUTPUT_CARD_HEADER, TAILNET_WORK_DECISION_CAPABILITY, TAILNET_WORK_DECISION_PATH, type TailnetWorkDecisionRequest, type TailnetWorkDecisionResponse, type TailnetWorkReview, type TailnetWorkReviewSnapshot } from "../shared/tailnet-work-decisions.js";
 import type { RemoteWorkDecisionEvidence } from "../main/workflow-template-decision.js";
@@ -127,7 +128,7 @@ export interface TailnetPairingDeviceStatus {
 // Browser access requires paired sharing and same-origin checks; native routes reject browser context.
 export type TailnetWorkDecisionHandler = (request: TailnetWorkDecisionRequest, evidence: RemoteWorkDecisionEvidence) => Promise<TailnetWorkDecisionResponse>;
 /** Finish a prepared output snapshot synchronously at the response boundary. */
-export type TailnetOutputSnapshot = () => Pick<TailnetWorkReviewSnapshot, "outputCards" | "outputRetries">;
+export type TailnetOutputSnapshot = () => Pick<TailnetWorkReviewSnapshot, "outputCards" | "questionCards" | "outputRetries">;
 
 interface TailnetWebWorkDecisions {
   readonly decide: TailnetWorkDecisionHandler;
@@ -1168,6 +1169,7 @@ async function routeTailnetWebSnapshot(
     ...(workReviews === undefined ? {} : { workReviews }),
     ...output,
     ...(output?.outputCards === undefined ? {} : { outputCards: nameOutputCardFiles(output.outputCards) }),
+    ...(output?.questionCards === undefined ? {} : { questionCards: output.questionCards }),
   };
   sendTailnetWebJson(res, web, 200, {
     ok: true,
@@ -1875,6 +1877,7 @@ function renderTailnetWebDocument(nonce: string, state: TailnetWebPageState): st
     workDecisionPath: TAILNET_WORK_DECISION_PATH,
     outputCardHeader: TAILNET_OUTPUT_CARD_HEADER,
     maxNoteLength: MAX_PLAN_NOTE_LENGTH,
+    maxQuestionAnswerLength: MAX_FREE_TEXT_LENGTH,
   }).replaceAll("<", "\\u003c");
   return [
     "<!doctype html>",
