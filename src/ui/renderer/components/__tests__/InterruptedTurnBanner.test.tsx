@@ -7,7 +7,7 @@ import { fireEvent, render, screen } from "@testing-library/react";
 import { InterruptedTurnBanner } from "../InterruptedTurnBanner.js";
 import { AssistantCard } from "../AssistantCard.js";
 import { historyToEntries, interruptedTurnOffer, type PersistedHistoryMessage } from "../../utils/history.js";
-import type { ChatEntry } from "../../../../lib/chat-stream-state.js";
+import { settleAssistantRound, type ChatEntry } from "../../../../lib/chat-stream-state.js";
 
 const crashedTurn: PersistedHistoryMessage[] = [
   { index: 0, role: "user", content: "보고서 정리해 줘", messageId: "u1" },
@@ -74,6 +74,18 @@ describe("InterruptedTurnBanner", () => {
     expect(badge.getAttribute("data-interrupted-by")).toBe("host-exit");
     expect(badge.textContent).toMatch(/Ave closed|Ave 종료/);
     expect(screen.getByText(/정리하면 첫째/)).toBeTruthy();
+  });
+
+  it.each(["live", "restored"] as const)("identifies a lost core in a %s tool-only interruption without offering replay", state => {
+    const entries = state === "live"
+      ? settleAssistantRound([], "", "", { type: "done", interrupted: true, interruptedBy: "core-lost" })
+      : historyToEntries([...crashedTurn.slice(0, 3),
+        { index: 3, role: "assistant", content: "", interrupted: true, interruptedBy: "core-lost" }]);
+    expect(interruptedTurnOffer(entries)).toBeNull();
+    render(<AssistantCard entry={assistantEntries(entries).at(-1)!} />);
+    const badge = screen.getByTestId("assistant-interrupted-badge");
+    expect(badge.getAttribute("data-interrupted-by")).toBe("core-lost");
+    expect(badge.textContent).toMatch(/connection to Ave core lost|Ave 코어 연결 끊김/);
   });
 
   it("keeps the user's own Stop badge distinct from an app-exit interruption", () => {

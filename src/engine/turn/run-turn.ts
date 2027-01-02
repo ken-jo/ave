@@ -64,6 +64,7 @@ import { createDlpSafeUuid } from "../../shared/dlp-safe-id.js";
 import type { LeaveReason } from "../../shared/orchestrator.js";
 import { aggregateSubscriptionUsage } from "./subscription-usage-telemetry.js";
 import { TurnJournal, isHostExitAbort, registerRunningTurn } from "./turn-journal.js";
+import { interruptionDetail } from "../../shared/host-exit-abort.js";
 import { prepareLargeResume } from "./session.js";
 import { HOST_EXIT_INTERRUPTION } from "../../memory/session-turn-journal.js";
 import type { MemoryCaptureTaintReason } from "../../memory/memory-capture-service.js";
@@ -280,6 +281,9 @@ async function runTurnInSpan(
       );
     }
     const turnSignal = ac.signal;
+    const interruptedBeforeRun = (): TurnResult => ({
+      text: "", toolCalls: [], route: "general", stopReason: "interrupted", ...interruptionDetail(turnSignal.reason),
+    });
     if (!turnSignal.aborted) self.notifyTurnActivated();
     const noApprover = nobodyToAsk(self.deps);
     const skillProject = self.deps.skillMemory ? self.getSessionProjectContext().projectRoot : undefined;
@@ -371,7 +375,7 @@ async function runTurnInSpan(
       // or a turn requiring a separate writer must not start without a claim.
       const sessions = self.deps.memoryManager.sessions;
       if (turnSignal.aborted && (routeResult.route === "command" || sessions?.turnOwnerSignal)) {
-        return { text: "", toolCalls: [], route: "general", stopReason: "interrupted" };
+        return interruptedBeforeRun();
       }
       const admission = !turnSignal.aborted && sessions?.beginOwnedTurn?.(effectiveSessionId);
       if (admission) {
@@ -404,7 +408,7 @@ async function runTurnInSpan(
         throw new Error(err);
       }
     } catch (error) {
-      if (turnSignal.aborted) return { text: "", toolCalls: [], route: "general", stopReason: "interrupted" };
+      if (turnSignal.aborted) return interruptedBeforeRun();
       throw error;
     }
     const classification = routeResult.route === "command" ? "command" : "general";
@@ -427,7 +431,7 @@ async function runTurnInSpan(
         // Skills run as model turns with visible loading; builtins and user command files win name collisions.
         routeResult = { route: "llm", input: turnInput };
       } else {
-        if (turnSignal.aborted) return { text: "", toolCalls: [], route: "general", stopReason: "interrupted" };
+        if (turnSignal.aborted) return interruptedBeforeRun();
         callbacks?.onInputAdmitted?.();
         // Session commands must release the turn controller before entering a session transition.
         if (routeResult.command !== "compact") self.currentAbortController = null;
@@ -462,7 +466,7 @@ async function runTurnInSpan(
         ));
     if (promptGate.decision === "deny") {
       // Refused input is displayed but never accepted into history or query execution.
-      if (callbacks?.onInputAdmitted && turnSignal.aborted) return { text: "", toolCalls: [], route: "general", stopReason: "interrupted" };
+      if (callbacks?.onInputAdmitted && turnSignal.aborted) return interruptedBeforeRun();
       callbacks?.onInputAdmitted?.();
       self.currentAbortController = null;
       const refusalText = t("be_conversationLoop.userPromptBlocked", {
@@ -719,7 +723,7 @@ async function runTurnInSpan(
     }
     // The prompt gate can still refuse or be cancelled. Only now may replay revoke the old rows' quote evidence.
     if ((options.replay || callbacks?.onInputAdmitted) && turnSignal.aborted) {
-      return { text: "", toolCalls: [], route: "general", stopReason: "interrupted" };
+      return interruptedBeforeRun();
     }
     options.replay?.accept();
     const isFirstMessage = self.history.length === 0;
@@ -1285,7 +1289,11 @@ async function runTurnInSpan(
     skillEvidenceCommitted = true;
     const end = lifecycleProvenance;
     const onlyFileReads = holdsOnlyFiles(contentNow({ trustOrigin: end.toolTrustOrigin, approvalReasonPrefix: end.approvalReasonPrefix, stagedOrigin: end.overlayTriggerOrigin, agentMessageJoined: false }));
-    return { ...result, route: routeResult.route, endTrustOrigin: end.toolTrustOrigin, ...(onlyFileReads ? { onlyFileReads: true as const } : {}) };
+    return {
+      ...result, route: routeResult.route, endTrustOrigin: end.toolTrustOrigin,
+      ...(onlyFileReads ? { onlyFileReads: true as const } : {}),
+      ...(result.stopReason === "interrupted" ? interruptionDetail(turnSignal.reason) : {}),
+    };
   } finally {
     if (!skillEvidenceCommitted) void skillMemory?.finish(null, false);
     try {

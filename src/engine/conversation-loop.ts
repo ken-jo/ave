@@ -1,3 +1,4 @@
+import { interruptionDetail } from "../shared/host-exit-abort.js";
 import { approvalSurfaceNow } from "./turn/approval-surface-now.js";
 import { MODEL_CALL_FUNCTION_IDS } from "./telemetry/model-call-ids.js";
 import type { GuidanceDropReason } from "../shared/chat-origin.js";
@@ -1344,7 +1345,7 @@ export class ConversationLoop {
     // A child can finish setup after the parent has lost its generation.
     const parent = this.sessionKind === "subagent" ? turnExtensionPolicyContext.getStore()?.ownerSignal : undefined;
     const owner = parent && profile ? AbortSignal.any([parent, profile]) : parent ?? profile;
-    if (owner?.aborted) return { text: "", toolCalls: [], route: "general", stopReason: "interrupted" };
+    if (owner?.aborted) return { text: "", toolCalls: [], route: "general", stopReason: "interrupted", ...interruptionDetail(owner.reason) };
     if (owner) abortSignal = abortSignal ? AbortSignal.any([abortSignal, owner]) : owner;
     const sessionEpoch = this.sessionEpoch;
     const turnSessionId = options?.sessionIdOverride ?? this.sessionId;

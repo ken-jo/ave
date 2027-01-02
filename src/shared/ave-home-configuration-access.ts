@@ -1,3 +1,4 @@
+import { SessionOwnerLostError } from "./host-exit-abort.js";
 import type { RecoveryCopyWriter } from "../lib/recovery-copy.js";
 import { createHash } from "node:crypto";
 import { isValidSessionId } from "./session-id.js";
@@ -293,7 +294,7 @@ export function sessionTurnOwnerSignal(): AbortSignal | undefined {
     if (core === windowsQueryCore() && bindSessionAuthority(aveHome())?.core !== core) throw new Error("Unverified profile");
     return AbortSignal.any([core.profileSignal, retainedSessionLock()]);
   } catch { /* Refuse this turn without waiting for a replacement. */ }
-  return AbortSignal.abort(new Error("Profile owner unavailable"));
+  return AbortSignal.abort(new SessionOwnerLostError("Profile owner unavailable"));
 }
 
 /** A replacement process may reacquire the profile only while the host

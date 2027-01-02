@@ -2,6 +2,8 @@ import { deferred } from "../../__tests__/support/deferred.js";
 import { receivedKeyboardIntent } from "../../__tests__/support/user-keyboard-turn.js";
 import { isRemoteConnection, isRemoteControllerBoundToSession, type RemoteControllerAuthority } from "../../shared/chat-origin.js";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
+import * as owners from "../../shared/ave-home-configuration-access.js";
+import type { TurnCallbacks } from "../../engine/turn/types.js";
 import * as windows from "../windows-paths/query-core.js";
 import { setAveHomeConfigurationOwner } from "../../shared/ave-home-configuration-access.js";
 import { SessionGoalStore } from "../session-goal-store.js";
@@ -29,7 +31,10 @@ function makeFixture(
   runTurnOverride?: (...args: unknown[]) => Promise<typeof completedTurn>,
   sessionGoalStore?: SessionGoalStore,
 ) {
-  const runTurn = vi.fn(runTurnOverride ?? (async () => completedTurn));
+  const runTurn = vi.fn(async (...args: unknown[]) => {
+    (args[1] as TurnCallbacks | undefined)?.onInputAdmitted?.();
+    return runTurnOverride ? runTurnOverride(...args) : completedTurn;
+  });
   const markMainActiveFresh = vi.fn(async () => {});
   const deps = {
     sessionGoalStore,
@@ -410,6 +415,7 @@ describe("profile-bound public turns", () => {
     });
     vi.spyOn(windows, "windowsQueryCore").mockReturnValue(core);
     vi.spyOn(core, "profileSignal", "get").mockReturnValue(profile.signal);
+    vi.spyOn(owners, "sessionTurnOwnerSignal").mockReturnValue(profile.signal);
     const calls = vi.spyOn(core, "remoteTurn").mockResolvedValue(81);
     const pairedShareGuard = { isCurrent: vi.fn(() => true), refreshCurrent: vi.fn(async () => true) };
     const share = { pairedShare: pairedShareFixture(), pairedShareGuard };
@@ -459,6 +465,27 @@ describe("profile-bound public turns", () => {
       ["finish", digest, 81, profile.signal],
     ]);
     expect(runTurn).not.toHaveBeenCalled();
+  });
+
+  it("does not acknowledge an input when the profile dies between registration and admission", async () => {
+    const { actor, message, profile, calls } = setup();
+    const { port, runTurn } = makeFixture();
+    const recover = vi.spyOn(owners, "restoreSessionInputOwner");
+    runTurn.mockImplementationOnce(async (_input, callbacks) => {
+      const stream = callbacks as TurnCallbacks;
+      stream.onResumeProgress?.({ stage: "reading" });
+      profile.abort();
+      stream.onError?.("unavailable");
+      return completedTurn;
+    });
+    const submission = port.submit?.(actor, message);
+    const result = submission?.completion.catch(() => null);
+    await expect(submission?.admitted).resolves.toBe(false);
+    expect(await result).not.toEqual(completedTurn);
+    expect(runTurn).toHaveBeenCalledOnce();
+    expect(calls.mock.calls.map(([op]) => op)).toEqual(["register"]);
+    expect(recover).not.toHaveBeenCalled();
+    expect(port.ownTurn?.(actor)).toBeUndefined();
   });
 
   it("reports admission before an immediate turn finishes", async () => {

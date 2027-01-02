@@ -1,6 +1,8 @@
 /** Bind live cancellation to the exact actor/share and, when present, the profile owner.
  * Durable receipts survive restart; model calls are never revived. */
 
+import { interruptionSource } from "../shared/host-exit-abort.js";
+
 type ConversationTurnCancelResult =
   | "cancel-requested"
   | "not-active"
@@ -52,10 +54,10 @@ interface ActiveTurn {
 export function createConversationTurnRegistry(): ConversationTurnRegistry {
   let active: ActiveTurn | null = null;
 
-  const requestAbort = (entry: ActiveTurn, reason: string): void => {
+  const requestAbort = (entry: ActiveTurn, reason: string | Error): void => {
     if (entry.cancelled) return;
     entry.cancelled = true;
-    entry.abortController.abort(new Error(reason));
+    entry.abortController.abort(reason instanceof Error ? reason : new Error(reason));
   };
 
   const register = (control: ConversationPublicTurnControl, bind?: () => RemoteTurnLease | undefined): ConversationTurnRegistration | null => {
@@ -70,7 +72,10 @@ export function createConversationTurnRegistry(): ConversationTurnRegistry {
     };
     active = entry;
     const lease = entry.lease;
-    const lost = () => requestAbort(entry, "remote turn owner lost");
+    const lost = () => {
+      const reason: unknown = lease?.signal.reason;
+      requestAbort(entry, reason instanceof Error && interruptionSource(reason) ? reason : "remote turn owner lost");
+    };
     if (lease?.signal.aborted) lost();
     else lease?.signal.addEventListener("abort", lost, { once: true });
     return Object.freeze({

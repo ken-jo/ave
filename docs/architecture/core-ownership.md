@@ -343,6 +343,12 @@ pause the goal of a subsequent conversation. Queued messages take a ticket
 only when dispatched. An older peer can negotiate without this capability,
 but the request then fails before transmission.
 
+An immediate send keeps its attachment and receipt reserved until the
+input is admitted. Registration alone cannot acknowledge it. Before admission,
+a failed generation releases the claim for an explicit retry. After admission,
+the host blocks replay even if the model fails. Queued sends acknowledge the
+queue reservation immediately.
+
 Run the shared service probe with `--windows-sharing` to exercise two
 connections, wrong bindings, stale tickets and relay loss. The command
 port tests cover revoked shares, cancellation during registration and
@@ -412,6 +418,14 @@ Before enabling the service by default:
   failure, quit during a turn, replacement failure and restart exhaustion.
   Verify no stale grants, automatic replay, lost input, orphan jobs or
   corrupted snapshots. Reject old epochs and credentials before effects.
+  Interrupt a paired send between registration and input admission and
+  verify one accepted copy after retry. Verify the interrupted transcript
+  distinguishes a lost core from user cancellation and host shutdown.
+  Test a stalled peer separately from an exited peer. The development
+  trial observed a stop delayed by 10.5 seconds on a stalled peer. Test
+  the fourth loss in five minutes and the restart instructions after
+  automatic recovery stops. Check the missing or replaced executable
+  message without disclosing the local path.
 - [ ] **Listeners.** Confirm event streams and incomplete requests close on
   loss. Check a second loss during registration, bind and discovery publication.
   Resume only with the same host reader and a fresh capability. Shutdown must

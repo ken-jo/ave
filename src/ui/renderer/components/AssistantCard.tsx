@@ -172,7 +172,9 @@ function AssistantCardImpl({
             >
               {entry.interruptedBy === "host-exit"
                 ? t("assistantCard.interruptedByHostExitBadge")
-                : t("assistantCard.interruptedBadge")}
+                : entry.interruptedBy === "core-lost"
+                  ? t("assistantCard.interruptedByCoreLossBadge")
+                  : t("assistantCard.interruptedBadge")}
             </span>
           ) : null}
           {entry.streaming ? <Loader size={12} /> : null}

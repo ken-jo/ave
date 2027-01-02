@@ -3,8 +3,18 @@
 import { setTimeout as delay } from "node:timers/promises";
 import type { CoreWindowsLocalApiOperation, CoreWindowsRemoteTurnOperation } from "../core-protocol/messages.js";
 import { recordCoreTransport } from "../lib/core-lifecycle.js";
-import { HostExitAbortError } from "../shared/host-exit-abort.js";
+import { HostExitAbortError, SessionOwnerLostError } from "../shared/host-exit-abort.js";
 import type { CoreProcess } from "./core-process.js";
+
+// Startup crosses both the desktop log and the headless stderr boundary.
+// Never retain a launch exception, which can include a path or a credential.
+export class SessionCoreStartupError extends Error {
+  constructor() {
+    super("Could not start the session core. Rebuild Ave with its matching core and restart.");
+    this.name = "SessionCoreStartupError";
+    delete this.stack;
+  }
+}
 
 export class SessionCore {
   protected core?: CoreProcess;
@@ -47,7 +57,7 @@ export class SessionCore {
   get profileSignal(): AbortSignal {
     return this.ownsProfile && this.#profileLifetime
       ? this.#profileLifetime.signal
-      : AbortSignal.abort(new Error("Profile owner unavailable"));
+      : AbortSignal.abort(new SessionOwnerLostError("Profile owner unavailable"));
   }
 
   #confirmProfile(core: CoreProcess, epoch: number): void {
@@ -159,12 +169,16 @@ export class SessionCore {
       this.windowsRoot, this.shared, () => { void this.#resume(core); },
       (event, epoch) => {
         if ((event === "lost" || event === "timeout") && epoch === this.#profileEpoch) {
-          this.#profileLifetime?.abort(new Error("Profile owner lost"));
+          this.#profileLifetime?.abort(new SessionOwnerLostError());
         }
         recordCoreTransport(event, epoch, this.shared);
       }, this.windowsRoot !== undefined || this.#hostLock !== undefined);
     this.core = core;
-    await core.start();
+    try {
+      await core.start();
+    } catch {
+      throw new SessionCoreStartupError();
+    }
     return core;
   }
 

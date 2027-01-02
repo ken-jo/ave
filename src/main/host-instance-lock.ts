@@ -5,6 +5,7 @@ import { openFeatureNamespace } from "./storage/feature-namespace.js";
 import { PRIVATE_DIR_MODE, PRIVATE_FILE_MODE } from "../lib/atomic-file.js";
 import { AveHomeConfigurationNotOwnerError, setAveHomeConfigurationOwner } from "../shared/ave-home-configuration-access.js";
 import { requireAveHomeEffectSeal } from "../shared/ave-home.js";
+import { SessionCoreStartupError } from "./session-core.js";
 import { attachSessionCore, sessionCore } from "./session-runtime.js";
 import { windowsQueryCore } from "./windows-paths/query-core.js";
 
@@ -52,10 +53,11 @@ async function acquire(): Promise<void> {
             throw new AveHomeConfigurationNotOwnerError();
           }
         });
-      } catch {
+      } catch (error) {
         // Reader setup or confirmation can fail after the writer was reserved.
         // Drain that connection before a failed desktop or headless boot returns.
         await core.shutdown()?.catch(() => {});
+        if (error instanceof SessionCoreStartupError) throw error;
         throw new AveHomeConfigurationNotOwnerError();
       }
     } else {

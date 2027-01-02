@@ -155,9 +155,12 @@ export async function runStreamedTurn(
   // A queued row is consumed at turn.started. Let the queue retain a refused
   // claim for manual retry rather than carrying it into another generation.
   const queued = options.hostSubmitted && options.queueDelivery !== undefined && !options.remoteControllerAuthority;
-  let owner = freshInput || queued ? sessionTurnOwnerSignal() : undefined;
+  // Registration can precede recording the remote input. A failed generation
+  // must not acknowledge a paired message or consume its attachment.
+  const reserved = queued || options.remoteControllerAuthority !== undefined;
+  let owner = freshInput || reserved ? sessionTurnOwnerSignal() : undefined;
   if (owner?.aborted) {
-    if (queued) throw new Error("session-owner-unavailable");
+    if (reserved) throw new Error("session-owner-unavailable");
     const epoch = conversationLoop.sessionEpoch;
     try {
       owner = await raceWithAbort(restoreSessionInputOwner(), options.abortSignal);
@@ -371,7 +374,7 @@ export async function runStreamedTurn(
         });
       },
       onError: (error, systemNotice, classifierCategory, operation) => {
-        if (queued && owner && !admitted) return;
+        if (reserved && owner && !admitted) return;
         beginStream();
         if (operation === "compaction") {
           send({ kind: "compaction.failed" });
@@ -395,7 +398,7 @@ export async function runStreamedTurn(
       },
       onPermissionModeChanged: (mode) => send({ kind: "permission.mode.changed", mode }),
       onResumeProgress: (ownerDetail) => {
-        if (queued && owner && !admitted) return;
+        if (reserved && owner && !admitted) return;
         beginStream();
         send({ kind: "resume.progress", ownerDetail });
       },
@@ -521,7 +524,7 @@ export async function runStreamedTurn(
     kind: "turn.completed",
     ...(sessionReplaced() ? { replayState: "accepted" as const } : refusePendingReplay()),
     ...(answerSucceeded === undefined ? {} : { ownerDetail: { answerMessageId: answerSucceeded } }),
-    ...(result.stopReason === "interrupted" ? { interrupted: true as const } : {}),
+    ...(result.stopReason === "interrupted" ? { interrupted: true as const, ...(result.interruptedBy && { interruptedBy: result.interruptedBy }) } : {}),
     ...(result.projectWorkRevoked ? { projectWorkRevoked: true as const } : {}),
     ...(result.route === "command" ? { route: "command" } : {}),
   });

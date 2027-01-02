@@ -188,6 +188,7 @@ export type PlatformConversationEvent =
     readonly ownerDetail?: { readonly answerMessageId: string };
     readonly route?: "command";
     readonly interrupted?: true;
+    readonly interruptedBy?: import("../shared/host-exit-abort.js").InterruptionSource;
     /** Owner queues discard work from the revoked session scope. */
     readonly projectWorkRevoked?: true;
   }

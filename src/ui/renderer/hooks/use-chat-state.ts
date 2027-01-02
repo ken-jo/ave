@@ -393,7 +393,7 @@ export function useChatState(
         const text = streamRef.current;
         const thought = thoughtRef.current;
         const interrupted = ev.interrupted === true || (streamId !== null && streamId === supersededStreamIdRef.current);
-        setEntries((p) => settleAssistantRound(p, text, thought, { type: "done", route: ev.route, interrupted }));
+        setEntries((p) => settleAssistantRound(p, text, thought, { type: "done", route: ev.route, interrupted, interruptedBy: ev.interruptedBy }));
         streamRef.current = "";
         thoughtRef.current = "";
         const answer = ev.answerSucceeded;

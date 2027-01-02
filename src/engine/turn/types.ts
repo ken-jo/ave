@@ -294,6 +294,7 @@ export interface TurnResult {
   usageByModel?: TokenUsageByModel[];
   subscriptionUsage?: SubscriptionUsageTelemetry[];
   stopReason?: TurnStopReason;
+  interruptedBy?: import("../../shared/host-exit-abort.js").InterruptionSource;
   /** The session's project work was revoked; queued input must be discarded. */
   projectWorkRevoked?: true;
   inputRequired?: TurnInputRequired;

@@ -294,15 +294,15 @@ describe("private core lifetime", () => {
       await owner.acquireProfile(() => {});
       const active = owner.profileSignal;
       await expect(owner.localApi("open", digest, new AbortController().signal)).rejects.toThrow("owner unavailable");
-      expect(children[0].methods).not.toContain("core/windowsLocalApi");
+      expect(children[0].methods).not.toContain("core/sessionLocalApi");
       await expect(owner.localApi("open", digest, active)).resolves.toBe(true);
       const pending = owner.localApi("check", digest, active);
       children[0].exit(1);
       await expect(pending).rejects.toThrow();
-      expect(children[0].methods.filter(method => method === "core/windowsLocalApi")).toHaveLength(2);
+      expect(children[0].methods.filter(method => method === "core/sessionLocalApi")).toHaveLength(2);
       expect(await owner.profileRestored()).toBe(true);
       await expect(owner.localApi("close", digest, active)).rejects.toThrow("owner unavailable");
-      expect(children[1].methods).not.toContain("core/windowsLocalApi");
+      expect(children[1].methods).not.toContain("core/sessionLocalApi");
       await expect(owner.localApi("open", digest, owner.profileSignal)).resolves.toBe(true);
     } finally {
       await owner.shutdown();
@@ -319,17 +319,17 @@ describe("private core lifetime", () => {
       await owner.acquireProfile(() => {});
       const active = owner.profileSignal;
       await expect(owner.remoteTurn("register", binding, 0, new AbortController().signal)).rejects.toThrow("owner unavailable");
-      expect(children[0].methods).not.toContain("core/windowsRemoteTurn");
+      expect(children[0].methods).not.toContain("core/sessionRemoteTurn");
       await expect(owner.remoteTurn("register", binding, 0, active)).resolves.toBe(42);
       const pending = owner.remoteTurn("cancel", binding, 42, active);
       children[0].exit(1);
       await expect(pending).rejects.toThrow();
-      expect(children[0].methods.filter(method => method === "core/windowsRemoteTurn")).toHaveLength(2);
+      expect(children[0].methods.filter(method => method === "core/sessionRemoteTurn")).toHaveLength(2);
       expect(await owner.profileRestored()).toBe(true);
-      expect(children[1].methods).not.toContain("core/windowsRemoteTurn");
+      expect(children[1].methods).not.toContain("core/sessionRemoteTurn");
       await expect(owner.remoteTurn("register", binding, 0, owner.profileSignal)).resolves.toBe(42);
       await expect(owner.remoteTurn("finish", binding, 42, active)).rejects.toThrow("owner unavailable");
-      expect(children[1].methods.filter(method => method === "core/windowsRemoteTurn")).toHaveLength(1);
+      expect(children[1].methods.filter(method => method === "core/sessionRemoteTurn")).toHaveLength(1);
       await expect(owner.remoteTurn("finish", binding, 42, owner.profileSignal)).resolves.toBe(42);
     } finally {
       await owner.shutdown();

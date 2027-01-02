@@ -14,6 +14,7 @@ import { getLocale, setLocale, t, tryLoadLocaleMessages } from "../../i18n/index
 import { _resetForTest } from "../../boot/dev-flags.js";
 import { AveHomeConfigurationUntrustedError, WindowsSessionDirectoryError } from "../../shared/ave-home.js";
 import { LlmProviderSettingsError } from "../../shared/custom-provider.js";
+import { SessionCore, SessionCoreStartupError } from "../session-core.js";
 import { showConfigurationBootError } from "../configuration-boot-error.js";
 import { showProviderSettingsStartupError } from "../provider-settings-startup-error.js";
 import { bootstrapErrorForLog } from "../bootstrap-error-log.js";
@@ -421,13 +422,32 @@ describe("configuration boot refusal", () => {
     expect(lock).toContain('database.exec("BEGIN EXCLUSIVE")');
     // A surviving reader excludes another host but cannot grant write authority.
     expect(lock).toMatch(/setAveHomeConfigurationOwner\(\{\s*hasSingleInstanceLock: isHostInstanceLockHeld,/);
-    expect(lock).toContain("hasProfileReader: () => core !== undefined && core === windowsQueryCore()\n        && processLock?.open === true && processLock.inTransaction,");
+    expect(lock).toContain("hasProfileReader: () => runtime !== undefined && runtime === sessionCore()\n        && processLock?.open === true && processLock.inTransaction,");
     expect(lock).toContain("export function isHostInstanceLockHeld(): boolean {\n  return processLock?.open === true && processLock.inTransaction && (windowsQueryCore()?.ownsProfile ?? true);\n}");
     for (const entry of ["desktop-boot.ts", "headless-host.ts"]) {
       const caller = readFileSync(join(import.meta.dirname, "..", "..", entry), "utf8");
       expect(caller).toContain("await acquireHostInstanceLock()");
     }
   });
+  it.each(["en", "ko"] as const)("reports a rejected core launch safely in %s and leaves the host unbound", async (lang) => {
+    await tryLoadLocaleMessages(lang);
+    setLocale(lang);
+    const launch = vi.fn(() => {
+      throw Object.assign(new Error("ENOENT /private/owner/image --key=sample-key"), { code: "ENOENT" });
+    });
+    const core = new SessionCore(process.execPath, launch, 1000);
+    const failed = await core.attachHostLock(() => true).catch((error: unknown) => error);
+    expect(failed).toBeInstanceOf(SessionCoreStartupError);
+    expect(launch).toHaveBeenCalledOnce();
+    expect(core.ownsProfile).toBe(false);
+    expect(String(failed)).toContain("Rebuild Ave");
+    expect(JSON.stringify(bootstrapErrorForLog(failed))).not.toMatch(/ENOENT|private|sample-key/u);
+    await showConfigurationBootError(failed);
+    expect(dialog.showErrorBox).toHaveBeenCalledExactlyOnceWith(t("be_main.ipcLoadErrorTitle"),
+      expect.stringContaining(lang === "ko" ? "세션 코어" : "session core"));
+    await core.shutdown();
+  });
+
   it("shows restart guidance for a private folder failure without disclosing the path", async () => {
     await showConfigurationBootError(new WindowsSessionDirectoryError("private path"));
     expect(dialog.showErrorBox).toHaveBeenCalledExactlyOnceWith(t("homePrivacy.contentPendingTitle"), t("homePrivacy.sessionFolderNotice"));

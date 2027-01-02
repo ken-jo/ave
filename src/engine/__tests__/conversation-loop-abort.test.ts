@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { SessionOwnerLostError } from "../../shared/host-exit-abort.js";
 import { ConversationLoop } from "../conversation-loop.js";
 import type { LLMProvider, StreamEvent } from "../llm/types.js";
 import { ToolRegistry } from "../../tools/registry.js";
@@ -162,7 +163,7 @@ describe("turn owner lifetime", () => {
     let owner = new AbortController();
     Object.defineProperty(loop.deps.memoryManager.sessions, "turnOwnerSignal", { get: () => owner.signal });
     return {
-      lose() { owner.abort(new Error("Profile owner lost")); },
+      lose() { owner.abort(new SessionOwnerLostError()); },
       restoreOwner() { owner = new AbortController(); },
     };
   }
@@ -254,10 +255,10 @@ describe("turn owner lifetime", () => {
       expect(onInputAdmitted).toHaveBeenCalledOnce();
       owner.lose();
       expect(requests[0]?.aborted).toBe(true);
-      expect(await pending).toMatchObject({ text: "partial", stopReason: "interrupted" });
+      expect(await pending).toMatchObject({ text: "partial", stopReason: "interrupted", interruptedBy: "core-lost" });
       expect(loop.currentAbortController).toBeNull();
-      expect(loop.getHistory().getMessages().at(-1)?.meta).toMatchObject({ interrupted: true });
-      expect((await run()).stopReason).toBe("interrupted");
+      expect(loop.getHistory().getMessages().at(-1)?.meta).toMatchObject({ interrupted: true, interruptedBy: "core-lost" });
+      expect(await run()).toMatchObject({ stopReason: "interrupted", interruptedBy: "core-lost" });
       expect(requests).toHaveLength(1);
       owner.restoreOwner();
       expect(await run()).toMatchObject({ text: "next", stopReason: "end_turn" });
@@ -316,7 +317,10 @@ describe("turn owner lifetime", () => {
     const pending = loop.runTurn("read", undefined, parent.signal, userKeyboardTurn());
     const tool = await entered.promise;
     owner.lose();
-    expect((await pending).stopReason).toBe("interrupted");
+    expect(await pending).toMatchObject({ stopReason: "interrupted", interruptedBy: "core-lost" });
+    expect(loop.getHistory().getMessages().at(-1)).toMatchObject({
+      role: "assistant", content: "", meta: { interrupted: true, interruptedBy: "core-lost" },
+    });
     expect(tool?.aborted).toBe(true);
     expect(parent.signal.aborted).toBe(false);
     expect(requests).toHaveBeenCalledOnce();
