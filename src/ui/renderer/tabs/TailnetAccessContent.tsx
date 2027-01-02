@@ -441,7 +441,6 @@ export function TailnetAccessContent({ api, onCompleted }: TailnetAccessContentP
                   <li key={pairing.id} className="flex flex-wrap items-center justify-between gap-2 rounded-md border bg-card px-3 py-2">
                     <div className="min-w-0">
                       <p className="break-words text-micro font-medium"><bdi>{pairing.label ?? t("tailnetAccessTab.unknownDevice")}</bdi></p>
-                      <code className="font-mono text-micro">Tailnet · {pairing.actorFingerprint}</code>
                       <p className="text-micro text-muted-foreground">
                         {t("tailnetAccessTab.claimedAt", { time: formatPairingTime(pairing.claimedAt, t("tailnetAccessTab.unknownTime"), locale) })}
                       </p>
@@ -497,7 +496,7 @@ export function TailnetAccessContent({ api, onCompleted }: TailnetAccessContentP
               <ul className="space-y-2" data-testid="tailnet-access-active-pairings">
                 {activePairings.map((pairing) => (
                   <li key={pairing.id} className="flex flex-wrap items-center justify-between gap-3 rounded-md border bg-card/(--opacity-half) px-3 py-2">
-                    <code className="font-mono text-micro">Tailnet · {pairing.actorFingerprint}</code>
+                    <p className="min-w-0 break-words text-micro font-medium"><bdi>{pairing.label ?? t("tailnetAccessTab.unknownDevice")}</bdi></p>
                     {controlShareToConfirm === pairing.id ? (
                       <div
                         className="flex min-w-0 flex-1 flex-wrap items-center justify-end gap-2"
@@ -548,7 +547,7 @@ export function TailnetAccessContent({ api, onCompleted }: TailnetAccessContentP
                       <div className="min-w-0">
                                                 <p className="text-micro font-medium">
                           {t(share.isCurrentConversation ? "tailnetAccessTab.currentConversation" : "tailnetAccessTab.otherConversation")}
-                          {" · "}<code className="font-mono">Tailnet · {share.actorFingerprint}</code>
+                          {" · "}<bdi>{snapshot.pairings.find((pairing) => pairing.id === share.pairingId)?.label ?? t("tailnetAccessTab.unknownDevice")}</bdi>
                         </p>
                         <p className="mt-0.5 text-dense text-muted-foreground">
                           {share.permission === "observe" ? t("tailnetAccessTab.observe") : t("tailnetAccessTab.control")}
@@ -573,8 +572,7 @@ export function TailnetAccessContent({ api, onCompleted }: TailnetAccessContentP
                     <div className="min-w-0">
                       <p className="break-words text-micro font-medium"><bdi>{pairing.label ?? t("tailnetAccessTab.unknownDevice")}</bdi></p>
                       <p className="text-micro text-muted-foreground">
-                        <code className="font-mono">Tailnet · {pairing.actorFingerprint}</code>
-                        {" · "}{t(pairing.state === "active" ? "tailnetAccessTab.active" : "tailnetAccessTab.pending")}
+                        {t(pairing.state === "active" ? "tailnetAccessTab.active" : "tailnetAccessTab.pending")}
                         {" · "}{t("tailnetAccessTab.shareCount", { count: snapshot.shares.filter(share => share.pairingId === pairing.id).length })}
                       </p>
                       <p className="text-micro text-muted-foreground">{t("tailnetAccessTab.lastSeenAt", {
