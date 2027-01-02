@@ -2596,6 +2596,37 @@
             "type": "object"
           }
         },
+        "core/sessionPolicy": {
+          "description": "Decide bounded evidence only when the session owner advertises policy support.",
+          "params": {
+            "additionalProperties": false,
+            "properties": {
+              "deadlineMs": {
+                "type": "number"
+              },
+              "evidence": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "deadlineMs",
+              "evidence"
+            ],
+            "type": "object"
+          },
+          "result": {
+            "additionalProperties": false,
+            "properties": {
+              "decision": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "decision"
+            ],
+            "type": "object"
+          }
+        },
         "core/sessionRemoteTurn": {
           "description": "Register, cancel or finish a remote turn on the negotiated session control connection.",
           "params": {

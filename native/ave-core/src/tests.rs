@@ -88,6 +88,43 @@ fn session_turn(id: usize, ticket: u32) -> Value {
         "params":{"sessionId":"00000000-0000-0000-0000-000000000001","ticket":ticket,"deadlineMs":100}})
 }
 
+fn session_policy(id: usize) -> Value {
+    json!({"jsonrpc":"2.0","id":id,"method":"core/sessionPolicy",
+        "params":{"evidence":include_str!("../tests/policy-evidence.json"),"deadlineMs":100}})
+}
+
+#[test]
+fn policy_requires_an_authenticated_control_channel_and_current_owner() {
+    let mut frames = session();
+    frames[2] = session_policy(2);
+    let replies = exchange(lines(&frames).as_bytes(), false);
+    assert_eq!(replies.len(), 2);
+    assert!(
+        replies[0]["result"]["capabilities"]
+            .get("sessionPolicy")
+            .is_none()
+    );
+
+    frames[0]["params"]["sessionControl"] = json!(true);
+    #[cfg(windows)]
+    {
+        frames[0]["params"]["windowsConfigurationRoot"] = json!("43003a005c006100");
+    }
+    let replies = exchange(lines(&frames).as_bytes(), cfg!(unix));
+    assert_eq!(replies[0]["result"]["capabilities"]["sessionPolicy"], true);
+    // On Windows the authenticated channel alone has no confirmed writer.
+    #[cfg(windows)]
+    assert_eq!(replies.len(), 2);
+    #[cfg(unix)]
+    assert_eq!(replies[2]["result"]["decision"], "reviewer-allow");
+
+    frames[2]["method"] = json!("core/windowsPolicy");
+    assert_eq!(exchange(lines(&frames).as_bytes(), false).len(), 2);
+    frames[2] = session_policy(2);
+    frames[0]["params"]["nonce"] = json!("cd".repeat(32));
+    assert!(exchange(lines(&frames).as_bytes(), false).is_empty());
+}
+
 #[test]
 fn session_control_requires_an_authenticated_explicit_opt_in() {
     let mut frames = session();
@@ -324,7 +361,11 @@ fn local_api_and_remote_turn_registrations_never_survive_a_broken_profile_connec
             let mut duplicate = session_turn(20, 0);
             duplicate["method"] = json!("core/windowsTurn");
             frames.push(duplicate);
+            frames.push(session_policy(21));
         }
+        let mut legacy = session_policy(frames.len());
+        legacy["method"] = json!("core/windowsPolicy");
+        frames.push(legacy);
         // EOF with a live registration drops the owner without a close or a receipt.
         let replies = exchange(lines(&frames).as_bytes(), false);
         assert_eq!(replies[2]["result"]["status"], "reserved");
@@ -332,7 +373,12 @@ fn local_api_and_remote_turn_registrations_never_survive_a_broken_profile_connec
         if epoch == 5 {
             assert_eq!(replies[19]["result"], json!({"ticket":1}));
             assert_eq!(replies[20]["result"], json!({"ticket":null}));
+            assert_eq!(replies[21]["result"]["decision"], "reviewer-allow");
         }
+        assert_eq!(
+            replies[frames.len() - 1]["result"]["decision"],
+            "reviewer-allow"
+        );
         for id in [4, 13, 14, 16, 17, 18] {
             assert_eq!(replies[id]["result"], json!({"ticket":null}));
         }
