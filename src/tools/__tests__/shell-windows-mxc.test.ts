@@ -32,7 +32,7 @@ import { runWithEffectGateContext } from "../../permissions/effect-enforcement.j
 import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { withTemporaryPolicyHome } from "../../__tests__/support/temporary-policy-home.js";
 import { captureTerminalCommands } from "../../__tests__/support/terminal-observation.js";
-import { getHostShellExecutionPlanAuditProjection, type HostShellExecutionPlan } from "../../permissions/host-shell-execution-plan.js";
+import { getHostShellExecutionPlanAuditProjection } from "../../permissions/host-shell-execution-plan.js";
 import { logger } from "../../lib/logger.js";
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
 
@@ -164,7 +164,7 @@ import {
 } from "../../boot/steps/windows-sandbox-plan.js";
 import * as shellResolver from "../../lib/shell-resolver.js";
 import { setProcessPlatform } from "../../__tests__/support/process-platform.js";
-import { afterQueuedCallbacks, deferred } from "../../__tests__/support/deferred.js";
+import { deferred } from "../../__tests__/support/deferred.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import type { PrepareMxcShellLaunchInput } from "../mxc-shell-launch.js";
 import type { ContainedShellLifecycle } from "../contained-shell-lifecycle.js";

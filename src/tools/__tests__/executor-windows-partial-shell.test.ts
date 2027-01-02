@@ -95,7 +95,6 @@ import {
   __resetActiveSandboxCapabilityForTest,
   __resetSandboxRequestedAtBootForTest,
   __resetWindowsSandboxSubstrateForTest,
-  detectMxcShellCapability,
   setActiveSandboxCapability,
   setContainerShellSubstrate,
   setShellSandboxRequestedAtBoot,
