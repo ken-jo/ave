@@ -188,7 +188,18 @@ export async function main(): Promise<number> {
  * module runs nothing, so `main` can be driven under test.
  */
 export function runHeadlessHost(): void {
-  main().then((code) => {
+  // Node ends with code 0 once nothing holds its loop, and a start may await what holds nothing: an unref'ed worker, Atomics.waitAsync.
+  const hold = setInterval(() => {}, 2 ** 31 - 1);
+  const onOpenExit = (code: number): void => {
+    if (code !== 0) return;
+    process.exitCode = EXEC_FAILURE_EXIT_CODE;
+    process.stderr.write("headless: the process ended before the host had finished\n");
+  };
+  process.once("exit", onOpenExit);
+  main().finally(() => {
+    clearInterval(hold);
+    process.removeListener("exit", onOpenExit);
+  }).then((code) => {
     process.exit(typeof process.exitCode === "number" && process.exitCode !== 0 ? process.exitCode : code);
   }, (error: unknown) => {
     const message = errorMessage(error);
