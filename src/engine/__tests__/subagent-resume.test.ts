@@ -3,8 +3,7 @@ import { trackPermissionEvents } from "../../__tests__/support/permission-events
 // Resume rehydrates frozen history and scope; it never reauthorizes against the live parent registry.
 import { RULE_PROVENANCE } from "../../permissions/decision-provenance.js";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { mkdirSync, mkdtempSync, existsSync, readdirSync,
-} from "node:fs";
+import { mkdirSync, mkdtempSync, existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { t } from "../../i18n/index.js";
@@ -42,6 +41,7 @@ import { makeMockWebContents } from "../../__tests__/test-helpers.js";
 import { PermissionManager } from "../../permissions/permission-manager.js";
 import { deferred } from "../../__tests__/support/deferred.js";
 
+import { turnExtensionPolicyContext } from "../../shared/turn-extension-policy.js";
 
 class ScriptedProvider implements LLMProvider {
   readonly vendor = "openai" as const;
@@ -540,6 +540,147 @@ describe("SubAgentRunner.resume — re-hydration (PR-C)", () => {
       expect(metadata?.projectName).toBeUndefined();
     } finally {
       restore();
+    }
+  });
+
+  it.each(["valid", "missing", "truncated", "interior", "terminated", "empty", "not JSON", "invalid UTF-8", "invalid role", "orphan result"])(
+    "resumes intact history or a single torn final append (%s)", async mode => {
+      const { subStore, runner } = makeNoopRunner();
+      const id = "sub-e3b0c442-76b2a5c4-b846-48a7-9db0-889f91ab7f21";
+      await subStore.sessions.saveSessionMetadata(id, {
+        sessionKind: "subagent", subAgentTitle: "waiting", sourceTools: ["noop"],
+        subAgentTaskState: "TASK_STATE_INPUT_REQUIRED", subAgentSuspensionReason: "budget",
+      });
+      const path = join(tmpHome, "subagent", "sessions", `${id}.jsonl`);
+      const first = { role: "user", content: "PRIVATE_ROW original request" };
+      if (mode === "valid") {
+        await subStore.sessions.saveSession(id, [first, { role: "assistant", content: "Earlier answer" }]);
+      } else if (mode === "truncated" || mode === "interior" || mode === "terminated") {
+        writeFileSync(path, `${JSON.stringify(first)}\n{"role":"assistant","content":"PRIVATE_ROW`);
+        if (mode !== "truncated") writeFileSync(path, Buffer.concat([readFileSync(path), Buffer.from(mode === "terminated" ? "\n" : ["", JSON.stringify(first)].join("\n"))]));
+      } else if (mode === "invalid UTF-8") {
+        writeFileSync(path, Buffer.concat([Buffer.from('{"role":"user","content":"'), Buffer.from([0xff]), Buffer.from('"}')]));
+      } else if (mode === "orphan result") {
+        writeFileSync(path, JSON.stringify({ ...first, role: "tool_result" }));
+      } else if (mode === "invalid role") {
+        writeFileSync(path, JSON.stringify({ ...first, role: ["user"] }));
+      } else if (mode === "empty") {
+        writeFileSync(path, "");
+      } else if (mode === "not JSON") {
+        writeFileSync(path, "PRIVATE_ROW invalid text\n");
+      }
+      const before = existsSync(path) ? readFileSync(path) : undefined;
+      const metaPath = join(tmpHome, "subagent", "sessions", `${id}.meta.json`);
+      const waiting = readFileSync(metaPath);
+      const provider = new ScriptedProvider(endTurnScript("Continuation accepted"));
+      const restore = patchProvider(provider);
+      const onError = vi.fn();
+      try {
+        const result = await runner.resume(id, "continue", "waiting", { onError });
+        if (mode === "truncated") {
+          expect(result.ok).toBe(true);
+          expect(provider.turnsServed).toBe(1);
+          expect(readFileSync(join(tmpHome, "subagent", "sessions", id, "original.damaged-jsonl"))).toEqual(before);
+          expect(JSON.stringify(provider.observedMessages)).toContain("original request");
+          expect(readFileSync(path, "utf8")).toContain("Continuation accepted");
+          return;
+        }
+        if (mode === "valid") {
+          expect(result.ok).toBe(true);
+          expect(result.summary).toContain("Continuation accepted");
+          expect(provider.turnsServed).toBe(1);
+          expect(JSON.stringify(provider.observedMessages)).toContain("Earlier answer");
+          return;
+        }
+        expect(result.ok).toBe(false);
+        expect(provider.turnsServed).toBe(0);
+        expect(provider.observedMessages).toEqual([]);
+        expect(JSON.stringify([result, onError.mock.calls])).not.toContain("PRIVATE_ROW");
+        if (mode === "missing") expect(existsSync(path)).toBe(false);
+        else {
+          expect(readFileSync(path)).toEqual(before);
+          expect(result.resumeRefusal).toBe("invalid");
+          expect(readFileSync(metaPath)).toEqual(waiting);
+          await expect(subStore.sessions.saveSession(id, [first])).rejects.toThrow(/child transcript/);
+          expect(readFileSync(path)).toEqual(before);
+
+          writeFileSync(path, [first, { role: "assistant", content: "Earlier answer" }].map(row => JSON.stringify(row)).join("\n"));
+          const retry = await runner.resume(id, "continue", "waiting");
+          expect(retry).toMatchObject({ ok: true, childSessionId: id, stopReason: "end_turn" });
+          expect(provider.turnsServed).toBe(1);
+        }
+      } finally {
+        restore();
+      }
+    },
+  );
+
+  it("resumes twice without joining a torn append to the next message", async () => {
+    const { toolRegistry, subStore } = makeNoopRunner();
+    const parentDeps = {
+      ...buildLoopDeps(toolRegistry),
+      settingsService: {
+        get: (key: string) => key === "chat" ? { subAgentMaxRounds: 1 } : fakeLlmSettings(),
+        getSecret: () => "test-key",
+      },
+    } as unknown as ConstructorParameters<typeof SubAgentRunner>[0]["parentDeps"];
+    const runner = new SubAgentRunner({ parentDeps, toolRegistry, subAgentMemoryManager: subStore });
+    const id = "sub-e3b0c442-76b2a5c4-b846-48a7-9db0-889f91ab7f21";
+    await subStore.sessions.saveSessionMetadata(id, {
+      sessionKind: "subagent", subAgentTitle: "waiting", sourceTools: ["noop"],
+      subAgentTaskState: "TASK_STATE_INPUT_REQUIRED", subAgentSuspensionReason: "budget",
+    });
+    const path = join(tmpHome, "subagent", "sessions", `${id}.jsonl`);
+    const original = '{"role":"user","content":"before"}\n{"role":"assistant","content":"uncommitted';
+    writeFileSync(path, original);
+    const restoreFirst = patchProvider(waitingSpawnProvider());
+    const first = await runner.resume(id, "first continuation", "waiting").finally(restoreFirst);
+    expect(first.incomplete).toBe(true);
+    const restoreSecond = patchProvider(cleanSpawnProvider());
+    const second = await runner.resume(id, "second continuation", "waiting").finally(restoreSecond);
+    expect(second.ok).toBe(true);
+    const rows = readFileSync(path, "utf8").trim().split("\n").map(line => JSON.parse(line));
+    expect(JSON.stringify(rows)).not.toContain("uncommitted");
+    expect(JSON.stringify(rows)).toContain("first continuation");
+    expect(JSON.stringify(rows)).toContain("second continuation");
+    expect(readFileSync(join(tmpHome, "subagent", "sessions", id, "original.damaged-jsonl"), "utf8")).toBe(original);
+  });
+
+  it("keeps the live waiting child available after refusing a damaged transcript", async () => {
+    const { subStore, runner } = makeNoopRunner();
+    const origin = "092d865f-192a-48ae-8603-8a838c39d4dc";
+    const restore = patchProvider(waitingSpawnProvider());
+    const spawned = await runner.spawn({
+      title: "waiting",
+      instructions: "collect evidence",
+      toolScope: exactToolScope(["noop"]),
+      maxRounds: 2,
+      originSessionId: origin,
+      spawnId: "original",
+    }).finally(restore);
+    const id = spawned.childSessionId;
+    const waiting = runner.getRunStatus(id, origin);
+    expect(waiting?.taskState).toBe("TASK_STATE_INPUT_REQUIRED");
+    const path = join(tmpHome, "subagent", "sessions", `${id}.jsonl`);
+    const intact = readFileSync(path);
+    // Individually valid rows are still corrupt if the tool result has no preceding call.
+    writeFileSync(path, JSON.stringify({ role: "tool_result", toolUseId: "missing", content: "unpaired" }));
+    const provider = cleanSpawnProvider();
+    const restoreProvider = patchProvider(provider);
+    try {
+      const refusal = await runner.resume(id, "continue", "waiting", undefined, origin, "damaged-attempt");
+      expect(refusal.ok).toBe(false);
+      expect(provider.turnsServed).toBe(0);
+      expect(runner.getRunStatus(id, origin)).toEqual(waiting);
+      expect(runner.getRunStatus("original", origin)).toEqual(waiting);
+
+      writeFileSync(path, intact);
+      const retry = await runner.resume(id, "continue", "waiting", undefined, origin, "retry");
+      expect(retry).toMatchObject({ ok: true, childSessionId: id, stopReason: "end_turn" });
+      expect(provider.turnsServed).toBe(1);
+      expect(subStore.sessions.loadSessionMetadata(id)?.budgetResumeCount).toBe(1);
+    } finally {
+      restoreProvider();
     }
   });
 
@@ -1857,13 +1998,13 @@ describe("SubAgentRunner.resume — re-hydration (PR-C)", () => {
     const secret = "ghp_" + "a".repeat(24);
     restore = patchProvider(resumeProvider);
     try {
-      const resumed = await runner.resume(
+      const resumed = await turnExtensionPolicyContext.run({ allowExternalHooks: true, start: { startedBy: "message", answers: "person" } }, () => runner.resume(
         spawn.childSessionId,
         "Use " + secret,
         "question-security",
         undefined,
         originSessionId,
-      );
+      ));
       expect(resumed.ok).toBe(true);
     } finally {
       restore();
@@ -3043,7 +3184,7 @@ describe("SubAgentRunner.resume — re-hydration (PR-C)", () => {
       subAgentSuspensionReason: "budget",
     });
     // Supply valid history so refusal proves ownership is checked before loading it.
-    await subStore.sessions.saveSession(resumeId, []);
+    await subStore.sessions.saveSession(resumeId, [{ role: "user", content: "original task" }]);
 
     const guardProvider = new ScriptedProvider(endTurnScript("CROSS-SESSION-MUST-NOT-RUN"));
     const restoreGuard = patchProvider(guardProvider);

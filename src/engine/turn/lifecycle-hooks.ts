@@ -3,7 +3,7 @@ import { stopHookBlockFeedback } from "../../hooks/hook-contract.js";
 import type { ConversationLoopDeps } from "./types.js";
 import { createLogger } from "../../lib/logger.js";
 import { errorMessage } from "../../shared/error-message.js";
-import { recordHookContext, recordHookExecutionAudit } from "../../hooks/hook-influence.js";
+import { takeHookAnswers, recordHookExecutionAudit } from "../../hooks/hook-influence.js";
 
 const log = createLogger("ave");
 
@@ -26,7 +26,7 @@ export async function fireLifecycleEvent(
         payload,
         { cwd },
       );
-      recordHookContext(result.results);
+      takeHookAnswers(result.results);
       recordHookExecutionAudit(sessionIdOverride ?? sessionId, result.results);
     } catch (err) {
       log.warn(
@@ -48,7 +48,7 @@ export async function fireContinuableStop(
     if (!manager) return undefined;
     try {
       const result = await manager.runLifecycleEvent(event, sessionIdOverride ?? sessionId, "unknown", payload, { cwd });
-      recordHookContext(result.results);
+      takeHookAnswers(result.results);
       recordHookExecutionAudit(sessionIdOverride ?? sessionId, result.results);
       return stopHookBlockFeedback(result);
     } catch (err) {
@@ -74,7 +74,7 @@ export async function fireUserPromptSubmit(
         payload,
         { cwd },
       );
-      recordHookContext(result.results);
+      takeHookAnswers(result.results);
       recordHookExecutionAudit(sessionIdOverride ?? sessionId, result.results);
       return { decision: result.decision, reason: result.reason };
     } catch (err) {

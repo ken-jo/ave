@@ -41,7 +41,7 @@ import { runWithToolExecutionCwd } from "./execution-context.js";
 import { runWithAgentObservationInvocation } from "./agent-observation-context.js";
 import { preparedShellCommand } from "./prepared-shell-invocation.js";
 import { screenEgressRequest } from "../permissions/reviewer/risk-classifier.js";
-import { isCanonicalPowerShellTool } from "./shell-tools.js";
+import { isCanonicalBashTool, isCanonicalPowerShellTool } from "./shell-tools.js";
 import { browserActionToolOf, browserApprovalCardFacts, isBrowserActionTool, isCanonicalBrowserFetchTool, isCanonicalBrowserTool } from "./browser-tools.js";
 import { BROWSER_CODE_METHODS, BROWSER_TOOL, browserOrigin, type BrowserToolName } from "../shared/browser-tools.js";
 
@@ -1542,8 +1542,8 @@ export async function executeAuthorizedToolInvocation(
     const liftedFloor = readOnlyFiles(invocationPermissionContext.content)
       || permissionResult?.pipelineRequest?.shell !== undefined && invocationPermissionContext.otherPrincipal
       ? otherPrincipalFloor("This principal requires local approval for the action.", floorFromFileReads(invocationPermissionContext.content)) : undefined;
-    // Only a contained start keeps outside content away until a network contact reports it.
-    if (commandRoute !== undefined && commandRoute.kind !== "contained") invocationPermissionContext.onOtherCommandContent?.();
+    // Only a contained start keeps outside content away until a network contact reports it. A command whose route does not say so counts.
+    if ((commandRoute !== undefined || isCanonicalBashTool(tool) || isCanonicalPowerShellTool(tool)) && commandRoute?.kind !== "contained") invocationPermissionContext.onOtherCommandContent?.();
     let execution: ReturnType<Tool["execute"]>;
     try {
       execution = runWithToolExecutionCwd(executionCwd, () =>
@@ -1559,6 +1559,7 @@ export async function executeAuthorizedToolInvocation(
               approvalSurface: invocationPermissionContext.approvalSurface,
               unattributedApproval: invocationPermissionContext.unattributedApproval,
               ...(permissionResult?.pipelineRequest?.ownExtensionPage ? { ownExtensionPage: true as const } : {}),
+              ...(invocationPermissionContext.content ? { content: invocationPermissionContext.content } : {}),
               toolName: toolUse.name,
               toolUseId: toolUse.id,
               ...(sessionId === undefined ? {} : { sessionId }),

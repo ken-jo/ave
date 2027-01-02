@@ -710,6 +710,32 @@ describe("permission manager pipeline integration", () => {
     expect(result.pipelineRequest?.tool.source).toBe("plugin");
   });
 
+  it.each(["rm -rf .", "rm -rf .git", "rm .git/config", "rm -rf /", "find . -delete", "git reset --hard"])("answers %s behind a runner like the bare command", (deletion) => {
+    // Decided here only; no command runs.
+    const answers = (command: string) => (["strict", "auto", "allow"] as const).flatMap((mode) => {
+      manager.setMode(mode);
+      return ([undefined, "unavailable"] as const).map((approvalSurface) => {
+        const { decision, reasonCode } = manager.checkDetailed("bash", "builtin", "shell", undefined, { ruleSubject: { kind: "shell", dialect: "bash", command, cwd: directory }, invocationCwd: directory, shellExecution: { runsSandboxed: true }, ...(approvalSurface ? { approvalSurface } : {}) });
+        return `${decision} ${reasonCode}`;
+      });
+    });
+    const bare = answers(deletion);
+    for (const runner of ["flock f", "flock f setsid", "exec", "npx", "xargs", "xargs -n1", "watch", "arch -arm64"]) expect(answers(`${runner} ${deletion}`), runner).toEqual(bare);
+    expect(answers(`find . -exec ${deletion} ';'`)).toEqual(bare);
+    // The second look does not use up the budget of a long everyday line.
+    for (const runner of ["flock f", "npx", "timeout --unknown 5"]) expect(answers(`${runner} eslint ${"src/a.ts ".repeat(250)}`).join(), runner).not.toContain("shell-analysis-limit");
+    // A container has files of its own, and printed text deletes nothing.
+    for (const other of ["docker exec c", "flock f echo"]) expect(answers(`${other} ${deletion}`), other).not.toEqual(bare);
+  });
+
+  it("does not read a line of many thousand characters, and asks or refuses instead", () => {
+    manager.setMode("allow");
+    const command = `${`sh -c '"$@"' `.repeat(3_500)}npm test`;
+    const answer = (surface: object) => manager.checkDetailed("bash", "builtin", "shell", undefined, { ruleSubject: { kind: "shell", dialect: "bash", command, cwd: directory }, invocationCwd: directory, shellExecution: { runsSandboxed: true }, ...surface });
+    expect(answer({})).toMatchObject({ decision: "ask", reasonCode: "shell-analysis-limit" });
+    expect(answer({ approvalSurface: "unavailable" })).toMatchObject({ decision: "deny" });
+  });
+
   // Owner decision 2027-01-02: "모드의 연결 규칙대로", for one curl or wget that sends ordinary project files it names.
   describe("a project file sent from a chat whose window is closed", () => {
     const answer = (command: string, mode: "strict" | "auto" | "allow", dialect: "bash" | "powershell" = "bash", runsSandboxed = true) => {
@@ -788,32 +814,6 @@ describe("permission manager pipeline integration", () => {
       expect(on("win32", sends("notes.txt"))).toEqual(["allow", "allow", "allow"]);
       expect(on("linux", reads(".env "))).toEqual(on("linux", reads("notes.txt")));
     });
-  });
-
-  it.each(["rm -rf .", "rm -rf .git", "rm .git/config", "rm -rf /", "find . -delete", "git reset --hard"])("answers %s behind a runner like the bare command", (deletion) => {
-    // Decided here only; no command runs.
-    const answers = (command: string) => (["strict", "auto", "allow"] as const).flatMap((mode) => {
-      manager.setMode(mode);
-      return ([undefined, "unavailable"] as const).map((approvalSurface) => {
-        const { decision, reasonCode } = manager.checkDetailed("bash", "builtin", "shell", undefined, { ruleSubject: { kind: "shell", dialect: "bash", command, cwd: directory }, invocationCwd: directory, shellExecution: { runsSandboxed: true }, ...(approvalSurface ? { approvalSurface } : {}) });
-        return `${decision} ${reasonCode}`;
-      });
-    });
-    const bare = answers(deletion);
-    for (const runner of ["flock f", "flock f setsid", "exec", "npx", "xargs", "xargs -n1", "watch", "arch -arm64"]) expect(answers(`${runner} ${deletion}`), runner).toEqual(bare);
-    expect(answers(`find . -exec ${deletion} ';'`)).toEqual(bare);
-    // The second look does not use up the budget of a long everyday line.
-    for (const runner of ["flock f", "npx", "timeout --unknown 5"]) expect(answers(`${runner} eslint ${"src/a.ts ".repeat(250)}`).join(), runner).not.toContain("shell-analysis-limit");
-    // A container has files of its own, and printed text deletes nothing.
-    for (const other of ["docker exec c", "flock f echo"]) expect(answers(`${other} ${deletion}`), other).not.toEqual(bare);
-  });
-
-  it("does not read a line of many thousand characters, and asks or refuses instead", () => {
-    manager.setMode("allow");
-    const command = `${`sh -c '"$@"' `.repeat(3_500)}npm test`;
-    const answer = (surface: object) => manager.checkDetailed("bash", "builtin", "shell", undefined, { ruleSubject: { kind: "shell", dialect: "bash", command, cwd: directory }, invocationCwd: directory, shellExecution: { runsSandboxed: true }, ...surface });
-    expect(answer({})).toMatchObject({ decision: "ask", reasonCode: "shell-analysis-limit" });
-    expect(answer({ approvalSurface: "unavailable" })).toMatchObject({ decision: "deny" });
   });
 
   it.each(["strict", "auto", "allow"] as const)("routes an upload guardrail without forcing a card in %s", mode => {

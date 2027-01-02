@@ -362,7 +362,7 @@ export interface ConversationLoopDeps {
   // Routine loops: the answer's closing <summary> block is for the result card only, so history stores the answer without it.
   stripRoutineSummary?: boolean;
   // Approval UI capability is independent of routine tool scope.
-  approvalSurface?: ApprovalSurface;
+  approvalSurface: ApprovalSurface;
   /** A helper the person's turn started: what was allowed in that conversation. */
   helpedConversation?: ConversationAnswers;
   additionalDirectories?: readonly string[];

@@ -1,11 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { appendFileSync, closeSync, existsSync, fsyncSync, mkdirSync, mkdtempSync, openSync, readFileSync, statSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { appendFileSync, closeSync, existsSync, fsyncSync, linkSync, mkdirSync, mkdtempSync, openSync, readFileSync, statSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { getUsageRange, getUsageSummary } from "../../engine/usage-stats.js";
 import { normalizeSessionMetadata, SessionRepository } from "../session-repository.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
-import { syncExistingFile, type syncExistingFileSync, writeUtf8FileAtomic, writeUtf8FileAtomicSync } from "../../lib/atomic-file.js";
+import { syncExistingFile, writeFileAtomic, type syncExistingFileSync, writeUtf8FileAtomic, writeUtf8FileAtomicSync } from "../../lib/atomic-file.js";
 import { turnInflightPath, writeTurnInflightRecord } from "../session-turn-journal.js";
 
 const appendFault = vi.hoisted(() => ({ datasync: false }));
@@ -25,7 +25,7 @@ vi.mock("node:fs/promises", async (importOriginal) => {
 });
 vi.mock("../../lib/atomic-file.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../lib/atomic-file.js")>();
-  return { ...actual, syncExistingFile: vi.fn(actual.syncExistingFile), writeUtf8FileAtomic: vi.fn(actual.writeUtf8FileAtomic) };
+  return { ...actual, writeFileAtomic: vi.fn(actual.writeFileAtomic), syncExistingFile: vi.fn(actual.syncExistingFile), writeUtf8FileAtomic: vi.fn(actual.writeUtf8FileAtomic) };
 });
 
 const transcriptReads = vi.hoisted(() => [] as string[]);
@@ -99,6 +99,77 @@ describe("SessionRepository", () => {
     vi.mocked(writeUtf8FileAtomic).mockImplementation(actual.writeUtf8FileAtomic);
     repository.closeSearchIndex();
     await cleanupTmpDir(dir);
+  });
+
+  it("preserves the exact damaged original through repair and removes it on deletion", async () => {
+    const id = "aaaaaaaa-1111-2222-3333-444444444444";
+    const path = join(dir, "sessions", `${id}.jsonl`);
+    const copy = join(dir, "sessions", id, "original.damaged-jsonl");
+    const first = { role: "user", content: "surviving row" };
+    const damaged = Buffer.concat([Buffer.from(`${JSON.stringify(first)}\n{"content":"`), Buffer.from([0xff])]);
+    writeFileSync(path, damaged);
+    const rows = repository.loadSession(id) ?? [];
+    expect(rows).toHaveLength(1);
+    expect(existsSync(copy)).toBe(false);
+    await repository.saveSession(id, rows);
+    expect(readFileSync(copy)).toEqual(damaged);
+    await repository.saveSession(id, [...rows, { role: "assistant", content: "continued" }]);
+    expect(repository.loadSession(id)).toHaveLength(2);
+    expect(readFileSync(copy)).toEqual(damaged);
+    writeFileSync(path, "another damaged source");
+    writeFileSync(`${copy}.pending`, "incomplete");
+    await repository.saveSession(id, rows);
+    expect(existsSync(`${copy}.pending`)).toBe(false);
+    expect(readFileSync(`${copy}.2`, "utf8")).toBe("another damaged source");
+    for (const damagedText of ["third", "fourth", "fourth"]) {
+      writeFileSync(path, damagedText);
+      await repository.saveSession(id, rows);
+    }
+    expect(readFileSync(`${copy}.3`, "utf8")).toBe("fourth");
+    expect(existsSync(`${copy}.4`)).toBe(false);
+    expect(readFileSync(copy)).toEqual(damaged);
+    await repository.deleteSession(id);
+    expect(existsSync(copy)).toBe(false);
+    expect(existsSync(`${copy}.3`)).toBe(false);
+  });
+
+  it("skips occupied recovery and staging names without modifying other files", async () => {
+    const id = "aaaaaaaa-1111-2222-3333-444444444444";
+    const path = join(dir, "sessions", `${id}.jsonl`);
+    const copy = join(dir, "sessions", id, "original.damaged-jsonl");
+    const other = join(dir, "other");
+    const damaged = '{"role":"user","content":"saved"}\n{"role":';
+    writeFileSync(path, damaged);
+    writeFileSync(other, "untouched");
+    mkdirSync(copy, { recursive: true });
+    linkSync(other, `${copy}.pending`);
+    linkSync(other, `${copy}.2`);
+    await repository.saveSession(id, repository.loadSession(id) ?? []);
+    expect(readFileSync(`${copy}.3`, "utf8")).toBe(damaged);
+    expect(statSync(copy).isDirectory()).toBe(true);
+    expect(readFileSync(other, "utf8")).toBe("untouched");
+    expect(statSync(other).nlink).toBe(3);
+    expect(repository.loadSession(id)).toHaveLength(1);
+  });
+
+  it("retries recovery after disk exhaustion without truncating the original", async () => {
+    const id = "aaaaaaaa-1111-2222-3333-444444444444";
+    const path = join(dir, "sessions", `${id}.jsonl`);
+    const copy = join(dir, "sessions", id, "original.damaged-jsonl");
+    const damaged = '{"role":"user","content":"first"}\n{"role":';
+    writeFileSync(path, damaged);
+    const rows = repository.loadSession(id) ?? [];
+    vi.mocked(writeFileAtomic).mockImplementationOnce(async () => {
+      writeFileSync(`${copy}.pending`, damaged.slice(0, 10));
+      throw Object.assign(new Error("No space"), { code: "ENOSPC" });
+    });
+    await expect(repository.saveSession(id, rows)).rejects.toMatchObject({ code: "ENOSPC" });
+    expect(readFileSync(path, "utf8")).toBe(damaged);
+    expect(existsSync(copy)).toBe(false);
+    await repository.saveSession(id, rows);
+    expect(readFileSync(copy, "utf8")).toBe(damaged);
+    expect(existsSync(`${copy}.pending`)).toBe(false);
+    expect(repository.loadSession(id)).toHaveLength(1);
   });
 
   it.each(["routine", "subagent", undefined] as const)("excludes result reads from %s metadata", async (sessionKind) => {

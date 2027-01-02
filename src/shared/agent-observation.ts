@@ -62,6 +62,10 @@ export interface TerminalObservationDecision {
   basis: EgressDecisionBasis;
   scope: EgressGrantScope | null;
   reason: string | null;
+  /** The host whose question nobody answered, when that is the reason. */
+  unansweredHost?: string;
+  /** The host not asked about, because the command had already waited its full time for answers. */
+  unaskedHost?: string;
   attribution: "command" | "terminal-session";
   ts: number;
 }
