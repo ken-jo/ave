@@ -419,6 +419,8 @@ fn session_replacement(
             .filter(|path| path.extension().is_some_and(|ext| ext == "tmp"))
             .collect()
     };
+    active_recovery(&directory, home, sid, root_id, &directory_id)?;
+    assert!(stages().is_empty());
     let marker = directory.join(".search-repair.json");
     let request = |prior: &str, digest: &str, body: &str| {
         format!("search-repair-v1\n{sid}\n{root_id}\n{directory_id}\n{prior}\n5\n{digest}\n{body}")
@@ -769,6 +771,87 @@ fn session_replacement(
         &format!("{sid}\n{root_id}\n{directory_id}"),
     )?;
     assert!(stages().is_empty());
+    Ok(())
+}
+
+fn active_recovery(
+    directory: &std::path::Path,
+    home: &str,
+    sid: &str,
+    root: &str,
+    folder: &str,
+) -> std::io::Result<()> {
+    let source = directory.join(".active-session.json");
+    let first = directory.join(".active-session.json.damaged.bak");
+    let third = directory.join(".active-session.json.damaged.bak.3");
+    let damaged = b"\xff\0{cut";
+    fs::write(&source, damaged)?;
+    fs::write(&third, b"keep")?;
+    let stamp = |path: &std::path::Path| {
+        let file = open_absolute(
+            &path.as_os_str().encode_wide().collect::<Vec<_>>(),
+            super::handles::READ_ONLY,
+            SHARE_ALL,
+            OPEN_REPARSE,
+        )
+        .unwrap();
+        super::replace::stamp(&file).unwrap()
+    };
+    let prior = stamp(&source);
+    let digest = super::configuration::digest(&mut fs::File::open(&source)?).unwrap();
+    let request = |slot: &str, target: &str| {
+        format!("active-copy-v1\n{sid}\n{root}\n{folder}\n{slot}\n{prior}\n{target}\n6\n{digest}")
+    };
+    let create = request("1", "");
+    for invalid in [
+        request("4", ""),
+        request("3", ""),
+        request("..", ""),
+        create.replace(&prior, "changed"),
+        create.replace(&digest, &"a".repeat(44)),
+        create.replace("\n6\n", "\n7\n"),
+    ] {
+        assert_eq!(
+            replace_configuration(home, &invalid, || panic!("invalid recovery")),
+            b'X'
+        );
+    }
+    assert_eq!(replace_configuration(home, &create, || false), b'X');
+    assert!(!first.exists());
+    assert_eq!(
+        replace_configuration(home, &create, || {
+            assert!(fs::write(&source, b"changed").is_err());
+            true
+        }),
+        b'C'
+    );
+    assert_eq!(fs::read(&first)?, damaged);
+    assert_eq!(replace_configuration(home, &create, || true), b'X');
+    let rotate = request("3", &stamp(&third));
+    assert_eq!(replace_configuration(home, &rotate, || false), b'X');
+    assert_eq!(fs::read(&third)?, b"keep");
+    assert_eq!(replace_configuration(home, &rotate, || true), b'C');
+    assert_eq!(fs::read(&third)?, damaged);
+    assert_eq!(fs::read(&source)?, damaged);
+    let alias = directory.join("alias");
+    crate::faults::link_fixture_entry(&source, &alias)?;
+    let aliased = request("2", "").replace(&prior, &stamp(&source));
+    assert_eq!(
+        replace_configuration(home, &aliased, || panic!("linked source")),
+        b'X'
+    );
+    crate::faults::unlink_fixture_entry(&alias)?;
+    fs::write(&source, b"second")?;
+    assert_eq!(
+        replace_configuration(home, &request("2", ""), || true),
+        b'X'
+    );
+    assert!(
+        !directory
+            .join(".active-session.json.damaged.bak.2")
+            .exists()
+    );
+    assert_eq!(fs::read(&source)?, b"second");
     Ok(())
 }
 

@@ -1,3 +1,4 @@
+import type { RecoveryCopyWriter } from "../lib/recovery-copy.js";
 import { createHash } from "node:crypto";
 import { isValidSessionId } from "./session-id.js";
 import { check, runChecksAsync, runChecksSync, type Checks } from "./sync-async-checks.js";
@@ -316,7 +317,8 @@ function sessionPublisher(scope: NonNullable<ReturnType<typeof bindSessionAuthor
     assertWritable?.();
   };
   // One fresh no-follow chain per attempt, held through the live grant.
-  const publish = (target: string, body: string, packet: (retry: boolean) => string, stream = false, receipt?: (text: string) => void, upload = body) => {
+  const publish = (target: string, body: string | Uint8Array, packet: (retry: boolean) => string, stream = false,
+    receipt?: (text: string) => void, upload = typeof body === "string" ? body : undefined) => {
     let retry = false;
     const commit = (claim: Int32Array) => guardAtomicWritePhase(target, async () => {
       const message = packet(retry);
@@ -388,10 +390,24 @@ export function bindWindowsActiveSession(home: string, target: string) {
   if (!authority) return;
   if (target !== join(home, "sessions", ".active-session.json")) throw new Error("Invalid active session destination");
   const { seal, current, publish } = sessionPublisher(authority);
-  return (body: string) => withSessionOwnerLock(target, current, async parent => {
+  return (body: string, preserve: (copy: RecoveryCopyWriter) => Promise<void>) => withSessionOwnerLock(target, current, async parent => {
     const before = regularIdentity(target);
     const bytes = Buffer.byteLength(body);
     if (!bytes || bytes > 1024 * 1024) throw new Error("Invalid active session document");
+    // Keep the same source stamp from the first inspection through both grants.
+    // Only a slot number and the expected digest cross the channel, never the damaged bytes.
+    await preserve(async (destination, original) => {
+      current();
+      const first = target + ".damaged.bak";
+      const slot = [first, first + ".2", first + ".3"].indexOf(destination) + 1;
+      if (!slot || !before) throw new Error("Invalid active session recovery destination");
+      const prior = regularIdentity(destination);
+      const digest = createHash("sha256").update(original).digest("base64");
+      const copy = ["active-copy-v1", seal.sid, seal.rootIdentity, parent, String(slot), before, prior ?? "",
+        String(original.byteLength), digest].join("\n");
+      await publish(destination, original, () => copy);
+    });
+    current();
     const hash = createHash("sha256").update(body).digest("base64");
     const message = ["active-v1", seal.sid, seal.rootIdentity, parent, before ?? "", String(bytes), hash, body].join("\n");
     await publish(target, body, () => message);

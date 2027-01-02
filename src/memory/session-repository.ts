@@ -1,5 +1,5 @@
 import { ensureSessionDirectory } from "./session-directory.js";
-import { preserveRecoveryCopy } from "../lib/recovery-copy.js";
+import { preserveRecoveryCopy, type RecoveryCopyWriter } from "../lib/recovery-copy.js";
 import { isValidStoredRun } from "../routines/run-shape.js";
 import { mergeScheduleRunRecords, scheduleRunKey, type RoutineRun, type ScheduleRunRecord } from "../shared/routines-types.js";
 import { hash } from "node:crypto";
@@ -3206,15 +3206,19 @@ export class SessionRepository {
             : null,
       updatedAt: state.updatedAt,
     };
-    const stored = await readFile(targetPath).catch((error: unknown) => {
-      if (!isMissingPathError(error)) throw error;
-    });
-    if (stored && isDamagedActiveState(stored.toString("utf8"))) await preserveDamagedFile(targetPath, stored);
     await this.saveActiveStateDocument(targetPath, JSON.stringify(safe, null, 2));
   }
 
-  protected saveActiveStateDocument(targetPath: string, body: string): Promise<void> {
-    return withFileLock(targetPath, async () => {
+  protected async preserveActiveState(targetPath: string, publish?: RecoveryCopyWriter): Promise<void> {
+    const stored = await readFile(targetPath).catch((error: unknown) => {
+      if (!isMissingPathError(error)) throw error;
+    });
+    if (stored && isDamagedActiveState(stored.toString("utf8"))) await preserveDamagedFile(targetPath, stored, "saved", publish);
+  }
+
+  protected async saveActiveStateDocument(targetPath: string, body: string): Promise<void> {
+    await this.preserveActiveState(targetPath);
+    await withFileLock(targetPath, async () => {
       await writeUtf8FileAtomic(targetPath, body);
     });
   }

@@ -609,6 +609,73 @@ describe("SessionRepository", () => {
       expect(repository.loadMainActiveSessionState()).toEqual(state);
     });
 
+    it.runIf(process.platform === "win32")("backs up damaged active state through the owner before replacing the same source", async () => {
+      const path = join(dir, "sessions", ".active-session.json");
+      const first = path + ".damaged.bak";
+      const second = first + ".2";
+      const damaged = Buffer.from([0xff, 0, 0x7b]);
+      writeFileSync(path, damaged);
+      writeFileSync(first, "keep");
+      let source: string | undefined;
+      const write = mockSessionWrites().mockImplementation(async (message, grant, _signal, _deadline, check) => {
+        check?.();
+        const [kind, , , parent, ...fields] = message.split("\n");
+        expect(parent).toBeTruthy();
+        if (kind === "active-copy-v1") {
+          const [slot, prior, target, size, hash] = fields;
+          expect(fields).toHaveLength(5);
+          expect([slot, target, size, hash]).toEqual(["2", "", "3", createHash("sha256").update(damaged).digest("base64")]);
+          expect(prior).toBeTruthy();
+          source = prior;
+          expect(existsSync(second)).toBe(false);
+          grant();
+          writeFileSync(second, readFileSync(path), { flag: "wx" });
+        } else {
+          expect(kind).toBe("active-v1");
+          expect(fields[0]).toBe(source);
+          expect(readFileSync(second)).toEqual(damaged);
+          grant();
+          writeFileSync(path, fields.slice(3).join("\n"));
+        }
+        return "C";
+      });
+      await repository.markMainActiveFresh();
+      expect(write).toHaveBeenCalledTimes(2);
+      expect(readFileSync(first, "utf8")).toBe("keep");
+      expect(repository.loadMainActiveSessionState()?.mainActiveMode).toBe("fresh");
+    });
+
+    it.runIf(process.platform === "win32")("reuses an identical active recovery copy without asking for a second publication", async () => {
+      const path = join(dir, "sessions", ".active-session.json");
+      const backup = path + ".damaged.bak";
+      writeFileSync(path, "{broken");
+      writeFileSync(backup, "{broken");
+      const write = mockSessionWrites().mockImplementation(async (message, grant) => {
+        expect(message.startsWith("active-v1\n")).toBe(true);
+        grant();
+        writeFileSync(path, message.split("\n").slice(7).join("\n"));
+        return "C";
+      });
+      await repository.markMainActiveFresh();
+      expect(write).toHaveBeenCalledTimes(1);
+      expect(readFileSync(backup, "utf8")).toBe("{broken");
+      expect(existsSync(backup + ".2")).toBe(false);
+    });
+
+    it.runIf(process.platform === "win32")("keeps the original after an uncertain active recovery grant without a local retry", async () => {
+      const path = join(dir, "sessions", ".active-session.json");
+      writeFileSync(path, "{broken");
+      const write = mockSessionWrites().mockImplementation(async (message, grant) => {
+        expect(message.startsWith("active-copy-v1\n")).toBe(true);
+        grant();
+        throw new Error("lost");
+      });
+      await expect(repository.markMainActiveFresh()).rejects.toThrow("unconfirmed");
+      expect(write).toHaveBeenCalledTimes(1);
+      expect(readFileSync(path, "utf8")).toBe("{broken");
+      expect(existsSync(path + ".damaged.bak")).toBe(false);
+    });
+
     it.runIf(process.platform === "win32")("serializes native touch and never bumps a transcript after grant refusal", async () => {
       const write = mockSessionWrites().mockImplementation(async (message, grant, _signal, _deadline, check) => {
         check?.();

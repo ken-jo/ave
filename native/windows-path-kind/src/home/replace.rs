@@ -366,6 +366,7 @@ enum Source<'a> {
     Staged { leaf: &'a str, id: &'a str },
     Owned(&'a [u8]),
     Stream(u64),
+    ActiveCopy(&'a str),
 }
 
 // A touch never opens an existing transcript for data writes. The owner
@@ -467,7 +468,8 @@ fn replace(
         return touch(home_hex.ok_or(REFUSED)?, message, grant);
     }
     let repair = message.starts_with("search-repair-v1\n");
-    let fixed = repair || message.starts_with("active-v1\n");
+    let copy_active = message.starts_with("active-copy-v1\n");
+    let fixed = repair || copy_active || message.starts_with("active-v1\n");
     let streamed_journal = message.starts_with("journal-stream-v1\n");
     let streamed_metadata = message.starts_with("metadata-stream-v1\n");
     let streamed_transcript = message.starts_with("session-stream-v1\n");
@@ -496,7 +498,7 @@ fn replace(
         let home = home_hex.ok_or(REFUSED)?;
         let count = if journal {
             10
-        } else if fixed {
+        } else if fixed && !copy_active {
             8
         } else if session {
             9
@@ -508,6 +510,15 @@ fn replace(
         let (sid, root) = (next()?, next()?);
         let (directory, name) = if repair {
             (next()?, ".search-repair.json")
+        } else if copy_active {
+            let directory = next()?;
+            let leaf = match next()? {
+                "1" => ".active-session.json.damaged.bak",
+                "2" => ".active-session.json.damaged.bak.2",
+                "3" => ".active-session.json.damaged.bak.3",
+                _ => return Err(REFUSED.into()),
+            };
+            (directory, leaf)
         } else if fixed {
             (next()?, ".active-session.json")
         } else if session {
@@ -525,8 +536,12 @@ fn replace(
         } else {
             ("", "permissions.json")
         };
+        let original = if copy_active { Some(next()?) } else { None };
         let (target, length, hash) = (next()?, next()?, next()?);
-        let source = if stream {
+        let source = if let Some(expected) = original {
+            require(!expected.is_empty() && message.len() <= 2048 && hash.len() == 44)?;
+            Source::ActiveCopy(expected)
+        } else if stream {
             require(message.len() <= 2048 && hash.len() == 44 && fields.next().is_none())?;
             let bytes = length.parse::<u64>().map_err(|_| REFUSED)?;
             require(
@@ -652,6 +667,21 @@ fn replace(
         require(marker_matches(&handle)? && stamp(&handle)? == marker_stamp)?;
         Some(handle)
     };
+    // A recovery copy can only come from this profile's fixed active record.
+    // Exclude writers and replacement until publication, including during grant.
+    let original = match source {
+        Source::ActiveCopy(expected) => {
+            let file = open_file(".active-session.json", READ_ONLY, SHARE_READ)?.ok_or(REFUSED)?;
+            require(
+                size(file.raw())
+                    .map_err(Error::system(REFUSED))?
+                    .to_string()
+                    == length,
+            )?;
+            Some((file, expected))
+        }
+        _ => None,
+    };
     let data_owner = SessionDataOwner::default();
     let verify = || -> Result<()> {
         chain.verify()?;
@@ -676,6 +706,12 @@ fn replace(
             }
             None
         };
+        if let Some((file, expected)) = &original {
+            regular(file)?;
+            require(stamp(file)? == *expected)?;
+            let acl = session_acl.as_ref().ok_or(REFUSED)?;
+            private_acl(read_descriptor(file)?.1, &user, Some((acl, false)))?;
+        }
         let access = READ_ATTRIBUTES | SYNCHRONIZE | if session { READ_CONTROL } else { 0 };
         match open_file(name, access, SHARE_ALL)? {
             None => require(target_stamp.is_empty()),
@@ -712,7 +748,7 @@ fn replace(
             require(format!("{}:{}:{birth}", facts.volume, facts.index()) == id)?;
             stage
         }
-        Source::Owned(_) | Source::Stream(_) => {
+        Source::Owned(_) | Source::Stream(_) | Source::ActiveCopy(_) => {
             verify()?;
             let prefix = if journal {
                 journal::NAME
@@ -752,6 +788,11 @@ fn replace(
                 }
                 Source::Stream(length) => {
                     write_stream(&stage, length, chunks.ok_or(REFUSED)?, journal || metadata)?
+                }
+                Source::ActiveCopy(_) => {
+                    let (file, _) = original.as_ref().ok_or(REFUSED)?;
+                    std::io::copy(&mut *borrowed_file(file), &mut *borrowed_file(&stage))
+                        .map_err(|_| REFUSED)?;
                 }
                 Source::Staged { .. } => return Err(REFUSED.into()),
             }

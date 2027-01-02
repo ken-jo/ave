@@ -3,6 +3,8 @@ import { basename } from "node:path";
 import { guardAtomicWritePhase, withBoundAtomicWrite, writeFileAtomic } from "./atomic-file.js";
 import { withFileLock } from "./with-file-lock.js";
 
+export type RecoveryCopyWriter = (destination: string, original: Uint8Array) => Promise<void>;
+
 function slots(first: string) {
   return [first, `${first}.2`, `${first}.3`];
 }
@@ -17,7 +19,7 @@ function regular(path: string) {
  * only the owner may clean an interrupted stage. Never modify the source. */
 export async function preserveRecoveryCopy(
   first: string, bytes: Uint8Array, prepare: (path: string) => Promise<void>,
-  admit?: Parameters<typeof withBoundAtomicWrite>[1],
+  admit?: Parameters<typeof withBoundAtomicWrite>[1], publish?: RecoveryCopyWriter,
 ): Promise<string | undefined> {
   // The destination changes when a slot is occupied. Bind the actual
   // destination for each effect, not just the name of the first slot.
@@ -28,10 +30,12 @@ export async function preserveRecoveryCopy(
     let available: string | undefined;
     let latest: string | undefined;
     for (const path of slots(first)) {
-      const pending = `${path}.pending`;
-      const stale = regular(pending);
-      if (stale) await bound(pending, () => guardAtomicWritePhase(pending, () => fs.unlink(pending)));
-      if (stale !== null) stage ??= pending;
+      if (!publish) {
+        const pending = `${path}.pending`;
+        const stale = regular(pending);
+        if (stale) await bound(pending, () => guardAtomicWritePhase(pending, () => fs.unlink(pending)));
+        if (stale !== null) stage ??= pending;
+      }
       const entry = regular(path);
       if (entry === null) continue;
       if (!entry) available ??= path;
@@ -39,10 +43,16 @@ export async function preserveRecoveryCopy(
       latest = path;
     }
     // Preserve earlier copies and rotate only the last usable slot.
-    if (!stage || !latest) throw new Error("No safe recovery slot available");
-    const name = basename(stage);
+    if (!latest) throw new Error("No safe recovery slot available");
     const destination = available ?? latest;
-    await bound(destination, () => writeFileAtomic(destination, bytes, prepare, () => name));
+    if (publish) {
+      // The profile owner stages on a private handle and controls cleanup.
+      await bound(destination, () => publish(destination, bytes));
+    } else {
+      if (!stage) throw new Error("No safe recovery slot available");
+      const name = basename(stage);
+      await bound(destination, () => writeFileAtomic(destination, bytes, prepare, () => name));
+    }
     return destination;
   }, { createTarget: false, beforeCoordination: admit });
 }

@@ -954,7 +954,9 @@ export class WindowsSessionRepository extends SessionRepository {
 
   protected override saveActiveStateDocument(targetPath: string, body: string): Promise<void> {
     const save = bindWindowsActiveSession(this.aveDir, targetPath);
-    return save ? save(body) : super.saveActiveStateDocument(targetPath, body);
+    return save
+      ? save(body, publish => this.preserveActiveState(targetPath, publish))
+      : super.saveActiveStateDocument(targetPath, body);
   }
 
   protected override checkpointRetirement(sessionId: string, recovering = false) {
