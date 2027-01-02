@@ -2919,7 +2919,7 @@ function findShellPathPolicyViolationInDecision(
         const reaches = (path: string): boolean => actions.some((action) => reach.answer(action, path) !== "no");
         const protectedFiles = named.map(below);
         let whole = false;
-        if (project === at || project.startsWith(at.endsWith("/") || at.endsWith(sep) ? at : at + (facts.guestPosixPaths ? "/" : sep))) {
+        if (project === at || project.startsWith(at.endsWith("/") ? at : `${at}/`)) {
           whole = reaches(`${base}/${ANY_NAME}`);
           for (const place of new Set([at, project])) {
             const files = facts.guestPosixPaths ? PROTECTED_UNSEEN : protectedFilesIn(place);
