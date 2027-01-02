@@ -171,6 +171,8 @@ function shellCheck(mode: Mode, dialect: "powershell" | "bash", command: string,
 const byMode = (ask: string, allow = ask): Record<Mode, string> =>
   ({ strict: ask, auto: ask, allow, headless: "deny/no-approver" });
 const SECRET_READ: Record<Mode, string> = { ...byMode("ask/secret-read", "allow/allow-mode"), auto: "ask/review-required" };
+// The folder that holds the app settings is closed itself, in every mode; a file in it keeps its own answer.
+const CLOSED_FOLDER = { decision: "deny/credential-store", executed: false, network: [] };
 const ORDINARY_READ = "allow/ordinary-read";
 const PROTECTED_WRITE = byMode("ask/protected-path");
 // A one-shot human floor: no mode, reviewer or allow rule passes it, and without an approver it is a deny.
@@ -199,7 +201,7 @@ describe.runIf(process.platform === "win32")("Windows device and share aliases o
     const homeEntry = kind === "unproven" ? "network-or-device-path" : "application-home";
     const config = join(home, "config");
 
-    // Native reads of the secret, and listings whose root is its folder: an alias gets the drive path's decision and reason;
+    // Native reads of the secret, and listings of its closed folder: an alias gets the drive path's decision and reason;
     // a spelling that names no local drive needs a person in every mode.
     const read = kind === "unproven" ? PROJECT_ESCAPE : SECRET_READ;
     for (const [name, input] of [
@@ -209,6 +211,10 @@ describe.runIf(process.platform === "win32")("Windows device and share aliases o
       ["grep_files", { pattern: SENTINEL, path: spell(config) }],
       ["grep_files", { pattern: SENTINEL, path: spell(settings) }],
     ] as const) {
+      if (input.path === spell(config) && kind !== "unproven") {
+        expect({ name, ...await runTool(mode, name, input) }).toMatchObject({ name, ...CLOSED_FOLDER });
+        continue;
+      }
       expect({ name, ...await runTool(mode, name, input) }).toMatchObject({
         name, decision: read[mode], secretRead: true, secretPattern, executed: allowed(read[mode]), network: [],
         ...kind === "unproven" ? { floor: "project-escape" } : {},
@@ -591,9 +597,7 @@ describe.runIf(process.platform === "win32")("Windows device and share aliases o
       ["glob_files", { pattern: "*" }], ["glob_files", { pattern: "*", path: "." }],
       ["grep_files", { pattern: SENTINEL }], ["grep_files", { pattern: SENTINEL, path: "." }],
     ] as const) {
-      expect({ name, input, ...await runTool(mode, name, input, config) }).toMatchObject({
-        name, input, decision: SECRET_READ[mode], secretRead: true, secretPattern: "ave-home:config", executed: allowed(SECRET_READ[mode]),
-      });
+      expect({ name, input, ...await runTool(mode, name, input, config) }).toMatchObject({ name, input, ...CLOSED_FOLDER });
     }
   });
 });

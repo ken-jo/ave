@@ -1,6 +1,6 @@
-import { useConfigurationOwner } from "../../../__tests__/support/configuration-owner.js";
+import { usePreparedConfigurationHome } from "../../../__tests__/support/configuration-owner.js";
 
-useConfigurationOwner();
+usePreparedConfigurationHome();
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ipcMain, type IpcMainInvokeEvent } from "electron";

@@ -334,7 +334,7 @@ describe("installed content mutation admission", () => {
       const first = await reopenRecovery(options, packages);
       expect(first.view.marketplaceRecoveryPackages).toEqual([key]);
       if (source === "appeared") {
-        expect(bootWrite).toHaveBeenCalledWith(fixture.root);
+        expect(bootWrite).toHaveBeenCalledWith(dirname(path));
         const settings = first.settings.getAll();
         original = Buffer.from(JSON.stringify({ ...settings,
           features: { ...settings.features, onboardingCompleted: true, pluginWorkerConfinement: false },
