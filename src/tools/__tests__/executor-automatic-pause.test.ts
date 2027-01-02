@@ -15,7 +15,6 @@ import { t } from "../../i18n/index.js";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { applyUnansweredCardCloseMinutes, DEFAULT_UNANSWERED_CARD_CLOSE_MINUTES } from "../../shared/unanswered-card-close.js";
-import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { ScriptHookManager } from "../../hooks/script-hook-manager.js";
 import { PermissionTestResources } from "../../permissions/__tests__/test-resources.js";
 import * as approvalGate from "../../permissions/approval-gate.js";
@@ -49,8 +48,6 @@ import { makeWriteProbeTool } from "./approval-memory-test-fixtures.js";
 import { userPermissionContext } from "./tool-context-fixture.js";
 
 const invocationCorrelationId = trackInvocationCorrelations();
-
-withSourceHostResources();
 
 const SESSION_ID = "automatic-pause-session";
 const resources = new PermissionTestResources();

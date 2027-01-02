@@ -3,7 +3,6 @@ import { bindRemoteControllerToSession } from "../../shared/chat-origin.js";
 import { runWithEffectGateContext } from "../../permissions/effect-enforcement.js";
 import { terminalSessionFixture } from "../../__tests__/support/terminal-session-fixtures.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -37,9 +36,6 @@ import { terminalCommandTextProblem } from "../../shared/terminal-command-text.j
 import { getLocale, setLocale } from "../../i18n/runtime.js";
 import { loadLocaleMessages } from "../../i18n/messages/index.js";
 import { t } from "../../i18n/index.js";
-
-// Windows path admission pins through the shipped path-kind helper; boot configures its resources first.
-withSourceHostResources();
 
 describe("terminal executable registries", () => {
   it.each(TERMINAL_REGISTRY_COMMANDS)("refuses mutation: %s", (command) => {

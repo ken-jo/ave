@@ -17,7 +17,6 @@ import { SYNTHETIC_MXC_STAGING_PARENT } from "../../__tests__/support/mxc-stagin
 import { mxcFixtureBootstrapPath, mxcFixtureImageIdentity } from "../../__tests__/support/mxc-supervisor.js";
 import { unusedNetworkFetch } from "../../__tests__/support/network-fetch-stubs.js";
 import { pluginChildEntryPath } from "../../__tests__/support/plugin-child-entry.js";
-import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { mxcShellCapability, planWindowsSandbox, windowsProxyOnlyCapability } from "../../boot/steps/windows-sandbox-plan.js";
 import type { RunnableHook } from "../../hooks/script-hook-runner.js";
@@ -366,11 +365,7 @@ const INELIGIBLE_POLICIES = [
   { name: "required isolation", policy: { allowExternalHooks: true } },
 ];
 
-withSourceHostResources();
-
 describe.runIf(process.platform === "win32")("ordinary Windows trace at b06e62407", () => {
-  withSourceHostResources();
-
   beforeEach(() => {
     setAveHomePrivacyAtBoot({ enforcement: "win32-dacl", home: tmpdir(), sid: "S-1-5-21-1" });
     observed.events.length = 0;

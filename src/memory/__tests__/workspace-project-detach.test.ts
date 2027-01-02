@@ -1,4 +1,3 @@
-import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -11,8 +10,6 @@ import { openFeatureNamespace } from "../../main/storage/feature-namespace.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { seedSession } from "./workspace-project-detach-fixtures.js";
 import { metadataIfReadable } from "../session-metadata-read.js";
-
-withSourceHostResources();
 
 const SESSION_A = "6b010d95-2319-4c22-80b1-87fbf1568da3";
 const SESSION_B = "93751cfb-3595-44b7-816f-04ec4745b7c9";

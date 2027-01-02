@@ -1,5 +1,4 @@
 import { useConfigurationOwner as registerConfigurationOwner } from "../../__tests__/support/configuration-owner.js";
-import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { existsSync, mkdtempSync } from "node:fs";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
@@ -16,7 +15,6 @@ import { agentPluginsDocument, makeTestPluginPaths, makeTestPluginRuntime, stopT
 registerConfigurationOwner();
 
 describe("Legacy local installation", () => {
-  withSourceHostResources();
   let testDir: string;
   let pluginsDir: string;
   let registryPath: string;

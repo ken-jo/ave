@@ -3,7 +3,6 @@ import { promises as fs, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { AGENT_ASSET, stageAgent } from "../../../__tests__/support/content-evidence-fixture.js";
-import { withSourceHostResources } from "../../../__tests__/support/source-host-resources.js";
 import { SettingsService } from "../../../data/settings-store.js";
 import type { IpcDeps } from "../../../ipc/types.js";
 import * as authority from "../../../main/storage/feature-namespace.js";
@@ -13,7 +12,6 @@ import { createContentActivation } from "../../../ipc/domains/marketplace-conten
 import { repairTestEncryption } from "../../../__tests__/support/package-repair-encryption.js";
 
 describe("boot ledger maintenance", () => {
-  withSourceHostResources();
   const fixture = registerSupplementalMutationAdmissionFixture();
   const windows = process.platform === "win32";
   const steps = ["repair settlement", ...(windows ? ["write-through upgrade", "retained row release"] : [])];

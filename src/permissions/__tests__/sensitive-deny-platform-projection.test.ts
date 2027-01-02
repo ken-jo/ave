@@ -8,7 +8,6 @@ vi.mock("../../main/host-script-runtime.js", async (original) => ({
 
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
-import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { rankPosixContainerRows } from "../mxc-posix.js";
 import { buildPolicyModel, policyFloorRow, policyGrantRow } from "../policy-model.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -20,8 +19,6 @@ vi.mock("../../shared/policy-home.js", async (importOriginal) => ({
 
 import { getDefaultSensitiveReadDenyPaths, getDefaultSensitiveWriteDenyPaths } from "../os-sandbox.js";
 import { SENSITIVE_PATH_ENTRIES, sensitiveEntryOnSandboxFloor } from "../sensitive-paths.js";
-
-withSourceHostResources();
 
 const BROKER_DIRECTORY = "node_modules/@anthropic-ai/sandbox-runtime/vendor/srt-win";
 const FIXTURE_HOME = "/fixture-home/user";

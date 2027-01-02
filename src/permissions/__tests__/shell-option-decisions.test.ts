@@ -6,7 +6,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { makeRecentlyDeniedStore } from "../../__tests__/support/recently-denied.js";
 import { setReviewerForTest } from "../../__tests__/support/reviewer-judge.js";
-import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { withLocalityDecision } from "../../shared/local-path-io.js";
 import { withCurrentShellRuleVersion } from "../../shared/shell-rule-version.js";
@@ -14,8 +13,6 @@ import { buildHostShellExecutionPlan } from "../host-shell-execution-plan.js";
 import { PermissionManager } from "../permission-manager.js";
 import { RuleBasedRiskClassifier } from "../reviewer/risk-classifier.js";
 import { PermissionTestResources } from "./test-resources.js";
-
-withSourceHostResources();
 
 const resources = new PermissionTestResources();
 let root: string;

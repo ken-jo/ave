@@ -1,6 +1,5 @@
 import { turnExtensionPolicyContext } from "../../shared/turn-extension-policy.js";
 import * as preparedShell from "../prepared-shell-invocation.js";
-import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { getHostShellExecutionPlan } from "../../permissions/sandbox-capability.js";
 import { existsSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -33,8 +32,6 @@ if (role === 'root') {
   }
 }
 `;
-
-withSourceHostResources();
 
 describe.skipIf(process.platform !== "win32")("BashTool Windows background job ownership", () => {
   let dir: string;

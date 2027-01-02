@@ -1,6 +1,5 @@
 import { runIndexTransaction, activeIndexPublication } from "../session-index-queue.js";
 import { publishWindowsIndex, type SearchOwner } from "../session-search-core-win32.js";
-import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import * as home from "../../shared/ave-home.js";
 import { readWindowsDacls } from "../../shared/windows-path-facts.js";
 import { ensureSessionDirectory } from "../session-directory.js";
@@ -27,8 +26,6 @@ import { assertBoundAtomicWrite, syncExistingFile, type syncExistingFileSync, wr
 import { windowsHandleMetadata } from "../../shared/verified-file-identity.js";
 import { turnInflightPath, writeTurnInflightRecord } from "../session-turn-journal.js";
 import { metadataIfReadable } from "../session-metadata-read.js";
-
-withSourceHostResources();
 
 const appendFault = vi.hoisted(() => ({ datasync: false }));
 vi.mock("../../shared/abortable-deadline.js", async (original) => {

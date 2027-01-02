@@ -1,4 +1,3 @@
-import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { stabilizeFixtureAncestorStats } from "../../__tests__/support/fixture-ancestor-stats.js";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
@@ -16,7 +15,6 @@ import { inspectGitStatusIndex } from "../rules/git-status-inputs.js";
 import { inspectGitRepository } from "../rules/git-repository-inputs.js";
 
 vi.mock("node:fs", { spy: true });
-withSourceHostResources();
 
 interface NativeGitEngine {
   readonly version: string;

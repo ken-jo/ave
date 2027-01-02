@@ -14,7 +14,6 @@ import { ScriptHookManager } from "../../hooks/script-hook-manager.js";
 import { runOneHookScript } from "../../hooks/script-hook-runner.js";
 import { unusedNetworkFetch } from "../../__tests__/support/network-fetch-stubs.js";
 import { deferred } from "../../__tests__/support/deferred.js";
-import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { initializeAveHomeFixture } from "../../__tests__/support/ave-home-privacy.js";
 import { createConversationActivityCoordinator } from "../../engine/conversation-activity-coordinator.js";
 import { LocalExecution, type LocalExecutionCandidate } from "../../marketplace/content/local-execution.js";
@@ -343,8 +342,6 @@ vi.mock("../windows-extension-trust.js", async (original) => {
     prepareWindowsExtensionTrustStorage: async () => {},
   };
 });
-
-withSourceHostResources();
 
 describe.runIf(process.platform === "win32")("ordinary Windows target admission", () => {
   let cwd: string;

@@ -7,7 +7,6 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useConfigurationOwner as registerConfigurationOwner } from "../../__tests__/support/configuration-owner.js";
 import { makeMcpTrustManager } from "../../__tests__/support/mcp-trust.js";
 import { bootWindowsHomeDriftFixture } from "../../__tests__/support/windows-home-drift.js";
-import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { writeAuthorityFileAtomicAtPath } from "../../main/storage/feature-namespace.js";
 import { McpInstaller } from "../../marketplace/app/mcp-installer.js";
 import type { ResolvedMcpServer } from "../../marketplace/resolve/mcp.js";
@@ -32,7 +31,6 @@ vi.mock("../mcp-client.js", () => ({
 }));
 
 registerConfigurationOwner();
-withSourceHostResources();
 
 const stored = new Map<string, string>();
 const secrets = {

@@ -1,6 +1,7 @@
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { unregisterHostResources } from "../../__tests__/support/source-host-resources.js";
 import { makeSystemPromptBuilder, viewContextText } from "./test-helpers.js";
 import { verifyAveScratchDir } from "../../shared/ave-scratch.js";
 
@@ -33,6 +34,11 @@ vi.mock("../../workload/runtime.js", async (original) => ({
 }));
 
 describe("Operational session paths in the model context", () => {
+  // Registered resources add the script runtime to the same block; these cases are about the session paths alone.
+  let restoreResources: () => void;
+  beforeAll(async () => { restoreResources = await unregisterHostResources(); });
+  afterAll(() => restoreResources());
+
   it("provides the default absolute store without requiring a session identity", () => {
     const home = join(tmpdir(), "session-path-default-home");
     vi.stubEnv("HOME", home);

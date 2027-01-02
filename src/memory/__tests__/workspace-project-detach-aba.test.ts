@@ -1,4 +1,3 @@
-import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { existsSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -67,8 +66,6 @@ vi.mock("../../lib/with-file-lock.js", async (importOriginal) => ({
 import { MemoryManager } from "../memory-manager.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { metadataIfReadable } from "../session-metadata-read.js";
-
-withSourceHostResources();
 
 const SESSION_ID = "924235bd-7564-4e89-8640-8a88a44b6697";
 const ROOT = "C:\\Work\\Alpha";

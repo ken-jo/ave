@@ -6,13 +6,10 @@ import { runOneHookScript } from "../../hooks/script-hook-runner.js";
 import { McpClient } from "../../mcp/mcp-client.js";
 import { buildPolicy, governanceWithPolicy, stdioApproval } from "../../mcp/__tests__/test-helpers.js";
 import { unusedNetworkFetch } from "../../__tests__/support/network-fetch-stubs.js";
-import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { ToolRegistry } from "../../tools/registry.js";
 import { buildSafeChildEnv, buildUserTerminalEnv } from "../../tools/safe-env.js";
 import { completeCharacterSet, completeProgramSearchPath, launchSearchPath, programSearchPathPending } from "../program-search-path.js";
 import { processExists } from "../managed-child-processes.js";
-
-withSourceHostResources();
 
 const DESKTOP = "/usr/bin:/bin:/usr/sbin:/sbin";
 const FALLBACK = () => ["/opt/example/bin", "/usr/bin"];

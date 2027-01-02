@@ -56,7 +56,6 @@ import { canonicalJSON } from "../secret-access/canonical-json.js";
 import type { PluginRuntime } from "../runtime.js";
 import type { PluginManifest } from "../types.js";
 import { _resetForTest as resetDevFlags, setIsPackaged } from "../../boot/dev-flags.js";
-import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { deferred } from "../../__tests__/support/deferred.js";
 import { PluginArtifactStore } from "../plugin-artifact-store.js";
 import { PluginContributionTrustStore } from "../plugin-contribution-trust.js";
@@ -76,8 +75,6 @@ import { nodeFolders } from "../../marketplace/__tests__/fixtures/folder-fs.js";
 import { folderService } from "../../marketplace/__tests__/fixtures/folder-service.js";
 import { INSTALLED_EXTENSION_VERSION, INSTALLED_SOURCE_ID, LINKED_EXTENSION_ENTRY, LINKED_EXTENSION_ID,
   LINKED_EXTENSION_TOOL, writeInstalledExtensionSource, writeLinkedExtension } from "../../../test/e2e/fixtures/linked-extension.js";
-
-withSourceHostResources();
 
 const PLUGIN_ID = "process-kit";
 

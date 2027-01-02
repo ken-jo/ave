@@ -9,7 +9,6 @@ import type { ConversationLoop } from "../../../engine/conversation-loop.js";
 import { collectPermissionEvents } from "../../../__tests__/support/permission-events.js";
 import { mkdir, mkdtemp, readFile, writeFile, rm, realpath } from "node:fs/promises";
 import { join } from "node:path";
-import { withSourceHostResources } from "../../../__tests__/support/source-host-resources.js";
 import { tmpdir } from "node:os";
 import * as fileMentionContext from "../../handlers/file-mention-context.js";
 import { formatFileMentionReference } from "../../../shared/file-mention-reference.js";
@@ -275,8 +274,6 @@ function fakeRenderer(): {
   const on = (name: string, fn: (...args: unknown[]) => void) => { (events[name] ??= []).push(fn); };
   return { window: { isDestroyed: () => false, isFocused: () => true, webContents: { on } }, events };
 }
-
-withSourceHostResources();
 
 describe("ave:chat:* with chat groups", () => {
   beforeEach(async () => {

@@ -6,6 +6,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, renameSy
 import { tmpdir } from "node:os";
 import { basename, dirname, join, parse } from "node:path";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { unregisterHostResources } from "../../__tests__/support/source-host-resources.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 
 const probe = vi.hoisted(() => ({
@@ -365,6 +366,11 @@ describe("file search with shared lookups", () => {
 });
 
 describe("folders of a tool call with shared lookups", () => {
+  // The write check resolves the app's own script runtime again for every path, outside the shared lookups counted here.
+  let restoreResources: () => void;
+  beforeAll(async () => { restoreResources = await unregisterHostResources(); });
+  afterAll(() => restoreResources());
+
   const folders = (shared: boolean) => {
     probe.shared = shared;
     probe.asked = [];

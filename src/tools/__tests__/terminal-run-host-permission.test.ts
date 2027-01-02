@@ -7,7 +7,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { existsSync, mkdtempSync, realpathSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { PermissionManager } from "../../permissions/permission-manager.js";
 import {
   __resetActiveSandboxCapabilityForTest, __resetSandboxRequestedAtBootForTest, markMcpServerWrapped, setActiveSandboxCapability, setShellSandboxRequestedAtBoot,
@@ -326,9 +325,6 @@ async function run(command: string, options: {
 }
 
 const hostRule = (command: string): string => formatRuleSpecifier({ kind: "bash", wildcard: false, tokens: command.split(" ") });
-
-// Windows host shell cwds are pinned through the shipped path-kind helper; boot configures its resources first.
-withSourceHostResources();
 
 describe("terminal_run host permission", () => {
   it.runIf(ORIGINAL_PLATFORM === "win32")("matches PowerShell deny rules even after allowing this terminal", async () => {

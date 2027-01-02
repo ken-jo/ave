@@ -6,7 +6,6 @@ import { join } from "node:path";
 import { initializeOsSandbox, isOsSandboxActive, resetOsSandbox } from "../../../permissions/os-sandbox.js";
 import { LINUX_HOLDER_ROUTE, provenLinuxHolderRouteFixture } from "../../../__tests__/support/linux-holder-route.js";
 import { MAC_HOLDER_ROUTE, provenMacHolderRoute } from "../../../__tests__/support/mac-holder-route.js";
-import { withSourceHostResources } from "../../../__tests__/support/source-host-resources.js";
 import { buildSafeChildEnv } from "../../../tools/safe-env.js";
 import { __resetSandboxRequestedAtBootForTest, setPluginWorkerConfinementRequestedAtBoot } from "../../../permissions/sandbox-capability.js";
 import { spawnWorker, type SpawnedWorker } from "../../../permissions/worker-spawn.js";
@@ -23,7 +22,6 @@ vi.mock("../../../main/default-workspace-root.js", async (actual) =>
   (await import("../../../__tests__/support/holder-test-workspace.js")).holderTestWorkspaceRoot(await actual()));
 
 const PLUGIN_ID = "sandbox-candidate";
-withSourceHostResources();
 let root: string | undefined;
 let route: { release(): Promise<void> } | undefined;
 let child: MxcPluginChild | undefined;

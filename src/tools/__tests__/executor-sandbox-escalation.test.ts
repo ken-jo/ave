@@ -12,7 +12,6 @@ import { captureRationalePolicySnapshot } from "../pipeline/rationale-policy-epo
 import { LlmRationaleScopeReviewer } from "../../permissions/reviewer/rationale-scope-reviewer.js";
 import { createRationaleHostRuntime } from "../../__tests__/support/rationale-host-runtime.js";
 import { afterAll, afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
-import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { realpathSync } from "node:fs";
 import { join } from "node:path";
 import { PermissionTestResources } from "../../permissions/__tests__/test-resources.js";
@@ -37,8 +36,6 @@ import { __resetShellResolverCache } from "../../lib/shell-resolver.js";
 import { setProcessPlatform } from "../../__tests__/support/process-platform.js";
 import { runWithToolExecutionCwd } from "../execution-context.js";
 import { userPermissionContext } from "./tool-context-fixture.js";
-
-withSourceHostResources();
 
 const processProbe = vi.hoisted(() => ({
   execFileSync: vi.fn(),

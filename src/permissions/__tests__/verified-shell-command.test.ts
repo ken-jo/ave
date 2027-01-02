@@ -18,9 +18,6 @@ import { holdSandboxGitWrites } from "../../shared/host-git.js";
 import { inspectGitRepositoryAsync } from "../rules/git-repository-inspection-client.js";
 import { inspectVerifiedReadInputs } from "../rules/verified-read-inputs.js";
 import { provenWindowsInstallation } from "../rules/windows-installation-proof-client.js";
-import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
-
-withSourceHostResources();
 
 vi.mock("../rules/git-repository-inspection-client.js", () => import("../../__tests__/support/in-process-repository-inspection.js").then((support) => support.inProcessRepositoryInspectionModule()));
 vi.mock("node:fs", { spy: true });

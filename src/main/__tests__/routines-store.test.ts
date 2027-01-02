@@ -1,4 +1,3 @@
-import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { TEST_OWNER } from "./routines-fixture.js";
 import { withRoutinesStore } from "./support/routines-store.js";
 import { describe, it, expect, vi } from "vitest";
@@ -11,8 +10,6 @@ import { futureIso, pastIso, tempRoutinesStore } from "./routines-fixture.js";
 import { withInProcessFileQueue } from "../../lib/with-file-lock.js";
 import { listRoutineOccurrences } from "../../routines/occurrences.js";
 import { mintHostDecisionProof } from "../workflow-template-decision.js";
-
-withSourceHostResources();
 
 describe("RoutinesStore v2 — basic persistence", () => {
   it("adds a notification-only routine and reads it back", withRoutinesStore(async ({ store }) => {

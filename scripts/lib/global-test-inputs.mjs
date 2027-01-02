@@ -20,6 +20,7 @@ export const FULL_CHECK_GLOBAL_INPUT_FILES = Object.freeze([
   "postcss.config.cjs",
   "src/__tests__/support/ave-home-isolation-guard.ts",
   "src/__tests__/vitest-ave-home.ts",
+  "src/__tests__/vitest-host-resources.ts",
   "src/__tests__/vitest-model-catalog.ts",
   "src/__tests__/vitest-renderer-web-streams.ts",
   "src/__tests__/vitest-vm-exit-hooks.ts",

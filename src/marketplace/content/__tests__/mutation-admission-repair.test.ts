@@ -25,12 +25,9 @@ import { wirePackageGenerations } from "../../../__tests__/support/package-gener
 import { McpManager } from "../../../mcp/mcp-manager.js";
 import { ToolRegistry } from "../../../tools/registry.js";
 import { bundledConfigId } from "../../../mcp/bundled-credential.js";
-import { withSourceHostResources } from "../../../__tests__/support/source-host-resources.js";
 
 const { ContentStore, stageLocalAgentPlugin } = storeModule;
 const { ContentLedger } = ledgerModule;
-
-withSourceHostResources();
 
 describe("installed content mutation admission", () => {
   const fixture = registerSupplementalMutationAdmissionFixture();

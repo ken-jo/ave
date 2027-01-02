@@ -3,7 +3,6 @@ import { lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, symlinkSy
 import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { withSourceHostResources } from "../../../__tests__/support/source-host-resources.js";
 import { SensitiveReadEvidenceChangedError } from "../../../permissions/sensitive-paths.js";
 import * as worktreeSeal from "../worktree-seal.js";
 import { removeTree, writeUnder } from "./stage-fixtures.js";
@@ -24,7 +23,6 @@ function worktreeListing(root: string): string[] {
 }
 
 describe.runIf(process.platform === "win32")("stage seal with an application junction", () => {
-  withSourceHostResources();
   let dir: string | undefined;
   let fixture: GitFixture | undefined;
 
