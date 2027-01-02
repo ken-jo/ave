@@ -498,6 +498,7 @@ describe("ending a pairing", () => {
 
     // The copy an earlier save kept follows a withdrawal too.
     laptop.saved.set("own-computer-keys-v1-damaged", JSON.stringify(keys));
+    if (damage === "the text was cut short") laptop.unreadable.add("own-computer-keys-v1-damaged");
     await expect(laptop.sender.cut(other.id)).resolves.toBe(true);
     expect(everything()).not.toContain(keys[other.id]);
     expect(copy()).toBe("");

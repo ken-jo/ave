@@ -74,7 +74,14 @@ export function createOwnComputerSender({ records, computers, secrets, send, now
     // Lost keys mean pairing again: each computer then shows as ended and can be removed.
     return { keys: {}, damaged: text };
   };
-  const storedCopy = () => secrets.read(DAMAGED_KEYS_NAME, KEYS_MAX_BYTES) || undefined;
+  const storedCopy = (): string | undefined => {
+    try {
+      return secrets.read(DAMAGED_KEYS_NAME, KEYS_MAX_BYTES) || undefined;
+    } catch {
+      // No key can be taken out of a copy that cannot be read, so it does not stay.
+      return "unreadable";
+    }
+  };
   /** The copy of damaged keys once `id` is withdrawn: only what the computers still paired need. Empty when none does, or when
    * the text cannot be taken apart and could still hold the withdrawn key. */
   const copyWithout = (id: string, text: string | undefined): string | undefined => {
