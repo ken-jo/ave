@@ -13,10 +13,11 @@ import { ClaudeCodeSubscriptionError } from "../claude-code-subscription-client.
 import {
   CodexConversationRuntimeError,
   type CodexConversationRuntime,
+  type CodexRawAnswerEvent,
   type CodexConversationRuntimeOptions,
 } from "../codex-conversation-runtime.js";
 import type { AcpSubscriptionRuntimeRegistry } from "../subscription-runtime-service.js";
-import { AcpSubscriptionSessionError } from "../acp-subscription-session-client.js";
+import { type AcpSubscriptionAnswerNotes, AcpSubscriptionSessionError } from "../acp-subscription-session-client.js";
 import { MAX_ACP_SUBSCRIPTION_IMAGE_BYTES } from "../acp-subscription-session-client.js";
 import { DEFAULT_SUBSCRIPTION_IMAGE_ATTACHMENT_LIMITS } from "../subscription-attachment-input.js";
 import {
@@ -28,6 +29,7 @@ import {
   SubscriptionToolBridgeClient,
   readSubscriptionToolMcpServerConfig,
 } from "../subscription-tool-mcp-server.js";
+import { CALL_REPLY_MS } from "../subscription-call-round.js";
 import { SubscriptionToolBridge } from "../subscription-tool-bridge.js";
 import { CodexExecutableLocationError } from "../codex-executable-location.js";
 import { claimFakeRuntimeDirectories, createSubscriptionRuntimeNamespace as namespace } from "../../__tests__/support/subscription-runtime-namespace.js";
@@ -960,7 +962,7 @@ describe("SubscriptionRuntimeService", () => {
           name: "read_project_file",
           input: { path: "README.md" },
         },
-        { type: "message_complete", stopReason: "tool_use" },
+        { type: "message_complete", stopReason: "tool_use", callsMayBeMissing: true },
       ]);
       // An answer could let the agent start another model request. The stop of the bridge releases the call.
       expect(steps).toEqual(["cancelled"]);
@@ -1036,12 +1038,13 @@ describe("SubscriptionRuntimeService", () => {
 
     it("fails the turn when the agent also asks for a capability of its own", () => toolTurn(async ({ iterator, callTool }) => {
       callTool();
-      await expect(iterator.next()).rejects.toMatchObject({ code: "subscription-chat-unavailable" });
+      await expect(iterator.next()).rejects.toMatchObject({ code: "subscription-operation-failed" });
     }, ({ reject, hostRequest }) => { hostRequest(); reject(new Error("closed")); }));
 
-    it("delivers no tool call when the transport fails before the round is delivered", () => toolTurn(async ({ iterator, callTool, reject }) => {
+    it("runs no tool call when the transport fails before the round is delivered, and names it", () => toolTurn(async ({ iterator, callTool, reject }) => {
       callTool();
       reject(new Error("closed"));
+      await expect(iterator.next()).resolves.toMatchObject({ value: { type: "tool_call", input: {}, invalidInput: { reason: "not-run" } } });
       await expect(iterator.next()).rejects.toMatchObject({ code: "subscription-operation-failed" });
     }));
 
@@ -1183,6 +1186,7 @@ describe("SubscriptionRuntimeService", () => {
     type CallbackProbe = {
       onTextDelta?: (event: { delta: string }) => void;
       onReasoningDelta?: (event: { delta: string }) => void;
+      onRawEvent?: (event: CodexRawAnswerEvent) => void;
     };
     let callbacks: CallbackProbe | undefined;
     const { promise: turnStarted, resolve: signalTurnStart } = deferred<void>();
@@ -1225,11 +1229,15 @@ describe("SubscriptionRuntimeService", () => {
       }
 
       const answered = vi.fn();
+      callbacks.onRawEvent?.({ kind: "call", callId: "call-1", tool: HOST_TOOL.name, input: "{}" });
       void Promise.resolve(bridgeHandler({
         id: "subscription_test_tool",
         name: HOST_TOOL.name,
         input: { path: "README.md" },
+        programCallId: "call-1",
       })).then(answered, answered);
+      callbacks.onRawEvent?.({ kind: "end" });
+      await vi.waitFor(() => expect(textRuntime.interrupt).toHaveBeenCalled());
       callbacks.onTextDelta?.({ delta: "late text" });
       callbacks.onReasoningDelta?.({ delta: "late reasoning" });
       resolveTurn({ threadId: "thread-1", turnId: "turn-1", status: "interrupted" });
@@ -1255,6 +1263,230 @@ describe("SubscriptionRuntimeService", () => {
       await service.stop();
       setHandler.mockRestore();
     }
+  });
+
+  describe.each(["codex", "grok-build"] as const)("several calls of one answer (%s)", (provider) => {
+    type Turn = {
+      readonly iterator: AsyncIterator<StreamEvent>;
+      readonly call: (id: string, path: unknown, announced?: boolean) => void;
+      readonly announce: (id: string, tool?: string, complete?: boolean) => void;
+      readonly complete: () => void;
+      readonly retry: () => void;
+      /** Grok Build only. */
+      readonly begin: () => void;
+      /** Codex only. */
+      readonly codex: CodexCallbacks;
+      readonly controller: AbortController;
+      readonly cancel: ReturnType<typeof vi.fn>;
+    };
+    type CodexCallbacks = {
+      onTextDelta(event: { itemId: string; delta: string }): void;
+      onTextCompleted(event: { itemId: string; text: string }): void;
+      onRequestRetried(): void;
+      onDynamicToolCall(call: { callId: string; tool: string; arguments: unknown }): Promise<string>;
+      onRawEvent(event: CodexRawAnswerEvent): void;
+    };
+    async function severalCalls(run: (turn: Turn) => Promise<void>) {
+      const started = deferred<void>();
+      let announce: (id: string, tool?: string, complete?: boolean) => void = () => undefined;
+      let retry: () => void = () => undefined;
+      let begin: () => void = () => undefined;
+      let codex: Partial<CodexCallbacks> = {};
+      let complete: () => void = () => undefined;
+      const cancel = vi.fn(async () => undefined);
+      const pending = new Promise<never>(() => undefined);
+      const session = {
+        provider: "grok-build" as const,
+        streamTurn: (_text: string, _signal?: AbortSignal, _attachments?: unknown, notes?: AcpSubscriptionAnswerNotes) => {
+          announce = (id, tool = `ave-host-tools__${HOST_TOOL.name}`, last = false) => notes?.announce(id, tool, last);
+          begin = () => notes?.begin();
+          started.resolve();
+          return { [Symbol.asyncIterator]: () => ({ next: () => pending }) };
+        },
+        cancelActiveTurn: cancel, stop: vi.fn(async () => undefined),
+      };
+      const registry = {
+        getStatus: vi.fn(async () => GROK_CONNECTED), verify: vi.fn(async () => GROK_CONNECTED),
+        openTextSession: vi.fn(async () => session), stopAll: vi.fn(async () => undefined),
+      } as unknown as AcpSubscriptionRuntimeRegistry;
+      const textRuntime = {
+        startTurn: vi.fn((_input: unknown, callbacks: CodexCallbacks) => {
+          codex = callbacks;
+          retry = () => callbacks.onRequestRetried();
+          announce = (id, tool = HOST_TOOL.name) => callbacks.onRawEvent({ kind: "call", callId: id, tool, input: "{}" });
+          complete = () => callbacks.onRawEvent({ kind: "end" });
+          started.resolve();
+          return pending;
+        }),
+        isTurnActive: vi.fn(() => true), interrupt: cancel, stop: vi.fn(),
+      } as unknown as CodexConversationRuntime;
+      const runtimes = [isolationRuntime(), textRuntime];
+      const setHandler = vi.spyOn(SubscriptionToolBridge.prototype, "setHandler");
+      const service = await runtimeService(registry, { createCodexConversationRuntime: () => nextRuntime(runtimes) });
+      const controller = new AbortController();
+      try {
+        const textSession = await service.openTextSession({ kind: "subscription", provider }, { tools: [HOST_TOOL] });
+        const iterator = textSession.streamTurn("Read.", controller.signal)[Symbol.asyncIterator]();
+        const first = iterator.next();
+        first.catch(() => undefined);
+        await started.promise;
+        const bridge = setHandler.mock.contexts[0] as SubscriptionToolBridge;
+        await run({
+          iterator: { next: vi.fn(() => iterator.next()).mockImplementationOnce(() => first) },
+          call: (id, path, announced = true) => {
+            if (announced) announce(id);
+            const input = path === undefined ? "none" : { path };
+            void (codex.onDynamicToolCall?.({ callId: id, tool: HOST_TOOL.name, arguments: input }) ?? bridge.invoke(HOST_TOOL.name, input)).catch(() => undefined);
+          },
+          announce: (id, tool, last) => announce(id, tool, last), complete: () => complete(), retry: () => retry(), begin: () => begin(), codex: codex as CodexCallbacks, controller, cancel,
+        });
+      } finally {
+        await service.stop();
+        setHandler.mockRestore();
+      }
+    }
+    const read = async (iterator: AsyncIterator<StreamEvent>) => {
+      const events: StreamEvent[] = [];
+      for (let next = await iterator.next(); !next.done; next = await iterator.next()) events.push(next.value);
+      return events.map((event) => event.type === "tool_call" ? event.invalidInput?.reason ?? event.input.path : event.type);
+    };
+
+    it.each([1, 2, 3])("hands over %i calls once, in order", (count) => severalCalls(async ({ iterator, call, complete, cancel }) => {
+      const paths = ["a", "b", "c"].slice(0, count);
+      for (const path of paths) call(path, path);
+      complete();
+      expect(await read(iterator)).toEqual([...paths, "message_complete"]);
+      expect(cancel).toHaveBeenCalledTimes(1);
+    }));
+
+    it("names a bad call between two good ones", () => severalCalls(async ({ iterator, call, complete }) => {
+      call("1", "a"); call("2", undefined); call("3", "c");
+      complete();
+      expect(await read(iterator)).toEqual(["a", "not-run", "c", "message_complete"]);
+    }));
+
+    it.runIf(provider === "codex")("keeps the order of the answer and names what Codex would answer itself", () => severalCalls(async ({ iterator, call, announce, complete }) => {
+      announce("1"); announce("2", "made up"); announce("3");
+      complete();
+      call("3", "c", false); call("1", "a", false);
+      expect(await read(iterator)).toEqual(["a", "unknown-tool", "c", "message_complete"]);
+    }));
+
+    it("hands over nothing when the person stops between two calls", () => severalCalls(async ({ iterator, call, complete, controller }) => {
+      call("1", "a");
+      controller.abort();
+      call("2", "b");
+      complete();
+      await expect(iterator.next()).rejects.toMatchObject({ code: "subscription-operation-failed" });
+    }));
+
+    it("runs calls that the program did not announce, and says that more may be missing", () => severalCalls(async ({ iterator, call }) => {
+      call("1", "a", false); call("2", "b", false);
+      const events: StreamEvent[] = [];
+      for (let next = await iterator.next(); !next.done; next = await iterator.next()) events.push(next.value);
+      // A Codex without reports gets one call at a time.
+      expect(events).toMatchObject([
+        { input: { path: "a" } },
+        provider === "codex" ? { input: {}, invalidInput: { reason: "not-run" } } : { input: { path: "b" } },
+        { type: "message_complete", callsMayBeMissing: true },
+      ]);
+    }));
+
+    it.runIf(provider === "codex")("waits for the end of the answer, however long the next call takes", () => severalCalls(async ({ iterator, call, complete, cancel }) => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        call("1", "a");
+        await vi.advanceTimersByTimeAsync(31_000);
+        expect(cancel).not.toHaveBeenCalled();
+        call("2", "b");
+        complete();
+        expect(await read(iterator)).toEqual(["a", "b", "message_complete"]);
+      } finally {
+        vi.useRealTimers();
+      }
+    }));
+
+    it.runIf(provider === "codex")("runs nothing of a try that Codex sends again", () => severalCalls(async ({ iterator, call, complete, retry }) => {
+      call("1", "a"); retry(); call("2", "a");
+      complete();
+      expect(await read(iterator)).toEqual(["a", "message_complete"]);
+    }));
+
+    // The shapes of the recorded Claude Code answers, as Codex reports them. "old" belongs to the broken try, "new" to the answer that counts.
+    it.runIf(provider === "codex").each([
+      ["continued", "one two", ({ codex, announce, complete }: Turn) => {
+        codex.onTextCompleted({ itemId: "m1", text: "one " });
+        announce("x", "made up"); complete();
+        codex.onRawEvent({ kind: "answered", callId: "x" });
+      }],
+      ["retried", "two", ({ codex, call, retry }: Turn) => {
+        call("1", "old"); codex.onTextDelta({ itemId: "m1", delta: "one " }); retry();
+      }],
+      ["repeatedWhole", "two", ({ codex, call }: Turn) => {
+        call("1", "old"); codex.onTextDelta({ itemId: "m1", delta: "one " });
+      }],
+      ["resumed", "one two", async ({ codex, call, announce }: Turn) => {
+        codex.onTextCompleted({ itemId: "m1", text: "one " });
+        call("1", "old"); announce("2", "made up");
+        // The connection broke. Codex is silent until its calls are answered, and notes the results before it asks again.
+        await vi.advanceTimersByTimeAsync(CALL_REPLY_MS);
+        codex.onRawEvent({ kind: "answered", callId: "1" }); codex.onRawEvent({ kind: "answered", callId: "2" });
+      }],
+      ["toolCut", "one two", ({ codex, retry }: Turn) => { codex.onTextCompleted({ itemId: "m1", text: "one " }); retry(); }],
+    ] as const)("runs each call of the valid answer once and none of a broken try (%s)", (_shape, text, broken) => severalCalls(async (turn) => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        await broken(turn);
+        turn.codex.onTextDelta({ itemId: "m2", delta: "tw" }); turn.codex.onTextCompleted({ itemId: "m2", text: "two" });
+        turn.call("3", "new"); turn.call("4", "new too"); turn.complete();
+        const events: StreamEvent[] = [];
+        for (let next = await turn.iterator.next(); !next.done; next = await turn.iterator.next()) events.push(next.value);
+        expect(events.reduce((shown, event) => event.type === "text_delta" ? shown + event.text : event.type === "text_replaced" ? event.text : shown, "")).toBe(text);
+        expect(events.filter(({ type }) => type === "tool_call")).toMatchObject([{ input: { path: "new" } }, { input: { path: "new too" } }]);
+        expect(events.at(-1)).toEqual({ type: "message_complete", stopReason: "tool_use" });
+      } finally {
+        vi.useRealTimers();
+      }
+    }));
+
+    it.runIf(provider === "codex")("gives up a try each time Codex shows that it broke", () => severalCalls(async ({ iterator, call, codex }) => {
+      call("1", "old");
+      codex.onRawEvent({ kind: "answered", callId: "1" });
+      call("2", "new");
+      codex.onTextDelta({ itemId: "m1", delta: "a" }); codex.onTextDelta({ itemId: "m2", delta: "b" });
+      call("3", "last"); codex.onRawEvent({ kind: "end" });
+      expect(await read(iterator)).toEqual(["text_delta", "text_replaced", "text_delta", "last", "message_complete"]);
+    }));
+
+    it.runIf(provider === "grok-build")("does not name a call of an earlier answer, which Grok Build refused itself", () => severalCalls(async ({ iterator, call, announce, begin }) => {
+      begin(); announce("1", undefined, true);
+      begin(); announce("2"); announce("3", undefined, true);
+      call("2", "a", false); call("3", "b", false);
+      expect(await read(iterator)).toEqual(["a", "b", "message_complete"]);
+    }));
+
+    it.runIf(provider === "grok-build")("runs no call of an answer that Grok Build starts again", () => severalCalls(async ({ iterator, call, announce, begin }) => {
+      begin(); announce("1"); call("1", "old", false);
+      begin(); announce("2", undefined, true); call("2", "new", false);
+      expect(await read(iterator)).toEqual(["new", "message_complete"]);
+    }));
+
+    it.runIf(provider === "grok-build")("does not trust the reported end of an answer that names an unknown tool", () => severalCalls(async ({ iterator, call, announce }) => {
+      announce("1", "other_name"); announce("2", undefined, true);
+      call("1", "a", false); call("2", "b", false);
+      const events: StreamEvent[] = [];
+      for (let next = await iterator.next(); !next.done; next = await iterator.next()) events.push(next.value);
+      expect(events).toMatchObject([{ input: { path: "a" } }, { input: { path: "b" } }, { type: "message_complete", callsMayBeMissing: true }]);
+    }));
+
+    it.runIf(provider === "grok-build")("takes the end that Grok Build reports", () => severalCalls(async ({ iterator, call, announce }) => {
+      announce("1"); announce("2", undefined, true);
+      call("1", "a", false); call("2", "b", false);
+      const events: StreamEvent[] = [];
+      for (let next = await iterator.next(); !next.done; next = await iterator.next()) events.push(next.value);
+      expect(events).toMatchObject([{ input: { path: "a" } }, { input: { path: "b" } }, { type: "message_complete" }]);
+      expect(events.at(-1)).not.toHaveProperty("callsMayBeMissing");
+    }));
   });
 
   it.each(["codex", "claude-code"] as const)(

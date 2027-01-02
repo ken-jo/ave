@@ -281,6 +281,8 @@ export async function initSandboxGate(
     if (monitor) {
       const { backgroundShellManager } = await import("../../tools/shell-tools.js");
       monitor.on("resume", backgroundShellManager.reconcileContainedShells);
+      const { bindWaitingShellPower } = await import("../../tools/waiting-shells.js");
+      bindWaitingShellPower(monitor);
     }
   }
 
@@ -301,7 +303,6 @@ export async function initSandboxGate(
       detectSandboxCapability,
       setWindowsSandboxSubstrate,
       getWindowsSandboxSubstrate,
-      getSandboxGeneration,
       posixContainerOnlyCapability,
       getLinuxHolderSupport,
       getExtensionHolderReadiness,
@@ -463,11 +464,10 @@ export async function initSandboxGate(
         // the original listener has observed the entire packet window.
         if (settled.shells === "mxc" && measurement && !egress) {
           const route = lastPublished;
-          const generation = getSandboxGeneration();
           void measurement.then(result => {
             if (result?.rawIp !== "blocked"
               || startupSignal?.aborted || getWindowsSandboxSubstrate() !== route
-              || getSandboxGeneration() !== generation || !windowsInputs.isLauncherCurrent()
+              || !windowsInputs.isLauncherCurrent()
               || !isWindowsRelayCurrent?.()) return;
             windowsShellEgress = shellEgress(result);
             publishWindows({ ...settled, shellEgressProtocolCoverage: windowsShellEgress.coverage });
@@ -489,9 +489,8 @@ export async function initSandboxGate(
       // published route pending until both the inventory and real exit pass.
       const checkWindowsStart = async (inputs: WindowsBootInputs) => {
         if (inputs.pendingHost) {
-          const generation = getSandboxGeneration();
           const host = await inputs.pendingHost;
-          if (startupSignal?.aborted || getSandboxGeneration() !== generation || !canSettleWindowsRoute()) return;
+          if (startupSignal?.aborted || !canSettleWindowsRoute()) return;
           windowsBuild = host.windowsBuild;
           if (!inputs.isLauncherCurrent()) {
             settleWindowsStart({ mxc: { state: "unavailable", reason: "launcher-mismatch" }, sharedLoss: true });
@@ -505,8 +504,8 @@ export async function initSandboxGate(
         const result = await settleWindowsMxcStartProbe(inputs.launcherIdentity);
         if (startupSignal?.aborted) return;
         if (result.mxc.state === "available" && inputs.isLauncherCurrent() && at(result.mxc).shells === "mxc") {
-          const generation = getSandboxGeneration();
-          const current = () => generation === getSandboxGeneration() && getWindowsSandboxSubstrate() === lastPublished;
+          // This boot's own republish, such as an expired extension check, keeps the route: nothing else would settle it.
+          const current = () => getWindowsSandboxSubstrate() === lastPublished;
           if (!current() || !canSettleWindowsRoute()) return;
           await prepareWindowsBashAtBoot(startupSignal, () =>
             current() && inputs.isLauncherCurrent() && isWindowsRelayCurrent?.() === true);
@@ -531,6 +530,10 @@ export async function initSandboxGate(
           // Beside the probe, so the walk is usually done before shells settle in containers.
           if (windowsInputs.shellRequested && shellStartProbe === undefined) powerShellCheck = startContainedPowerShellCheck();
           shellStartProbe ??= checkWindowsStart(windowsInputs)
+            .catch((error) => {
+              log.warn({ detail: errorMessage(error) }, "boot: Windows shell check failed unexpectedly");
+              settleWindowsStart({ mxc: { state: "unavailable", reason: "probe-failed" }, sharedLoss: false });
+            })
             .finally(() => powerShellCheck?.end());
         }
         if (extensionPending && shellStartProbe !== undefined) extensionCheck ??= shellStartProbe;

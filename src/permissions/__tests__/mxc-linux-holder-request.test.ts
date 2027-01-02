@@ -116,6 +116,24 @@ describe.runIf(process.platform !== "win32")("Linux holder request", () => {
     await expect(grantsFor({ allowRead: [base] })).rejects.toThrow("read base");
   });
 
+  it.each(["[id]", "{a,b}", "what?", "all*"])("takes a folder that is really named %s by its name", async name => {
+    const folder = join(work, "app", name), beside = join(work, "app", "i"), closed = join(folder, "closed"), read = join(home, "other", name);
+    for (const path of [beside, closed, read]) mkdirSync(path, { recursive: true });
+    const lookups = posixPolicyLookups(home, false);
+    const grants = rankPosixContainerRows(linuxContainerPolicyModel({
+      allowRead: [read], allowWrite: [folder], denyRead: [closed], userDenyRead: [], floorPierces: [], derivedRows: [], programs, runtimeRoot,
+    }), "bubblewrap", lookups);
+    const { filesystem } = build({ lookups, grants }, "offline");
+    expect(filesystem.readwritePaths).toContain(folder);
+    expect(filesystem.readonlyPaths).toContain(read);
+    expect(filesystem.deniedPaths).toContain(closed);
+    expect(JSON.stringify(filesystem)).not.toContain(JSON.stringify(beside));
+    // The same words in a person's rule close what they match, so they are never taken for this one folder.
+    expect(() => rankPosixContainerRows(linuxContainerPolicyModel({
+      allowRead: [], allowWrite: [work], denyRead: [], userDenyRead: [folder], floorPierces: [], derivedRows: [], programs, runtimeRoot,
+    }), "bubblewrap", lookups)).toThrow(expect.objectContaining({ code: "pattern-row" }));
+  });
+
   // The holder twin of confined-plugin-child's wrap-only BASH_ENV and LD_PRELOAD cases (review #764 P3-5): bwrap is
   // spawned with an empty environment, and the request refuses by name any variable that selects startup files,
   // imports functions or steers the loader, before anything is staged or started.

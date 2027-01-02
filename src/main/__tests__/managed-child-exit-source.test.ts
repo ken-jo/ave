@@ -36,7 +36,7 @@ const RAW_DEFINITIONS: Readonly<Record<string, readonly string[]>> = {
   "src/permissions/os-sandbox.ts": ["releaseSandboxForExit", "resetOsSandbox"],
   "src/permissions/egress-invocations.ts": ["releaseEgressInvocation"],
   // Returns the raw egress invocation, whose release the caller would own.
-  "src/permissions/sandbox-process-home.ts": ["createSandboxProcessHome"],
+  "src/permissions/sandbox-process-home.ts": ["createSandboxProcessHome", "createPrivateReadHome"],
   "src/main/managed-child-processes.ts": ["recordManagedCleanup", "createManagedRelayResources", "observeManagedWindowsRelayExit"],
 };
 const RAW_NAMES = new Set(Object.values(RAW_DEFINITIONS).flat());
@@ -79,7 +79,7 @@ const RAW_IMPORTERS: Readonly<Record<string, readonly string[]>> = {
   "src/tools/shell-egress-admission.ts": ["releaseEgressInvocation"],
   "src/tools/shell-tools.ts": ["createSandboxProcessHome"],
   // A private folder for one git step; no child lives in it longer than the step.
-  "src/tools/unattended-git.ts": ["createSandboxProcessHome"],
+  "src/tools/unattended-git.ts": ["createPrivateReadHome"],
 };
 
 function sourceFiles(): string[] {

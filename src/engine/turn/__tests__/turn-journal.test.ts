@@ -9,6 +9,7 @@ import { ConversationHistory } from "../../conversation-history.js";
 import { MemoryManager } from "../../../memory/memory-manager.js";
 import { turnInflightPath } from "../../../memory/session-turn-journal.js";
 import { TurnJournal, interruptRunningTurnsForExit, isHostExitAbort, onlyReadsFiles, registerRunningTurn } from "../turn-journal.js";
+import { deferred } from "../../../__tests__/support/deferred.js";
 import { cleanupTmpDir } from "../../../__tests__/support/tmp-dir-teardown.js";
 
 vi.mock("node:fs", async (importOriginal) => {
@@ -83,7 +84,7 @@ describe("TurnJournal partial snapshots", () => {
     const store = {
       sessions: {
         appendSessionProgress: vi.fn(async () => { order.push("append"); return "appended" as const; }),
-        beginTurnJournal: vi.fn(),
+        beginTurnJournal: vi.fn(async () => {}),
         writeTurnPartial: vi.fn((_s: string, _t: number, partial: unknown) => { order.push(partial ? "snapshot" : "clear"); }),
         endTurnJournal: vi.fn(),
         clearTurnJournal: vi.fn(),
@@ -131,17 +132,21 @@ describe("TurnJournal partial snapshots", () => {
   });
 });
 
+const round = (...names: string[]) => ({
+  role: "assistant" as const, content: "", toolCalls: names.map((name, index) => ({ id: `call-${index}`, name, input: {} })),
+});
+
 describe("TurnJournal rounds that only read files", () => {
-  const round = (...names: string[]) => ({
-    role: "assistant" as const, content: "", toolCalls: names.map((name, index) => ({ id: `call-${index}`, name, input: {} })),
+  const result = (i: number) => ({
+    role: "tool_result" as const, toolUseId: `call-${i}`, toolName: "read_file", content: `result-${i}`,
   });
-  const openJournal = async () => {
+  const openJournal = async (ack?: (attempt: number) => Promise<"appended" | "rewritten" | "unchanged">) => {
     const store = fakeStore();
     const history = new ConversationHistory();
     const rows: number[] = [];
     store.sessions.appendSessionProgress.mockImplementation((async (_session: string, read: () => unknown[]) => {
       rows.push(read().length);
-      return "appended";
+      return ack ? ack(rows.length) : "appended";
     }) as never);
     const journal = new TurnJournal(store as never, SESSION, history);
     await journal.begin();
@@ -156,11 +161,116 @@ describe("TurnJournal rounds that only read files", () => {
     expect(rows).toEqual([]);
     history.append({ role: "tool_result", toolUseId: "call-0", toolName: "read_file", content: "text" });
     await vi.advanceTimersByTimeAsync(0);
-    // The first write already holds both rows; the second finds nothing new.
-    expect(rows).toEqual([2, 2]);
+    expect(rows).toEqual([2]);
     history.append(round("read_file"));
     await journal.settled();
     expect(rows.at(-1)).toBe(3);
+  });
+
+  it("shares a successful write across out-of-order siblings but still performs the final sync", async () => {
+    const { history, journal, rows } = await openJournal(async () => "rewritten");
+    history.append(round(...Array(6).fill("read_file")));
+    const waits = [5, 0, 4, 1, 3, 2].map((i) => {
+      history.appendToolResult(result(i));
+      return journal.settled();
+    });
+    await Promise.all(waits);
+    expect(rows).toEqual([7]);
+    expect(history.getMessages().slice(1).map((m) => m.content)).toEqual(
+      [0, 1, 2, 3, 4, 5].map((i) => result(i).content),
+    );
+    await journal.end();
+    expect(rows).toEqual([7, 7]);
+  });
+
+  it("waits for a sibling inserted before an earlier result after the locked read", async () => {
+    const first = deferred<void>();
+    const second = deferred<void>();
+    const read = [deferred<void>(), deferred<void>()];
+    const { history, journal, rows } = await openJournal(async (attempt) => {
+      read[attempt - 1].resolve();
+      await (attempt === 1 ? first : second).promise;
+      return "appended";
+    });
+    history.append(round("read_file", "read_file"));
+    history.appendToolResult(result(1));
+    await read[0].promise;
+    expect(rows).toEqual([2]);
+    history.appendToolResult(result(0));
+    const done = vi.fn();
+    const pending = journal.settled().then(done);
+    first.resolve();
+    await read[1].promise;
+    expect(rows).toEqual([2, 3]);
+    expect(done).not.toHaveBeenCalled();
+    second.resolve();
+    await pending;
+    expect(done).toHaveBeenCalledOnce();
+  });
+
+  it.each(["failure", "unchanged"])("retries a queued result after %s", async (reason) => {
+    const { history, journal, rows } = await openJournal(async (attempt) => {
+      if (attempt > 1) return "appended";
+      if (reason === "failure") throw new Error("append failed");
+      return "unchanged";
+    });
+    history.append(round("read_file"));
+    history.appendToolResult(result(0));
+    await journal.settled();
+    expect(rows).toEqual([2, 2]);
+  });
+
+  it("does not infer coverage from a save that skipped the history callback", async () => {
+    const store = fakeStore();
+    const history = new ConversationHistory();
+    const journal = new TurnJournal(store, SESSION, history);
+    await journal.begin();
+    history.append(round("read_file"));
+    history.appendToolResult(result(0));
+    await journal.settled();
+    expect(store.sessions.appendSessionProgress).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([3, 32])("retains %i mixed results and the partial sidecar on interruption", async (count) => {
+    const dir = mkdtempSync(join(tmpdir(), "ave-journal-interrupted-"));
+    const mm = new MemoryManager({ aveDir: dir });
+    const history = new ConversationHistory();
+    try {
+      history.append({ role: "user", content: `read ${count} files` });
+      await mm.sessions.saveSession(SESSION, history.getMessages());
+      const journal = new TurnJournal(mm, SESSION, history, { partialIntervalMs: 0 });
+      await journal.begin();
+      const progress = vi.spyOn(mm.sessions, "appendSessionProgress");
+      history.append(round(...Array(count).fill("read_file")));
+      const results = Array.from({ length: count }, (_, i) => {
+        if (i % 3 === 1) return { ...result(i), content: "denied", isError: true };
+        if (i % 3 === 2) return { ...result(i), content: "stopped", isError: true, meta: { toolDisplay: { cancelled: true } } };
+        return result(i);
+      });
+      const order = count === 3 ? [1, 0, 2] : [...results.keys()].reverse();
+      const waits = order.map((i) => {
+        history.appendToolResult(results[i]);
+        return journal.settled();
+      });
+      vi.useFakeTimers();
+      journal.notePartial(() => ({ content: "partial response" }));
+      vi.advanceTimersByTime(0);
+      vi.useRealTimers();
+      await Promise.all([...waits, journal.settled()]);
+      expect(progress).toHaveBeenCalledTimes(1);
+      mm.sessions.endTurnJournal(SESSION);
+      const recovered = mm.sessions.loadSession(SESSION)?.slice(2);
+      expect(recovered).toMatchObject([
+        ...results,
+        { content: "partial response", meta: { interruptedBy: "host-exit" } },
+      ]);
+      for (let i = 0; i < count; i++) {
+        if (i % 3 === 0) expect(recovered?.[i]).not.toMatchObject({ isError: true });
+        if (i % 3 === 1) expect(recovered?.[i]).not.toMatchObject({ meta: { toolDisplay: { cancelled: true } } });
+      }
+    } finally {
+      await cleanupTmpDir(dir);
+    }
   });
 
   it("does not keep the calls of a slow read in memory, nor past the end of the turn", async () => {
@@ -179,6 +289,90 @@ describe("TurnJournal rounds that only read files", () => {
     history.append(round(...names));
     await vi.waitFor(() => expect(rows).toEqual([1]), { timeout: 100, interval: 1 });
     expect(onlyReadsFiles(round(...names).toolCalls)).toBe(false);
+  });
+});
+
+describe("what a request and a change wait for", () => {
+  const result = (toolName: string) => ({ role: "tool_result" as const, toolUseId: "call-0", toolName, content: "text" });
+  const settledNow = async (waiting: Promise<void>): Promise<boolean> => {
+    let done = false;
+    void waiting.then(() => { done = true; });
+    await new Promise((resolve) => setImmediate(resolve));
+    return done;
+  };
+  const held = () => {
+    const store = fakeStore();
+    const history = new ConversationHistory();
+    const order: string[] = [];
+    const mark = deferred<void>();
+    const append = deferred<"appended">();
+    store.sessions.beginTurnJournal.mockImplementation((async () => { await mark.promise; order.push("mark"); }) as never);
+    store.sessions.appendSessionProgress.mockImplementation((async (_session: string, read: () => unknown[]) => {
+      const rows = read().length;
+      await append.promise;
+      order.push(`rows ${rows}`);
+      return "appended";
+    }) as never);
+    return { store, history, order, mark, append, journal: new TurnJournal(store as never, SESSION, history) };
+  };
+
+  it("sends the next request while the rows of a read are written, and holds a change until the mark and all rows are", async () => {
+    const { history, order, mark, append, journal } = held();
+    journal.begin();
+    for (let read = 0; read < 3; read += 1) {
+      history.append(round("read_file"));
+      history.append(result("read_file"));
+      expect(await settledNow(journal.settledUnlessOnlyRead())).toBe(true);
+    }
+    expect(order).toEqual([]);
+    history.append(round("write_file"));
+    const change = journal.settled();
+    expect(await settledNow(change)).toBe(false);
+    mark.resolve();
+    expect(await settledNow(change)).toBe(false);
+    expect(order).toEqual(["mark"]);
+    append.resolve("appended");
+    await change;
+    expect(order[0]).toBe("mark");
+    expect(order.at(-1)).toBe("rows 7");
+  });
+
+  it.each(["bash", "write_file", "web_fetch", "move_file"])("holds the next request until the result of %s is written", async (name) => {
+    const { history, mark, append, journal } = held();
+    mark.resolve();
+    journal.begin();
+    for (const names of [[name], ["read_file", name]]) {
+      history.append(round(...names));
+      history.append(result(name));
+      expect(await settledNow(journal.settledUnlessOnlyRead())).toBe(false);
+    }
+    append.resolve("appended");
+    await journal.settledUnlessOnlyRead();
+  });
+
+  it("holds the next request for what a person wrote after a read", async () => {
+    const { history, mark, append, journal } = held();
+    mark.resolve();
+    journal.begin();
+    history.append(round("read_file"));
+    history.append(result("read_file"));
+    expect(await settledNow(journal.settledUnlessOnlyRead())).toBe(true);
+    history.append({ role: "user", content: "and this too" });
+    expect(await settledNow(journal.settledUnlessOnlyRead())).toBe(false);
+    append.resolve("appended");
+    await journal.settledUnlessOnlyRead();
+  });
+
+  it("writes nothing more and closes once when the mark could not be written", async () => {
+    const { store, history, journal } = held();
+    store.sessions.beginTurnJournal.mockImplementation((async () => { throw new Error("full"); }) as never);
+    journal.begin();
+    history.append(round("read_file"));
+    await journal.settled();
+    history.append(result("read_file"));
+    await journal.end();
+    expect(store.sessions.appendSessionProgress).not.toHaveBeenCalled();
+    expect(store.sessions.endTurnJournal).not.toHaveBeenCalled();
   });
 });
 

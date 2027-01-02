@@ -123,7 +123,7 @@ export async function runRationaleOnlyRound(
   const contractNow = input.now ?? Date.now();
   const roundContract = createRationaleOnlyRoundContract(input.control, contractNow);
   const providerEnvelope = toRationaleProviderEnvelope(input.control);
-  const hookContext = hookContextForControl(input.control);
+  const hookContext = hookContextForControl(input.control).map(({ text }) => text);
 
   let runtimeMismatch = false;
   const streamOutcome = await runWithAbortableDeadline(

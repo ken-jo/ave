@@ -136,7 +136,7 @@ Deny rules come first, everywhere. "Nobody there" lists only the modes in which 
 | Any other extension or MCP tool | asks | reviewer | runs | asks once ‡ | Auto: reviewer; Allow: runs |
 | Start an extension or MCP server without isolation | asks once | asks once | asks once | asks once | refused |
 | The same for an MCP server from the marketplace whose installation said so | runs | runs | runs | runs | runs |
-| Command text that looks like an upload | asks | reviewer | runs | asks once ‡ | refused |
+| Command text that looks like an upload | asks | reviewer | runs | asks once ‡ | isolated, one plain command that sends ordinary project files: Auto: reviewer; Allow: runs; otherwise refused |
 | Whatever an ask rule names | asks | asks | asks | asks once | refused |
 | What the person allowed for this conversation | runs | runs | runs | runs | does not count |
 | Another program changes the app: reversible | runs | runs | runs | runs | runs |
@@ -191,7 +191,7 @@ Template stages that a schedule started have [their own rules](#templates-and-sc
 - **`git init` and `git clone`, isolation on, a person there**: where the isolation can create the repository, the table's row holds. Where it cannot (Windows, and PowerShell on any system), the isolated command is refused with that reason; the model then asks to run it outside, and that request gets the answer of the same row.
 - **Git Bash on Windows** asks for Git in every mode, commits in Allow too.
 - **Enclosing repository** (2026-12-13): in a project without its own repository, isolated Git may read the repository around it and write its history, not its settings or hooks. A switch, on at first, ends that.
-- **Linked worktree** (2026-12-06): on Windows an isolated command may read the repository such a project belongs to; a commit there cannot run in isolation.
+- **Linked worktree** (2026-12-06; 2027-01-01, "확인되면 열기"): when the project is a linked worktree, and it and its main repository name each other, checked again right before each start, an isolated command on macOS and Linux can commit there. It may write four folders of that repository: the worktree's own Git folder, `objects`, `refs/heads` and `logs/refs/heads`. As in the project's own repository, it can also move or delete branches there and delete stored commits. Hooks, settings, `packed-refs`, other worktrees and the main checkout's files stay closed, and any doubt keeps all four closed. On Windows an isolated command may only read that repository, and a commit there cannot run in isolation.
 - With nobody there and no isolation, such a line may also hold `cd`, `git status`, `git diff` and `git log`; any other command in it needs its saved rule (2026-12-25).
 
 ### Isolation
@@ -212,6 +212,7 @@ Template stages that a schedule started have [their own rules](#templates-and-sc
 - **Command-line runs with Allow** (2026-12-31): "명령줄에서 허용으로 실행한 작업은 앞에 사람이 없어도 격리된 명령을 묻지 않고 실행한다. 프로젝트 밖, 보호된 파일, 새 네트워크 접속은 거절한다." Only the one turn the owner starts here counts, not a stored Allow mode, a helper or a schedule. The refusal of new connections is for shell commands; web pages and extension tools run. Such a run reads files outside the project (owner answers 2027-01-01).
 - **Their files** (2026-12-31): "명령줄에서 허용으로 실행한 작업은 웹이나 파일을 읽은 뒤에도 프로젝트 안의 파일을 묻지 않고 읽고 고친다. 보호된 파일은 거절한다. 확장 기능이나 다른 에이전트의 내용을 읽은 뒤에도 같다."
 - Such a run still refuses tools that work on a server (`gh`, `aws`, `kubectl`, `ssh`) unless they only read, database clients, container programs, publishing, commands that a rule names, and commands that no isolation holds, apart from everyday Git. Once outside content counts, it also refuses commands that delete.
+- **Sending project files** (2027-01-02): "모드의 연결 규칙대로". One isolated `curl`, `wget` or web cmdlet that sends ordinary project files it names, alone in its line, behind `cat FILE |` or with `< FILE`: Default refuses, Auto asks the reviewer, Allow runs it. After a page and a file it is refused, except in a command-line run started with Allow. Its connection follows its own row. Any other line that looks like an upload is refused, and the refusal says to send the file in a command of its own. A command that names a secret file is refused.
 
 ### Network, browser and apps
 
@@ -259,7 +260,7 @@ Template stages that a schedule started have [their own rules](#templates-and-sc
 
 ### Templates and schedules
 
-- **A schedule in an open chat** (owner answer 2027-01-01, "내 메시지와 똑같이"): if a window shows the chat when the run starts, the task of its schedule counts like the person's own message: that chat's mode, its answers, the ordinary columns, and the ordinary rules after outside content. Its files switch means nothing there. Closing the window later changes nothing, and a card waits, as for the person's own message. If no window shows the chat at the start, it runs as with nobody there, without the chat's answers.
+- **A schedule in an open chat** (owner answer 2027-01-01, "내 메시지와 똑같이"): if a window shows the chat when the run starts, the task of its schedule counts like the person's own message: that chat's mode, its answers, the ordinary columns, and the ordinary rules after outside content. Its files switch means nothing there. Closing the window later changes nothing, and a card waits, as for the person's own message. If no window shows the chat at the start, it runs as with nobody there, without the chat's answers; if a window shows the chat by then, what would be refused asks there, where the person's own message would ask or run.
 - **Files of a schedule** (owner answer 2027-01-01): where the person creates a schedule, the switch "이 프로젝트의 파일을 고칠 수 있음" decides whether its runs may change, delete and move restorable files in that project without asking with nobody there. It is on for a new schedule and off for one that existed before. Only the person sets it, in Ave's own window, also for a schedule an agent proposes. The person can turn it on or off later on the schedule itself. It holds also after the run read a web page or an extension answer, with a file read as well ("웹을 읽은 뒤에도 고치기"). It ends when the schedule's project changes or an agent rewrites its task, and re-attaching a template from a phone turns it off. Protected, secret and outside files stay refused, and a stage stays in its confirmed range.
 - **Reading by a schedule** (owner answer 2027-01-01, "묻지 않고 읽기"): a schedule reads the files of its project without asking, also with nobody there, with that switch on or off. The file tools and isolated commands that only read give the same answer, apart from commands that read below a folder ([Reading by command](#files-and-folders)). Secret, protected and outside files keep their rows. Once another agent's or an app's message joined the run, reading asks again, and is refused with nobody there.
 - **Scheduled stages** (2026-12-25): "예약 실행 단계는 묻지 않는다. 확정된 범위 안에서만 움직이고, 명령은 지금 모드를, 파일 수정은 저장된 프로젝트 승인을 따른다. 허용 모드에서는 파일 수정에 저장된 승인이 필요 없다. 그 밖의 허용 규칙과 승인은 쓰지 않는다. 거부 규칙은 그대로 적용하고, 물어야 하는 것은 거부한다." How the run started decides, not who is there; its commands follow the table's last column.
@@ -282,7 +283,7 @@ Template stages that a schedule started have [their own rules](#templates-and-sc
 
 - **Unknown never means allowed.** An effect Ave cannot read asks. A judge that does not answer (a broken rule file, a silent helper) refuses, and no person can waive that.
 - **Checks and use**: a program already running as the same user can change a file between Ave's check and its use. Accepted.
-- **Upload check**: it reads the command text and is no wall. The wall is the isolation's own connection list; a host shell has none.
+- **Upload check**: it reads the command text and is no wall. With nobody there it refuses what the rule above does not cover. The wall is the isolation's own connection list; a host shell has none.
 - **Allowed page scripts** can reach any network.
 - **Installed marketplace packages** stay when the company's source policy changes; withdrawn versions are switched off.
 - **Long-running isolated programs** keep the file limits of their start; per-platform gaps are in [architecture.md](architecture.md#ave-home-boundary-and-protected-name-mechanics).

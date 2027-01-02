@@ -22,6 +22,12 @@ export interface TurnContent {
   readonly before: "nothing" | "commands" | "external";
 }
 
+/** Where a text comes from that something adds to the turn by itself. "installed": what an extension, a server or a skill says of itself, and saved memory. */
+export type AddedTextOrigin = "host" | "person" | "installed" | "outside";
+
+/** A text that does not say where it comes from counts as outside content. */
+export const isOutsideText = (added: { readonly origin?: AddedTextOrigin }): boolean => added.origin === undefined || added.origin === "outside";
+
 /** The record as it holds for one call, which carries its own origin. A call outside a turn, such as a denied one that is run again, has only that origin. */
 export const contentOfCall = (content: TurnContent | undefined, call: {
   trustOrigin: string; approvalReasonPrefix: string | undefined; stagedOrigin: string | null | undefined; remoteControllerAuthority?: RemoteControllerAuthority | undefined;
@@ -30,8 +36,12 @@ export const contentOfCall = (content: TurnContent | undefined, call: {
   files: call.trustOrigin === "file-content",
   speaks: call.approvalReasonPrefix !== undefined || isStagedTurnSource(call.stagedOrigin ?? null) ? "others"
     : call.remoteControllerAuthority !== undefined && !isOwnersConnection(call.remoteControllerAuthority) && !isOwnComputerJob(call.remoteControllerAuthority) ? "remote"
-      : call.trustOrigin === "agent-message" && content?.speaks !== "schedule" ? "others" : content?.speaks ?? "run",
+      : call.trustOrigin === "agent-message" ? "others" : content?.speaks ?? "run",
 });
+
+/** What a helper takes over of what its caller took in, as "before" of its own turn. */
+export const takenInBefore = (caller: TurnContent): TurnContent["before"] =>
+  caller.external || caller.handedIn || caller.speaks === "others" || caller.before === "external" ? "external" : caller.commands || caller.before === "commands" ? "commands" : "nothing";
 
 /** Rule "Project work": the person's own turn read files, whatever else came in. */
 export const readInPersonsTurn = (content: TurnContent | undefined): boolean => content?.files === true && isPersonsOwn(content);
@@ -53,9 +63,9 @@ export const onlyReadContent = (content: TurnContent | undefined): boolean =>
   content?.speaks === "schedule" || content?.files === true && (content.speaks === "person" || content.speaks === "run");
 
 /** What a turn read does not close an address of this computer that the person typed; the words of another agent or an app do. So does the task of
- * a schedule in an open chat that no window shows: it comes with the origin of an agent's message. */
+ * a schedule that no window shows. */
 export const typedAddressesHoldIn = ({ content, trustOrigin }: { readonly content?: TurnContent; readonly trustOrigin: string }): boolean =>
-  content?.speaks !== "others" && trustOrigin !== "agent-message";
+  content?.speaks !== "others" && content?.speaks !== "schedule" && trustOrigin !== "agent-message";
 
 /** What the turn read takes no isolated command from it: the person's own turn, the command line's Allow, or file reads alone in Allow mode. */
 export const keepsIsolatedCommands = (content: TurnContent | undefined, start: TurnStart | undefined, allow: boolean): boolean =>

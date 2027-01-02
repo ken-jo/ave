@@ -1,5 +1,5 @@
 import { contentOfCall, floorFromFileReads } from "../shared/turn-content.js";
-import { nobodyToAsk, startedOnCommandLine } from "../shared/turn-start.js";
+import { beganUnseen, nobodyToAsk, startedOnCommandLine } from "../shared/turn-start.js";
 import { decorateToolResult } from "../engine/turn/trust-origin.js";
 import type { ApprovalPort } from "../permissions/approval-gate.js";
 import { prepareWindowsNativeInvocation } from "../permissions/windows-native-invocation.js";
@@ -32,7 +32,7 @@ import { assertWindowsTarget, fileTargetSealFailureKey, observeWindowsTarget, se
 import { fileIdentityKey, type FileIdentity } from "../lib/file-identity.js";
 import { hookChainFromDispatch } from "./pipeline/audit-entries.js";
 import { runScriptHook, scriptHookRefusal } from "./invocation-services.js";
-import { HookInputMutationRequest, attachHookControlContext, hookInfluenceContext } from "../hooks/hook-influence.js";
+import { HookInputMutationRequest, attachHookControlContext, hookInfluenceContext, type HookInfluenceScope } from "../hooks/hook-influence.js";
 import { canReadVerifiedShellPaths } from "./shell-path-policy.js";
 import { powerShellProgramRefusal } from "../permissions/rules/powershell-exfiltration.js";
 import type { VerifiedReadPath } from "../permissions/rules/verified-read-inputs.js";
@@ -47,6 +47,7 @@ import { assertIssuedConversationShellRoute, ConversationShellRouteChangedError 
 import { hasVerifiedHostRead, prepareVerifiedShellCommand, requiresVerifiedHostReadDecision, type VerifiedShellCommand } from "../permissions/verified-shell-command.js";
 import { isPowerShellStartupPinned } from "../shared/powershell-startup-policy.js";
 import { withHostCdFaults } from "../shared/shell-execution.js";
+import { takeWaitingShell } from "./waiting-shells.js";
 import { hostShellAnalysisFacts, prepareShellInvocation, preparedShellFacts, bindPreparedShellExecutableReadPaths, disposePreparedShellInvocation, type PreparedShellInvocation } from "./prepared-shell-invocation.js";
 import { resolveHostShellWorkingDirectory } from "../permissions/host-shell-execution-permit.js";
 import { discoverEnclosingRepository } from "../permissions/enclosing-repository-discovery.js";
@@ -426,9 +427,11 @@ export async function runToolInvocation(
   hostTerminalReapproval?: HostTerminalReapproval,
   onHostTerminalReapproval?: (reapproval: HostTerminalReapproval) => void,
 ): Promise<ToolResult | RationaleRequiredExecuteOneOutcome> {
-  const context: string[] = [];
+  const influence: HookInfluenceScope = { context: [] };
+  const { context } = influence;
   const parentInfluence = hookInfluenceContext.getStore();
-  const appendContext = (content: string): string => context.length ? `${content}\n\n${context.join("\n\n")}` : content;
+  const appendContext = (content: string): string => context.length ? `${content}\n\n${context.map(({ text }) => text).join("\n\n")}` : content;
+  const fromOutside = () => influence.outside ? { outsideText: true as const } : {};
   const callbacks = opts.callbacks && {
     ...opts.callbacks,
     onToolEnd: (...args: Parameters<NonNullable<typeof opts.callbacks.onToolEnd>>) => {
@@ -436,24 +439,32 @@ export async function runToolInvocation(
       opts.callbacks?.onToolEnd?.(...args);
     },
   };
+  /** An input that a hook from outside changed is judged like one after any other content from outside. */
+  const withOutsideInput = (at: ToolPermissionContext | undefined) => at?.content && mutations > 0 && influence.outside
+    ? { permissionContext: { ...at, content: { ...at.content, external: true } } } : {};
   const startedAt = Date.now();
-  return runWithToolExecutionCwd(opts.executionCwd ?? currentToolExecutionCwd() ?? process.cwd(), () => hookInfluenceContext.run({ context }, async () => {
+  let mutations = 0;
+  return runWithToolExecutionCwd(opts.executionCwd ?? currentToolExecutionCwd() ?? process.cwd(), () => hookInfluenceContext.run(influence, async () => {
     let current = toolUse;
-    let mutations = 0;
     while (true) {
       try {
         const result = await runToolInvocationAttempt(services, toolUse, current, groupId, displayOrder,
-          { ...opts, callbacks }, rationaleBatchContext, rationaleResumeContext, hostTerminalReapproval,
+          { ...opts, ...withOutsideInput(opts.permissionContext), callbacks }, rationaleBatchContext, rationaleResumeContext, hostTerminalReapproval,
           hostTerminalReapproval === undefined && rationaleResumeContext === undefined
             ? onHostTerminalReapproval : undefined);
         if ("content" in result) {
-          return decorateToolResult(result, { content: appendContext(result.content) });
+          return decorateToolResult(result, { content: appendContext(result.content), ...fromOutside() });
         }
         attachHookControlContext(result.control.control, context);
-        for (const text of context) {
-          if (parentInfluence && !parentInfluence.context.includes(text)) {
-            parentInfluence.context.push(text);
-            parentInfluence.onContext?.(text);
+        if (influence.outside && parentInfluence) {
+          parentInfluence.outside = true;
+          parentInfluence.onOutside?.();
+        }
+        for (const added of context) {
+          const { text } = added;
+          if (parentInfluence && !parentInfluence.context.some((known) => known.text === text)) {
+            parentInfluence.context.push(added);
+            parentInfluence.onContext?.(added);
           } else if (!parentInfluence) {
             opts.callbacks?.onToolOutput?.(toolUse.name, text, { groupId, toolUseId: toolUse.id, displayOrder });
           }
@@ -483,7 +494,7 @@ export async function runToolInvocation(
           });
         }
         if (denied) {
-          const result: ToolResult = { tool_use_id: toolUse.id, content: appendContext(reason), is_error: true, hostRefused: true, durationMs: Date.now() - startedAt };
+          const result: ToolResult = { tool_use_id: toolUse.id, content: appendContext(reason), ...fromOutside(), is_error: true, hostRefused: true, durationMs: Date.now() - startedAt };
           opts.callbacks?.onToolEnd?.(toolUse.name, result.content, true, { groupId, toolUseId: toolUse.id, displayOrder }, undefined, result.durationMs);
           return result;
         }
@@ -1686,7 +1697,7 @@ async function runToolInvocationAttempt(
       get headless() {
         if (hasRemoteApprover()) return false;
         if (permissionContext.headless === true) return true;
-        if (!checkFileAttendance && !checkShellAttendance()) return false;
+        if (!beganUnseen(permissionContext.start) && !checkFileAttendance && !checkShellAttendance()) return false;
         return services.approvalGate?.hasToolApprovalRecipient?.(approvalSessionId) === false;
       },
       rationaleAvailable: rationaleBatchContext !== undefined || rationaleResumeContext !== undefined,
@@ -2610,7 +2621,10 @@ async function runToolInvocationAttempt(
           executionCwd, resolvedCwd: resolveHostShellWorkingDirectory(executionCwd, finalInput.cwd as string | undefined),
           toolUseId: toolUse.id, plan: hostShellExecutionPlan,
           verifiedShellCommand: requiresVerifiedHostReadDecision(verifiedShellCommand) ? undefined : verifiedShellCommand,
-        }, abortSignal);
+        }, abortSignal, disposableShellRouteSelected() ? undefined : takeWaitingShell(sessionId, {
+          cwd: resolveHostShellWorkingDirectory(executionCwd, finalInput.cwd as string | undefined), plan: hostShellExecutionPlan,
+          background: finalInput.run_in_background === true, verified: verifiedShellCommand !== undefined,
+        }));
         invocationPermissionContext.windowsNativeInvocation = preparedShellFacts(preparedShellInvocation).windowsNativeInvocation;
       } catch (error) {
         const msg = `Shell preparation failed: ${errorMessage(error)}`;

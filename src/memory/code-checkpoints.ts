@@ -4,7 +4,7 @@ import { constants } from "node:fs";
 import { lstat, open, readdir, realpath, unlink } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { z } from "zod";
-import { openFeatureNamespace } from "../main/storage/feature-namespace.js";
+import { openFeatureNamespace, writeNewNamespaceFile } from "../main/storage/feature-namespace.js";
 import { sameFileIdentity } from "../lib/file-identity.js";
 import { renameFile, renameFileOnce, retryOnFileLock } from "../lib/transient-fs-lock-retry.js";
 import { CODE_CHECKPOINT_POLICY } from "../shared/code-rewind.js";
@@ -287,11 +287,15 @@ async function quarantineLedger(): Promise<void> {
   for (const active of inFlight) if (active.dir === namespace.dir && active.admitted) downgrade(active, "invalid ledger");
 }
 
+/**
+ * A new file under a name nobody knows yet, so it needs no staging. Its folder is not forced here: the ledger that names it
+ * is saved after it into the same folder, and that save forces the folder before any change is made.
+ */
 async function storeImage(bytes: Buffer | null): Promise<Pick<StoredChange, "before" | "beforeHash" | "storageBytes">> {
   if (bytes === null) return { before: null, beforeHash: null, storageBytes: 0 };
   const before = `image-${randomUUID()}.json`;
   const encoded = bytes.toString("base64");
-  try { await namespace.writeJson(before, encoded); }
+  try { await writeNewNamespaceFile(namespace, before, Buffer.from(`${JSON.stringify(encoded)}\n`)); }
   catch (error) {
     await retryOnFileLock(() => unlink(join(namespace.dir, before)))
       .catch((cleanup: NodeJS.ErrnoException) => { if (cleanup.code !== "ENOENT") log.warn("checkpoint image cleanup failed: %s", cleanup.message); });

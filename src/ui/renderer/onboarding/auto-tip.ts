@@ -7,6 +7,9 @@ export interface AutoTipControls {
   claim: (scenarioId: AutomaticScenarioId) => Promise<AutoTipClaimOutcome>;
   ackShown: (token: string) => void;
   release: (token: string) => void;
+  /** Whether a claim will be granted as far as this window knows. A host that opens on this answer does so in its first
+   * paint, and keeps what it opened when the claim is refused after all. */
+  expectsGrant?: (scenarioId: AutomaticScenarioId) => boolean;
   /** Advances when a reservation is released or the tips preference changes. */
   revision: number;
 }

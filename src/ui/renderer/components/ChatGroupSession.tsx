@@ -1,5 +1,6 @@
 import { isChatNewResetUnavailable, type LiveChatHistory } from "../../../shared/chat-history-types.js";
 import type { ChatMessageRevealRequest } from "../hooks/use-chat-scroll.js";
+import { AnswerStoppingContext } from "./AssistantCard.js";
 import type { SideChatOpenRequest } from "./SideChatView.js";
 import type { RewindMode } from "../../../shared/code-rewind.js";
 import type { ActiveChatModel } from "../../../shared/active-chat-model.js";
@@ -772,18 +773,25 @@ export function ChatGroupSession({
     if (cue) getAccessibilitySignalEngine().signal(cue.id, cue.eventKey);
   }), [api, turnSignalTracker]);
 
+  const [stoppedStream, setStoppedStream] = useState<number | null>(null);
+  const answerStopping = streaming && stoppedStream !== null && stoppedStream === ownStreamId();
   const handleAbort = useCallback(async () => {
     flushStreamingText();
     turnSignalTracker.noteUserStop();
+    setStoppedStream(ownStreamId());
     // The owned completion frame marks the interrupted draft.
     try {
       const result = await api.chatAbort();
-      if (!result.ok) turnSignalTracker.clearUserStop();
+      if (!result.ok) {
+        turnSignalTracker.clearUserStop();
+        setStoppedStream(null);
+      }
     } catch {
       // The abort never reached the turn, so it is still running and its end is the agent's again.
       turnSignalTracker.clearUserStop();
+      setStoppedStream(null);
     }
-  }, [api, flushStreamingText, turnSignalTracker]);
+  }, [api, flushStreamingText, ownStreamId, turnSignalTracker]);
 
   const handleGuide = useCallback(async (
     text: string,
@@ -1327,6 +1335,7 @@ export function ChatGroupSession({
       {/* Getting Started's first reply counts an answer this transcript draws only while the view draws this tile (not
           Settings or another view routed over it, nor a tile the tree hides). */}
       <GuideReplyShownContext.Provider value={!hidden}>
+      <AnswerStoppingContext.Provider value={answerStopping}>
       <ChatView
         transcriptView={transcriptView}
         api={api}
@@ -1418,6 +1427,7 @@ export function ChatGroupSession({
           onDismiss: dismissPendingAppDraft,
         } : undefined}
       />
+      </AnswerStoppingContext.Provider>
       </GuideReplyShownContext.Provider>
       {/* The arguments form belongs to the tile that asked for the prompt:
           a window-level dialog would send the result to whichever tile

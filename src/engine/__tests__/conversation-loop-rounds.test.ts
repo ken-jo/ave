@@ -885,7 +885,7 @@ describe("ConversationLoop queryLoop", () => {
     }
   });
 
-  // Cap persisted tool calls with execution; every persisted call must have a matching result.
+  // Every call is stored and has its own result, also when it did not run.
   it.each([
     ["read_file", 5, 262_144, 5],
     ["read_file", 6, 262_144, 6],
@@ -929,16 +929,22 @@ describe("ConversationLoop queryLoop", () => {
     ]);
     await loop.runTurn("process files", undefined, undefined, userKeyboardTurn());
     const rows = loop.getHistory().getMessages();
-    const ids = calls.slice(0, expected).map(call => call.id);
+    const ids = calls.map(call => call.id);
     expect(rows.flatMap(row => row.role === "assistant" ? row.toolCalls?.map(call => call.id) ?? [] : [])).toEqual(ids);
-    expect(rows.flatMap(row => row.role === "tool_result" ? [row.toolUseId] : []).sort()).toEqual(ids.sort());
-    if (expected < count) expect(JSON.stringify(rows)).toContain(`capped at ${expected} of ${count}`);
+    expect(rows.flatMap(row => row.role === "tool_result" ? [row.toolUseId] : []).sort()).toEqual([...ids].sort());
+    // External tools also meet their own limit per minute, which is no part of this one.
+    const notRun = rows.flatMap(row => row.role === "tool_result" && row.isError && kind !== "external" ? [row] : []);
+    expect(notRun.map(row => row.toolUseId)).toEqual(ids.slice(expected));
+    if (expected < count) expect(notRun[0].content).toBe(t("be_conversationLoop.toolCallsOverLimit", {
+      limit: expected, count: count - expected, names: `read_file x${count - expected}`,
+    }));
+    expect(notRun.slice(1).every(row => row.content === t("be_conversationLoop.toolCallOverLimit"))).toBe(true);
   });
 
   it.each([
     { metered: true, expected: 32 },
     { metered: false, expected: BASE_TOOL_CALLS_PER_ROUND },
-  ])("executes and records only the admitted prefix of ordinary calls (metered $metered)", async ({ metered, expected }) => {
+  ])("executes the admitted prefix and names every other call as not run (metered $metered)", async ({ metered, expected }) => {
     const toolRegistry = new ToolRegistry();
     const executed: number[] = [];
     toolRegistry.register(createDynamicTool({
@@ -971,9 +977,11 @@ describe("ConversationLoop queryLoop", () => {
     expect(provider.messages).toHaveLength(2);
     for (const rows of [loop.getHistory().getMessages(), provider.messages[1] ?? []]) {
       expect(rows.flatMap(row => row.role === "assistant" ? row.toolCalls?.map(call => call.id) ?? [] : []))
-        .toEqual(admitted.map(call => call.id));
-      expect(rows.flatMap(row => row.role === "tool_result" ? [[row.toolUseId, row.content, !!row.isError]] : []))
+        .toEqual(calls.map(call => call.id));
+      const results = rows.flatMap(row => row.role === "tool_result" ? [[row.toolUseId, row.content, !!row.isError]] : []);
+      expect(results.filter(([, , isError]) => !isError))
         .toEqual(admitted.map(call => [call.id, `entry-${call.input.index}`, false]));
+      expect(results.filter(([, , isError]) => isError).map(([id]) => id)).toEqual(calls.slice(expected).map(call => call.id));
     }
   });
 
@@ -1185,6 +1193,122 @@ describe("ConversationLoop queryLoop", () => {
     expect(invalidDecisions[0]!.data?.rawChars).toBe(20);
   });
 
+  it("tells the model which calls of a broken answer did not run, and when calls may be missing", async () => {
+    const execute = vi.fn(async () => ({ output: "ok", isError: false }));
+    const toolRegistry = new ToolRegistry();
+    toolRegistry.register(createDynamicTool({
+      name: "noop", description: "no-op tool", source: "builtin", category: "read", isReadOnly: () => true,
+      jsonSchema: { type: "object", properties: {} }, execute,
+    }));
+    const provider = new FakeProvider([
+      [
+        { type: "tool_call", id: "held", name: "noop", input: {}, invalidInput: { raw: "", rawChars: 0, reason: "not-run" } },
+        { type: "error", error: "subscription-operation-failed" },
+      ],
+      [
+        { type: "tool_call", id: "one", name: "noop", input: {} }, { type: "tool_call", id: "two", name: "noop", input: {} },
+        { type: "message_complete", stopReason: "tool_use", callsMayBeMissing: true },
+      ],
+      [
+        { type: "tool_call", id: "three", name: "noop", input: {}, invalidInput: { raw: "", rawChars: 0, reason: "not-run" } },
+        { type: "message_complete", stopReason: "tool_use", callsMayBeMissing: true },
+      ],
+      [{ type: "text_delta", text: "done" }, { type: "message_complete", stopReason: "end_turn" }],
+    ]);
+    const sent = vi.spyOn(provider, "streamTurn");
+    const loop = new ConversationLoop(makeBasicConversationLoopDeps({ toolRegistry }));
+    (loop as { provider: LLMProvider | null }).provider = provider;
+
+    expect((await loop.runTurn("go", {}, undefined, { ...userKeyboardTurn() })).stopReason).toBe("stream-error");
+    expect(execute).not.toHaveBeenCalled();
+    const dropped = t("be_conversationLoop.toolCallsDropped", { names: "noop x1" });
+    expect(loop.getHistory().getMessages()).toContainEqual(expect.objectContaining({ role: "assistant", content: dropped }));
+
+    await loop.runTurn("again", {}, undefined, { ...userKeyboardTurn() });
+    expect(JSON.stringify(sent.mock.calls[1])).toContain(dropped);
+    expect(execute).toHaveBeenCalledTimes(2);
+    const note = t("be_conversationLoop.toolCallsMayBeMissing");
+    const results = loop.getHistory().getMessages().flatMap((m) => m.role === "tool_result" ? [m.content] : []);
+    expect(results.map((content) => content.includes(note))).toEqual([true, false, true]);
+  });
+
+  it("never runs a call the provider marked as unknown, and ends the turn when such calls keep coming", async () => {
+    const execute = vi.fn(async () => ({ output: "ok", isError: false }));
+    const toolRegistry = new ToolRegistry();
+    // The name exists in Ave, but this request did not offer it.
+    toolRegistry.register(createDynamicTool({
+      name: "noop", description: "no-op tool", source: "builtin", category: "write", isReadOnly: () => false,
+      jsonSchema: { type: "object", properties: {} }, execute,
+    }));
+    const unknown = (id: string): StreamEvent[] => [
+      { type: "tool_call", id, name: "noop", input: {}, invalidInput: { raw: "{}", rawChars: 2, reason: "unknown-tool" } },
+      { type: "message_complete", stopReason: "tool_use" },
+    ];
+    const provider = new FakeProvider(Array.from({ length: 9 }, (_, index) => unknown(`tu-${index}`)));
+    const loop = new ConversationLoop(makeBasicConversationLoopDeps({ toolRegistry }));
+    (loop as { provider: LLMProvider | null }).provider = provider;
+
+    const onError = vi.fn();
+    const result = await loop.runTurn("go", { onError }, undefined, { ...userKeyboardTurn() });
+
+    expect(execute).not.toHaveBeenCalled();
+    const text = t("be_conversationLoop.endedAfterUnusableCalls", { count: 5 });
+    // A headless run and a sub-agent read this stop as a failure.
+    expect(result).toMatchObject({ text, stopReason: "stream-error" });
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(onError.mock.calls[0]).toEqual(expect.arrayContaining([text, "stream-error"]));
+    expect(loop.getHistory().getMessages().at(-1)).toMatchObject({ role: "assistant", content: text, meta: { systemNotice: "stream-error" } });
+    const results = loop.getHistory().getMessages().flatMap((m) => m.role === "tool_result" ? [m.content] : []);
+    expect(results).toEqual(Array(5).fill(t("be_conversationLoop.toolCallUnknownTool", { name: "noop" })));
+  });
+
+  it("counts names that Ave does not know, and starts over after a call that runs", async () => {
+    const toolRegistry = new ToolRegistry();
+    toolRegistry.register(createDynamicTool({
+      name: "noop", description: "no-op tool", source: "builtin", category: "read", isReadOnly: () => true,
+      jsonSchema: { type: "object", properties: {} }, execute: async () => ({ output: "ok", isError: false }),
+    }));
+    const call = (name: string, index: number): StreamEvent[] => [
+      { type: "tool_call", id: `tu-${index}`, name, input: {} }, { type: "message_complete", stopReason: "tool_use" },
+    ];
+    const names = [...Array(4).fill("made_up"), "noop", ...Array(7).fill("made_up")] as string[];
+    const loop = new ConversationLoop(makeBasicConversationLoopDeps({ toolRegistry }));
+    (loop as { provider: LLMProvider | null }).provider = new FakeProvider(names.map(call));
+
+    const result = await loop.runTurn("go", {}, undefined, { ...userKeyboardTurn() });
+
+    expect(result.toolCalls.map((c) => c.name)).toEqual(names.slice(0, 10));
+    expect(result).toMatchObject({ text: t("be_conversationLoop.endedAfterUnusableCalls", { count: 5 }), stopReason: "stream-error" });
+  });
+
+  it.each(["good first", "bad first"])("runs the good call of a mixed round once and tells the model about the bad one, %s", async (order) => {
+    const execute = vi.fn(async () => ({ output: "ok", isError: false }));
+    const toolRegistry = new ToolRegistry();
+    toolRegistry.register(createDynamicTool({
+      name: "noop", description: "no-op tool", source: "builtin", category: "read", isReadOnly: () => true,
+      jsonSchema: { type: "object", properties: {} }, execute,
+    }));
+    const calls: StreamEvent[] = [
+      { type: "tool_call", id: "good", name: "noop", input: {} },
+      { type: "tool_call", id: "bad", name: "made_up", input: {}, invalidInput: { raw: "{}", rawChars: 2, reason: "unknown-tool" } },
+    ];
+    if (order === "bad first") calls.reverse();
+    const loop = new ConversationLoop(makeBasicConversationLoopDeps({ toolRegistry }));
+    (loop as { provider: LLMProvider | null }).provider = new FakeProvider([
+      [...calls, { type: "message_complete", stopReason: "tool_use" }],
+      [{ type: "text_delta", text: "done" }, { type: "message_complete", stopReason: "end_turn" }],
+    ]);
+
+    const result = await loop.runTurn("go", {}, undefined, { ...userKeyboardTurn() });
+
+    expect(result).toMatchObject({ text: "done", stopReason: "end_turn" });
+    expect(execute).toHaveBeenCalledTimes(1);
+    const results = loop.getHistory().getMessages().flatMap((m) => m.role === "tool_result" ? [[m.toolUseId, m.isError === true, m.content]] : []);
+    expect(results).toHaveLength(2);
+    expect(results).toContainEqual(["bad", true, t("be_conversationLoop.toolCallUnknownTool", { name: "made_up" })]);
+    expect(results).toContainEqual(["good", false, expect.stringContaining("ok")]);
+  });
+
   it("contains truncated arguments end to end, from the raw provider part to the tool_result", async () => {
     // Start at raw stream parts to cover the adapter, collector, and loop together.
     const truncated = '{"command":"echo hel';
@@ -1347,7 +1471,7 @@ describe("ConversationLoop queryLoop", () => {
       }
       // The round was held to its budget: some reads became recoverable stubs, the rest stayed whole.
       const rows = loop.getHistory().getMessages().filter(
-        (m): m is Extract<GenericMessage, { role: "tool_result" }> => m.role === "tool_result",
+        (m): m is Extract<GenericMessage, { role: "tool_result" }> => m.role === "tool_result" && !m.isError,
       );
       // This provider does not report usage, so admission retains the conservative limit.
       expect(rows).toHaveLength(BASE_TOOL_CALLS_PER_ROUND);

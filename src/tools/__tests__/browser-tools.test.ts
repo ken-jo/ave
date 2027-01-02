@@ -3688,7 +3688,7 @@ describe("browser tools", () => {
     const h = harness({ mode: "allow" });
     await h.agentTab("https://app.example/");
     h.hooks.registerPostHook("run-context", ({ toolName }) => {
-      if (toolName === BROWSER_TOOL.execute) hookInfluenceContext.getStore()?.context.push("outer hook context");
+      if (toolName === BROWSER_TOOL.execute) hookInfluenceContext.getStore()?.context.push({ text: "outer hook context", origin: "person" });
     });
     // Supply a read at the first replay boundary. Browser actions themselves never read files.
     const replay = RunTrustCell.prototype.replay;
@@ -3848,8 +3848,11 @@ describe("browser tools", () => {
       expect(h.registry.listAll().map((tool) => tool.name).filter((name) => name.startsWith("browser_")).sort())
         .toEqual([BROWSER_TOOL.execute, BROWSER_TOOL.search]);
       const oldNames = Object.values(BROWSER_TOOL).filter((name) => name !== BROWSER_TOOL.execute && name !== BROWSER_TOOL.search);
-      const { loop } = scriptedLoop(h, (round) => round > oldNames.length ? endTurn : [
-        { type: "tool_call", id: `old-${round}`, name: oldNames[round - 1] ?? "", input: { tabId: tab.handle, ref: "e1", url: "https://app.example/x" } },
+      // Five calls in each answer, the most one may hold: a turn ends after five answers in a row without a usable call.
+      const { loop } = scriptedLoop(h, (round) => (round - 1) * 5 >= oldNames.length ? endTurn : [
+        ...oldNames.slice((round - 1) * 5, round * 5).map((name) => ({
+          type: "tool_call" as const, id: `old-${name}`, name, input: { tabId: tab.handle, ref: "e1", url: "https://app.example/x" },
+        })),
         { type: "message_complete", stopReason: "tool_use" },
       ]);
       await loop.runTurn("Use the page.", undefined, undefined, { ...userKeyboardTurn(), sessionIdOverride: HOST_SESSION });

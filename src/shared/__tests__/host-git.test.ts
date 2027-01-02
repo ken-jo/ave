@@ -360,14 +360,15 @@ describe("host git starts only where the hold is asked", () => {
       [WINDOWS_BACKGROUND, checksBackground("windows")
         && /const target = \{ executable: resolveWindowsJobLauncher\(\), args: \[\.\.\.hold\?\.launcherArgs \?\? \[\], executable, \.\.\.args\] \};\s*return withWindowsJobImage\(target, true, command => spawn\(command\.executable, command\.args,/u.test(windows)],
       ["Linux contained Bash", containedCheck
-        && /^\{\s*routeChanged = authorizeShellStart\(input\.plan\) === "route-changed";\s*if \(routeChanged\)\s*return false;\s*assertLaunchAvailable\(\);\s*return true;\s*\}$/u.test(linuxCallback)
+        && /^\{\s*routeChanged = authorizeShellStart\(input\.plan\) === "route-changed";\s*if \(routeChanged\)\s*return false;\s*assertLaunchAvailable\(\);\s*startLimit\(\);\s*return true;\s*\}$/u.test(linuxCallback)
         && bridgeReturn !== undefined && printer.printNode(ts.EmitHint.Unspecified, bridgeReturn, bridgeSource) === "return authorizeEnvironmentRelease();"
         && bridgeFailsClosed
         && /if \(authorizeEnvironment === undefined \|\| \(child\.pid !== undefined && authorizeEnvironment\(child\.pid\)\)\) \{\s*writeLinuxShellEnvironment\(child, bytes\);/u.test(linux)],
       ["macOS contained Bash", containedCheck
         && /^\{\s*const decision = await authorize\(\(\) => \{\s*assertLaunchAvailable\(\);\s*return grant\(\);\s*\}\);/u.test(macosCallback)
-        && /startMxcShellSupervisor\([^;]+,\s*async \(grant\) => \{[\s\S]*?return authorize\(\(\) => \{\s*assertAdmission\(\);\s*enclosing\?\.verify\(\);\s*return grant\(\);/u.test(bridge)
-        && /const grant = \(\): boolean => \{[^}]*channel\.send\(\{ type: "spawn-authorized" \}\)[\s\S]*?void authorize\(grant\)/u.test(macos)],
+        && /startMxcShellSupervisor\([^;]+,\s*async \(grant\) => \{[\s\S]*?return authorize\(\(command\) => \{\s*assertAdmission\(\);\s*enclosing\?\.verify\(\);\s*linked\?\.verify\(\);\s*return grant\(command\);/u.test(bridge)
+        && /used\.go\([^;]+, \(grant\) => authorize\(\(\) => \{\s*assertAdmission\(\);\s*enclosing\?\.verify\(\);\s*return grant\(\(\) => \{\s*if \(!samePrograms\(\)\)\s*return false;\s*egress\.activate\(\);\s*return true;\s*\}\);\s*\}\)/u.test(bridge)
+        && /const grant = \(command\?: MxcReleasedCommand\): boolean => \{[\s\S]*?void channel\.send\(\{ type: "spawn-authorized", \.\.\.\(command === undefined \? \{\} : \{ command \}\) \}\)\.catch\(handleFailure\);\s*return true;\s*\};\s*void authorize\(grant\)/u.test(macos)],
     ];
     const found = routes.filter(([, checked]) => !checked).map(([route]) => uncheckedLaunch(route));
 
@@ -385,7 +386,7 @@ describe("host git starts only where the hold is asked", () => {
     const launchSites: ReadonlyArray<readonly [string, RegExp, readonly string[]]> = [
       [bash, /\b(?:spawn\w*|execFile\w*|fork|runPosixContainerShell|startMxc\w*)\s*\(/gu,
         ["spawnWithSandbox", "spawnBackground", "spawnWithTimeout", "spawnBackground", "spawnWithImageHold", "spawnWindowsJobProcess",
-          "spawn", "runPosixContainerShell", "spawnWithSandbox", "runPosixContainerShell", "spawnWithTimeout", "spawnWithImageHold", "spawn"]],
+          "spawn", "runPosixContainerShell", "runPosixContainerShell", "spawnWithSandbox", "runPosixContainerShell", "spawnWithTimeout", "spawnWithImageHold", "spawn"]],
       [bridge, /\b(?:startMxc\w*|spawn\w*)\s*\(/gu, ["startMxcLinuxShell", "startMxcShellSupervisor"]],
       [windows, DIRECT_PROCESS_START, ["spawn"]],
       [linux, DIRECT_PROCESS_START, ["spawn"]],
@@ -470,6 +471,14 @@ describe("host git starts only where the hold is asked", () => {
       replacement,
     ));
     expect(bashLaunchProblems(sources)).toEqual(routes.map(uncheckedLaunch));
+  });
+
+  it.each(["assertAdmission();", "enclosing?.verify();", "if (!samePrograms()) return false;", "egress.activate();"])("refuses a waiting shell's go without %s", (check) => {
+    const sources = tree();
+    const bridge = sources.get(POSIX_LAUNCH_BRIDGE) ?? "";
+    const go = bridge.indexOf("used.go(");
+    sources.set(POSIX_LAUNCH_BRIDGE, bridge.slice(0, go) + bridge.slice(go).replace(check, ""));
+    expect(bashLaunchProblems(sources)).toEqual([uncheckedLaunch("macOS contained Bash")]);
   });
 
   it("refuses Linux contained Bash when the release check moves outside the launch callback", () => {

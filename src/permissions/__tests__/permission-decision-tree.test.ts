@@ -42,7 +42,7 @@ const ANSWERS = [
   ["Any other extension or MCP tool", "asks", "reviewer", "runs", "asks once ‡", "Auto: reviewer; Allow: runs"],
   ["Start an extension or MCP server without isolation", "asks once", "asks once", "asks once", "asks once", "refused"],
   ["The same for an MCP server from the marketplace whose installation said so", "runs", "runs", "runs", "runs", "runs"],
-  ["Command text that looks like an upload", "asks", "reviewer", "runs", "asks once ‡", "refused"],
+  ["Command text that looks like an upload", "asks", "reviewer", "runs", "asks once ‡", "isolated, one plain command that sends ordinary project files: Auto: reviewer; Allow: runs; otherwise refused"],
   ["Whatever an ask rule names", "asks", "asks", "asks", "asks once", "refused"],
   ["What the person allowed for this conversation", "runs", "runs", "runs", "runs", "does not count"],
   ["Another program changes the app: reversible", "runs", "runs", "runs", "runs", "runs"],
