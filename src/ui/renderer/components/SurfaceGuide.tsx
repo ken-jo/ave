@@ -547,7 +547,7 @@ export function SurfaceGuideHost(props: SurfaceGuideHostProps) {
           <div className="space-y-2 p-3">
             <div className="flex items-start gap-2">
               <p id={titleId} className="min-w-0 flex-1 text-body-sm font-medium">{t(step.titleKey)}</p>
-              <Button type="button" variant="ghost" size="icon" className="-mr-1 -mt-1 h-6 w-6 shrink-0"
+              <Button type="button" variant="ghost" size="icon-sm" className="-mr-1 -mt-1  shrink-0"
                 aria-label={t("surfaceGuides.close")} onClick={() => finish("dismiss")} data-testid="surface-guide:close">
                 <X className="h-3.5 w-3.5" aria-hidden />
               </Button>

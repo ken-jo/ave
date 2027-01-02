@@ -64,7 +64,7 @@ describe("input primitives are recessed", () => {
       </div>,
     );
     for (const field of [container.querySelector("input"), container.querySelector("textarea"), container.querySelector("select"), container.querySelector("[data-slot='select-trigger']")]) {
-      expect(classes(field), field?.tagName).toEqual(expect.arrayContaining(["aria-invalid:outline", "aria-invalid:outline-destructive"]));
+      expect(classes(field), field?.tagName).toEqual(expect.arrayContaining(["aria-invalid:outline", "aria-invalid:outline-destructive-fill"]));
     }
   });
 
@@ -122,7 +122,7 @@ describe("value tracks are recessed and their thumbs raised", () => {
 });
 
 describe("buttons press", () => {
-  const variantClasses = (variant: "default" | "secondary" | "outline" | "ghost" | "destructive" | "link" | "danger" | "caution") => {
+  const variantClasses = (variant: "default" | "outline" | "ghost" | "destructive" | "link" | "danger" | "caution") => {
     const { container, unmount } = render(<Button variant={variant}>Go</Button>);
     const button = container.querySelector("button");
     const result = { cls: classes(button), depth: button?.getAttribute("data-depth") ?? null, role: button?.getAttribute("data-depth-role") ?? null };
@@ -130,8 +130,8 @@ describe("buttons press", () => {
     return result;
   };
 
-  it("raises the secondary and outline buttons on the press plate, with no drawn border", () => {
-    for (const variant of ["secondary", "outline"] as const) {
+  it("raises the outline button on the press plate, with no drawn border", () => {
+    for (const variant of ["outline"] as const) {
       const { cls, depth, role } = variantClasses(variant);
       expect(cls, variant).toContain("ave-press");
       expect(cls.filter((token) => /^(?:[a-z-]+:)*border(?:-|$)/.test(token)), variant).toEqual([]);
@@ -141,10 +141,10 @@ describe("buttons press", () => {
     }
   });
 
-  it("draws danger and caution on the press plate with their own 1px edge and label in the state colour", () => {
+  it("draws danger and caution on the press plate with their own 1px edge in the mark colour and the label in ink", () => {
     for (const [variant, colour] of [["danger", "destructive"], ["caution", "warning"]] as const) {
       const { cls, depth, role } = variantClasses(variant);
-      expect(cls, variant).toEqual(expect.arrayContaining(["ave-press", "border", `border-${colour}`, `text-${colour}`]));
+      expect(cls, variant).toEqual(expect.arrayContaining(["ave-press", "border", `border-${colour}-fill`, "text-foreground"]));
       expect(cls.filter((token) => /^hover:bg-/.test(token)), variant).toEqual([]);
       expect(depth, variant).toBe("raise");
       expect(role, variant).toBe("control");

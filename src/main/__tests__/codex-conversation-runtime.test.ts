@@ -2011,6 +2011,26 @@ describe("CodexConversationRuntime", () => {
     expect(harness.runtime.getThreadId()).toBeNull();
     expect(harness.runtime.isTurnActive()).toBe(false);
   });
+  it("passes on what the raw events say about the calls, also when they come before the turn is proven", async () => {
+    const onRawEvent = vi.fn();
+    const harness = await createTurnHarness((message, current) => {
+      if (message.method !== "turn/start") return;
+      const raw = (turnId: string, item: object) => notify(current.child, "rawResponseItem/completed", { threadId: "thread-1", turnId, item });
+      raw("turn-1", { type: "function_call", name: "ave_echo", arguments: "{}", call_id: "call-1" });
+      raw("turn-0", { type: "function_call", name: "ave_echo", arguments: "{}", call_id: "call-0" });
+      reply(current.child, requestId(message), { turn: { id: "turn-1", status: "inProgress" } });
+      raw("turn-1", { type: "message" });
+      raw("turn-1", { type: "function_call_output", call_id: "call-1" });
+      notify(current.child, "rawResponse/completed", { threadId: "thread-1", turnId: "turn-1" });
+      notify(current.child, "turn/completed", { threadId: "thread-1", turn: { id: "turn-1", status: "completed" } });
+    });
+    const dynamicTools = [{ name: "ave_echo", description: "Echo.", inputSchema: { type: "object" as const, properties: {} } }];
+    await harness.runtime.startTurn({ text: "Use the Ave tool", dynamicTools }, { onRawEvent, onDynamicToolCall: vi.fn() });
+    expect(methodMessages(harness, "thread/start")[0]?.params).toMatchObject({ experimentalRawEvents: true });
+    expect(onRawEvent.mock.calls.flat()).toEqual([
+      { kind: "call", callId: "call-1", tool: "ave_echo", input: "{}" }, { kind: "other" }, { kind: "answered", callId: "call-1" }, { kind: "end" },
+    ]);
+  });
   it("bridges a declared Ave ToolSchema call through the active turn only", async () => {
     const dynamicTools = [{
       name: "ave_echo",

@@ -11,7 +11,7 @@ export function ProgressRingGlyph({ pct, stroke, className = "h-3.5 w-3.5" }: { 
   const circumference = 2 * Math.PI * radius;
   const fillOffset = circumference * (1 - Math.min(100, Math.max(0, pct)) / 100);
   return (
-    <svg className={className} viewBox={`0 0 ${size} ${size}`} style={{ transform: "rotate(-90deg)" }} aria-hidden>
+    <svg className={className} data-own-size="" viewBox={`0 0 ${size} ${size}`} style={{ transform: "rotate(-90deg)" }} aria-hidden>
       <circle
         cx={cx}
         cy={cx}

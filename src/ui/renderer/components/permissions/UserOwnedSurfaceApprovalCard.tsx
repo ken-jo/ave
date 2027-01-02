@@ -83,7 +83,7 @@ export function UserOwnedSurfaceApprovalCard({ request, conversationLabel, inter
           <pre className="min-h-6 max-h-28 shrink overflow-y-auto whitespace-pre-wrap break-all rounded border bg-muted/(--opacity-subtle) px-2 py-1 font-mono text-micro"
             // biome-ignore lint/a11y/noNoninteractiveTabindex: a long command scrolls inside this block, and a keyboard user must be able to scroll it to read all of what they approve.
             data-testid="user-owned-surface-command" tabIndex={0}>{command.text}</pre>
-          {command.lookalikeNote && <p className="shrink-0 text-micro font-medium leading-snug text-warning" role="note" data-testid="user-owned-surface-lookalikes">{command.lookalikeNote}</p>}
+          {command.lookalikeNote && <p className="shrink-0 text-micro font-medium leading-snug ave-mark-warning" role="note" data-testid="user-owned-surface-lookalikes">{command.lookalikeNote}</p>}
           {command.where && <p className="shrink-0 break-words text-micro leading-snug text-muted-foreground" data-testid="user-owned-surface-command-where">{command.where}</p>}
         </section>
       )}

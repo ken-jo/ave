@@ -235,7 +235,7 @@ export function LocalApiSurfacesSection() {
       ) : null}
 
       {remoteA2AStartFailure !== null ? (
-        <p role="alert" className="mt-4 text-micro text-destructive" data-testid="local-api-surfaces-remote-a2a-start-failed">
+        <p role="alert" className="mt-4 text-micro ave-mark-destructive" data-testid="local-api-surfaces-remote-a2a-start-failed">
           {t("localApiSurfaces.remoteA2aStartFailed", { reason: remoteA2AStartFailure })}
         </p>
       ) : null}
@@ -245,7 +245,7 @@ export function LocalApiSurfacesSection() {
       </p>
 
       {error !== null ? (
-        <p role="alert" className="mt-2 text-micro text-destructive" data-testid="local-api-surfaces-error">
+        <p role="alert" className="mt-2 text-micro ave-mark-destructive" data-testid="local-api-surfaces-error">
           {error}
         </p>
       ) : null}

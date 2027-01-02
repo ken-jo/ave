@@ -107,7 +107,7 @@ export function ComposerProjectSelector({
           type="button"
           variant="ghost"
           size="sm"
-          className="h-6 gap-1 rounded-full px-2 text-caption text-input-bar-placeholder transition-colors duration-(--motion-fast) ease-standard hover:bg-input-bar-subtle hover:text-input-bar-action focus-visible:ring-input-bar-focus motion-reduce:transition-none"
+          className="gap-1   text-input-bar-placeholder transition-colors duration-(--motion-fast) ease-standard hover:bg-input-bar-subtle hover:text-input-bar-action focus-visible:ring-input-bar-focus motion-reduce:transition-none"
           aria-label={t("composerProjectSelector.triggerAriaLabel")}
           data-new-chat-launcher=""
           data-testid="composer-project-selector-trigger"
@@ -163,9 +163,9 @@ export function ComposerProjectSelector({
         {pendingWarning ? (
           <div
             data-testid="composer-project-selector-root-warning"
-            className="space-y-2 rounded-md border border-destructive bg-destructive/(--opacity-muted) p-2 text-caption"
+            className="space-y-2 rounded-md border border-destructive-fill bg-destructive-wash p-2 text-caption"
           >
-            <div className="font-medium text-destructive">{t("composerProjectSelector.rootWarningTitle")}</div>
+            <div className="font-medium ave-mark-destructive">{t("composerProjectSelector.rootWarningTitle")}</div>
             <ul className="list-disc space-y-0.5 pl-4 text-muted-foreground [overflow-wrap:anywhere]">
               {pendingWarning.warnings.map((warning) => (
                 <li key={warning}>{warning}</li>
