@@ -62,8 +62,7 @@ import { offersResultRead, resolveResultReads } from "./result-read.js";
 import { forwardCalls, handleToolSearch, looksUpExtension, type OfferedTools } from "./on-demand-tools.js";
 import { admitApprovalAnswer, approvalFailureKind, type ApprovalFailureKind, type ApprovalRequestInput } from "../../permissions/approval-gate.js";
 import { approvalFailureOutcome } from "../../tools/pipeline/approval-outcome.js";
-import { raceWithAbort } from "../../shared/abortable-deadline.js";
-import { collectActiveRuntimeRoundStream, type ActiveRuntimeStreamGuard, type StreamCollectResult } from "./stream-collector.js";
+import { collectActiveRuntimeRoundStream, type ActiveRuntimeStreamGuard } from "./stream-collector.js";
 import { FallbackProvider } from "../llm/vercel/fallback-chain.js";
 import { withoutRepeatedTail } from "./repeated-tail.js";
 import { vendorSupportsLengthContinuation } from "../llm/vendor-capabilities.js";
@@ -1227,9 +1226,7 @@ export async function queryLoop(
       if (!(self.provider instanceof FallbackProvider)) {
         callbacks?.onModelAttempt?.({ provider: turnProvider, model, catalogModel: apiRound?.catalogModel });
       }
-      // A provider may still be waiting for its next event after cancellation.
-      // Stop waiting once per round; the collector suppresses all late events.
-      let stream: StreamCollectResult = await raceWithAbort(collectActiveRuntimeRoundStream(
+      let stream = await collectActiveRuntimeRoundStream(
         {
           provider: turnProvider,
           model,
@@ -1316,10 +1313,8 @@ export async function queryLoop(
           }),
         },
         activeRuntime,
-      ), abortSignal).catch((error: unknown) => {
-        if (!abortSignal?.aborted) throw error;
-        return { kind: "interrupted" as const, text: streamedText };
-      });
+        () => streamedText,
+      );
       // Consume prefill once; the continuation branch re-arms it only if the chain extends.
       continuationPrefillText = undefined;
       // Only a request the provider answered while reporting prompt-cache use proves a reusable cached prefix.
