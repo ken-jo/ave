@@ -3259,15 +3259,7 @@ async function runToolInvocationAttempt(
           blockReadsOutsideWorkingDirectories,
           folderOnly: jobFolderOnly,
         });
-        // Display data for the card alone: each path of this call that the same check finds outside, so a transfer's card can
-        // say which side lies outside. The decision above stops at the first; nothing reads this list but the card's sentence.
-        const scopeOf = (target: (typeof scopeTargets)[number]) => PermissionManager.checkPathScope({
-          canonicalTargets: [target], allowedDirectories: invocationAllowedScope.directories, effect: pathEffect,
-          blockReadsOutsideWorkingDirectories, folderOnly: jobFolderOnly,
-        });
-        const outsidePaths = pathScope.outOfAllowed === null ? []
-          : scopeTargets.filter((target) => scopeOf(target).outOfAllowed !== null).map((target) => target.filePath);
-        return { scopeTargets, pathScope, outsidePaths };
+        return { scopeTargets, pathScope };
       });
       let currentFileScope: ReturnType<typeof checkCurrentFileScope>;
       try { currentFileScope = checkCurrentFileScope(); }
@@ -3275,10 +3267,11 @@ async function runToolInvocationAttempt(
         if (!isWindows && fileTargetSeal === undefined) throw error;
         return await denyFileTargets(changedTargetReason);
       }
-      const { scopeTargets, pathScope, outsidePaths } = currentFileScope;
+      const { scopeTargets, pathScope } = currentFileScope;
       if (isWindows && pathScope.sensitiveHit) return await denyFileTargets(`sensitive path hard-block: ${pathScope.sensitiveHit.pattern}`);
       const outOfAllowed = pathScope.outOfAllowed;
-      const outOfAllowedTarget = outOfAllowed === null ? null : { ...outOfAllowed, outsidePaths,
+      // `outsidePaths` is display data for the card alone: every path of this call that the one check above found outside.
+      const outOfAllowedTarget = outOfAllowed === null ? null : { ...outOfAllowed, outsidePaths: pathScope.outsidePaths,
         realPath: scopeTargets.find((target) => target.filePath === outOfAllowed.filePath)?.runtimePath ?? outOfAllowed.canonicalPath };
       if (!outOfAllowedTarget) {
         // The person allowed this work in this folder, or to this file, for the conversation; the later checks alone would ask about it again.

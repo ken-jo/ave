@@ -960,6 +960,7 @@ export class PermissionManager {
     sensitiveHit: { filePath: string; pattern: string } | null;
     outOfAllowed: { filePath: string; canonicalPath: string } | null;
     readOutsideScope: { filePath: string; canonicalPath: string } | null;
+    outsidePaths: readonly string[];
   } {
     return withLocalityDecision(() => {
       let sensitiveHit: { filePath: string; pattern: string } | null = null;
@@ -976,11 +977,16 @@ export class PermissionManager {
       };
       let outOfAllowed: { filePath: string; canonicalPath: string } | null = null;
       let readOutsideScope: { filePath: string; canonicalPath: string } | null = null;
+      // Every target outside, in order. The first one decides, as before; the rest is display data for the approval card's sentence.
+      const outsidePaths: string[] = [];
       for (const target of args.canonicalTargets) {
         if (args.folderOnly ? !isPathAllowed(target.canonicalPath, scope) : !isPathAllowedForEffect(target.canonicalPath, scope, args.effect)) {
-          outOfAllowed = { filePath: target.filePath, canonicalPath: target.canonicalPath };
-          break;
+          outOfAllowed ??= { filePath: target.filePath, canonicalPath: target.canonicalPath };
+          outsidePaths.push(target.filePath);
+          continue;
         }
+        // Past the first outside target nothing more is judged for the audit fact below, as when the walk ended there.
+        if (outOfAllowed !== null) continue;
         // The same target asked as a write. When the two answers differ, the directory list did refuse this path and only the read/write asymmetry admitted it — which is the fact the audit row records.
         if (
           readOutsideScope === null &&
@@ -990,7 +996,7 @@ export class PermissionManager {
           readOutsideScope = { filePath: target.filePath, canonicalPath: target.canonicalPath };
         }
       }
-      return { sensitiveHit, outOfAllowed, readOutsideScope };
+      return { sensitiveHit, outOfAllowed, readOutsideScope, outsidePaths };
     });
   }
 

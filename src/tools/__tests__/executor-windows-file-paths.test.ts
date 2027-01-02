@@ -249,7 +249,7 @@ describe("native Windows file permission targets", () => {
         filePath: `${PROJECT}\\${name}`, canonicalPath: `d:/fixture/project/${name}`,
       })),
       allowedDirectories: ["d:/fixture/project"], effect: "write", blockReadsOutsideWorkingDirectories: true,
-    })).toEqual({ sensitiveHit: null, outOfAllowed: null, readOutsideScope: null });
+    })).toEqual({ sensitiveHit: null, outOfAllowed: null, readOutsideScope: null, outsidePaths: [] });
     const homeDrive = win32.parse(root).root.slice(0, 2).toUpperCase();
     expect(query.mock.calls).toEqual(ORIGINAL_PLATFORM === "win32" ? [[homeDrive]] : []);
   });
