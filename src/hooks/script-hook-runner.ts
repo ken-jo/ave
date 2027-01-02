@@ -20,6 +20,7 @@ import {
   ShellMismatchError,
 } from "../lib/shell-resolver.js";
 import { createLogger } from "../lib/logger.js";
+import { programSearchPathPending } from "../main/program-search-path.js";
 import {
   abandonManagedLaunch,
   assertManagedChildProcessAdmissionOpen,
@@ -168,6 +169,8 @@ export async function runOneHookScript(
   payload: ScriptHookStdin,
   options: RunOneHookOptions = {},
 ): Promise<ScriptHookInvocationResult> {
+  const searchPath = programSearchPathPending();
+  if (searchPath) await searchPath;
   const normalized = normalizeRunnable(hook);
   // Seal the same expanded argv across asynchronous approval and actual spawn.
   const runnable = { ...normalized, command: normalized.command.map(expandLeadingTilde),
