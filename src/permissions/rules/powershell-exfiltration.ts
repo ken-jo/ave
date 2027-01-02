@@ -1841,7 +1841,12 @@ function namePowerShellStage(words: readonly PsToken[], called: boolean, piped: 
   const stage = head ? [head, ...rest.map((token) => stageWord(token, runs ? values : undefined))] : [];
   // `'text' | iex` hands on the text.
   const fed = stage.length === 1 && runs && canonicalName(literal ?? "") === "invoke-expression" && piped?.kind === "word" && (piped.quoted || values.has(piped)) ? [stageWord(piped, values)] : [];
-  return nameStage([...stage, ...fed], { source, depth, readPowerShell: (text, inner) => {
+  return nameShownStage([...stage, ...fed], source, depth, texts);
+}
+
+/** The program of a stage whose words another reader took from the line, Bash for one, and the commands it starts. */
+export function nameShownStage(stage: readonly StageWord[], source: string, depth = 0, texts?: ParsedPowerShellCommand[]): NamedStage {
+  return nameStage(stage, { source, depth, readPowerShell: (text, inner) => {
     const read = parsePowerShellCommand(text);
     texts?.push(read);
     return powerShellStartedCommands(read, inner, `${source}\n${text}`, texts);

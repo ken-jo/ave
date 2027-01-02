@@ -60,7 +60,8 @@ export function decodePowerShellEncodedCommands(input: ShellCommandInput, dialec
   return scripts;
 }
 
-function decodeLiteralOperand(operand: string): string | null {
+/** The text of an encoded command; null where the operand is no base64 of one. */
+export function decodeLiteralOperand(operand: string): string | null {
   const encoded = operand.replace(/[\t\n\v\f\r ]+/g, "");
   if (!/^[A-Za-z0-9+/]+={0,2}$/.test(encoded) || encoded.replace(/=+$/, "").length % 4 === 1) return null;
   const bytes = Buffer.from(encoded, "base64");

@@ -409,6 +409,7 @@ export function shellDenyOnBoundedPrefix(input: {
       : bashBoundedDenyPrefix(command);
     const evaluated = evaluateShellRules(bounded.parsed ?? parsed ?? { command, analysis: { ok: false, reason: "No completed shell statement" }, facts: new Map() }, rules, cwd);
     if (evaluated.decision === "deny") return { pattern: evaluated.pattern };
+    if (evaluated.decision === null && evaluated.undecided) return { analysisRefused: true, undecided: evaluated.undecided };
     if (evaluated.decision === null && evaluated.pastLimit || "firstStatementLimited" in bounded && bounded.firstStatementLimited) return { analysisRefused: true };
     return evaluated.analysisComplete ? {} : { unreadable: true };
   }

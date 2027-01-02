@@ -2,6 +2,7 @@ import { analyzeShell } from "../../shared/shell-analysis.js";
 import { cmdRunText, cmdTextPrograms } from "../../shared/windows-native-command-operands.js";
 import { shellQuote } from "../../lib/shell-resolver.js";
 import { canonicalPowerShellName } from "./powershell-command-policy.js";
+import { decodeLiteralOperand, isEncodedPowerShellParameter } from "./powershell-encoded-command.js";
 import { readCommandLineText } from "./project-work.js";
 import { SHELLS } from "./shell-prefix-values.js";
 
@@ -43,6 +44,11 @@ export const unreadStart = (written: string): StartedCommand => ({ words: [null]
 const nameOf = (word: string): string => canonicalPowerShellName(word).replace(/\.exe$/u, "");
 
 const programWord = (word: StageWord): string | null => word.known === "fixed" ? word.text : word.known === "ending" ? `.\\${word.name}` : null;
+
+/** Whether the word starts cmd or PowerShell, whose text is no Bash text. */
+export function startsOtherShell(word: string): boolean {
+  return ["powershell", "pwsh", "cmd"].includes(nameOf(word));
+}
 
 export function startsItsArgument(word: StageWord | undefined): boolean {
   const program = word && programWord(word);
@@ -88,10 +94,16 @@ function startedFromWords(name: string, stage: readonly StageWord[], reading: Te
   };
   if (name === "invoke-expression") return args.length === 0 ? [] : [...text(after(/^-c/iu) ?? args)];
   if (name === "powershell" || name === "pwsh") {
-    const encoded = after(/^-e(?:c|nc.*)?$/iu)?.[0];
-    if (encoded) return encoded.known !== "fixed" ? [unreadStart(encoded.text)] : [...text([{ known: "fixed", text: Buffer.from(encoded.text, "base64").toString("utf16le") }])];
-    const given = after(/^[-/]c(?:o[a-z]*)?$/iu);
-    return given === undefined || given.length === 0 ? [] : [...text(given)];
+    const flag = args.findIndex((word) => word.known === "fixed" && isEncodedPowerShellParameter(word.text)), command = at(/^[-/]c(?:o[a-z]*)?$/iu);
+    const encoded = flag < 0 || command >= 0 && command < flag ? undefined : args[flag + 1];
+    if (encoded) {
+      // PowerShell takes no base64 without its padding.
+      const decoded = encoded.known === "fixed" && encoded.text.replace(/\s/gu, "").length % 4 === 0 ? decodeLiteralOperand(encoded.text) : null;
+      return decoded === null ? [unreadStart(encoded.text)] : [...text([{ known: "fixed", text: decoded }])];
+    }
+    const given = command < 0 ? [] : args.slice(command + 1);
+    // `-` stands for the text on standard input.
+    return given.length === 0 ? [] : given.length === 1 && given[0]?.text === "-" ? [unreadStart("-")] : [...text(given)];
   }
   if (name === "cmd") {
     const run = cmdRunText(args.map((word) => word.known === "fixed" ? word.text : word.text.replace(OPEN_PART, OPEN_SIGN)))?.words ?? [];
