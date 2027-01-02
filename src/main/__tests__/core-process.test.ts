@@ -41,7 +41,7 @@ function fixture(windowsQuery = false, profile = false, policyReply = "reviewer-
         peer.nonce = params.nonce;
         send({ id, result: {
           protocolVersion: params.protocolVersion, coreVersion: "test",
-          capabilities: { lifecycle: true, windowsQuery: windowsQuery && children.length === 1, windowsConfiguration: profile, windowsProfile: profile }, instanceLock: "refused:not-requested",
+          capabilities: { lifecycle: true, windowsQuery: windowsQuery && children.length === 1, windowsConfiguration: profile, windowsProfile: profile, windowsTurn: profile }, instanceLock: "refused:not-requested",
         } });
       } else if (method === "initialized") {
         send({ method: "core/ready", params: { services: "ready", bootStatus: { lifecycleOnly: !profile && (!windowsQuery || children.length > 1) } } });
@@ -49,6 +49,8 @@ function fixture(windowsQuery = false, profile = false, policyReply = "reviewer-
         // A shared core can still be letting go of its lock when the host returns.
         const refused = refuseProfile() || (params.operation === "resume" && refusals-- > 0);
         send({ id, result: { status: refused ? "refused" : params.operation === "confirm" ? "held" : "reserved" } });
+      } else if (method === "core/windowsTurn") {
+        send({ id, result: { ticket: 1 } });
       } else if (method === "core/windowsPolicy") {
         send({ id, result: { decision: policyReply } });
       } else if (method === "core/windowsSessionIndex") {
@@ -78,6 +80,7 @@ describe("private core lifetime", () => {
       const count = methods.length;
       const epoch = core.epoch;
       await expect(core.windowsPolicy(epoch, "{}")).rejects.toMatchObject({ code: "channel-closed" });
+      await expect(core.windowsTurn(epoch, "s", 0)).rejects.toMatchObject({ code: "channel-closed" });
       await expect(core.windowsSessionSearch(epoch, "{}")).rejects.toMatchObject({ code: "channel-closed" });
       await expect(core.windowsSessionIndex(epoch, "{}")).rejects.toMatchObject({ code: "channel-closed" });
       await expect(core.sendUploadPart(epoch, transaction, 0, "text", new AbortController().signal)).rejects.toMatchObject({ code: "channel-closed" });
@@ -105,6 +108,9 @@ describe("private core lifetime", () => {
     await denied();
     await core.windowsProfile(2, "confirm");
     await expect(core.windowsPolicy(2, "{}")).resolves.toBe("reviewer-allow");
+    await expect(core.windowsTurn(1, "s", 1)).rejects.toMatchObject({ code: "channel-closed" });
+    expect(children[1].methods).not.toContain("core/windowsTurn");
+    await expect(core.windowsTurn(2, "s", 0)).resolves.toBe(1);
     await core.shutdown();
   });
 

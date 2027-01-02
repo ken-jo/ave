@@ -195,7 +195,7 @@ export class CoreProcess {
   }
 
   async windowsTurn(epoch: number, sessionId: string, ticket: number): Promise<number> {
-    if (!this.#profileBound || this.#state !== "ready" || epoch !== this.#epoch || !this.#active) {
+    if (this.#state !== "ready" || epoch !== this.#epoch || this.#active?.profile !== "held") {
       throw new CoreProtocolError("channel-closed", "Turn owner unavailable");
     }
     return this.#active.session.windowsTurn(sessionId, ticket, this.deadlineMs);
