@@ -14,7 +14,7 @@ const bash = (command: string) => readUnattendedGitLine(parsed(command));
 const powershell = (command: string) => {
   const facts = inspectPowerShellPermissionPaths(command, process.cwd(), {}, undefined,
     { everydayGit: { allowed: true, environment: {}, settings: false, onHostSettings: () => undefined, absent: () => false } });
-  return facts.gitWorkOnly ? readUnattendedPowerShellGitLine(command, facts.work ?? facts.shown) : undefined;
+  return facts.gitWorkOnly ? readUnattendedPowerShellGitLine(command, facts.plan) : undefined;
 };
 const shape = (line: UnattendedGitLine | undefined): unknown => line === undefined ? undefined
   : line.kind === "sequence" ? line.parts.map(shape)

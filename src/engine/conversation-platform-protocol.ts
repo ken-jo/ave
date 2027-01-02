@@ -188,6 +188,7 @@ export type PlatformConversationEvent =
     readonly ownerDetail?: { readonly answerMessageId: string };
     readonly route?: "command";
     readonly interrupted?: true;
+    readonly interruptedBy?: import("../shared/host-exit-abort.js").InterruptionSource;
     /** Owner queues discard work from the revoked session scope. */
     readonly projectWorkRevoked?: true;
   }
@@ -415,7 +416,7 @@ function sharedApprovalToolIdentifier(
   tool: ConversationToolReference,
 ): string | undefined {
   if (typeof tool.name !== "string") return undefined;
-  const identifier = tool.source === undefined ? tool.name : `${tool.source}:${tool.name}`;
+  const identifier = tool.source === undefined || tool.source === "builtin" ? tool.name : `${tool.source}:${tool.name}`;
   return isSharedApprovalToolIdentifier(identifier) ? identifier : undefined;
 }
 

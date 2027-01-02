@@ -1779,6 +1779,7 @@ export class ApprovalGate implements ApprovalPort {
   private conversationHoldNotificationScheduled = false;
 
   private readonly headlessDenied?: (requestId: string, toolName: string) => void;
+  private readonly profileSignal?: () => AbortSignal | undefined;
 
   constructor(
     surface: SurfaceRef | ApprovalSurfaceResolver | null,
@@ -1786,9 +1787,11 @@ export class ApprovalGate implements ApprovalPort {
     timeoutMs?: number,
     notificationService?: NotificationService,
     headlessExec?: { onDenied: (requestId: string, toolName: string) => void },
+    profileSignal?: () => AbortSignal | undefined,
   ) {
     if (headlessExec && surface !== null) throw new Error("Headless approval mode requires no desktop surface");
     this.headlessDenied = headlessExec?.onDenied;
+    this.profileSignal = profileSignal;
     this.resolveSurface = typeof surface === "function" || surface === null ? surface : () => surface;
     this.timeoutMs = timeoutMs;
     this.notificationService = notificationService;
@@ -2069,9 +2072,14 @@ export class ApprovalGate implements ApprovalPort {
   // Send an approval request to the renderer and wait for the response. ConversationLoop.executeOne awaits this and blocks the turn. The requireExplicit field controls renderer dismiss behavior.
   async requestAndWait(req: ApprovalRequestInput): Promise<ApprovalDecision> {
     const defersAllowSaves = pendingAnswerDefersAllowSaves(req, this);
+    // Background callers may have no turn. Bind each card and its staged rule
+    // save to the profile that admitted it, even if the gate survives recovery.
+    const owner = this.profileSignal?.();
+    const turnSignal = owner && req.abortSignal
+      ? AbortSignal.any([req.abortSignal, owner]) : owner ?? req.abortSignal;
     const routeSignal = issuedConversationShellRouteSignal(req.hostShellExecutionPlan);
-    const abortSignal = routeSignal && req.abortSignal
-      ? AbortSignal.any([req.abortSignal, routeSignal]) : routeSignal ?? req.abortSignal;
+    const abortSignal = routeSignal && turnSignal
+      ? AbortSignal.any([turnSignal, routeSignal]) : routeSignal ?? turnSignal;
     const isAborted = () => this.lifetime.signal.aborted || abortSignal?.aborted === true;
     // Cancellation is a host outcome even before a card has an owner or a pending entry.
     const denyForAbortedTurn = (_fields: ApprovalAuditFields = req, _plan?: HostShellExecutionPlanAuditProjection): ApprovalDecision => {
@@ -2719,7 +2727,7 @@ export class ApprovalGate implements ApprovalPort {
         // Carried from the request, not re-derived: the pending entry outlives the request object and is the only copy the decided/timeout/cancelled rows can read.
         remoteControllerOrigin,
         remoteControllerAuthority,
-        turnSignal: req.abortSignal,
+        turnSignal,
         presentationSignal: presentation.signal,
         toolName: fullReq.toolName,
         args: fullReq.args,

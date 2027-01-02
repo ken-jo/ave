@@ -16,6 +16,27 @@ beforeEach(() => { locale = getLocale(); setLocale("en"); });
 afterEach(() => { cleanup(); setLocale(locale); });
 
 describe("hook trust review", () => {
+  it("says under what a hook runs that its program is missing, and that it refuses only while it is in use", () => {
+    const entries: HookTrustRow["entries"] = [
+      { event: "pre", command: "pwsh ./check.ps1", missing: { program: "pwsh", guard: true } },
+      { event: "Stop", command: "pwsh ./note.ps1", missing: { program: "pwsh", guard: false } },
+      { event: "post", command: "node ./log.mjs" },
+    ];
+    const said = (...rows: HookTrustRow[]) => {
+      const { unmount } = render(<HookTrustReview rows={rows} refresh={vi.fn()} review={vi.fn()} />);
+      const lines = screen.queryAllByTestId("hook-program-missing").map((line) => line.textContent);
+      unmount();
+      return lines;
+    };
+    const plain = t("be_hooks.programMissing", { program: "pwsh" });
+    const blocks = t("be_hooks.programMissingBlocks", { program: "pwsh" });
+    expect(said(row("trusted", { entries }))).toEqual([blocks, plain]);
+    expect(said(row("disabled", { entries }))).toEqual([plain, plain]);
+    expect(said(row("trusted", { entries, hookSource: "project", sourceId: "project:a", projectTrusted: false }))).toEqual([plain, plain]);
+    expect(said(row("trusted", { missing: { program: "Git Bash", guard: true } }))).toEqual([t("be_hooks.programMissingBlocks", { program: "Git Bash" })]);
+    expect(said(row("trusted"))).toEqual([]);
+  });
+
   it("shows new, changed, in-use, switched-off and administrator hooks by what they do, with no hash anywhere", () => {
     render(<HookTrustReview rows={[
       row("new"), row("changed", { previousSha256: "b".repeat(64), hookSource: "system", sourceId: "system", refusesCalls: true }),

@@ -1,3 +1,4 @@
+import type { InterruptionSource } from "../shared/host-exit-abort.js";
 import type { TurnFailureCategory } from "../shared/turn-failure-categories.js";
 import type {
   ApprovalPurposeSuggestion,
@@ -64,6 +65,7 @@ export type ChatStreamEvent = {
   /** A project removal revokes the queued work as well as the current reply. */
   projectWorkRevoked?: true;
   interrupted?: true;
+  interruptedBy?: InterruptionSource;
   input?: Record<string, unknown>;
   groupId?: string;
   toolUseId?: string;
@@ -255,7 +257,7 @@ export type ChatEntry =
       failedAt?: number;
       terminalError?: true;
       interrupted?: boolean;
-      interruptedBy?: "host-exit";
+      interruptedBy?: InterruptionSource;
       /** Only disk replay marks restored entries so old system notices do not appear as fresh errors; never persist this display state. */
       restored?: boolean;
     }
@@ -700,7 +702,7 @@ export function finalizeStreamingAssistant(
     systemNotice?: "context-error" | "stream-error";
     /** A committed round clears an optimistic interruption marker. */
     interrupted?: boolean;
-    interruptedBy?: "host-exit";
+    interruptedBy?: InterruptionSource;
     /** Only replay marks restored entries so live and historical system notices remain distinguishable. */
     restored?: boolean;
   },
@@ -753,9 +755,10 @@ export function finalizeStreamingAssistant(
     return next;
   }
 
-  // Textless host-exit markers still need cards for interruption badges and Continue actions.
-  const isRestoredExitMarker = opts?.restored === true && opts.interruptedBy === "host-exit";
-  if (!fallbackText && !isRestoredExitMarker) {
+  // A lost session owner can interrupt before the first token or during a tool.
+  const showInterruption = opts?.interrupted === true && (opts.interruptedBy === "core-lost"
+    || (opts.restored === true && opts.interruptedBy === "host-exit"));
+  if (!fallbackText && !showInterruption) {
     return next;
   }
 
@@ -1325,7 +1328,7 @@ export function applyAssistantStatus(entries: ChatEntry[], message: string, roun
 
 type AssistantRoundSettlement =
   | { type: "error"; message: string; systemNotice?: AssistantEntry["systemNotice"]; noticePaneTabId?: string; failureCategory?: TurnFailureCategory }
-  | { type: "done"; route?: "command"; interrupted?: boolean };
+  | { type: "done"; route?: "command"; interrupted?: boolean; interruptedBy?: InterruptionSource };
 
 function visibleRoundText(rawText: string): string {
   const { cleanedText } = detectFromStream(rawText);
@@ -1360,6 +1363,7 @@ export function settleAssistantRound(
     route: outcome.route,
     phase: text || !outcome.interrupted ? "final" : undefined,
     interrupted: outcome.interrupted,
+    interruptedBy: outcome.interruptedBy,
   });
 }
 

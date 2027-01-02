@@ -1,4 +1,5 @@
 // Generic argv uses the legacy runner's fail-closed, environment and timeout gates; interpreter-dependent cases skip when unavailable (docs/architecture/hook-runtime-expansion-design.md).
+import { t } from "../../i18n/index.js";
 import { describe, expect, it } from "vitest";
 import { resolve } from "node:path";
 import {
@@ -124,7 +125,7 @@ describe("#811 generalized runner — spawn error fails closed", () => {
       samplePayload,
     );
     expect(r.decision).toBe("deny");
-    expect(r.reason).toMatch(/spawn error/);
+    expect(r).toMatchObject({ failure: "spawn-error", reason: expect.stringContaining("this-binary-does-not-exist-xyz") });
   });
 });
 
@@ -146,7 +147,7 @@ describe("command hook program lookup", () => {
       // The hook runs in its configuration directory, which a bare-name lookup would search first.
       const r = await runOneHookScript(cmdHook({ command: ["ave-planted-hook"], configDir: planted.dir }), samplePayload);
       expect(r.decision).toBe("deny");
-      expect(r.reason).toMatch(/'ave-planted-hook' was not found on PATH/u);
+      expect(r.reason).toBe(t("be_hooks.programMissingBlocks", { program: "ave-planted-hook" }));
       expect(planted.ran()).toBe(false);
     });
   });

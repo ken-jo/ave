@@ -605,6 +605,8 @@ export const CHANNELS = {
   },
   notification: {
     clicked: "ave:notification:clicked",
+    /** The file a notice is about, shown in its folder; named by the notice's id. */
+    revealFile: "ave:notification:reveal-file",
     // History records (main → renderer); listener readiness { ready: boolean } invokes the same channel.
     toast: "ave:notification:toast",
   },

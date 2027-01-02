@@ -19,6 +19,63 @@ pub(super) fn digest(reader: &mut impl std::io::Read) -> Result<String> {
         .map_err(|_| REFUSED.into())
 }
 
+// Only names issued here can be recovered as interrupted native writes.
+// The deletion plan separately restricts each kind to its original parent.
+#[derive(Clone, Copy)]
+pub(super) enum StageKind {
+    Session,
+    Journal,
+    Archive,
+    Permissions,
+}
+
+impl StageKind {
+    fn prefix(self) -> &'static str {
+        match self {
+            Self::Session => "session",
+            Self::Journal => super::journal::NAME,
+            Self::Archive => "archive",
+            Self::Permissions => "permissions.json",
+        }
+    }
+
+    pub(super) fn create(
+        self,
+        creation: &Creation,
+        dir: &Handle,
+        write_through: bool,
+    ) -> Result<Handle> {
+        let leaf = ascii(&format!(".{}.{}.tmp", self.prefix(), unique_suffix()?));
+        creation.private_stage(dir, &leaf, write_through, REFUSED)
+    }
+
+    pub(super) fn matches(self, name: &str) -> bool {
+        let Some(id) = name
+            .strip_prefix('.')
+            .and_then(|s| s.strip_prefix(self.prefix()))
+            .and_then(|s| s.strip_prefix('.'))
+            .and_then(|s| s.strip_suffix(".tmp"))
+        else {
+            return false;
+        };
+        // unique_suffix() emits a lowercase compact UUIDv4, not arbitrary hex.
+        id.len() == 32
+            && id.as_bytes()[12] == b'4'
+            && matches!(id.as_bytes()[16], b'8' | b'9' | b'a' | b'b')
+            && id
+                .bytes()
+                .all(|c| c.is_ascii_digit() || matches!(c, b'a'..=b'f'))
+    }
+}
+
+pub(super) fn verify_private(file: &Handle, sid: &[u8]) -> Result<()> {
+    regular(file)?;
+    require(matches!(
+        Root::classify(&read_descriptor(file)?.1, sid),
+        Root::Strict
+    ))
+}
+
 pub(super) struct Stage {
     pub(super) handle: Handle,
     pub(super) remove: bool,
@@ -39,9 +96,8 @@ impl Stage {
         body: &[u8],
         expected: &str,
     ) -> Result<Self> {
-        let leaf = ascii(&format!(".session.{}.tmp", unique_suffix()?));
         let stage = Stage {
-            handle: creation.private_stage(dir, &leaf, false, REFUSED)?,
+            handle: StageKind::Session.create(creation, dir, false)?,
             remove: true,
         };
         let raw = stage.handle.raw();
@@ -56,10 +112,6 @@ impl Stage {
     }
 
     pub(super) fn verify(&self, sid: &[u8]) -> Result<()> {
-        regular(&self.handle)?;
-        require(matches!(
-            Root::classify(&read_descriptor(&self.handle)?.1, sid),
-            Root::Strict
-        ))
+        verify_private(&self.handle, sid)
     }
 }

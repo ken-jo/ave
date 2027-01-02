@@ -153,7 +153,7 @@ describe("literal evaluation approval", () => {
 
   it.each((['bash', 'powershell'] as const).flatMap((dialect) => [
     "git rebase main", "git rebase --exe='printf ready' main", "env git -C . rebase --continue",
-    "git grep ready", "git grep --open-files-in-pager='printf ready' ready", "npx git submodule status",
+    "git grep --open-files-in-pager='printf ready' ready", "npx git submodule status",
     "git submodule foreach 'printf ready'",
   ].map((command) => ({ dialect, command }))))("refuses the complete callback-capable family: $dialect $command", ({ dialect, command }) => {
     expect(buildShellRuleApproval(dialect, command, cwd, { allow: true, deny: true }).exactRule).toBeNull();

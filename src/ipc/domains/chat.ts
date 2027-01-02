@@ -1971,10 +1971,29 @@ export function registerChatHandlers(deps: IpcDeps): ChatRegistration {
   });
   // The live conversation of a loop, or a saved one by its id.
   const readThread = loopbackRequest("main", "thread/read", ({ loop, threadId, before }) => {
-    if (threadId !== undefined) return { reply: wireObject(handleChatSessionHistory(deps, threadId, before)) };
+    const sessions = memoryManager.sessions;
+    const owner = sessions.turnOwnerSignal;
+    if (threadId !== undefined) {
+      const read = () => ({ reply: wireObject(handleChatSessionHistory(deps, threadId, before)) });
+      if (!owner || !isValidSessionId(threadId)) return read();
+      return sessions.readAfterPublication(threadId, () => {
+        owner.throwIfAborted();
+        return read();
+      });
+    }
     if (loop === undefined) throw new Error("Missing thread");
     const group = groupAt(loop);
-    return { reply: wireObject(handleChatGetHistory(group.deps, group.surfaceRuntime)) };
+    const read = () => ({ reply: wireObject(handleChatGetHistory(group.deps, group.surfaceRuntime)) });
+    if (!owner) return read();
+    const session = group.loop.getSessionId();
+    const epoch = group.loop.sessionEpoch;
+    return sessions.readAfterPublication(session, () => {
+      owner.throwIfAborted();
+      if (groupAt(loop) !== group || group.loop.sessionEpoch !== epoch || group.loop.getSessionId() !== session) {
+        throw new ChatGroupAddressError("chat-group-closed");
+      }
+      return read();
+    });
   });
   ipcMain.handle(CHANNELS.chat.getHistory, async (e, chatGroupId?: unknown): Promise<LiveChatHistoryReply> => {
     if (!admitHostRendererSender(e, CHANNELS.chat.getHistory)) return { ...UNAUTHORIZED_FRAME, ok: false };

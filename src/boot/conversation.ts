@@ -26,6 +26,7 @@ import { hostTerminalControlState, hostTerminalSession, hostTerminalShellName } 
 import { t } from "../i18n/index.js";
 import { browserCodeHolderUnavailableReason } from "../main/browser/browser-code-holder-admission.js";
 import { getAveHomePrivacyFailure } from "../shared/ave-home.js";
+import { sessionTurnOwnerSignal } from "../shared/ave-home-configuration-access.js";
 import { PermissionManager } from "../permissions/permission-manager.js";
 import { decisionMemo } from "../shared/local-path-io.js";
 import { readPermissionSettings, type PermissionSettingsFault } from "../permissions/permission-settings-store.js";
@@ -167,6 +168,7 @@ export async function createApprovalGate(
         process.stderr.write(`exec: auto-denied approval ${requestId} tool=${toolName}\n`);
       },
     } : undefined,
+    sessionTurnOwnerSignal,
   );
 }
 

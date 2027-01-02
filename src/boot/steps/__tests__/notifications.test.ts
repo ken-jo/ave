@@ -144,8 +144,8 @@ it.each(["skills", "prompts"])("notifies once when an offer is pending in %s", a
 });
 
 it.each([
-  { language: "en", body: "AGENTS.md changed outside Ave, so Ave did not update its block. Review the home change in Settings → Permissions." },
-  { language: "ko", body: "Ave 외부에서 AGENTS.md가 변경되어 Ave 관리 블록을 갱신하지 않았습니다. 설정 → 권한에서 홈 변경 사항을 검토하세요." },
+  { language: "en", body: "AGENTS.md changed outside Ave and was not updated. See Settings → Permissions." },
+  { language: "ko", body: "AGENTS.md가 Ave 밖에서 바뀌어 갱신하지 않았습니다. 설정 → 권한에서 확인하세요." },
 ] as const)("delivers the localized $language home review notice on each pending boot", async ({ language, body }) => {
   const home = homeFixture();
   vi.stubEnv("AVE_HOME", home);

@@ -1,4 +1,5 @@
 import { TAILNET_PAGE_BASE_STYLE } from "./tailnet-page-colours.js";
+import { sessionTurnOwnerPaused } from "../shared/ave-home-configuration-access.js";
 import { reserveTailnetListenerPort } from "../shared/tailnet-listener-port.js";
 import { MAX_FREE_TEXT_LENGTH } from "../shared/ask-user-question-limits.js";
 import { assertTailnetListenerPortAllowed } from "../permissions/tailnet-listener-policy.js";
@@ -249,6 +250,7 @@ type ControllerSubmitResult =
   | "queue-full"
   | "command-outcome-unknown"
   | "receipt-unavailable"
+  | "session-owner-paused"
   | "idempotency-capacity-reached"
   | "attachment-unavailable"
   | "turn-not-found";
@@ -1487,8 +1489,9 @@ async function routeTailnetWebCommand(
     case "idempotency-capacity-reached":
       sendTailnetWebJson(res, web, 503, { ok: false, error: "idempotency-capacity-reached" });
       return;
+    case "session-owner-paused":
     case "receipt-unavailable":
-      sendTailnetWebJson(res, web, 503, { ok: false, error: "receipt-unavailable" });
+      sendTailnetWebJson(res, web, 503, { ok: false, error: submitted });
       return;
     case "attachment-unavailable":
       sendTailnetWebJson(res, web, 409, { ok: false, error: "attachment-unavailable" });
@@ -2392,8 +2395,9 @@ async function routeControllerCommand(
     case "idempotency-capacity-reached":
       sendJson(res, 503, { ok: false, error: "idempotency-capacity-reached" });
       return;
+    case "session-owner-paused":
     case "receipt-unavailable":
-      sendJson(res, 503, { ok: false, error: "receipt-unavailable" });
+      sendJson(res, 503, { ok: false, error: submitted });
       return;
     case "attachment-unavailable":
       sendJson(res, 409, { ok: false, error: "attachment-unavailable" });
@@ -2964,6 +2968,9 @@ function createTailnetControllerBroker(
   const ownerId = randomUUID();
   // Keep failed receipt persistence blocked locally and reserved durably so restart cannot replay uncertain work.
   const outcomeUnknownKeys = new Set<string>();
+  // The receipt store calls a same-owner reservation a duplicate before the
+  // profile has decided. A concurrent retry must see that same decision.
+  const admissions = new Map<string, Promise<ControllerSubmitResult>>();
   const settle = async (keyDigest: string): Promise<void> => {
     try {
       await receiptStore.settle({ keyDigest, ownerId });
@@ -3019,10 +3026,14 @@ function createTailnetControllerBroker(
       }
       if (!admitted) return "authority-revoked";
       switch (reservation.kind) {
-        case "duplicate":
-          return outcomeUnknownKeys.has(keyDigest)
-            ? "command-outcome-unknown"
-            : "duplicate";
+        case "duplicate": {
+          const pending = admissions.get(keyDigest);
+          if (pending) {
+            const result = await pending;
+            if (result !== "accepted") return result;
+          }
+          return outcomeUnknownKeys.has(keyDigest) ? "command-outcome-unknown" : "duplicate";
+        }
         case "outcome-unknown":
           return "command-outcome-unknown";
         case "conflict":
@@ -3095,18 +3106,40 @@ function createTailnetControllerBroker(
         return submission?.refused ?? "streaming-active";
       }
 
-      try {
-        if (claim !== undefined) attachmentStore.commit(claim);
-      } catch {
+      const { admitted: registration, waiting, completion } = submission;
+      const image = claim;
+      const accept = (): ControllerSubmitResult => {
+        try {
+          if (image !== undefined) attachmentStore.commit(image);
+        } catch {
+          outcomeUnknownKeys.add(keyDigest);
+          log?.("controller attachment commit failed; replay is blocked");
+          return "command-outcome-unknown";
+        }
+        void completion.then(() => settle(keyDigest), () => settle(keyDigest));
+        return waiting ? "waiting" : "accepted";
+      };
+      if (waiting || !registration) return accept();
+
+      // Observe a possible early rejection without settling a receipt for
+      // work that never started. Never wait for the model here.
+      void completion.catch(() => {});
+      const decision = registration.then(async (started): Promise<ControllerSubmitResult> => {
+        if (started) return accept();
+        if (image !== undefined) attachmentStore.release(image);
+        if (!await releaseReceipt(keyDigest)) return "command-outcome-unknown";
+        if (!isPairedShareCurrent(pairedShare)) return "authority-revoked";
+        return sessionTurnOwnerPaused() ? "session-owner-paused" : "receipt-unavailable";
+      }, () => {
         outcomeUnknownKeys.add(keyDigest);
-        log?.("controller attachment commit failed; replay is blocked");
-        return "command-outcome-unknown";
+        return "command-outcome-unknown" as const;
+      });
+      admissions.set(keyDigest, decision);
+      try {
+        return await decision;
+      } finally {
+        admissions.delete(keyDigest);
       }
-      void submission.completion.then(
-        () => settle(keyDigest),
-        () => settle(keyDigest),
-      );
-      return submission.waiting ? "waiting" : "accepted";
     },
 
     revalidatePairedTurns(): void {

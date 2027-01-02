@@ -161,9 +161,14 @@ export async function takeShownResults(sessionId: string): Promise<{ results: He
   };
 }
 
+/** Invalidate the delivery list when the conversation's files are retired. */
+export function forgetHeldResults(sessionId: string): void {
+  shown.delete(sessionId);
+}
+
 /** Goes with the conversation. */
 export async function deleteHeldResults(sessionId: string): Promise<void> {
-  shown.delete(sessionId);
+  forgetHeldResults(sessionId);
   const folder = join(namespace.dir, folderOf(sessionId));
   await bindAveHomeFiles(folder).remove(folder, { recursive: true, force: true });
 }

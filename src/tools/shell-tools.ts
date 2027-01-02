@@ -2,6 +2,8 @@ import { closedFileNotices, WindowsClosedFilesRefusal } from "../permissions/win
 import { withPowerShellErrorLines } from "../shared/powershell-error-text.js";
 import { closedSecretNotices } from "../permissions/unattended-secret-files.js";
 import { nobodyToAsk, startedOnCommandLine } from "../shared/turn-start.js";
+import { turnExtensionPolicyContext } from "../shared/turn-extension-policy.js";
+import { isHostExitAbort } from "../shared/host-exit-abort.js";
 import { isPathAllowed } from "../permissions/allowed-directories.js";
 import { runUnattendedGitLine, type UnattendedGitRun } from "./unattended-git.js";
 import { BASH_COMMAND_HELP } from "./bash-help.js";
@@ -12,7 +14,7 @@ import { proveLocalShellExecutable, sameShellExecutable } from "../permissions/r
 import { assertWindowsNativeInvocationCurrent, holdWindowsNativeInvocation, windowsNativeInvocationFor, type WindowsNativeInvocation } from "../permissions/windows-native-invocation.js";
 import { discoverEnclosingRepository, type EnclosingRepositoryGrant } from "../permissions/enclosing-repository-discovery.js";
 import { ConversationShellRouteChangedError } from "../permissions/host-shell-execution-plan-issuance.js";
-import { inspectPowerShellPermissionPaths, mayDiscardToPowerShellNull, POWERSHELL_PROVIDER_VARIABLE_REASON, powerShellProviderVariable, readPowerShellTextCommands, refusedPowerShellProgram } from "../permissions/rules/powershell-exfiltration.js";
+import { inspectPowerShellPermissionPaths, mayDiscardToPowerShellNull, POWERSHELL_PROVIDER_VARIABLE_REASON, powerShellProviderVariable, powerShellReadFromText, refusedPowerShellProgram } from "../permissions/rules/powershell-exfiltration.js";
 import { redactTerminalOutput, redactTerminalText } from "../observation/terminal-adapter.js";
 import { TERMINAL_OBSERVATION_LIMITS } from "../shared/agent-observation.js";
 import { gitChildTrace, gitShNotStarted } from "../sandbox/git-sh-not-started.js";
@@ -22,7 +24,7 @@ import { currentAgentObservationIdentity, requireObservedCommandRoute } from "./
 import { raceWithAbort } from "../shared/abortable-deadline.js";
 import { refreshRemoteControllerBoundToSession, isRemoteControllerBoundToSession } from "../shared/chat-origin.js";
 import { attachSandboxBlock, sandboxBlockForResult, issueFilesystemSandboxBlock } from "../shared/sandbox-block.js";
-import { openCommandClock, runWithCeiling, type ToolApprovalWait } from "./executor-ceiling.js";
+import { openCommandClock, type ToolApprovalWait } from "./executor-ceiling.js";
 import type {
   ToolOutputArtifactInfo,
   ToolOutputCapture,
@@ -66,7 +68,7 @@ import { z } from "zod";
 
 import { spawnWindowsJobProcess, withWindowsJobImage } from "../main/windows-job-launcher.js";
 import { t } from "../i18n/index.js";
-import { type HeldWindowsPolicy, type HeldWindowsRun, type WindowsHoldVerdict, windowsPathKey } from "../shared/windows-path-facts.js";
+import type { HeldWindowsPolicy, HeldWindowsRun, WindowsHoldVerdict } from "../shared/windows-path-facts.js";
 import {
   createDynamicTool,
   ZodTool,
@@ -130,12 +132,12 @@ import {
   validateShellWorkingDirectory,
 } from "./shell-path-policy.js";
 import { closedFilesNamedByCommand, heldFolderNotices, mayTellTranslated, ruleClosingFolder, rulesBehindRefusals, unfinishedLookUpNotices, savedRulesNotHeldReason, type SavedFileDenies } from "../permissions/rules/scoped-rule-matcher.js";
-import { absentGitMarkerNote, annotateWithSandboxViolations, getBuiltinShellReadPolicy, getDefaultSensitiveWriteDenyPaths, getUserReadDenies, runWithSandboxWritePreflight, userReadDenyCovering } from "../permissions/os-sandbox.js";
-import { canonicalizePathForMatch, createSensitivePathMatcher, protectedControlEntryFor } from "../permissions/sensitive-paths.js";
+import { absentGitMarkerNote, annotateWithSandboxViolations, getBuiltinShellReadPolicy, getDefaultSensitiveWriteDenyPaths, runWithSandboxWritePreflight } from "../permissions/os-sandbox.js";
+import { canonicalizePathForMatch, createProjectMembership } from "../permissions/sensitive-paths.js";
 import { createAveHomeBoundarySnapshot } from "../permissions/ave-home-boundary-snapshot.js";
 import { mayParseFromWorkingDirectory, parserContainerRules } from "./parser-container-rules.js";
 import { openEgressInvocation, type ShellEgressContext } from "../permissions/egress-invocations.js";
-import { isWindowsPathAtOrUnder, mayIndicateMxcShellStartupFailure, mxcLauncherBackendCause, MXC_BASH_UNAVAILABLE_MESSAGE, MxcProtectedReadCoverageError, type MxcProtectedReadScan, parseMxcLauncherBackendError, powerShellMxcCommandLine } from "../permissions/mxc-windows.js";
+import { isWindowsPathAtOrUnder, mayIndicateMxcShellStartupFailure, mxcLauncherBackendCause, MXC_BASH_UNAVAILABLE_MESSAGE, parseMxcLauncherBackendError, powerShellMxcCommandLine } from "../permissions/mxc-windows.js";
 import { recheckParserStart, recheckWindowsContainerBackendAfterShellFailure, type WindowsBackendObservation } from "../permissions/windows-confinement-evidence.js";
 import { prepareMxcPosixShellLaunch, type WaitingPosixShell } from "./mxc-posix-shell-launch.js";
 import { isReleasableCommand } from "../permissions/mxc-extension-protocol.js";
@@ -143,10 +145,10 @@ import { MxcCwdChangedError } from "../permissions/mxc-shell-supervisor-client.j
 import { isSeatbeltProfileTooLarge } from "../permissions/seatbelt-profile.js";
 import { MxcRuntimeRootError, MxcRuntimeRootRemovedError, MxcRuntimeRootUnsupportedFilesystemError } from "../permissions/mxc-runtime-root.js";
 import type { PrivateReadGrant } from "../permissions/sandbox-home-registry.js";
-import { observeMxcShellFilesystem, withClosedFiles, prepareMxcShellLaunch, type MxcParserPreparationStage, type MxcShellLaunch, type MxcShellPreparationStage } from "./mxc-shell-launch.js";
+import { prepareMxcShellLaunch, type MxcParserPreparationStage, type MxcShellLaunch, type MxcShellPreparationStage } from "./mxc-shell-launch.js";
 import { deferWatchedReceipt } from "../permissions/windows-watched-rows.js";
 import { createContainedShellLifecycle, WaitingShellLostError } from "./contained-shell-lifecycle.js";
-import { buildMandatorySandboxWritePolicy, createSandboxWriteTest, SANDBOX_LOADER_ENTRIES, SANDBOX_NAMED_ENTRIES } from "../permissions/sandbox-write-policy.js";
+import { buildMandatorySandboxWritePolicy, createSandboxWriteTest } from "../permissions/sandbox-write-policy.js";
 import { captureEffectNoApprover, currentEffectGateContext } from "../permissions/effect-enforcement.js";
 import { currentToolExecutionCwd } from "./execution-context.js";
 import {
@@ -783,6 +785,7 @@ function backgroundShellSpill(capture: ToolOutputCapture, artifact: ToolOutputAr
 }
 
 interface BackgroundShellEntry {
+  releaseOwner?: () => void;
   shellId: string;
   sessionId: string;
   command: string;
@@ -830,6 +833,7 @@ interface ContainedBackgroundExit {
 }
 
 interface ContainedBackgroundShell {
+  ownerSignal?: AbortSignal;
   sessionId: string;
   command: string;
   cwd: string;
@@ -865,6 +869,7 @@ interface BackgroundShellReadResult {
 }
 
 interface BrokerBackgroundShellEntry {
+  releaseOwner?: () => void;
   readonly shellId: string;
   readonly sessionId: string;
   readonly command: string;
@@ -928,6 +933,7 @@ interface AdoptedBackgroundOutput {
 
 export interface BackgroundShellManager {
   register(input: {
+    ownerSignal?: AbortSignal;
     sessionId: string;
     command: string;
     child: ChildProcess;
@@ -952,6 +958,7 @@ export interface BackgroundShellManager {
   stopAllContainedBackground(signal: AbortSignal): Promise<void>;
   reconcileContainedShells(): void;
   registerBroker(input: {
+    ownerSignal?: AbortSignal;
     sessionId: string;
     command: string;
     executionId: string;
@@ -1176,6 +1183,24 @@ interface HeldShellLauncher {
   unconfirmedReported?: boolean;
 }
 
+// Normal shutdown already has a deadline and a separate cleanup protocol.
+// A delayed handoff must also retire a command whose owner was lost mid-start.
+function watchShellOwner(entry: BackgroundShellEntry | BrokerBackgroundShellEntry, signal: AbortSignal, stop: () => void): void {
+  const lost = () => {
+    entry.releaseOwner = undefined;
+    if (!isHostExitAbort(signal.reason)) stop();
+  };
+  if (signal.aborted) {
+    lost();
+    return;
+  }
+  signal.addEventListener("abort", lost, { once: true });
+  entry.releaseOwner = () => {
+    signal.removeEventListener("abort", lost);
+    entry.releaseOwner = undefined;
+  };
+}
+
 function createManager(): BackgroundShellManager {
   const shells = new Map<string, BackgroundShellEntry>();
   const heldShells = new Map<HeldWindowsRun, HeldShellLauncher>();
@@ -1348,6 +1373,25 @@ function createManager(): BackgroundShellManager {
     void request;
   };
 
+  const disposeBrokerEntry = (
+    entry: BrokerBackgroundShellEntry,
+    reason: "session-disposal" | "application-shutdown",
+    signal?: AbortSignal,
+  ): void => {
+    if (brokerShells.get(entry.shellId) !== entry) return;
+    brokerShells.delete(entry.shellId);
+    entry.releaseOwner?.();
+    entry.observation?.revoke();
+    const { sessionId } = entry;
+    let cleanup = brokerCleanup.get(sessionId);
+    if (cleanup === undefined) {
+      cleanup = { sessionId, requested: 0, pending: new Map(), outcomes: new Map() };
+      brokerCleanup.set(sessionId, cleanup);
+    }
+    cleanup.requested += 1;
+    trackBrokerCleanup(cleanup, entry, reason, signal);
+  };
+
   const disposeBrokerSession = (
     sessionId: string,
     reason: "session-disposal" | "application-shutdown",
@@ -1356,21 +1400,8 @@ function createManager(): BackgroundShellManager {
     let disposed = 0;
     for (const entry of [...brokerShells.values()]) {
       if (entry.sessionId !== sessionId) continue;
-      brokerShells.delete(entry.shellId);
-      entry.observation?.revoke();
+      disposeBrokerEntry(entry, reason, signal);
       disposed += 1;
-      let cleanup = brokerCleanup.get(sessionId);
-      if (cleanup === undefined) {
-        cleanup = {
-          sessionId,
-          requested: 0,
-          pending: new Map(),
-          outcomes: new Map(),
-        };
-        brokerCleanup.set(sessionId, cleanup);
-      }
-      cleanup.requested += 1;
-      trackBrokerCleanup(cleanup, entry, reason, signal);
     }
     return disposed;
   };
@@ -1449,6 +1480,14 @@ function createManager(): BackgroundShellManager {
     return entry;
   };
 
+  const bindLocalOwner = (entry: BackgroundShellEntry, signal?: AbortSignal): void => {
+    if (!signal) return;
+    watchShellOwner(entry, signal, () => {
+      if (shells.get(entry.shellId) !== entry || !holdsCapacity(entry)) return;
+      stopOwned(entry.sessionId, entry.shellId, "backend-lost");
+    });
+  };
+
   const applyBrokerTerminal = (
     entry: BrokerBackgroundShellEntry,
     result: WorkloadBrokerSuccessResults["shell.read"] |
@@ -1461,6 +1500,7 @@ function createManager(): BackgroundShellManager {
       entry.exitCode = result.exitCode;
       entry.signal = result.signal;
       entry.terminalReceipt = brokerTerminalReceipt(result);
+      if (entry.terminalReceipt?.ownedResourcesZero === true) entry.releaseOwner?.();
       entry.workloadStatus = result.status;
       entry.completion = workloadCompletionSentence(result);
       entry.isError = workloadTerminalIsError(result);
@@ -1469,7 +1509,7 @@ function createManager(): BackgroundShellManager {
   };
 
   return {
-    register({ sessionId, command, child, startedAt, killProcessGroup = false, captureOutput = true, initialOutput = "", initialOutputStart = 0, initialOutputTruncated = false, outputCaptureFactory, adoptedOutput, observation, control, held }): string {
+    register({ ownerSignal, sessionId, command, child, startedAt, killProcessGroup = false, captureOutput = true, initialOutput = "", initialOutputStart = 0, initialOutputTruncated = false, outputCaptureFactory, adoptedOutput, observation, control, held }): string {
       for (const entry of shells.values()) if (entry.sessionId === sessionId) reapReadEntry(entry);
       const shellId = randomUUID();
       // Held launchers belong to the hold's stop protocol, including during emergency shutdown.
@@ -1578,6 +1618,7 @@ function createManager(): BackgroundShellManager {
         else terminationRequested = true;
       });
       const settle = (code: number | null, signal: NodeJS.Signals | null, pin?: WindowsHoldVerdict): void => {
+        entry.releaseOwner?.();
         if (captureOutput) append(entry, native?.end() ?? (decoders.stdout.end() + decoders.stderr.end()));
         entry.exitCode = code;
         entry.signal = signal;
@@ -1649,10 +1690,12 @@ function createManager(): BackgroundShellManager {
           const { code, signal } = heldCommandExit(child, pin);
           settle(code, signal, pin);
         });
+        bindLocalOwner(entry, ownerSignal);
         return shellId;
       }
       child.on("close", (code, signal: NodeJS.Signals | null = null) => settle(code, signal));
       child.on("error", (err) => {
+        entry.releaseOwner?.();
         native?.dispose();
         entry.outputSettled = true;
         settled();
@@ -1663,10 +1706,11 @@ function createManager(): BackgroundShellManager {
         observation?.finish(hostProcessOutcome(child, control, { exitCode: null, status: "failed" }));
         notify(entry);
       });
+      bindLocalOwner(entry, ownerSignal);
       return shellId;
     },
 
-    registerContained(input, shellId = createDlpSafeUuid()) {
+    registerContained({ ownerSignal, ...input }, shellId = createDlpSafeUuid()) {
       for (const entry of shells.values()) if (entry.sessionId === input.sessionId) reapReadEntry(entry);
       if (shells.has(shellId)) throw new Error("Contained background shell already registered");
       const output = new ShellOutputTail(input.initialOutput, input.outputStart);
@@ -1693,6 +1737,7 @@ function createManager(): BackgroundShellManager {
           } else if (input.retryStop) {
             entry.settled = input.retryStop().then((verified) => {
               if (verified) {
+                entry.releaseOwner?.();
                 entry.nativeExitVerified = true;
                 entry.cleanupVerified = true;
               }
@@ -1712,12 +1757,14 @@ function createManager(): BackgroundShellManager {
         delivered: false,
       };
       shells.set(shellId, entry);
+      bindLocalOwner(entry, ownerSignal);
       void input.completion.catch((err: unknown): ContainedBackgroundExit => {
         shellTaskLog.warn({ err }, "contained shell completion failed");
         return { status: "failed", exitCode: null, cleanupUnverified: true,
           completion: t("sandboxPolicy.containerShellCleanupUnverified") };
       }).then((exit) => {
         if ((exit.routeChanged || exit.startRefused) && !exit.cleanupUnverified) {
+          entry.releaseOwner?.();
           shells.delete(shellId);
           settle();
           notify(entry);
@@ -1728,6 +1775,8 @@ function createManager(): BackgroundShellManager {
         const { outputArtifact, ...metadata } = exit.metadata ?? {};
         entry.terminal = { ...exit, metadata };
         entry.nativeExitVerified = exit.nativeExitVerified ?? !exit.cleanupUnverified;
+        // An unconfirmed supervisor still owns capacity and its stop handle.
+        if (entry.nativeExitVerified || !input.retryStop) entry.releaseOwner?.();
         entry.cleanupVerified = !exit.cleanupUnverified;
         entry.stopRequested = false;
         const capture = input.outputCapture?.();
@@ -1789,7 +1838,7 @@ function createManager(): BackgroundShellManager {
       }
     },
 
-    registerBroker({ sessionId, command, executionId, capability, parent, offset, observation }): string {
+    registerBroker({ ownerSignal, sessionId, command, executionId, capability, parent, offset, observation }): string {
       for (const entry of [...brokerShells.values()]) {
         if (
           entry.sessionId === sessionId &&
@@ -1800,7 +1849,7 @@ function createManager(): BackgroundShellManager {
         }
       }
       const shellId = randomUUID();
-      brokerShells.set(shellId, {
+      const entry: BrokerBackgroundShellEntry = {
         shellId,
         sessionId,
         command,
@@ -1814,6 +1863,10 @@ function createManager(): BackgroundShellManager {
         truncated: false,
         capturedChars: 0,
         observation,
+      };
+      brokerShells.set(shellId, entry);
+      if (ownerSignal) watchShellOwner(entry, ownerSignal, () => {
+        disposeBrokerEntry(entry, "session-disposal");
       });
       return shellId;
     },
@@ -2014,6 +2067,7 @@ function createManager(): BackgroundShellManager {
       for (const entry of [...shells.values()]) {
         if (entry.sessionId !== sessionId) continue;
         if (entry.contained !== undefined) continue;
+        entry.releaseOwner?.();
         entry.terminate();
         entry.abandonSpill?.();
         entry.observation?.revoke();
@@ -2101,10 +2155,14 @@ function createManager(): BackgroundShellManager {
       for (const entry of heldShells.values()) entry.terminate();
       heldShells.clear();
       for (const entry of [...shells.values()]) {
+        entry.releaseOwner?.();
         entry.stopTracking?.();
         entry.observation?.revoke();
       }
-      for (const entry of brokerShells.values()) entry.observation?.revoke();
+      for (const entry of brokerShells.values()) {
+        entry.releaseOwner?.();
+        entry.observation?.revoke();
+      }
       const entries = [...shells.values()];
       shells.clear();
       localCleanup.clear();
@@ -2923,6 +2981,7 @@ async function startBrokeredBash(
     return brokerFailureResult(new Error("workload-broker:start-correlation-receipt-missing"));
   }
   const shellId = backgroundShellManager.registerBroker({
+    ownerSignal: turnExtensionPolicyContext.getStore()?.ownerSignal,
     sessionId: sessionIdFromContext(ctx),
     command: input.command,
     executionId: result.executionId,
@@ -3020,6 +3079,7 @@ async function spawnBackground(command: string, cwd: string, sessionId: string, 
         undefined, assertNativeRelease,
       );
       return backgroundShellManager.register({
+        ownerSignal: turnExtensionPolicyContext.getStore()?.ownerSignal,
         sessionId,
         command,
         child,
@@ -3463,6 +3523,8 @@ async function runPosixContainerShell(input: {
   const lifecycle = createContainedShellLifecycle();
   const label = `tool:${input.toolName}:mxc-posix`;
   const { sessionId, signal } = input;
+  // An interactive handoff runs in the UI caller's context, outside this turn.
+  const ownerSignal = turnExtensionPolicyContext.getStore()?.ownerSignal;
   let publishHandoff!: (result: SpawnResult) => void;
   const handoff = new Promise<SpawnResult>((resolve) => { publishHandoff = resolve; });
   const callLifetime = new AbortController();
@@ -3627,7 +3689,7 @@ async function runPosixContainerShell(input: {
             return { ok: false, error: "background-unavailable" };
           }
           shellId = backgroundShellManager.registerContained({
-            sessionId, command: input.command, cwd: input.cwd, startedAt, route,
+            ownerSignal, sessionId, command: input.command, cwd: input.cwd, startedAt, route,
             stop: () => lifecycle.revoke(),
             retryStop: launch.retryStop,
             checkBackend: () => { if (!nativeSettled) launch.checkBackend(); },
@@ -3989,6 +4051,7 @@ async function spawnWithTimeout(
     };
     const taskId = randomUUID();
     const startedAt = new Date().toISOString();
+    const ownerSignal = turnExtensionPolicyContext.getStore()?.ownerSignal;
     if (sessionId !== undefined && !waitForClose) foregroundShellTasks.set(taskId, {
       sessionId,
       snapshot: (includeOutput) => ({
@@ -4005,7 +4068,7 @@ async function spawnWithTimeout(
         try {
           assertManagedChildProcessAdmissionOpen("tool:bash:background");
           shellId = backgroundShellManager.register({
-            sessionId, command, child, startedAt, killProcessGroup: true, captureOutput: false, held,
+            ownerSignal, sessionId, command, child, startedAt, killProcessGroup: true, captureOutput: false, held,
             initialOutput: outputCollector.handoff, adoptedOutput,
           });
         } catch (err) {
@@ -4838,22 +4901,11 @@ export class PowerShellTool extends ZodTool<typeof PowerShellToolInputSchema> {
       return notStarted({ output: `PowerShell command blocked: ${POWERSHELL_PROVIDER_VARIABLE_REASON}`, isError: true }, "denied");
     }
     let commandAst: PowerShellAstSummary;
-    let protectedReadPayload: PreparedPowerShellVariableRead | undefined;
     try {
       if (parsesInMxc && mxcCwdIdentity == null) return notStarted(mxcSpawnFailure("working directory admission is unavailable"), "container-refused");
       // The parser's summary depends only on the text, so a pre-card parse of the same text, cwd and plan stands in for a second launch.
-      const preCardParse = ctx.preCardPowerShellParse;
       const preCardAst = takePreCardPowerShellParse(ctx, input.command, resolvedCwd, hostShellPlan)
         ?? await takeRunningPowerShellParse(ctx, input.command, resolvedCwd, hostShellPlan);
-      const protectedRead = preCardParse === undefined ? undefined : protectedReadPayloads.get(preCardParse);
-      if (protectedRead !== undefined) {
-        protectedReadPayloads.delete(protectedRead.parse);
-        if (preCardAst === undefined || protectedRead.sessionId !== boundarySessionOf(ctx)
-          || protectedRead.capability !== detectMxcShellCapability()) {
-          return notStarted(mxcSpawnFailure("protected read scope changed"), "container-refused");
-        }
-        protectedReadPayload = protectedRead;
-      }
       if (preCardAst === undefined && mxcCwdIdentity != null) await adoptOfferedWindowsInstallation(ctx.abortSignal);
       const parsed = preCardAst ?? (mxcCwdIdentity != null
         ? await parsePowerShellAstInMxc(input.command, resolvedCwd, mxcCwdIdentity, ctx, input.timeoutSeconds, hostShellPlan, markMxcTiming)
@@ -4865,17 +4917,17 @@ export class PowerShellTool extends ZodTool<typeof PowerShellToolInputSchema> {
       return notStarted({ output: `PowerShell parser failed: ${(error as Error).message}`, isError: true,
         metadata: { sandboxed: false, sandboxAttempted: true, isolation: "unavailable" } }, ctx.abortSignal?.aborted ? "cancelled-before-start" : parsesInMxc ? "container-refused" : "denied");
     }
-    const structuralViolation = validatePowerShellAstStructure(commandAst);
+    const judgedFromText = !disposableExecution && powerShellReadFromText(hostShellPlan);
+    const structuralViolation = judgedFromText ? null : validatePowerShellAstStructure(commandAst);
     if (structuralViolation !== null) {
       return notStarted({ output: `PowerShell command blocked: ${structuralViolation}`, isError: true }, "denied");
     }
     const commandReadPaths: string[] = [];
     const policyCwd = mxcCwdIdentity?.realpath ?? resolvedCwd;
     // A shell held to its folder never gets the repository around it.
-    const enclosingRepository = protectedReadPayload !== undefined ? protectedReadPayload.enclosingRepository
-      : hostShellPlan.substrate === "mxc" && !unattendedShellProfileOf(boundarySessionOf(ctx)) ? await discoverEnclosingRepository(ctx.cwd, policyCwd, ctx.abortSignal) : undefined;
+    const enclosingRepository = hostShellPlan.substrate === "mxc" && !unattendedShellProfileOf(boundarySessionOf(ctx)) ? await discoverEnclosingRepository(ctx.cwd, policyCwd, ctx.abortSignal) : undefined;
     const commandPathViolation = withWindowsRuntimePathFacts(() => findPowerShellAstPathViolation(
-      protectedReadPayload?.resolvedAst ?? commandAst,
+      commandAst,
       policyCwd,
       ctx.cwd,
       checkedShellFolders(ctx),
@@ -4892,7 +4944,7 @@ export class PowerShellTool extends ZodTool<typeof PowerShellToolInputSchema> {
     const floorAdmitted = hostShellPlan.mode === "plain" && hostShellPlan.platform === "win32" && ctx.shellAnalysisLimitAdmitted === true &&
       (commandPathViolation?.kind === "analysis-limit" || commandPathViolation?.unresolvedOperand === true);
     if (
-      commandPathViolation && !floorAdmitted &&
+      commandPathViolation && !judgedFromText && !floorAdmitted &&
       !disposableGrantRelaxesPathPolicy(executionAuthority, commandPathViolation.kind)
     ) {
       return notStarted({ output: commandPathViolation.reason, isError: true }, "denied");
@@ -4951,17 +5003,7 @@ export class PowerShellTool extends ZodTool<typeof PowerShellToolInputSchema> {
       if (command === null) return notStarted({ output: "PowerShell command blocked: host script runtime has no parser extent", isError: true }, "denied");
       if (isWindowsContainerShell(hostShellPlan)) {
         if (mxcCwdIdentity == null) return notStarted(mxcSpawnFailure("working directory admission is unavailable"), "container-refused");
-        if (protectedReadPayload && (command !== input.command || verified !== undefined)) {
-          return notStarted(mxcSpawnFailure("protected read command changed before launch"), "container-refused");
-        }
-        if (protectedReadPayload && (mxcCwdIdentity.realpath !== protectedReadPayload.cwdIdentity.realpath
-          || !withWindowsRuntimePathFacts(() => matchesShellWorkingDirectoryIdentity(resolvedCwd, protectedReadPayload.cwdIdentity)))) {
-          return notStarted({ output: protectedReadPayload.refusal, isError: true }, "denied");
-        }
-        const currentGit = powerShellMxcLinkedReadScope(containerShellAllowedDirectories(spawnCwd, ctx.extraAllowedDirectories), protectedReadPayload !== undefined);
-        if (protectedReadPayload && JSON.stringify(currentGit.layouts) !== JSON.stringify(protectedReadPayload.scan.gitLayouts)) {
-          return notStarted({ output: protectedReadPayload.refusal, isError: true }, "denied");
-        }
+        const gitReads = linkedWorktreeGitReads(containerShellAllowedDirectories(spawnCwd, ctx.extraAllowedDirectories));
         const checked = await checkedShellResult(() => spawnPowerShellInMxc(
           command,
           resolvedCwd,
@@ -4970,8 +5012,8 @@ export class PowerShellTool extends ZodTool<typeof PowerShellToolInputSchema> {
           input.timeoutSeconds, hostShellPlan, ctx.savedFileDenies, ctx.secretsClosedIn, ctx.abortSignal, outputCapture,
           outputProgress,
           typeof ctx.metadata.toolUseId === "string" ? ctx.metadata.toolUseId : undefined,
-          undefined, [...runtimeReads, ...currentGit.reads], verified, sessionId, hostSpawnAuthorization, commandReadPaths, markMxcTiming, workbookIdentity,
-          ctx.cwd, protectedReadPayload, enclosingRepository, ctx.windowsNativeInvocation, input.command, ctx.privateRead,
+          undefined, [...runtimeReads, ...gitReads], verified, sessionId, hostSpawnAuthorization, commandReadPaths, markMxcTiming, workbookIdentity,
+          ctx.cwd, enclosingRepository, ctx.windowsNativeInvocation, input.command, ctx.privateRead,
         ), ctx.verifiedShellCommand, verifiedIdentity, ctx.abortSignal,
           { command: input.command, cwd: spawnCwd, plan: hostShellPlan });
         const block = sandboxBlockForResult(checked.result);
@@ -5827,214 +5869,54 @@ export interface PreCardPowerShellParse {
   readonly ast: PowerShellAstSummary;
 }
 
-/** A contained parse that outlasted the wait before the card. It goes on, and the tool takes its answer instead of starting a second one. */
+async function parsePowerShellAstInHome(
+  command: string, plan: HostShellExecutionPlan, sessionId: string | undefined, seconds: number, signal: AbortSignal | undefined,
+): Promise<PowerShellAstSummary | undefined> {
+  // The parser starts in the HOME its launch gets anyway, so it needs no other folder.
+  const home = createSandboxProcessHome();
+  const parseCwd = home.path;
+  try {
+    const identity = await withWindowsShellDirectory(parseCwd, () => captureShellWorkingDirectoryIdentity(parseCwd), signal);
+    if (identity == null) return undefined;
+    const response = { ...parserResponseTo(command), home };
+    const result = await spawnPowerShellInMxc(containedPowerShellAstParser(), parseCwd, identity, [], seconds, plan, undefined, undefined, signal,
+      undefined, undefined, undefined, response, [], undefined, sessionId, undefined, [], startMxcPowerShellTiming());
+    signal?.throwIfAborted();
+    if (result.isError) {
+      logger.debug({ reason: result.output }, "PowerShell parse in a HOME unavailable");
+      return undefined;
+    }
+    return normalizePowerShellAstSummary(JSON.parse(response.read()));
+  } finally {
+    await home.cleanup();
+  }
+}
+
+/** A parse in the isolation that starts when the approval card opens. No decision reads it: only the tool takes its answer, after the yes. */
 export interface RunningPowerShellParse {
   readonly command: string;
   readonly cwd: string;
   readonly plan: HostShellExecutionPlan;
   readonly capability: SandboxCapability;
   readonly sessionId: string | undefined;
-  /** Undefined when the parse ended without an answer. Never rejects. */
   readonly answer: Promise<PowerShellAstSummary | undefined>;
   stop(): void;
 }
 
-interface PinnedContainerParse {
-  readonly parse: PreCardPowerShellParse;
-  readonly capability: NonNullable<ReturnType<typeof detectMxcShellCapability>>;
-  readonly sessionId: string | undefined;
-}
-
-const pinnedContainerParses = new WeakMap<PreCardPowerShellParse, PinnedContainerParse>();
-const protectedReadPayloads = new WeakMap<PreCardPowerShellParse, PreparedPowerShellVariableRead>();
-
-const POWERSHELL_PATH_READS = new Set(["get-content", "get-childitem", "get-item", "get-itemproperty", "test-path"]);
-
-function powerShellMxcLinkedReadScope(roots: readonly string[], verifyMarkers: boolean) {
-  const layouts: NonNullable<MxcProtectedReadScan["gitLayouts"]>[number][] = [];
-  const reads = linkedWorktreeGitReads(roots, verifyMarkers ? (worktree, gitdir, common) => {
-    layouts.push({ marker: win32Path.join(worktree, ".git"), gitdir, common });
-  } : undefined);
-  return { layouts, reads };
-}
-
-function quotePowerShellPath(path: string): string {
-  return `'${path.replace(/['\u2018\u2019\u201a\u201b]/gu, char => char + char)}'`;
-}
-
-export function proveContainedVariableReads(parse: PreCardPowerShellParse, project: string, enclosingReadRoot?: string) {
-  const { ast, command, cwd } = parse;
-  const assignments = ast.literalAssignments;
-  const end = assignments?.at(-1)?.end;
-  if (!assignments || end === undefined || ast.redirections.length !== 0 || validatePowerShellAstStructure(ast)) return;
-  const bindings = new Map(assignments.map(({ name, value }) => [name.toLowerCase(), value]));
-  if (bindings.size !== assignments.length) return;
-  const usedBindings = new Set<string>();
-  const resolvedCommands: PowerShellAstSummary["commands"] = [];
-  const analysisCommands: string[] = [];
-  const guards = new Map<string, string>();
-  const targets: Array<{ value: string; label: string }> = [];
-  for (const statement of ast.commands) {
-    const name = statement.name?.toLowerCase();
-    const [head, first, second, ...rest] = statement.arguments;
-    if (!name || !POWERSHELL_PATH_READS.has(name) || statement.piped || !head || head.text.toLowerCase() !== name || rest.length) return;
-    const parameter = first?.kind === "parameter" ? first : undefined;
-    const parameterName = parameter?.name.toLowerCase();
-    const operand = parameter ? second : first;
-    if (!operand || operand.kind === "parameter" || (parameter ? parameter.argument || (parameterName !== "path" && parameterName !== "literalpath") : second)) return;
-    let value: string;
-    if (operand.kind === "literal") value = operand.value;
-    else {
-      const variable = /^\$(?:([a-zA-Z_]\w*)|\{([a-zA-Z_]\w*)\})$/u.exec(operand.text);
-      const binding = (variable?.[1] ?? variable?.[2])?.toLowerCase();
-      if (binding === undefined) return;
-      const match = bindings.get(binding);
-      if (match === undefined) return;
-      value = match;
-      usedBindings.add(binding);
-      guards.set(operand.text, value);
-    }
-    targets.push({ value, label: operand.text });
-    resolvedCommands.push({ ...statement, arguments: [head, ...(parameter ? [parameter] : []), { ...operand, kind: "literal", value }] });
-    analysisCommands.push(`${name}${parameter ? ` -${parameterName}` : ""} ${quotePowerShellPath(value)}`);
-  }
-  if (usedBindings.size !== bindings.size) return;
-  const resolvedAst = { ...ast, commands: resolvedCommands };
-  const enclosingReads = new Set<string>();
-  let aliased = false;
-  const pathJudgment = withLocalityDecision(() => {
-    const violation = findPowerShellAstPathViolationInDecision(resolvedAst, cwd, project, [], true, command, undefined, enclosingReadRoot);
-    if (violation) return { violation };
-    const configured = userReadDenyCovering(getUserReadDenies());
-    const sensitive = createSensitivePathMatcher("read", undefined, canonicalizePathForMatch, { inspectKeyMaterial: false, keyMaterialByName: true });
-    for (const { value, label } of targets) {
-      const absolute = resolveShellFilesystemPath(value, cwd);
-      const canonical = canonicalizePathForMatch(absolute);
-      const within = (root: string) => isWindowsPathAtOrUnder(absolute, root) && isWindowsPathAtOrUnder(canonical, root);
-      if (!within(project)) {
-        if (enclosingReadRoot === undefined || !within(enclosingReadRoot)) {
-          return { violation: { kind: "sandbox-boundary", reason: "PowerShell path is outside the project", candidate: label } satisfies ShellPathPolicyViolation };
-        }
-        // The command opens its own spelling, and only the target is granted: a link or short name on the way refuses before any scan.
-        aliased ||= windowsPathKey(win32Path.resolve(canonicalizePathForMatch(cwd), value)) !== windowsPathKey(canonical);
-        enclosingReads.add(canonical);
-      }
-      const protectedName = [absolute, canonical].some(path => {
-        const spelling = `/${path.replaceAll("\\", "/").toLowerCase()}/`;
-        return sensitive(path) || configured(path) || protectedControlEntryFor(path)
-          || [".git", ...SANDBOX_LOADER_ENTRIES, ...SANDBOX_NAMED_ENTRIES].some(entry => spelling.includes(`/${entry}/`));
-      });
-      if (protectedName) return { violation: { kind: "sensitive-path", reason: `Sensitive path: PowerShell operand ${label}`, candidate: label } satisfies ShellPathPolicyViolation };
-    }
-  });
-  if (pathJudgment) return { violation: pathJudgment.violation };
-  if (aliased) return;
-  // Pin the expected variable values before the child issues any read.
-  const guard = [...guards].map(([name, value]) => `(${name} -isnot [string] -or ${name} -cne ${quotePowerShellPath(value)})`).join(" -or ");
-  const guardedCommand = `${command.slice(0, end)}; if (${guard}) { throw 'PowerShell path value changed' }${command.slice(end)}`;
-  return { resolvedAst, guardedCommand, enclosingReads: [...enclosingReads], analysisCommand: analysisCommands.join("; ") };
-}
-
-interface PreparedPowerShellVariableRead extends PinnedContainerParse {
-  readonly guardedCommand: string;
-  readonly resolvedAst: PowerShellAstSummary;
-  readonly analysisCommand: string;
-  readonly cwdIdentity: ShellWorkingDirectoryIdentity;
-  readonly scan: MxcProtectedReadScan;
-  readonly filesystem: ReturnType<typeof powerShellMxcFilesystem>["filesystem"];
-  readonly boundary: ReturnType<typeof createAveHomeBoundarySnapshot>;
-  readonly policy: ReturnType<typeof observeMxcShellFilesystem>;
-  /** What `policy` holds of the person's rules. */
-  readonly savedFileDenies: SavedFileDenies | undefined;
-  readonly enclosingRepository?: EnclosingRepositoryGrant;
-  readonly refusal: string;
-  claimHome(): ReturnType<typeof createSandboxProcessHome>;
-  dispose(): void;
-}
-
-export async function prepareContainedPowerShellVariableRead(parse: PreCardPowerShellParse, project: string,
-  extraAllowedDirectories: readonly string[], timeoutSeconds: number | undefined, refusal: string, savedFileDenies: SavedFileDenies | undefined, signal?: AbortSignal,
-): Promise<Pick<PreparedPowerShellVariableRead, "analysisCommand" | "dispose"> | { violation: ShellPathPolicyViolation } | undefined> {
-  const deadline = performance.now() + resolveShellTimeoutMs(timeoutSeconds ?? SHELL_DEFAULT_TIMEOUT_SECONDS);
-  let home: ReturnType<typeof createSandboxProcessHome> | undefined;
-  try {
-    const pinned = pinnedContainerParses.get(parse);
-    if (pinned === undefined || pinned.capability !== detectMxcShellCapability()) return;
-    const cwdIdentity = await withWindowsShellDirectory(parse.cwd, () => captureShellWorkingDirectoryIdentity(parse.cwd), signal);
-    if (cwdIdentity === undefined) return;
-    const cwd = cwdIdentity.realpath;
-    const physicalProject = withWindowsRuntimePathFacts(() => admitMxcGitDiscoveryProject(project, cwd));
-    let proof = proveContainedVariableReads(parse, project);
-    // Only a read outside the project pays for the enclosing repository and its scan.
-    const enclosingRepository = proof?.violation?.kind === "sandbox-boundary" && !unattendedShellProfileOf(pinned.sessionId)
-      ? await discoverEnclosingRepository(physicalProject, cwd, signal) : undefined;
-    if (enclosingRepository !== undefined) proof = proveContainedVariableReads(parse, project, enclosingRepository.root);
-    if (!proof || proof.violation) return proof?.violation ? { violation: proof.violation } : undefined;
-    const assertWorkingDirectory = () => {
-      if (!matchesShellWorkingDirectoryIdentity(parse.cwd, cwdIdentity)) throw new HostShellDirectoryHoldError();
-    };
-    const roots = containerShellAllowedDirectories(cwd, extraAllowedDirectories);
-    const writePaths = deriveSandboxWritePaths({ allowedDirectories: roots }, pinned.sessionId);
-    const linked = powerShellMxcLinkedReadScope(roots, true);
-    const scan = { deadline, signal, gitLayouts: linked.layouts };
-    const sandboxHome = createSandboxProcessHome();
-    home = sandboxHome;
-    const boundary = createAveHomeBoundarySnapshot(pinned.sessionId);
-    const readPolicy = withWindowsRuntimePathFacts(() =>
-      getBuiltinShellReadPolicy([cwd, ...writePaths, sandboxHome.path, ...linked.reads], undefined, sandboxHome.path, boundary, "mxc"));
-    const sensitiveDenyWrite = await runWithSandboxWritePreflight(signal, () => withWindowsRuntimePathFacts(() => withLocalityDecision(getDefaultSensitiveWriteDenyPaths)));
-    const { filesystem, vacantWriteDenies } = withWindowsRuntimePathFacts(() =>
-      powerShellMxcFilesystem([...writePaths, sandboxHome.path], readPolicy, sensitiveDenyWrite, project));
-    // The scan closes every secret file by itself, with a person there too.
-    const asked = await withClosedFiles({ cwd, filesystem, sandboxHome: sandboxHome.path,
-      ...(physicalProject === undefined ? {} : { gitDiscovery: { project: physicalProject, vacantWriteDenies } }),
-      ...(enclosingRepository === undefined ? {} : { enclosingRepository, enclosingReads: proof.enclosingReads }),
-      protectedReadScan: scan, assertWorkingDirectory }, { savedFileDenies, secretsClosedIn: undefined }, signal ?? new AbortController().signal);
-    const policy = withWindowsRuntimePathFacts(() => boundary.run(() => observeMxcShellFilesystem(asked)));
-    const prepared: PreparedPowerShellVariableRead = {
-      ...pinned, ...proof, cwdIdentity, filesystem, scan, boundary, policy, savedFileDenies, refusal,
-      ...(enclosingRepository === undefined ? {} : { enclosingRepository }),
-      claimHome() {
-        if (home === undefined) throw new Error("Contained read policy home is unavailable");
-        const claimed = home;
-        home = undefined;
-        return claimed;
-      },
-      dispose() { home?.cleanup(); home = undefined; },
-    };
-    pinnedContainerParses.delete(parse);
-    protectedReadPayloads.set(parse, prepared);
-    return prepared;
-  } catch (error) {
-    home?.cleanup();
-    signal?.throwIfAborted();
-    shellTaskLog.error({ err: shellFailureText([error]) }, "Contained read admission could not be proved");
-    return undefined;
-  }
-}
-
-// This textual check selects the wait budget. Only the pinned AST can prove a read.
-function isContainedVariableReadCandidate(command: string): boolean {
-  const assignment = /[ \t;\r\n]*\$([a-z_]\w*)[ \t]*=[ \t]*'(?:[^'\r\n]|'')*'[ \t]*(?:;|\r?\n)/iuy;
-  const read = /[ \t;\r\n]*([a-z]+-[a-z]+)[ \t]+(?:-(?:literal)?path[ \t]+)?\$(?:([a-z_]\w*)|\{([a-z_]\w*)\})(?:[ \t]*(?:;|\r?\n)[ \t;\r\n]*|[ \t]*$)/iuy;
-  const bindings = new Set<string>();
-  let offset = 0;
-  for (let match = assignment.exec(command); match; match = assignment.exec(command)) {
-    const [, name = ""] = match;
-    bindings.add(name.toLowerCase());
-    offset = assignment.lastIndex;
-  }
-  if (bindings.size === 0 || offset === command.length) return false;
-  const unused = new Set(bindings);
-  read.lastIndex = offset;
-  for (let match = read.exec(command); match; match = read.exec(command)) {
-    const [, verb = "", plain, braced = ""] = match;
-    const name = (plain ?? braced).toLowerCase();
-    if (!POWERSHELL_PATH_READS.has(verb.toLowerCase()) || !bindings.has(name)) return false;
-    unused.delete(name);
-    offset = read.lastIndex;
-  }
-  return offset === command.length && unused.size === 0;
+export function startPowerShellParseAtCard(
+  command: string, cwd: string, plan: HostShellExecutionPlan, sessionId: string | undefined, timeoutSeconds: number | undefined, signal?: AbortSignal,
+): RunningPowerShellParse | undefined {
+  // The tool reads a text that may load from the project in that folder, so a parse in a HOME does not stand in for it.
+  if (!powerShellReadFromText(plan) || mayParseFromWorkingDirectory(command)) return undefined;
+  const capability = detectMxcShellCapability();
+  if (capability === undefined) return undefined;
+  const ended = new AbortController();
+  const parse = async () => {
+    await adoptOfferedWindowsInstallation(ended.signal);
+    return parsePowerShellAstInHome(command, plan, sessionId, timeoutSeconds ?? SHELL_DEFAULT_TIMEOUT_SECONDS,
+      signal === undefined ? ended.signal : AbortSignal.any([signal, ended.signal]));
+  };
+  return { command, cwd, plan, capability, sessionId, answer: parse().catch(() => undefined), stop: () => { ended.abort(); } };
 }
 
 /**
@@ -6044,74 +5926,15 @@ function isContainedVariableReadCandidate(command: string): boolean {
  */
 export async function parsePowerShellAstBeforeCard(
   command: string, cwd: string, plan: HostShellExecutionPlan, sessionId: string | undefined, signal?: AbortSignal,
-  outlasting?: { readonly timeoutSeconds: number | undefined; keep(running: RunningPowerShellParse): void },
 ): Promise<PreCardPowerShellParse | undefined> {
   if (process.platform !== "win32") return undefined;
   const capability = detectMxcShellCapability();
   if (capability === undefined) return undefined;
-  const contained = isWindowsContainerShell(plan);
-  // This parse runs in a container on either plan. The installation check comes before its budget.
+  // The installation check comes before the parse's budget.
   await adoptOfferedWindowsInstallation(signal);
-  // Non-candidates keep the three-second budget and may settle earlier than an abort-and-wait parse.
-  const budgetMs = contained
-    ? preCardParseBudgetForTestMs ?? (isContainedVariableReadCandidate(command)
-      ? TOOL_TIMEOUT_POLICY.windowsPowerShellVariableReadPreCardParseMs
-      : TOOL_TIMEOUT_POLICY.windowsPowerShellPreCardParseMs)
-    : HOST_PRE_CARD_PARSE_BUDGET_MS;
-  // The tool reads a text that may load from the project in that folder, so this parse in a HOME does not stand in for it.
-  const keep = contained && !mayParseFromWorkingDirectory(command) ? outlasting : undefined;
-  const parserSeconds = keep === undefined ? budgetMs / 1000 : keep.timeoutSeconds ?? SHELL_DEFAULT_TIMEOUT_SECONDS;
-  const parse = async (parseSignal: AbortSignal | undefined) => {
-    // The parser starts in the HOME its launch gets anyway, so it needs no other folder.
-    const home = createSandboxProcessHome();
-    const parseCwd = home.path;
-    try {
-      const identity = await withWindowsShellDirectory(parseCwd, () => captureShellWorkingDirectoryIdentity(parseCwd), parseSignal);
-      if (identity == null) return undefined;
-      const response = { ...parserResponseTo(command), home };
-      const result = await spawnPowerShellInMxc(containedPowerShellAstParser(), parseCwd, identity, [], parserSeconds, plan, undefined, undefined, parseSignal,
-        undefined, undefined, undefined, response, [], undefined, sessionId, undefined, [], startMxcPowerShellTiming());
-      parseSignal?.throwIfAborted();
-      if (result.isError) {
-        logger.debug({ reason: result.output }, "PowerShell pre-card parse unavailable");
-        return undefined;
-      }
-      return normalizePowerShellAstSummary(JSON.parse(response.read()));
-    } finally {
-      await home.cleanup();
-    }
-  };
   try {
-    let ast: PowerShellAstSummary | undefined;
-    if (contained) {
-      // Include directory admission, launch, response decoding and cleanup in the elapsed budget.
-      const cutoff = performance.now() + budgetMs;
-      const ended = new AbortController();
-      let answer: ReturnType<typeof parse> | undefined;
-      const outcome = await runWithCeiling((waiting) => {
-        if (keep === undefined) return parse(waiting);
-        answer = parse(signal === undefined ? ended.signal : AbortSignal.any([signal, ended.signal]));
-        return answer;
-      }, budgetMs, signal, "PowerShell pre-card parse");
-      if (!outcome.ok && outcome.reason !== "ceiling") throw outcome.error;
-      signal?.throwIfAborted();
-      if (!outcome.ok || performance.now() >= cutoff) {
-        logger.debug({ reason: "budget" }, "PowerShell pre-card parse unavailable");
-        if (answer !== undefined) {
-          keep?.keep({ command, cwd, plan, capability, sessionId, answer: answer.catch(() => undefined), stop: () => { ended.abort(); } });
-        }
-        return undefined;
-      }
-      ast = outcome.value;
-    } else {
-      ast = await parse(signal);
-    }
-    if (ast === undefined) return undefined;
-    const parsed = { command, cwd, plan, ast };
-    if (contained && detectMxcShellCapability() === capability) {
-      pinnedContainerParses.set(parsed, { parse: parsed, capability, sessionId });
-    }
-    return parsed;
+    const ast = await parsePowerShellAstInHome(command, plan, sessionId, HOST_PRE_CARD_PARSE_BUDGET_MS / 1000, signal);
+    return ast === undefined ? undefined : { command, cwd, plan, ast };
   } catch (error) {
     if (error instanceof UnattendedShellIsolationError || error instanceof ConversationShellRouteChangedError || signal?.aborted === true) throw error;
     logger.debug({ reason: (error as Error).message }, "PowerShell pre-card parse unavailable");
@@ -6121,116 +5944,14 @@ export async function parsePowerShellAstBeforeCard(
 
 /** The host route's parse before its card raises an unknown operand to ask-human, so it keeps the longer budget. */
 const HOST_PRE_CARD_PARSE_BUDGET_MS = 30_000;
-let preCardParseBudgetForTestMs: number | undefined;
-
-/** Launch-count tests measure a parse that runs to completion, whatever the machine load. */
-export function _setPreCardParseBudgetForTest(ms?: number): void {
-  preCardParseBudgetForTestMs = ms;
-}
-
-/**
- * Every non-literal PowerShell argument (variable, splat, subexpression, script block, array) needs one of
- * `$ @ ( { ,`. Such a character counts in a command's own elements and after a redirect. A plain variable in an
- * expression statement (`"pid=$PID"`, `$x = …`) does not, unless the statement pipes into a command. Text outside
- * printable ASCII is scanned without regard to quoting, so a stray hit only costs a parse.
- */
-const POWERSHELL_NUMBER = /^(?:0x[\da-f]+|(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?)(?:[dl]|u[ly]?|[sy]|us|n)?(?:[kmgtp]b)?(?=$|[\s;|&(){}<>,=+*%!/-])/iu;
-
-function powerShellTextMayHoldExpression(command: string): boolean {
-  if (!/^[\x20-\x7e\t\r\n]*$/u.test(command)) return /[$@({,]/u.test(command);
-  let context: "start" | "command" | "expression" = "start";
-  let pipedVariable = false;
-  const variableEnd = (at: number): number | undefined => {
-    if (command[at + 1] === "{") { const close = command.indexOf("}", at + 2); return close < 0 ? undefined : close + 1; }
-    const name = /^[\w:?^$]+/u.exec(command.slice(at + 1));
-    return name === null ? undefined : at + 1 + name[0].length;
-  };
-  for (let index = 0; index < command.length;) {
-    const char = command[index] ?? "";
-    const tokenStart = index === 0 || /[\s;|]/u.test(command[index - 1] ?? "");
-    if (char === "\n" || char === ";" || char === "|" || (char === "&" && command[index + 1] === "&")) {
-      if (char === "|" && pipedVariable) return true;
-      context = "start"; pipedVariable = false; index += 1; continue;
-    }
-    if (char === "#" && tokenStart) { const end = command.indexOf("\n", index); index = end < 0 ? command.length : end; continue; }
-    // `<#` after anything but a separator may be text or a comment by rules this scan does not follow; the parser decides.
-    if (char === "<" && command[index + 1] === "#") {
-      if (!/[\s;|({]/u.test(command[index - 1] ?? " ")) return true;
-      const end = command.indexOf("#>", index + 2); index = end < 0 ? command.length : end + 2; continue;
-    }
-    if (/\s/u.test(char)) { index += 1; continue; }
-    if (char === "`") { index += 2; continue; }
-    // A statement starting with a digit is a number only when its first word is a whole numeric literal (`2to3`, `1.exe` are commands).
-    if (context === "start") context = /[\w.&\\/~]/u.test(char) && !POWERSHELL_NUMBER.test(command.slice(index)) ? "command" : "expression";
-    if (char === "'") { const end = command.indexOf("'", index + 1); index = end < 0 ? command.length : end + 1; continue; }
-    if (char === "\"") {
-      for (index += 1; index < command.length && command[index] !== "\""; index += 1) {
-        if (command[index] === "`") { index += 1; continue; }
-        if (command[index] !== "$") continue;
-        if (context === "command" || command[index + 1] === "(") return true;
-        pipedVariable = true;
-      }
-      index += 1; continue;
-    }
-    if (context === "command" && /[$@({,]/u.test(char)) return true;
-    if (char === "$") {
-      const end = variableEnd(index);
-      if (end === undefined) return true;
-      pipedVariable = true; index = end; continue;
-    }
-    if (/[@({,]/u.test(char)) return true;
-    // A redirect target is read as a command element; an assignment starts a new pipeline.
-    if (char === ">") context = "command";
-    else if (char === "=" && context === "expression") { context = "start"; pipedVariable = false; }
-    index += 1;
-  }
-  return false;
-}
-
-/** A contained command is parsed before its card only when its text may hold an expression operand the text check cannot prove. */
-export function containedPreCardParseWanted(command: string, cwd: string): boolean {
-  return powerShellTextMayHoldExpression(command) && inspectPowerShellPermissionPaths(command, cwd, {}).unproven;
-}
-
-const PLAIN_POWERSHELL_VARIABLE = /^\$(?:(\w+)|\{(\w+)\})$/u;
-
-/**
- * The refusal the tool gives a variable path operand after consent, when the text alone proves it, so it does not depend
- * on how soon the parser answers. Undefined for a read the parser may still admit and for text that is not read exactly.
- */
-export function containedVariableOperandViolation(
-  command: string, cwd: string, sandboxRoot: string, extraAllowedDirectories: readonly string[], blockReadsOutsideWorkingDirectories: boolean,
-): ShellPathPolicyViolation | undefined {
-  const read = readPowerShellTextCommands(command);
-  if (read === undefined) return undefined;
-  const variableOf = (text: string) => { const match = PLAIN_POWERSHELL_VARIABLE.exec(text); return (match?.[1] ?? match?.[2])?.toLowerCase(); };
-  const { commands, assigned } = read;
-  if (assigned !== undefined && assigned.length > 0) {
-    const operands = new Set(commands.flatMap((words) => words.slice(1).flatMap(({ text }) => variableOf(text) ?? [])));
-    const reads = commands.filter((words) => words[0]?.literal !== undefined);
-    if (reads.every(([head, first, ...rest]) => POWERSHELL_PATH_READS.has(head?.literal?.toLowerCase() ?? "")
-      && (rest.length === 0 || (rest.length === 1 && /^-(?:literal)?path$/iu.test(first?.text ?? ""))))
-      && assigned.every((name) => operands.has(name))
-      && [...operands].every((name) => assigned.includes(name))) return undefined;
-  }
-  for (const words of commands) {
-    const name = words[0]?.literal;
-    if (name === undefined || !gatedPowerShellCommandNames(name).some((leaf) => FILESYSTEM_COMMANDS.has(leaf))) continue;
-    // An array operand and text after the stop-parsing token bind differently.
-    if (words.some(({ text }) => text === "," || text === "--%")) continue;
-    const operand = words.slice(1).find(({ text, literal }) => literal === undefined && !/^-[a-z]\w*$/iu.test(text));
-    const variable = operand && variableOf(operand.text);
-    if (variable === undefined || variable === "true" || variable === "false") continue;
-    const ast: PowerShellAstSummary = { errors: [], redirections: [], unsupported: [], commands: [{
-      name, text: words.map(({ text }) => text).join(" "), arguments: words.map(({ text, literal }): PowerShellArgument =>
-        /^-[a-z]\w*$/iu.test(text) ? { kind: "parameter", text, name: text.slice(1) }
-          : literal === undefined ? { kind: "dynamic", text } : { kind: "literal", text, value: literal }),
-    }] };
-    const violation = withLocalityDecision(() => findPowerShellAstPathViolationInDecision(
-      ast, cwd, sandboxRoot, extraAllowedDirectories, blockReadsOutsideWorkingDirectories, command));
-    if (violation?.unresolvedOperand === true) return violation;
-  }
-  return undefined;
+/** The first file outside `folders` that an isolated text names to read, where the settings hold reads to them. */
+export function powerShellTextReadsOutside(command: string, cwd: string, folders: readonly string[]): ShellPathPolicyViolation | null {
+  return withWindowsRuntimePathFacts(() => {
+    const inside = folders.map((folder) => createProjectMembership(folder));
+    const found = inspectPowerShellPermissionPaths(command, cwd, undefined, undefined, { isolated: true }).paths
+      .find(({ effect, canonical }) => effect === "read" && !inside.some((contains) => contains(canonical)));
+    return found === undefined ? null : { kind: "sandbox-boundary", reason: `path outside sandbox: ${found.lexical}`, path: found.canonical, candidate: found.lexical };
+  });
 }
 
 /** The pre-card parse when it was made for exactly this text, cwd and plan; consumed either way. */
@@ -6498,7 +6219,6 @@ async function spawnPowerShellInMxc(
   markTiming?: MxcPowerShellTiming,
   workbookIdentity?: string,
   projectDirectory?: string,
-  protectedRead?: PreparedPowerShellVariableRead,
   enclosingRepository?: EnclosingRepositoryGrant,
   windowsNativeInvocation?: WindowsNativeInvocation,
   /** What the model wrote, when `command` already carries Ave's additions. */
@@ -6508,7 +6228,7 @@ async function spawnPowerShellInMxc(
   if (detectMxcShellCapability() === undefined) {
     return mxcSpawnFailure("container shell route is no longer available");
   }
-  const launchedText = protectedRead?.guardedCommand ?? verified?.command ?? command;
+  const launchedText = verified?.command ?? command;
   if (parserResponse === undefined) {
     const tooLong = containedCommandLengthRefusal(modelCommand, cwdIdentity.realpath, launchedText);
     if (tooLong !== undefined) return { output: `PowerShell command blocked: ${tooLong}`, isError: true };
@@ -6585,7 +6305,7 @@ async function spawnPowerShellInMxc(
     if (!withWindowsRuntimePathFacts(() => matchesShellWorkingDirectoryIdentity(requestedCwd, cwdIdentity))) throw new HostShellDirectoryHoldError();
   };
   try {
-    const sandboxHome = protectedRead?.claimHome() ?? parserResponse?.home ?? createSandboxProcessHome();
+    const sandboxHome = parserResponse?.home ?? createSandboxProcessHome();
     failurePrefix = "";
     lifecycle.defer(() => sandboxHome.cleanup());
     const physicalProject = parserResponse === undefined && projectDirectory !== undefined
@@ -6606,7 +6326,7 @@ async function spawnPowerShellInMxc(
     cwdHold.assertHeld();
     if (parserResponse === undefined) markTiming?.("cwd-hold-ready");
     else markParserTiming?.("cwd-hold-ready");
-    if (parserResponse === undefined && protectedRead === undefined && verified === undefined) gitTrace = gitChildTrace(sandboxHome.path);
+    if (parserResponse === undefined && verified === undefined) gitTrace = gitChildTrace(sandboxHome.path);
     const powerShellLaunch = preparePowerShellLaunch(launchedText, powerShellExecutionEnvironment(verified, buildSafeChildEnv({ ...sandboxHome.env, ...isolatedShellNpmEnv(), ...gitTrace?.env })), sandboxHome);
     launchPath = Object.entries(powerShellLaunch.env).find(([name]) => name.toUpperCase() === "PATH")?.[1];
     markParserTiming?.("powershell-ready");
@@ -6618,10 +6338,10 @@ async function spawnPowerShellInMxc(
         ...(projectDirectory === undefined ? [] : [projectDirectory]), ...(enclosingRepository === undefined ? [] : [enclosingRepository.root])]);
       signal?.throwIfAborted();
     }
-    const runtimeFolders = protectedRead === undefined ? pathRuntimes?.folders ?? [] : [];
+    const runtimeFolders = pathRuntimes?.folders ?? [];
     const runtimeRoots = runtimeFolders.map(({ folder }) => folder);
     // One Ave home boundary snapshot serves this command's read policy and its container grants.
-    const boundarySnapshot = protectedRead?.boundary ?? createAveHomeBoundarySnapshot(sessionId);
+    const boundarySnapshot = createAveHomeBoundarySnapshot(sessionId);
     const composeReads = () => withWindowsRuntimePathFacts(() =>
       getBuiltinShellReadPolicy([cwd, ...sandboxWritePaths, ...runtimeReadPaths, ...runtimeRoots, ...(verified === undefined ? [] : [verified.executable])], hostHome, sandboxHome.path, boundarySnapshot, "mxc", runtimeRoots));
     const composeWrites = async (reads: ReturnType<typeof getBuiltinShellReadPolicy>, floorReady?: () => void) => {
@@ -6656,10 +6376,6 @@ async function spawnPowerShellInMxc(
     if (ownRules !== undefined) floorReady();
     const { filesystem, vacantWriteDenies, narrowedWriteRoots } = ownRules?.writes ?? await composeWrites(readPolicy, floorReady);
     policyNotices = [...policyNotices, ...withheldWriteNotices(narrowedWriteRoots)];
-    if (protectedRead && (JSON.stringify(filesystem) !== JSON.stringify(protectedRead.filesystem)
-      || JSON.stringify(savedFileDenies) !== JSON.stringify(protectedRead.savedFileDenies))) {
-      throw new MxcProtectedReadCoverageError(new Error("Container read scope changed"));
-    }
     deniedWriteRows = [...filesystem.denyWrite];
     if (parserResponse === undefined) markTiming?.("write-policy-ready");
     else markParserTiming?.("write-policy-ready");
@@ -6692,7 +6408,6 @@ async function spawnPowerShellInMxc(
       },
       ...(parserResponse === undefined && markTiming !== undefined ? { markTiming } : {}),
       ...(markParserTiming !== undefined ? { markParserTiming } : {}),
-      ...(protectedRead === undefined ? {} : { protectedReadScan: protectedRead.scan, preparedReadPolicy: protectedRead.policy }),
       // A parser launch runs no command code, so its rows are scoped to its working directory and HOME. They are
       // one folder, unless the text may load from the project while it is parsed (write roots outside the project are left out of that scope).
       ...(parserResponse !== undefined ? { rowScope: [cwd, sandboxHome.path] } : {}),
@@ -6770,9 +6485,6 @@ async function spawnPowerShellInMxc(
     }
     if (cancelled) {
       return withContainedReleaseFailures({ output: "Shell command cancelled.", isError: true, metadata: { aborted: true, sandboxed: false } }, released);
-    }
-    if (protectedRead !== undefined && error instanceof MxcProtectedReadCoverageError) {
-      return withContainedReleaseFailures({ output: protectedRead.refusal, isError: true }, released);
     }
     if (error instanceof WindowsClosedFilesRefusal) return withContainedReleaseFailures({ output: error.message, isError: true, metadata: {} }, released);
     if (nativeImagesChanged) return withContainedReleaseFailures(mxcSpawnFailure(nativeImageRefusal), released);

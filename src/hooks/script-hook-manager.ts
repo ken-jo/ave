@@ -1,6 +1,6 @@
 // Only reviewed or managed entries enter the registry. Hook allows never override upstream denies; input replacement restarts permission classification (docs/architecture/permission-policy-design.md; docs/architecture/hook-runtime-expansion-design.md).
 import { bindAveHomeAuthority, publishAveHomeAuthority } from "../shared/ave-home-authority.js";
-import { HookMatcherError, type DiscoveredHook } from "./hook-discovery.js";
+import { HookMatcherError, reportExtensionHooksOff, type DiscoveredHook } from "./hook-discovery.js";
 import { lifecycleMatcherSubject } from "./hook-contract.js";
 import {
   buildHookRegistry,
@@ -160,7 +160,8 @@ export class ScriptHookManager {
   preparePluginGeneration(
     projections: readonly PreparedPluginHookProjection[],
     trust: PluginHookTrustStore,
-    owner?: { pluginId: string; generationId: string },
+    /** `name`: what the extension is called on its page. */
+    owner?: { pluginId: string; generationId: string; name?: string },
   ): PreparedPluginHookGenerationPublication {
     for (const projection of projections) {
       if (!projection.owner.activationId) {
@@ -180,8 +181,12 @@ export class ScriptHookManager {
     generations.add(`${pluginId}\0${generationId}`);
     // Only this generation's registries: publish applies them to the live map so another plugin published in between is kept.
     const replacements = new Map<string, readonly HookRegistryEntry[]>();
+    const changed: PreparedPluginHookProjection[] = [];
     for (const projection of projections) {
-      if (!trust.isApproved(projection)) continue;
+      if (!trust.isApproved(projection)) {
+        if (trust.changedSince(projection) !== undefined) changed.push(projection);
+        continue;
+      }
       const entries = buildHookRegistry([], projection.entries).map((entry) => ({
         ...entry,
         id: `plugin:${projection.owner.pluginId}:${projection.owner.localId}:${entry.id.slice("config:".length)}`,
@@ -218,6 +223,13 @@ export class ScriptHookManager {
           this.pluginRegistries = next;
           this.generation += 1;
           published = true;
+        });
+        const first = changed[0]?.owner;
+        if (first) reportExtensionHooksOff(first.pluginId, first.generationId, {
+          extension: owner?.name ?? first.pluginId.slice(first.pluginId.lastIndexOf("/") + 1),
+          version: first.pluginVersion,
+          // A package numbers its hooks; an extension names them.
+          hooks: changed.flatMap(({ owner: { localId }, entries }) => entries.slice(0, 1).map(({ event }) => /^\d+$/u.test(localId) ? { event } : { name: localId, event })),
         });
       },
     });

@@ -496,7 +496,6 @@ describe.runIf(process.platform === "win32")("contained git discovery", () => {
           return;
         }
 
-        const commandLine = vi.spyOn(mxc, "powerShellMxcCommandLine");
         const { gate } = cardGate("allow-once");
         try {
           const permissions = new PermissionManager(join(directory, "permissions.json"));
@@ -511,15 +510,13 @@ describe.runIf(process.platform === "win32")("contained git discovery", () => {
               permissionContext: { trustOrigin: "llm-tool-arg", approvalSurface: "interactive", additionalDirectories: [parent] } },
           );
           if (batch.outcome !== "completed") throw new Error(`Unexpected batch outcome: ${batch.outcome}`);
-          // The proof needs each operand under the project in both spellings, so an alias project falls back to the
-          // dynamic-path block as on main and no prepared child is launched.
           const content = batch.results[0]?.content;
-          expect(batch.results[0]?.is_error, content).toBe(true);
-          expect(content).toContain("dynamic path argument is not allowed");
-          expect(commandLine.mock.calls.some(([, command]) => command.includes("throw 'PowerShell path value changed'"))).toBe(false);
-          expect(transport.mock.calls.some(([request]) => request.process.env.some(entry => entry.startsWith("GIT_CEILING_DIRECTORIES=")))).toBe(false);
+          expect(batch.results[0]?.is_error ?? false, content).toBe(false);
+          expect(content).toContain("prepared-read-control");
+          const request = transport.mock.lastCall?.[0];
+          expect(request?.process.env).toContain(`GIT_CEILING_DIRECTORIES=${parent}`);
+          expect(request?.filesystem.deniedPaths).toContain(marker);
         } finally {
-          commandLine.mockRestore();
           gate.disposeAll();
         }
       } finally {
@@ -586,8 +583,8 @@ describe.runIf(process.platform === "win32")("contained git discovery", () => {
     expect(existsSync(join(project, ".git"))).toBe(false);
   });
 
-  it.for(["ordinary", "protected scan"] as const)("refuses creating a vacant ancestor marker and keeps the tripwire with %s launch", timeout,
-    async (mode, { skip }) => {
+  it("refuses creating a vacant ancestor marker and keeps the tripwire", timeout,
+    async ({ skip }) => {
       await ready(skip);
       const parent = realpathSync(mkdtempSync(join(base, "vacant-ancestor-")));
       const project = join(parent, "project");
@@ -616,7 +613,6 @@ describe.runIf(process.platform === "win32")("contained git discovery", () => {
             env: { SYSTEMROOT: systemRoot, LOCALAPPDATA: project, HOME: project, USERPROFILE: project },
             timeoutMs: TOOL_TIMEOUT_POLICY.shellDefaultMs, exists: existsSync,
             gitDiscovery: { project, vacantWriteDenies: [projectMarker] },
-            ...(mode === "protected scan" ? { protectedReadScan: { deadline: performance.now() + TOOL_TIMEOUT_POLICY.shellDefaultMs } } : {}),
           }, lifecycle);
           await check(launch);
           return launch;
@@ -984,6 +980,35 @@ describe.runIf(process.platform === "win32")("contained git discovery", () => {
     // The refused move may leave an empty directory skeleton at the writable destination; no metadata file reaches it.
     const moved = existsSync(destination) ? readdirSync(destination, { recursive: true, withFileTypes: true }) : [];
     expect(moved.filter(entry => !entry.isDirectory()).map(entry => entry.name), measured.output).toEqual([]);
+  });
+
+  it("keeps a tracked file behind a deny rule closed to the git reads", timeout, async ({ skip }) => {
+    await ready(skip);
+    const project = join(base, "denied-tracked-file");
+    const [denied, open] = [join(project, "denied.txt"), join(project, "open.txt")];
+    const [kept, shown] = [randomUUID(), randomUUID()];
+    mkdirSync(project);
+    git(project, "init", "-q");
+    for (const file of [denied, open]) writeFileSync(file, "first\n");
+    git(project, "add", ".");
+    git(project, "commit", "-q", "-m", "first version");
+    writeFileSync(denied, `${kept}\n`);
+    writeFileSync(open, `${shown}\n`);
+    await osSandbox.resetOsSandbox();
+    try {
+      await osSandbox.initializeOsSandbox({ allowedDomains: [], windows: { externalConfinement: true }, denyRead: [denied] }, async () => false);
+      const outputs: Record<string, string> = {};
+      for (const command of ["git status --short", "git log -p -1", "git diff", "git diff -- open.txt", "git grep -h -e - -- denied.txt", "git -C . diff", "Get-Content denied.txt"]) {
+        outputs[command] = (await run(project, command)).output;
+        expect(outputs[command], command).not.toContain(kept);
+      }
+      expect(outputs["git status --short"]).toContain("open.txt");
+      expect(outputs["git log -p -1"]).toContain("first version");
+      expect(outputs["git diff -- open.txt"]).toContain(shown);
+    } finally {
+      await osSandbox.resetOsSandbox();
+      started = undefined;
+    }
   });
 
 });

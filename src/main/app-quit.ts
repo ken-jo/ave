@@ -1,5 +1,6 @@
 import { activeIndexPublication } from "../memory/session-index-queue.js";
 import { runWithAbortableDeadline } from "../shared/abortable-deadline.js";
+import { sessionCore } from "./session-runtime.js";
 import { windowsQueryCore } from "./windows-paths/query-core.js";
 import { getServiceShutdown, requireServiceShutdown } from "./service-shutdown.js";
 import type { BootHost } from "../boot/host-runtime.js";
@@ -231,10 +232,10 @@ export async function runIncompleteBootShutdown(host: BootHost | undefined = shu
 // This private child is outside the managed process pool. Even when an
 // earlier shutdown stage hangs, retire its restart authority on the deadline.
 function stopQueriesOnAbort(signal: AbortSignal): void {
-  const queries = windowsQueryCore();
+  const queries = sessionCore();
   if (!queries) return;
   const stop = () => {
-    void queries.shutdown()?.catch(() => log.warn("shutdown: Windows query service did not confirm exit"));
+    void queries.shutdown()?.catch(() => log.warn("shutdown: session service did not confirm exit"));
   };
   if (signal.aborted) stop();
   else signal.addEventListener("abort", stop, { once: true });
@@ -261,7 +262,7 @@ async function cleanupIncompleteBoot(host: BootHost | undefined, signal: AbortSi
     () => bootPluginShutdown?.stopRuntime(signal),
     () => closeMarketplace?.(),
     () => settleSessionIndex(signal),
-    () => windowsQueryCore()?.shutdown(),
+    () => sessionCore()?.shutdown(),
     () => getServiceShutdown()?.stopHostDocumentEngineSessions(),
     () => getServiceShutdown()?.stopSubscriptionRuntimes(),
     () => disposeBrowserUploads(),
@@ -436,7 +437,7 @@ export async function runAppShutdownCleanup(options: {
         shutdownFailed = true;
         shutdownFailure = error;
       } finally {
-        const queries = windowsQueryCore();
+        const queries = sessionCore();
         if (queries) {
           try { await queries.shutdown(); } catch (error) {
             shutdownFailure = shutdownFailed ? new AggregateError([shutdownFailure, error], "Core shutdown failed") : error;

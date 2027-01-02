@@ -1,18 +1,21 @@
+import { SessionOwnerLostError } from "./host-exit-abort.js";
+import type { RecoveryCopyWriter } from "../lib/recovery-copy.js";
 import { createHash } from "node:crypto";
 import { isValidSessionId } from "./session-id.js";
 import { check, runChecksAsync, runChecksSync, type Checks } from "./sync-async-checks.js";
 import { AsyncLocalStorage } from "node:async_hooks";
+import { sessionCore } from "../main/session-runtime.js";
 import { windowsQueryCore } from "../main/windows-paths/query-core.js";
 import { CoreProtocolError } from "../core-protocol/errors.js";
 import { commitWindowsCoreReplacement, fitsNativePermissionsWrite, type WindowsConfigurationReplacement } from "./ave-home-configuration-rename.js";
 import { getWindowsPathFactsWorkerEntry, readWindowsInspectionConfiguration, renameWindowsConfiguration, withWindowsDesktopPathFacts, withWindowsPathInspection } from "./windows-boot-path-facts.js";
 import { TOOL_TIMEOUT_POLICY } from "./tool-timeout-policy.js";
 import { acquireWindowsHomeRoot, acquireWindowsPinnedDirectory, strictHomeDacl } from "./windows-home-effect.js";
-import { type BigIntStats, closeSync, constants, fstatSync, lstatSync, openSync } from "node:fs";
+import { type BigIntStats, closeSync, constants, fstatSync, lstatSync, openSync, readdirSync } from "node:fs";
 import type { FileHandle } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
 import { readConfigurationDescriptor } from "./windows-paths/configuration-read.js";
-import { createSerialQueue, type SerialQueue, withInProcessFileQueue } from "../lib/with-file-lock.js";
+import { createSerialQueue, type SerialQueue, withFileLock, withInProcessFileQueue } from "../lib/with-file-lock.js";
 import { withDirectoryMutationObserver } from "../lib/directory-mutation-observer.js";
 import {
   assertAveHomeRootWritable, aveHome, aveHomeConfigurationDirectory, aveHomeRefusalReason, AVE_HOME_CONFIGURATION_DIRECTORY, AVE_HOME_CONFIGURATION_MARKER, AVE_HOME_TRUST_MANIFEST,
@@ -31,6 +34,7 @@ import { openWindowsConfigurationHandles, windowsConfigurationDirectoryEntries, 
 const OWNERSHIP_KEY = Symbol.for("ave.configuration-ownership");
 interface ConfigurationOwnership {
   owner: { hasSingleInstanceLock(): boolean; hasProfileReader?(): boolean } | undefined;
+  turnScope?: AbortController;
   busyHomes: Map<string, number>;
   queues: Map<string, SerialQueue>;
 }
@@ -47,8 +51,12 @@ export class AveHomeConfigurationNotOwnerError extends Error {
 }
 
 export function setAveHomeConfigurationOwner(owner: ConfigurationOwnership["owner"]): void {
-  if (ownership.owner !== owner) revokeWindowsConfigurationRenames();
+  if (ownership.owner === owner) return;
+  revokeWindowsConfigurationRenames();
+  const prior = ownership.turnScope;
+  ownership.turnScope = undefined;
   ownership.owner = owner;
+  prior?.abort(new AveHomeConfigurationNotOwnerError());
 }
 
 export function isAveHomeConfigurationOwner(): boolean {
@@ -277,9 +285,81 @@ export async function withRestoredSessionOwner<T>(home: string, id: string, run:
   });
 }
 
+/** Main, side and child conversations all use the primary profile's runtime.
+ * No selected owner is different from an owner still entering or restoring. */
+export function sessionTurnOwnerSignal(): AbortSignal | undefined {
+  const core = sessionCore();
+  if (!core) return;
+  try {
+    if (core === windowsQueryCore() && bindSessionAuthority(aveHome())?.core !== core) throw new Error("Unverified profile");
+    return AbortSignal.any([core.profileSignal, retainedSessionLock()]);
+  } catch { /* Refuse this turn without waiting for a replacement. */ }
+  return AbortSignal.abort(new SessionOwnerLostError("Profile owner unavailable"));
+}
+
+/** A paused core can resume on keyboard input only under the original host lock. */
+export function sessionTurnOwnerPaused(): boolean {
+  const core = sessionCore();
+  if (!core?.canResumeOnInput) return false;
+  try {
+    if (core === windowsQueryCore() && captureSessionAuthority(aveHome())?.core !== core) return false;
+    return !retainedSessionLock().aborted;
+  } catch {
+    return false;
+  }
+}
+
+/** A replacement process may reacquire the profile only while the host
+ * retains its original reader. Changing the host ends this lifetime too. */
+export function retainedSessionLock(): AbortSignal {
+  if (!ownership.owner?.hasProfileReader?.()) throw new Error("Session owner unavailable");
+  ownership.turnScope ??= new AbortController();
+  return ownership.turnScope.signal;
+}
+
+/** Only an unstarted keyboard send can wait across a writer restart. The
+ * original host must have retained the profile reader throughout the gap. */
+export async function restoreSessionInputOwner(checkInput: () => void, signal?: AbortSignal): Promise<AbortSignal> {
+  const core = sessionCore();
+  const epoch = core?.profileEpoch;
+  if (!core || epoch === undefined) throw new Error("Session owner unavailable");
+  const scope = captureSessionAuthority(aveHome());
+  if (core === windowsQueryCore() && scope?.core !== core) throw new Error("Unverified profile");
+  const host = retainedSessionLock();
+  const live = signal ? AbortSignal.any([host, signal]) : host;
+  const check = () => {
+    live.throwIfAborted();
+    checkInput();
+    scope?.verifyOwner();
+    if (core !== sessionCore() || !ownership.owner?.hasProfileReader?.()) throw new Error("Session owner unavailable");
+  };
+  check();
+  if (!await core.recoverForInput(live, check) || core.profileEpoch === epoch || core.profileEpoch === undefined) {
+    throw new Error("Session owner unavailable");
+  }
+  check();
+  scope?.current();
+  return AbortSignal.any([core.profileSignal, host]);
+}
+
 /** Whether the Rust core is the only writer of this home's conversations. */
 export function hasWindowsSessionOwner(home: string): boolean {
   return windowsQueryCore() !== undefined && home === aveHome();
+}
+
+export const sessionTurnOwner = Object.freeze({ begin: beginOwnedSessionTurn, signal: sessionTurnOwnerSignal });
+
+function beginOwnedSessionTurn(home: string, sessionId: string, stop?: AbortSignal) {
+  const core = sessionCore();
+  if (!core) return;
+  if (core === windowsQueryCore()) {
+    if (!bindSessionAuthority(home)) return;
+  } else {
+    if (home !== aveHome()) return;
+    retainedSessionLock().throwIfAborted();
+  }
+  if (!isValidSessionId(sessionId)) throw new Error("Invalid session destination");
+  return core.beginTurn(sessionId, stop);
 }
 
 export function bindWindowsSessionSearch(home: string) {
@@ -309,7 +389,8 @@ function sessionPublisher(scope: NonNullable<ReturnType<typeof bindSessionAuthor
     assertWritable?.();
   };
   // One fresh no-follow chain per attempt, held through the live grant.
-  const publish = (target: string, body: string, packet: (retry: boolean) => string, stream = false, receipt?: (text: string) => void, upload = body) => {
+  const publish = (target: string, body: string | Uint8Array, packet: (retry: boolean) => string, stream = false,
+    receipt?: (text: string) => void, upload = typeof body === "string" ? body : undefined) => {
     let retry = false;
     const commit = (claim: Int32Array) => guardAtomicWritePhase(target, async () => {
       const message = packet(retry);
@@ -376,15 +457,72 @@ export function bindWindowsSearchRepair(home: string, prior = "") {
   };
 }
 
+function recoveryProof(first: string, destination: string, before: string | null, original: Uint8Array) {
+  const slot = [first, `${first}.2`, `${first}.3`].indexOf(destination) + 1;
+  if (!slot || !before) throw new Error("Invalid session recovery destination");
+  const prior = regularIdentity(destination);
+  const digest = createHash("sha256").update(original).digest("base64");
+  return [String(slot), before, prior ?? "", String(original.byteLength), digest];
+}
+
+export function bindWindowsSessionRecovery(
+  home: string, id: string, kind: "session" | "metadata", writable: () => void,
+): RecoveryCopyWriter | undefined {
+  const owner = bindSessionOwner(home, id, writable);
+  if (!owner) return;
+  const { current, seal, publish } = owner;
+  const sessions = join(home, "sessions");
+  const directory = join(sessions, id);
+  const first = join(directory, kind === "session" ? "original.damaged-jsonl" : "record.damaged.bak");
+  const source = join(sessions, id + (kind === "session" ? ".jsonl" : ".meta.json"));
+  const parent = journalDirectory(sessions);
+  const before = regularIdentity(source);
+  if (!parent || !before) throw new Error("Unverified recovery source");
+  return {
+    holdDirectory() {
+      current();
+      const folder = journalDirectory(directory);
+      const held = folder && acquireWindowsPinnedDirectory(directory, folder);
+      if (!held) throw new Error("Unverified recovery folder");
+      return {
+        verify() {
+          current();
+          if (!held.matches()) throw new Error("Recovery folder changed");
+        },
+        close: held.close,
+      };
+    },
+    async write(destination, original) {
+      current();
+      const folder = journalDirectory(directory);
+      if (!folder) throw new Error("Unverified recovery folder");
+      const proof = recoveryProof(first, destination, before, original);
+      const copy = [`${kind}-copy-v1`, seal.sid, seal.rootIdentity, parent, id, folder, ...proof].join("\n");
+      await publish(destination, original, () => copy);
+    },
+  };
+}
+
 export function bindWindowsActiveSession(home: string, target: string) {
   const authority = bindSessionAuthority(home);
   if (!authority) return;
   if (target !== join(home, "sessions", ".active-session.json")) throw new Error("Invalid active session destination");
   const { seal, current, publish } = sessionPublisher(authority);
-  return (body: string) => withSessionOwnerLock(target, current, async parent => {
+  return (body: string, preserve: (copy: RecoveryCopyWriter) => Promise<void>) => withSessionOwnerLock(target, current, async parent => {
     const before = regularIdentity(target);
     const bytes = Buffer.byteLength(body);
     if (!bytes || bytes > 1024 * 1024) throw new Error("Invalid active session document");
+    // Keep the same source stamp from the first inspection through both grants.
+    // Only a slot number and the expected digest cross the channel, never the damaged bytes.
+    await preserve({
+      async write(destination, original) {
+        current();
+        const proof = recoveryProof(`${target}.damaged.bak`, destination, before, original);
+        const copy = ["active-copy-v1", seal.sid, seal.rootIdentity, parent, ...proof].join("\n");
+        await publish(destination, original, () => copy);
+      },
+    });
+    current();
     const hash = createHash("sha256").update(body).digest("base64");
     const message = ["active-v1", seal.sid, seal.rootIdentity, parent, before ?? "", String(bytes), hash, body].join("\n");
     await publish(target, body, () => message);
@@ -439,6 +577,36 @@ export function bindWindowsDeletionMarker(home: string, sessionId: string) {
   return { mark: () => update("mark"), clear: () => update("clear") };
 }
 
+// A crashed checkpoint writer can leave the lease directory beside its
+// snapshot. Only the ordinary writer lock may decide whether that lease expired.
+function checkpointLeases(folder: string, names: string[]) {
+  const files = new Map<string, string>();
+  const locks = new Map<string, string>();
+  for (const name of names) {
+    const path = join(folder, name);
+    if (name.endsWith(".lock")) {
+      const match = /^([1-9]\d*)\.jsonl\.lock$/u.exec(name);
+      if (!match || !Number.isSafeInteger(Number(match[1]))) throw new Error("Unknown checkpoint lease");
+      const stamp = journalDirectory(path, true);
+      const held = stamp && acquireWindowsPinnedDirectory(path, stamp.slice(0, stamp.lastIndexOf(":")));
+      if (!held) throw new Error("Unverified checkpoint lease");
+      try {
+        if (readdirSync(path).length || !held.matches()) throw new Error("Unverified checkpoint lease");
+        locks.set(path, stamp);
+      } finally {
+        held.close();
+      }
+    } else {
+      // Keep the native allowlist authoritative for regular entries, including
+      // staging files left by the same interrupted write.
+      const stamp = regularIdentity(path);
+      if (!stamp) throw new Error("Checkpoint disappeared");
+      files.set(name, stamp);
+    }
+  }
+  return { files, locks };
+}
+
 /** A missing file is a precondition, never permission to remove an entry
  * that appears while artifact cleanup is suspended. */
 export function bindWindowsSessionDeletion(home: string, sessionId: string) {
@@ -452,12 +620,107 @@ export function bindWindowsSessionDeletion(home: string, sessionId: string) {
   const parent = journalDirectory(sessions);
   const directory = journalDirectory(checkpoints);
   if (!parent) throw new Error("Unverified session deletion");
-  const message = ["session-delete-v1", seal.sid, seal.rootIdentity, parent, sessionId,
+  // Seal the folder before any other artifact cleanup awaits. Absence is a precondition too.
+  const checkpointPath = join(checkpoints, sessionId);
+  const folder = directory ? journalDirectory(checkpointPath, true) : "";
+  const artifacts = join(sessions, sessionId);
+  const data = journalDirectory(artifacts, true);
+  const sidecars = (root: string, name: string) => {
+    const key = journalDirectory(root);
+    return [key, key ? journalDirectory(join(root, name), true) : ""];
+  };
+  const header = ["session-delete-v2", seal.sid, seal.rootIdentity, parent, sessionId,
     regularIdentity(join(sessions, `.${sessionId}.deleted`)), directory,
     directory ? regularIdentity(join(checkpoints, `${sessionId}.transfer`)) : "",
-    regularIdentity(join(sessions, `${sessionId}.meta.json`)), regularIdentity(transcript),
-  ].join("\n");
-  return () => publish(transcript, "", () => message);
+    regularIdentity(join(sessions, `${sessionId}.meta.json`)), regularIdentity(transcript)];
+  const sidecarProofs = [data, data ? regularIdentity(join(artifacts, "turn-inflight.json")) : "",
+    ...sidecars(join(home, "diff-cache"), sessionId),
+    ...sidecars(join(home, "safety-filter"), createHash("sha256").update(sessionId).digest("hex").slice(0, 32))];
+  return async () => {
+    let expected = folder;
+    if (folder) {
+      current();
+      const held = acquireWindowsPinnedDirectory(checkpointPath, folder.slice(0, folder.lastIndexOf(":")));
+      if (!held) throw new Error("Unverified checkpoint directory");
+      try {
+        const names = readdirSync(checkpointPath);
+        if (names.some(name => name.endsWith(".lock"))) {
+          const { files, locks } = checkpointLeases(checkpointPath, names);
+          if (journalDirectory(checkpointPath, true) !== folder) throw new Error("Checkpoint directory changed");
+          for (const [lock, stamp] of locks) {
+            const target = lock.slice(0, -".lock".length);
+            let prior = stamp;
+            const verify = bindAveHomeAuthority(target, home, () => {
+              current();
+              if (!held.matches()) throw new Error("Checkpoint directory changed");
+              // The same lease must survive through the stale check. Once
+              // removed, the lock library creates and releases its own lease.
+              const now = journalDirectory(lock, true);
+              if (prior && now && now !== prior) throw new Error("Checkpoint lease changed");
+              if (!now) prior = "";
+            });
+            await withFileLock(target, async () => { verify(); }, {
+              createTarget: false, retries: 0, beforeCoordination: verify,
+            });
+          }
+          // Reclaiming a lease advances the folder clock. Do not adopt any
+          // other change across those awaits, including a new snapshot.
+          current();
+          expected = journalDirectory(checkpointPath, true);
+          const remaining = readdirSync(checkpointPath);
+          if (!expected || !held.matches() || remaining.length !== files.size
+            || remaining.some(name => !files.has(name) || files.get(name) !== regularIdentity(join(checkpointPath, name)))
+            || journalDirectory(checkpointPath, true) !== expected) throw new Error("Checkpoint directory changed");
+        }
+      } finally {
+        held.close();
+      }
+    }
+    const message = [...header, expected, ...sidecarProofs].join("\n");
+    return publish(transcript, "", () => message);
+  };
+}
+
+/** Capture the complete destination under its lock before preparing any
+ * message artifacts. Only the writer of that generation can publish it. */
+export function bindWindowsCheckpointSnapshot(home: string, id: string, number: number, path: string, writable: () => void) {
+  const authority = bindSessionAuthority(home);
+  if (!authority) return;
+  const epoch = authority.core.profileEpoch;
+  const scope = sessionPublisher(authority, () => {
+    if (epoch === undefined || epoch !== authority.core.profileEpoch) throw new Error("Checkpoint owner changed");
+    writable();
+  });
+  const { seal, publish } = scope;
+  const sessions = join(home, "sessions");
+  const checkpoints = join(sessions, ".checkpoints");
+  const folder = join(checkpoints, id);
+  if (!isValidSessionId(id) || !Number.isSafeInteger(number) || number < 1 || path !== join(folder, `${number}.jsonl`)) {
+    throw new Error("Invalid checkpoint destination");
+  }
+  const destination = () => {
+    scope.current();
+    const parents = checkpointParents(sessions, checkpoints, folder);
+    return [parents[0], id, parents[1], parents[2], number, regularIdentity(path) ?? ""].join("\n");
+  };
+  const expected = destination();
+  return (lines: string) => {
+    const bytes = Buffer.byteLength(lines);
+    const stream = bytes > 1024 * 1024;
+    if (!lines.endsWith("\n")) throw new Error("Invalid checkpoint framing");
+    const header = [stream ? "snapshot-stream-v1" : "snapshot-v1", seal.sid, seal.rootIdentity, expected,
+      bytes, createHash("sha256").update(lines).digest("base64")].join("\n");
+    return publish(path, lines, () => {
+      if (expected !== destination()) throw new Error("Checkpoint changed during preparation");
+      return stream ? header : `${header}\n${lines}`;
+    }, stream);
+  };
+}
+
+function checkpointParents(sessions: string, checkpoints: string, folder: string): string[] {
+  const identities = [sessions, checkpoints, folder].map(path => journalDirectory(path));
+  if (identities.some(item => !item)) throw new Error("Unverified checkpoint identity");
+  return identities;
 }
 
 /** Seal the exact target before any asynchronous metadata write. A retry
@@ -469,11 +732,7 @@ export function bindWindowsCheckpointRetirement(home: string, sessionId: string,
   const sessions = join(home, "sessions");
   const checkpoints = join(sessions, ".checkpoints");
   const folder = join(checkpoints, sessionId);
-  const parents = () => {
-    const identities = [sessions, checkpoints, folder].map(journalDirectory);
-    if (identities.some(item => !item)) throw new Error("Unverified checkpoint identity");
-    return identities;
-  };
+  const parents = () => checkpointParents(sessions, checkpoints, folder);
   const publishMarker: ArchiveMarkerWriter = (target, marker) => {
     current();
     const number = marker.compactNum;
@@ -603,11 +862,11 @@ export function bindWindowsSessionAppend(home: string, sessionId: string, target
   };
 }
 
-function journalDirectory(path: string): string {
-  const item = windowsHandleMetadata(path);
+function journalDirectory(path: string, withClock = false): string {
+  const item = windowsHandleMetadata(path, withClock);
   if (!item && !lstatSync(path, { throwIfNoEntry: false })) return "";
-  if (!item || (item.attributes & 0x410) !== 0x10) throw new Error("Unverified journal directory");
-  return windowsObjectKey(item);
+  if (!item || (item.attributes & 0x410) !== 0x10 || (withClock && !item.changeTime)) throw new Error("Unverified journal directory");
+  return withClock ? `${windowsObjectKey(item)}:${item.changeTime}` : windowsObjectKey(item);
 }
 
 /** The result text and its recovery metadata must spend one grant. The core
