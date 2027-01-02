@@ -2226,7 +2226,7 @@ export class SessionRepository {
     return this.loadSessionWithSource(sessionId)?.messages ?? null;
   }
 
-  async loadChildForResume(sessionId: string): Promise<unknown[] | null> {
+  async loadChildForResume(sessionId: string, metadata: SessionMetadata): Promise<unknown[] | null> {
     if (!isValidSessionId(sessionId) || this.isIsolatedChild(sessionId)) return null;
     if (this.isLargeSession(sessionId)) throw new RangeError("Large session requires paged history or verified resume");
     let bytes: Buffer;
@@ -2238,7 +2238,7 @@ export class SessionRepository {
     }
     const messages: unknown[] = [];
     if (readChildTranscript(bytes, messages).torn) await this.keepDamagedOriginal(sessionId, bytes);
-    return this.recoverSessionRows(sessionId, messages).messages;
+    return this.recoverSessionRows(sessionId, messages, () => metadata).messages;
   }
 
   loadSessionForUsage(sessionId: string, previousVersion?: string):
@@ -2573,7 +2573,7 @@ export class SessionRepository {
       let safe: SessionMetadata;
       const source = typeof change === "function" ? fileVersion(targetPath) : undefined;
       // Even fresh-id creation must not replace an unreadable sidecar.
-      const raw = this.readMetadataForUpdate(targetPath);
+      const raw = this.readMetadataObject(targetPath);
       if (typeof change === "function") {
         const current = raw === null ? null : normalizeSessionMetadata(raw);
         // Keep fields written by newer clients opaque. toolHelp is a known,
@@ -2707,7 +2707,7 @@ export class SessionRepository {
     }
     const before = marker ? lstatSync(targetPath, { bigint: true, throwIfNoEntry: false }) : undefined;
     try {
-      return this.readMetadataForUpdate(targetPath);
+      return this.readMetadataObject(targetPath);
     } catch (error) {
       if (!marker || !(error instanceof SessionMetadataCorruptError) || !error.malformedJson
         || !before?.isFile() || before.nlink !== 1n || versionOf(before) !== fileVersion(targetPath)
@@ -2739,7 +2739,7 @@ export class SessionRepository {
     return count;
   }
 
-  protected readMetadataForUpdate(targetPath: string): Record<string, unknown> | null {
+  protected readMetadataObject(targetPath: string): Record<string, unknown> | null {
     const raw = readUtf8FileIfPresent(targetPath);
     return raw === null ? null : parseSessionMetadataObject(raw);
   }
@@ -2891,6 +2891,28 @@ export class SessionRepository {
     return readUtf8FileIfPresent(path) !== null;
   }
 
+  // Resume must distinguish a retryable read failure from a missing or invalid child.
+  // Read through the platform parser used for locked updates, without logging file contents.
+  readChildResumeMetadata(sessionId: string):
+    | { metadata: SessionMetadata }
+    | { failure: "missing" | "isolated" | "damaged" | "locked" | "unreadable" } {
+    if (!isValidSessionId(sessionId)) throw new Error("Invalid child session ID");
+    let raw: Record<string, unknown> | null;
+    try {
+      if (this.isIsolatedChild(sessionId)) return { failure: "isolated" };
+      raw = this.readMetadataObject(join(this.sessionsDir, sessionId + ".meta.json"));
+    } catch (error) {
+      if (error instanceof SessionMetadataCorruptError) return { failure: "damaged" };
+      return { failure: (error as NodeJS.ErrnoException)?.code === "EBUSY" ? "locked" : "unreadable" };
+    }
+    if (raw === null) return { failure: "missing" };
+    try {
+      return { metadata: normalizeSessionMetadata(raw) };
+    } catch {
+      return { failure: "damaged" };
+    }
+  }
+
   loadSessionMetadata(sessionId: string): SessionMetadata | null {
     if (this.isIsolatedChild(sessionId)) return null;
     if (!isValidSessionId(sessionId)) {
@@ -2898,9 +2920,8 @@ export class SessionRepository {
     }
     const path = join(this.sessionsDir, `${sessionId}.meta.json`);
     try {
-      const raw = readUtf8FileIfPresent(path);
-      if (raw === null) return null;
-      return normalizeSessionMetadata(parseSessionMetadataObject(raw));
+      const raw = this.readMetadataObject(path);
+      return raw === null ? null : normalizeSessionMetadata(raw);
     } catch {
       log.warn({ sessionId }, "Could not read session metadata");
       return null;

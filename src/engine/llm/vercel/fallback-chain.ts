@@ -449,8 +449,12 @@ export async function* streamWithFallback(
   if (routes.length < chain.length) {
     log.warn(`fallback: ${chain.length - routes.length} configured route(s) withheld after the first model turn: not marked for mid-conversation use, or no fallback notice for this caller`);
   }
+  // A retired fallback can leave an older 503 as the final error after an uncertain attempt.
+  let lastErr = previousFailure?.error;
+  if (history.uncertain && lastErr instanceof RetryableStreamEventError && confirmedUnavailable(lastErr.event)) {
+    lastErr = new RetryableStreamEventError({ ...lastErr.event, uncertainPriorAttempt: true });
+  }
   // Subscription retries never construct API-key fallbacks; retain the structured event on exhaustion.
-  const lastErr = previousFailure?.error;
   if (primary.subscriptionRuntime && lastErr instanceof RetryableStreamEventError) {
     yield lastErr.event;
     return;

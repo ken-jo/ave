@@ -753,7 +753,7 @@ export class WindowsSessionRepository extends SessionRepository {
     };
   }
 
-  protected override readMetadataForUpdate(targetPath: string): Record<string, unknown> | null {
+  protected override readMetadataObject(targetPath: string): Record<string, unknown> | null {
     return readSessionMetadataObject(targetPath);
   }
 
@@ -814,21 +814,4 @@ export class WindowsSessionRepository extends SessionRepository {
       throw new Error("invalid session metadata for search");
     }
   }
-
-  override loadSessionMetadata(sessionId: string): SessionMetadata | null {
-    if (this.isIsolatedChild(sessionId)) return null;
-    if (!isValidSessionId(sessionId)) {
-      throw new Error(`loadSessionMetadata: invalid sessionId "${sessionId}"`);
-    }
-    const path = join(this.sessionsDir, `${sessionId}.meta.json`);
-    try {
-      const parsed = readSessionMetadataObject(path);
-      return parsed === null ? null : normalizeSessionMetadata(parsed);
-    } catch (err) {
-      // Warn on metadata parse or I/O failures while retaining the null return contract.
-      log.warn(`loadSessionMetadata failed for ${sessionId}: %s`, (err as Error).message);
-      return null;
-    }
-  }
-
 }

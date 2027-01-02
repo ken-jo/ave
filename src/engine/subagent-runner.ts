@@ -4116,12 +4116,17 @@ export class SubAgentRunner {
       }
     }
 
-    const meta = this.deps.subAgentMemoryManager.sessions.loadSessionMetadata(resumeId);
-    if (meta === null) {
-      return refuseStructurally(
-        'sub-agent resume: no session metadata for "' + resumeId + '"',
-      );
+    const read = this.deps.subAgentMemoryManager.sessions.readChildResumeMetadata(resumeId);
+    if ("failure" in read) {
+      log.warn({ sessionId: resumeId, reason: read.failure }, "Sub-agent resume metadata read failed");
+      if (read.failure === "locked" || read.failure === "unreadable") {
+        return finishAttemptFailure(`sub-agent resume: session metadata ${read.failure}; retry later`);
+      }
+      return refuseStructurally(read.failure === "missing"
+        ? 'sub-agent resume: no session metadata for "' + resumeId + '"'
+        : `sub-agent resume: session metadata ${read.failure}`);
     }
+    const meta = read.metadata;
     if (meta.sessionKind !== "subagent") {
       return refuseStructurally(
         'sub-agent resume: session "' + resumeId
@@ -4327,7 +4332,7 @@ export class SubAgentRunner {
     }
     let loaded: boolean;
     try {
-      loaded = await child.loadSession(resumeId);
+      loaded = await child.loadSession(resumeId, undefined, meta);
     } catch (error) {
       if (!(error instanceof SessionTranscriptCorruptError)) throw error;
       return finishReadFailure("sub-agent resume: damaged session history; original preserved", "invalid");

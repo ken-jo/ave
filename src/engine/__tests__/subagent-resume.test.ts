@@ -167,6 +167,12 @@ describe("SubAgentRunner.resume — re-hydration (PR-C)", () => {
     return { toolRegistry, subStore, runner };
   }
 
+  function metadataReads(sessions: MemoryManager["sessions"]) {
+    const reader = sessions as unknown as { readMetadataObject(path: string): Record<string, unknown> | null };
+    const read = reader.readMetadataObject.bind(reader);
+    return { read, reads: vi.spyOn(reader, "readMetadataObject") };
+  }
+
   function cleanSpawnProvider(): ScriptedProvider {
     return new ScriptedProvider(endTurnScript("spawn answer"));
   }
@@ -3224,6 +3230,94 @@ describe("SubAgentRunner.resume — re-hydration (PR-C)", () => {
     const resumed = await runner.resume("sub-e3b0c442-1290299c-2a39-42ea-8bf7-ae2f8e44adc7", "continue", "x");
     expect(resumed.ok).toBe(false);
     expect(resumed.error).toMatch(/no session metadata/i);
+    expect(resumed.resumeRefusal).toBe("invalid");
+  });
+
+  it("keeps the validated child kind, route, summary and checkpoint while the metadata file is locked during restore", async () => {
+    const { subStore, runner } = makeNoopRunner();
+    const id = "sub-e3b0c442-76b2a5c4-b846-48a7-9db0-889f91ab7f21";
+    const sessions = subStore.sessions;
+    const chatRoute = { kind: "subscription", provider: "grok-build" } as const;
+    await sessions.saveSessionMetadata(id, {
+      sessionKind: "subagent", subAgentTitle: "waiting", sourceTools: ["noop"], chatRoute,
+      subAgentTaskState: "TASK_STATE_INPUT_REQUIRED", subAgentSuspensionReason: "budget",
+      summaryPreamble: "Stored child summary",
+      checkpoints: [{ id: "checkpoint", compactNum: 1, trigger: "auto-compact", triggeredAt: new Date().toISOString(),
+        ctxUsageAtTrigger: 0.75, messageCountAtTrigger: 1, summary: "Stored child summary" }],
+    });
+    await sessions.saveCheckpointSnapshot(id, 1, [{ role: "user", content: "Original checkpoint request" }]);
+    await sessions.saveSession(id, [{ role: "assistant", content: "Partial answer" }]);
+    const { read, reads } = metadataReads(sessions);
+    let restoring = false;
+    let readsAtRestore = 0;
+    reads.mockImplementation(path => {
+      if (restoring) {
+        throw Object.assign(new Error("temporary lock"), { code: "EBUSY" });
+      }
+      return read(path);
+    });
+    const provider = cleanSpawnProvider();
+    const restoreProvider = patchProvider(provider);
+    let kind: string | undefined;
+    // Observe route selection without requiring credentials for the persisted route.
+    const route = vi.spyOn(ConversationLoop.prototype, "restoreConversationRoute")
+      .mockImplementation(async function (this: ConversationLoop) {
+        readsAtRestore = reads.mock.calls.length;
+        restoring = false;
+        kind = this.sessionKind;
+      });
+    try {
+      const resumed = await runner.resume(id, "continue", "waiting", {
+        onLinked: () => { restoring = true; },
+      });
+      expect(resumed.ok, resumed.error).toBe(true);
+      expect(readsAtRestore).toBe(1);
+      expect(route).toHaveBeenCalledWith(chatRoute, undefined);
+      expect(kind).toBe("subagent");
+      expect(JSON.stringify(provider.observedMessages)).toContain("Stored child summary");
+      expect(JSON.stringify(provider.observedMessages)).toContain("Original checkpoint request");
+    } finally {
+      route.mockRestore();
+      restoreProvider();
+      reads.mockRestore();
+    }
+  });
+
+  it.each(["locked", "damaged"] as const)("refuses %s metadata before linking and never leaks the file", async failure => {
+    const { subStore, runner } = makeNoopRunner();
+    const id = "sub-e3b0c442-76b2a5c4-b846-48a7-9db0-889f91ab7f21";
+    const sessions = subStore.sessions;
+    await sessions.saveSessionMetadata(id, {
+      sessionKind: "subagent", subAgentTitle: "waiting", sourceTools: ["noop"],
+      subAgentTaskState: "TASK_STATE_INPUT_REQUIRED", subAgentSuspensionReason: "budget",
+    });
+    await sessions.saveSession(id, [{ role: "user", content: "Original request" }]);
+    const path = join(tmpHome, "subagent", "sessions", `${id}.meta.json`);
+    if (failure === "damaged") writeFileSync(path, '{"private":"PRIVATE_METADATA');
+    const before = readFileSync(path);
+    const { reads } = metadataReads(sessions);
+    if (failure === "locked") reads.mockImplementationOnce(() => {
+      throw Object.assign(new Error("PRIVATE_METADATA"), { code: "EBUSY" });
+    });
+    const provider = cleanSpawnProvider();
+    const restore = patchProvider(provider);
+    const onLinked = vi.fn();
+    const onError = vi.fn();
+    try {
+      const refused = await runner.resume(id, "continue", "waiting", { onLinked, onError });
+      expect(refused.ok).toBe(false);
+      expect(refused.error).toContain(failure);
+      expect(refused.resumeRefusal).toBe(failure === "locked" ? undefined : "invalid");
+      expect(JSON.stringify([refused, onError.mock.calls])).not.toContain("PRIVATE_METADATA");
+      expect(onLinked).not.toHaveBeenCalled();
+      expect(reads).toHaveBeenCalledTimes(1);
+      expect(readFileSync(path)).toEqual(before);
+      expect(provider.turnsServed).toBe(0);
+      if (failure === "locked") expect((await runner.resume(id, "continue", "waiting")).ok).toBe(true);
+    } finally {
+      reads.mockRestore();
+      restore();
+    }
   });
 
   it("fail-closes on an invalid resumeId shape without throwing", async () => {
