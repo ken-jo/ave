@@ -17,7 +17,7 @@ import { pinSandboxLookups, validateSandboxPath, validateSandboxPaths } from "..
 import type { VerifiedReadPath } from "../permissions/rules/verified-read-inputs.js";
 import { observeWindowsShellDirectories } from "../permissions/admitted-obligation.js";
 import { admitLocalRoute, type LocalEntry, localFs, withLocalityDecision } from "../shared/local-path-io.js";
-import { canonicalizePathForMatch, caseFoldForMatch, foldCanonicalPathSeparators, isConfiguredSessionReadPath, isAdmissionDeniedPath, isDriveRoot, keepProjectEscapes, keepSecretNames, renamedByBackup, createProtectedNameTest, createPermissionPathEvidence, type PermissionPathEvidence } from "../permissions/sensitive-paths.js";
+import { canonicalizePathForMatch, caseFoldForMatch, foldCanonicalPathSeparators, isConfiguredSessionReadPath, isAdmissionDeniedPath, isDriveRoot, keepProjectEscapes, keepSecretNames, namesSecret, renamedByBackup, createProtectedNameTest, createPermissionPathEvidence, type PermissionPathEvidence } from "../permissions/sensitive-paths.js";
 import { fileCompilesMagic, isReadOnlyShellLeaf, longOptionAbbreviates, shortClusterHas } from "../permissions/reviewer/host-risk-inspector.js";
 import { localFilesystemRootKey, pathEffectIsConfined, type PathEffect } from "../permissions/allowed-directories.js";
 import { parseTarListing } from "../shared/shell-tar-listing.js";
@@ -1967,6 +1967,8 @@ function transferOperands(argv: readonly (string | undefined)[], verb: string, d
   const backup = (options.has("backup") || suffix !== undefined) && control !== "none" && control !== "off";
   const backupSuffixes = backup ? [suffix === undefined || suffix === "" || /[\\/]/u.test(suffix) ? defaultSuffix : suffix, ".~1~"] : [];
   if (folders.length === 1) return { sources: words, target: folders[0], folder: "yes", backupSuffixes };
+  // `cp -S FILE TARGET` of macOS: its source is judged where the words are checked.
+  if (verb === "cp" && words.length === 1 && suffix !== undefined) return { sources: [], target: words[0], folder: "look", backupSuffixes };
   // A lone operand of `ln` gets its name in the working directory.
   if (words.length < 2) return { sources: words, folder: "no", backupSuffixes };
   const target = words.at(-1) ?? 0;
@@ -3304,6 +3306,16 @@ function findShellPathPolicyViolationInDecision(
           noteTouches(path.index, from);
           // File-backed options are reads, but can redirect output at runtime.
           if(path.refuseAfterCheck)ambiguousTransferPath();
+        }
+        // On macOS `-S` of `cp` and `install` takes no value, so the word behind it is a file. It counts on every system when it names a secret file: a suffix does not look like one.
+        if (evidence && (verb === "cp" || verb === "install")) {
+          const separator = argv.indexOf("--");
+          for (const [index, word] of argv.entries()) {
+            if (word === undefined || !/^-[^-]*S$/u.test(argv[index - 1] ?? "") || separator >= 0 && index > separator) continue;
+            const from = evidence.length;
+            checkPath(word, words[index]?.source.raw ?? word, projectedCwd, "read");
+            evidence.push(...evidence.splice(from).filter(namesSecret));
+          }
         }
         if (evidence && evidenceForPath && operandTouches.size > 0) {
           // A move or link gives its sources another name. With words that cannot be told apart, each may be a source.
