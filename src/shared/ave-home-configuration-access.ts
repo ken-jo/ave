@@ -406,7 +406,7 @@ export function bindWindowsSearchRepair(home: string, prior = "") {
 }
 
 function recoveryProof(first: string, destination: string, before: string | null, original: Uint8Array) {
-  const slot = [first, first + ".2", first + ".3"].indexOf(destination) + 1;
+  const slot = [first, `${first}.2`, `${first}.3`].indexOf(destination) + 1;
   if (!slot || !before) throw new Error("Invalid session recovery destination");
   const prior = regularIdentity(destination);
   const digest = createHash("sha256").update(original).digest("base64");
@@ -445,7 +445,7 @@ export function bindWindowsSessionRecovery(
       const folder = journalDirectory(directory);
       if (!folder) throw new Error("Unverified recovery folder");
       const proof = recoveryProof(first, destination, before, original);
-      const copy = [kind + "-copy-v1", seal.sid, seal.rootIdentity, parent, id, folder, ...proof].join("\n");
+      const copy = [`${kind}-copy-v1`, seal.sid, seal.rootIdentity, parent, id, folder, ...proof].join("\n");
       await publish(destination, original, () => copy);
     },
   };
@@ -465,7 +465,7 @@ export function bindWindowsActiveSession(home: string, target: string) {
     await preserve({
       async write(destination, original) {
         current();
-        const proof = recoveryProof(target + ".damaged.bak", destination, before, original);
+        const proof = recoveryProof(`${target}.damaged.bak`, destination, before, original);
         const copy = ["active-copy-v1", seal.sid, seal.rootIdentity, parent, ...proof].join("\n");
         await publish(destination, original, () => copy);
       },

@@ -637,7 +637,7 @@ describe("SessionRepository", () => {
         const path = join(dir, "sessions", session + (kind === "session" ? ".jsonl" : ".meta.json"));
         const folder = join(dir, "sessions", session);
         const firstCopy = join(folder, kind === "session" ? "original.damaged-jsonl" : "record.damaged.bak");
-        const damaged = Buffer.from('{"content":"' + "x".repeat(128 * 1024));
+        const damaged = Buffer.from(`{"content":"${"x".repeat(128 * 1024)}`);
         const existing = Buffer.from(damaged);
         existing[existing.length - 1] = 0;
         writeFileSync(path, damaged);
@@ -649,20 +649,20 @@ describe("SessionRepository", () => {
           const [name, , , directory, id, ...fields] = message.split("\n");
           expect(directory).toBeTruthy();
           expect(id).toBe(session);
-          if (name === kind + "-copy-v1") {
+          if (name === `${kind}-copy-v1`) {
             const [child, slot, original, target, size, hash] = fields;
             expect(fields).toHaveLength(6);
             expect(child).toBeTruthy();
             expect(original).toBeTruthy();
             expect([slot, target, size, hash]).toEqual(["2", "", String(damaged.length), createHash("sha256").update(damaged).digest("base64")]);
-            expect(existsSync(firstCopy + ".2")).toBe(false);
+            expect(existsSync(`${firstCopy}.2`)).toBe(false);
             source = original;
             grant();
-            writeFileSync(firstCopy + ".2", readFileSync(path), { flag: "wx" });
+            writeFileSync(`${firstCopy}.2`, readFileSync(path), { flag: "wx" });
           } else {
-            expect(name).toBe(kind + "-v1");
+            expect(name).toBe(`${kind}-v1`);
             expect(fields[0]).toBe(source);
-            expect(readFileSync(firstCopy + ".2").equals(damaged)).toBe(true);
+            expect(readFileSync(`${firstCopy}.2`).equals(damaged)).toBe(true);
             grant();
             writeFileSync(path, fields.slice(3).join("\n"));
           }
@@ -688,14 +688,14 @@ describe("SessionRepository", () => {
         const save = kind === "session" ? repository.saveSession(session, [first]) : repository.replaceDamagedMetadata(session);
         await expect(save).rejects.toThrow();
         expect(write).toHaveBeenCalledTimes(1);
-        expect(write.mock.calls[0][0].split("\n")[0]).toBe(kind + "-copy-v1");
+        expect(write.mock.calls[0][0].split("\n")[0]).toBe(`${kind}-copy-v1`);
         expect(readFileSync(path, "utf8")).toBe("{broken");
         expect(existsSync(backup)).toBe(false);
       });
 
     it.runIf(process.platform === "win32")("rejects an identical recovery copy behind a replaced session folder", async () => {
       const session = "aaaaaaaa-1111-2222-3333-444444444444";
-      const path = join(dir, "sessions", session + ".meta.json");
+      const path = join(dir, "sessions", `${session}.meta.json`);
       const folder = join(dir, "sessions", session);
       const other = join(temp, "other");
       mkdirSync(other);
@@ -715,8 +715,8 @@ describe("SessionRepository", () => {
 
     it.runIf(process.platform === "win32")("backs up damaged active state through the owner before replacing the same source", async () => {
       const path = join(dir, "sessions", ".active-session.json");
-      const first = path + ".damaged.bak";
-      const second = first + ".2";
+      const first = `${path}.damaged.bak`;
+      const second = `${first}.2`;
       const damaged = Buffer.from([0xff, 0, 0x7b]);
       writeFileSync(path, damaged);
       writeFileSync(first, "keep");
@@ -751,7 +751,7 @@ describe("SessionRepository", () => {
 
     it.runIf(process.platform === "win32")("reuses an identical active recovery copy without asking for a second publication", async () => {
       const path = join(dir, "sessions", ".active-session.json");
-      const backup = path + ".damaged.bak";
+      const backup = `${path}.damaged.bak`;
       writeFileSync(path, "{broken");
       writeFileSync(backup, "{broken");
       const write = mockSessionWrites().mockImplementation(async (message, grant) => {
@@ -763,7 +763,7 @@ describe("SessionRepository", () => {
       await repository.markMainActiveFresh();
       expect(write).toHaveBeenCalledTimes(1);
       expect(readFileSync(backup, "utf8")).toBe("{broken");
-      expect(existsSync(backup + ".2")).toBe(false);
+      expect(existsSync(`${backup}.2`)).toBe(false);
     });
 
     it.runIf(process.platform === "win32")("keeps the original after an uncertain active recovery grant without a local retry", async () => {
@@ -777,7 +777,7 @@ describe("SessionRepository", () => {
       await expect(repository.markMainActiveFresh()).rejects.toThrow("unconfirmed");
       expect(write).toHaveBeenCalledTimes(1);
       expect(readFileSync(path, "utf8")).toBe("{broken");
-      expect(existsSync(path + ".damaged.bak")).toBe(false);
+      expect(existsSync(`${path}.damaged.bak`)).toBe(false);
     });
 
     it.runIf(process.platform === "win32")("serializes native touch and never bumps a transcript after grant refusal", async () => {

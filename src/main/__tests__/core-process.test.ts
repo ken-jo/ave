@@ -76,7 +76,7 @@ describe("private core lifetime", () => {
     const { core, children } = fixture(true, true);
     const transaction = "a".repeat(32);
     const denied = async () => {
-      const methods = children.at(-1)!.methods;
+      const methods = children[children.length - 1].methods;
       const count = methods.length;
       const epoch = core.epoch;
       await expect(core.windowsPolicy(epoch, "{}")).rejects.toMatchObject({ code: "channel-closed" });
