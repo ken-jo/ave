@@ -30,7 +30,9 @@ import {
   findSessionByIdPrefix,
 } from "../../../shared/session-lookup.js";
 import type { TranslateFn } from "../../../i18n/translate.js";
-import { keepForNextComposer } from "../state/refused-conversation-drafts.js";
+import { keepForNextComposer, trackQueueDraft } from "../state/refused-conversation-drafts.js";
+import { deliveryUnconfirmed } from "../utils/queue-refusal-message.js";
+import { retainDraftAttachments } from "./use-attachment-reclaim.js";
 import { parkComposerDraft, takeComposerDraft } from "../state/composer-draft-store.js";
 import { errorMessage } from "../../../shared/error-message.js";
 import { imageInputRecoveryMessage } from "../../../shared/model-capability-settings.js";
@@ -152,6 +154,8 @@ export interface ComposerSendOptions {
   pluginPromptId?: string;
   /** A confirmed suggestion runs independently of the composer: no draft, attachment or composer shortcut is used. */
   preserveComposer?: boolean;
+  /** Only replace the submitted draft or its now empty composer. */
+  canReplaceDraft?: () => boolean;
   /** Notify the caller after the host accepts the send. */
   onAccepted?: () => void;
   /** Includes host refusal and local gates that return before IPC admission. */
@@ -202,7 +206,7 @@ export function useSendMessage(deps: UseSendMessageDeps): UseSendMessageResult {
         try { callback?.(); }
         catch (error) { console.warn(`[chat-send] ${next} callback failed:`, errorMessage(error)); }
       };
-      const notifyAccepted = () => settleDisposition("accepted", opts?.onAccepted);
+      const accepted = () => disposition === "accepted";
       const notifyRefused = () => settleDisposition("refused", opts?.onRefused);
       const trimmed = q.trim();
       if (!trimmed) {
@@ -333,15 +337,8 @@ export function useSendMessage(deps: UseSendMessageDeps): UseSendMessageResult {
       activeRequestRef.current = request;
       const streamingRequestId = request.streamingId;
       if (debugStreamEnabled) debugLog("handleAsk", "begin", { requestId, streamingRequestId });
-      // Snapshot BEFORE clearing. `setQuestion("")` commits, and the composer's
-      // marker-sync effect reads that empty body, finds no `[...#N]` markers, and drops
-      // every attachment — so by the time an awaited send is refused there is nothing
-      // left to put back. Restoring only the text would leave the draft carrying
-      // `[Resource #1]` with no attachment behind it: a dangling reference that resends
-      // as a marker the model cannot resolve, silently.
       const clearComposer = !opts?.preserveComposer;
       const draftAttachments = clearComposer ? attachments : [];
-      if (clearComposer) setQuestion("");
       // Staged modes send the enveloped text VERBATIM — composeOutgoing's composer affordances (attachment markers, persona
       // prompt) belong to typed input only.
       const composed = mode === "default"
@@ -371,12 +368,28 @@ export function useSendMessage(deps: UseSendMessageDeps): UseSendMessageResult {
         appendUserEntry(displayText, opts?.injectHint);
       }
       const pluginPromptId = mode === "plugin-prompt" ? opts?.pluginPromptId : undefined;
-      // The send resolves when its turn ends; the turn's first frame says the host took it.
+      // Let the composer take another message immediately. Keep the original
+      // text and the right to read its files together until the host answers.
       const sendRequestId = mode === "default" ? crypto.randomUUID() : undefined;
-      const stopAdmissionWatch = sendRequestId === undefined || !opts?.onAccepted ? undefined : api.onChatStream((event) => {
-        if (event.type === "user_message" && event.sendRequestId === sendRequestId) notifyAccepted();
+      const settleDraft = interactiveComposerSend ? trackQueueDraft(currentSessionId, {
+        question: q, attachments: draftAttachments, releaseAttachments: retainDraftAttachments(draftAttachments),
+      }) : undefined;
+      const accept = () => settleDisposition("accepted", () => {
+        settleDraft?.(true);
+        opts?.onAccepted?.();
       });
+      let stopAdmissionWatch: (() => void) | undefined;
       try {
+        if (clearComposer && opts?.canReplaceDraft?.() !== false) {
+          setQuestion("");
+          if (draftAttachments.length) setAttachments([]);
+        }
+        if (sendRequestId !== undefined) stopAdmissionWatch = api.onChatStream((event) => {
+          if (event.type !== "user_message" || event.sendRequestId !== sendRequestId) return;
+          accept();
+          stopAdmissionWatch?.();
+          stopAdmissionWatch = undefined;
+        });
         const result = await api.chatSend(
           outgoing,
           outgoingAttachments,
@@ -393,46 +406,52 @@ export function useSendMessage(deps: UseSendMessageDeps): UseSendMessageResult {
         );
         const refusal = chatSendRefusal(result);
         if (refusal !== undefined) throw new ChatSendRefusedError(refusal.code, refusal.interrupted);
-        notifyAccepted();
+        accept();
         if (debugStreamEnabled) debugLog("handleAsk", "chatSend:resolved", { requestId });
-        // After successful send, clear attachments — the textarea was already cleared by setQuestion(""). N counter persists
-        // across turns so re-attached items get fresh numbers.
-        if (currentSessionIdRef.current === currentSessionId && clearComposer
-          && (outgoingAttachments.length > 0 || attachments.length > 0)) {
-          setAttachments([]);
-        }
       } catch (err) {
-        if (!ownsHostStream()) return;
-        notifyRefused();
-        if (activeRequestRef.current !== request) return;
-        const restoreDraft = interactiveComposerSend;
-        if (restoreDraft && err instanceof ChatSendRefusedError && err.code === "session-mismatch"
-          && keepForNextComposer(currentSessionId, q, draftAttachments)) return;
-        if (currentSessionIdRef.current !== currentSessionId) {
-          if (restoreDraft) {
-            const parked = takeComposerDraft(currentSessionId);
-            parkComposerDraft(currentSessionId, parked.text || q, parked.appSource, parked.pendingAppDrafts);
-          }
-          return;
-        }
-        if (debugStreamEnabled) {
-          debugLog("handleAsk", "chatSend:rejected", {
-            requestId,
-            err: (err as Error)?.message,
-          });
-        }
-        // Recover wrapped IPC rejection codes for localization; preserve contextual localized framing for unmapped failures.
         const rawMessage = errorMessage(err);
         const code = err instanceof ChatSendRefusedError
           ? err.code
           : rawMessage.match(/(?:^|Error:\s*)([a-z][a-z0-9-]*)\s*$/)?.[1];
+        const current = ownsHostStream() && activeRequestRef.current === request;
+        const sameSession = currentSessionIdRef.current === currentSessionId;
+        notifyRefused();
+        if (settleDraft && !accepted()) {
+          if (code === "session-mismatch" && keepForNextComposer(currentSessionId, q, draftAttachments)) {
+            settleDraft(true);
+            return;
+          }
+          if (!deliveryUnconfirmed(code) && current && sameSession && opts?.canReplaceDraft?.() !== false) {
+            // The composer reclaims both halves before its in-flight hold ends.
+            setQuestion(value => value || q);
+            if (draftAttachments.length) setAttachments(parts => parts.length ? parts : draftAttachments);
+            settleDraft(true);
+          } else if (!deliveryUnconfirmed(code) && !sameSession && !draftAttachments.length) {
+            const parked = takeComposerDraft(currentSessionId);
+            parkComposerDraft(currentSessionId, parked.text || q, parked.appSource, parked.pendingAppDrafts);
+            settleDraft(!parked.text, code);
+          } else {
+            // Never overwrite a newer draft or put an uncertain send back
+            // under the Enter key. Offer manual recovery in the original chat.
+            settleDraft(false, code);
+          }
+        }
+        if (!current || !sameSession) return;
+        if (debugStreamEnabled) debugLog("handleAsk", "chatSend:rejected", { requestId, err: rawMessage });
         // The generic sentence for this code speaks of permission changes; for a chat send the user needs to know their message
         // did not go.
         const mappedKey = code === "user-keyboard-required"
           ? "app.sendNeedsKeyboard"
-          : resolveIpcErrorKey(code);
+          : deliveryUnconfirmed(code)
+            ? "reasonCodes.command-outcome-unknown"
+            : resolveIpcErrorKey(code);
         const message = mappedKey ? t(mappedKey) : t("app.errorGeneric", { message: rawMessage });
-        // On refusal remove the optimistic bubble before adding its notice and restore the draft because main recorded no turn.
+        if (accepted()) {
+          // A later failure belongs to the answer. Never offer the input again.
+          setErrorWithThought(message);
+          return;
+        }
+        // Retire the unclaimed echo so it cannot take the next message id.
         if (mode === "default") dropUserEntry(displayText);
         // An interrupting send that failed took the badge (and the user-stop mark) back unless the host reports it did abort the
         // running turn: refused after the abort, that turn's own closing frame finalizes it as interrupted.
@@ -447,18 +466,6 @@ export function useSendMessage(deps: UseSendMessageDeps): UseSendMessageResult {
           }
         } else {
           setErrorWithThought(message);
-        }
-        if (restoreDraft) {
-          // Text AND attachments, together. They are one thing: the composer derives its
-          // chips from the markers in the body, so a body restored without its
-          // attachments is a draft with dangling references. Restored only when the
-          // composer is still empty, so a draft started during the send wins.
-          if (draftAttachments.length > 0) {
-            setAttachments((current) => (current.length > 0 ? current : draftAttachments));
-          }
-          // Restore only user-authored drafts, never staged provenance envelopes; functional updates preserve text typed while the
-          // send was in flight.
-          setQuestion((current) => (current.length > 0 ? current : q));
         }
       } finally {
         stopAdmissionWatch?.();

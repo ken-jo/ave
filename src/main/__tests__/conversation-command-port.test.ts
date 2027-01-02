@@ -246,8 +246,13 @@ describe("ConversationCommandPort", () => {
     let observedSignal: AbortSignal | undefined;
     let signalStarted!: () => void;
     const turnStarted = new Promise<void>((resolve) => { signalStarted = resolve; });
-    const { port, runTurn } = makeFixture((...args) => new Promise<typeof completedTurn>((_resolve, reject) => {
-      observedSignal = args[2] as AbortSignal;
+    const { port, runTurn } = makeFixture();
+    let admit!: () => void;
+    runTurn.mockImplementationOnce((_input, callbacks, signal) => new Promise<typeof completedTurn>((_resolve, reject) => {
+      observedSignal = signal as AbortSignal;
+      const receipt = (callbacks as TurnCallbacks).onInputAdmitted;
+      if (!receipt) throw new Error("Expected an admission callback");
+      admit = receipt;
       rejectTurn = reject;
       signalStarted();
     }));
@@ -261,10 +266,14 @@ describe("ConversationCommandPort", () => {
       payload: { input: "cancellable remote request" },
       publicTurn: { turnId, abortController: new AbortController() },
     });
-    // Admission reserves the public turn synchronously; wait for asynchronous preparation before cancelling an active turn.
+    // Reservation and runTurn entry alone must not acknowledge the input.
+    const decision = vi.fn();
+    void submission?.admitted?.then(decision, decision);
     await turnStarted;
-
+    await Promise.resolve();
+    expect(decision).not.toHaveBeenCalled();
     expect(submission?.publicTurnId).toBe(turnId);
+    admit();
     await expect(submission?.admitted).resolves.toBe(true);
     expect(runTurn).toHaveBeenCalledOnce();
     expect(observedSignal).toBeInstanceOf(AbortSignal);
@@ -465,6 +474,23 @@ describe("profile-bound public turns", () => {
       ["finish", digest, 81, profile.signal],
     ]);
     expect(runTurn).not.toHaveBeenCalled();
+  });
+
+  it("keeps an unconfirmed save distinct from refusal even when the profile is lost", async () => {
+    const { actor, message, profile } = setup();
+    const { port, runTurn } = makeFixture();
+    const error = Object.assign(new Error("session-input-unconfirmed"), { code: "AVE_SESSION_INPUT_UNCONFIRMED" });
+    runTurn.mockImplementationOnce(async () => {
+      profile.abort();
+      throw error;
+    });
+    const submission = port.submit?.(actor, message);
+    await Promise.all([
+      expect(submission?.admitted).rejects.toBe(error),
+      expect(submission?.completion).rejects.toBe(error),
+    ]);
+    expect(runTurn).toHaveBeenCalledOnce();
+    expect(port.ownTurn?.(actor)).toBeUndefined();
   });
 
   it("does not acknowledge an input when the profile dies between registration and admission", async () => {

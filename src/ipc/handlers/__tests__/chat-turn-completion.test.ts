@@ -1,3 +1,4 @@
+import { admittedTurn } from "./chat-test-helpers.js";
 import { receivedKeyboardIntent } from "../../../__tests__/support/user-keyboard-turn.js";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { createConversationActivityCoordinator } from "../../../engine/conversation-activity-coordinator.js";
@@ -23,7 +24,7 @@ function deferred<T>() {
 }
 
 function fixture(markMainActiveResume: () => Promise<void>) {
-  const runTurn = vi.fn(async () => completedTurn);
+  const runTurn = vi.fn(admittedTurn(completedTurn));
   const sink = vi.fn();
   const activity = createConversationActivityCoordinator();
   let streamId = 0;

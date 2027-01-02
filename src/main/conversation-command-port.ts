@@ -13,7 +13,7 @@ import {
   type ChatSendContext,
 } from "../ipc/handlers/chat.js";
 import type { IpcDeps } from "../ipc/types.js";
-import { bindRemoteControllerToSession, isRemoteConnection, isRemoteControllerAuthorityCurrent } from "../shared/chat-origin.js";
+import { bindRemoteControllerToSession, isRemoteConnection, isRemoteControllerAuthorityCurrent, isUnconfirmedSessionInput } from "../shared/chat-origin.js";
 import type {
   PlatformBridgeBinding,
   PlatformBridgeGuard,
@@ -173,7 +173,7 @@ type ConversationCommandResult =
 
 // A turn lease already acquired by the command port, with async completion.
 interface ConversationCommandSubmission {
-  /** An immediate paired send is admitted when it enters the turn, before any model response. */
+  /** An immediate paired send resolves on admission or refusal, and rejects if the first save is uncertain. */
   readonly admitted?: Promise<boolean>;
   readonly completion: Promise<ConversationCommandResult>;
   // Returned only for a host-minted remote public turn.
@@ -358,7 +358,11 @@ export function createConversationCommandPort(
       // Reservation precedes the last share, session and cancellation checks.
       // The first signal wins, so later failures cannot make a started turn retryable.
       let decide: ((started: boolean) => void) | undefined;
-      const admitted = publicTurn && new Promise<boolean>(resolve => { decide = resolve; });
+      let unconfirmed: ((reason: unknown) => void) | undefined;
+      const admitted = publicTurn && new Promise<boolean>((resolve, reject) => {
+        decide = resolve;
+        unconfirmed = reject;
+      });
       const releaseWaiting = () => {
         if (actor.kind === "tailnet-controller" && !isRemoteConnection(remoteControllerAuthorityFor(actor))) {
           runtime.waitingMessages?.(deps.conversationLoop.getSessionId())?.releaseAfterAnswer();
@@ -375,6 +379,10 @@ export function createConversationCommandPort(
               return { ok: false as const, error: "remote-controller-revoked" };
             }
             return await executeCommand(actor, command, reservedContext(signal, onStarted));
+          } catch (error) {
+            // A lost save acknowledgement must keep the receipt and any staged image reserved.
+            if (isUnconfirmedSessionInput(error)) unconfirmed?.(error);
+            throw error;
           } finally {
             decide?.(false);
             await registration?.complete();

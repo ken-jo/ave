@@ -4,7 +4,7 @@ import type {
   PlatformConversationEventSink,
 } from "../../engine/conversation-platform-protocol.js";
 import { deriveTurnFailureSummary } from "../../engine/turn-failure-summary.js";
-import { InputAttestationError, type ChatInputOrigin, type QueueDelivery, type RemoteControllerAuthority } from "../../shared/chat-origin.js";
+import { InputAttestationError, isUnconfirmedSessionInput, type ChatInputOrigin, type QueueDelivery, type RemoteControllerAuthority } from "../../shared/chat-origin.js";
 import type { ActiveRolePrompt } from "../../data/role-presets.js";
 import { redactOutgoingContent } from "../../audit/outgoing-dlp.js";
 import { bindUserKeyboardIntent, type VerifiedUserKeyboardIntent } from "../../shared/keyboard-intent.js";
@@ -255,11 +255,14 @@ export async function runStreamedTurn(
     beginStream();
     if (!replay) announce();
   };
-  if (!owner) start();
+  // The composer already shows its optimistic row. Transfer the draft,
+  // queue claim or paired attachments only after the first save settles.
+  const awaitAdmission = freshInput || reserved;
+  if (!awaitAdmission) start();
   const result = await conversationLoop.runTurn(
     input,
     {
-      ...(owner && { onInputAdmitted: start }),
+      ...(awaitAdmission && { onInputAdmitted: start }),
       onReasoningDelta: (text) => send({
         kind: "assistant.reasoning.delta",
         ownerDetail: { text },
@@ -374,7 +377,7 @@ export async function runStreamedTurn(
         });
       },
       onError: (error, systemNotice, classifierCategory, operation) => {
-        if (reserved && owner && !admitted) return;
+        if (reserved && !admitted) return;
         beginStream();
         if (operation === "compaction") {
           send({ kind: "compaction.failed" });
@@ -398,7 +401,7 @@ export async function runStreamedTurn(
       },
       onPermissionModeChanged: (mode) => send({ kind: "permission.mode.changed", mode }),
       onResumeProgress: (ownerDetail) => {
-        if (reserved && owner && !admitted) return;
+        if (reserved && !admitted) return;
         beginStream();
         send({ kind: "resume.progress", ownerDetail });
       },
@@ -508,12 +511,15 @@ export async function runStreamedTurn(
       userMessageId,
     },
   ).catch((error: unknown) => {
+    if (isUnconfirmedSessionInput(error)) throw error;
     if (!admitted && owner?.aborted) throw new Error("session-owner-unavailable");
     // The invoke reports the exception. Close the replay stream if the loop did not report it.
     if (replay && !turnFailed) send({ kind: "turn.completed", ...refusePendingReplay(), interrupted: true });
     throw error;
   }).finally(reportRedactions);
-  if (!admitted) throw new Error(owner?.aborted ? "session-owner-unavailable" : "turn-cancelled-before-start");
+  // Project revocation is a terminal result even if it won the race
+  // before a keyboard input was accepted. Keep the draft in that case.
+  if (!admitted && !(freshInput && result.projectWorkRevoked)) throw new Error(owner?.aborted ? "session-owner-unavailable" : "turn-cancelled-before-start");
   const userInitiated = userKeyboardIntent !== undefined
     || (inputOrigin === "queue-auto" && options.queueDelivery !== undefined);
   const answerSucceeded = userInitiated && result.stopReason === "end_turn" && result.route !== "command"

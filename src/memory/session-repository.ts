@@ -18,7 +18,7 @@ import type { BackgroundShellHandle, BackgroundShellRecovery } from "../shared/s
 import { withFileLock, withInProcessFileQueue } from "../lib/with-file-lock.js";
 import { retryOnFileLock, SYNC_UI_BLOCKING_ATTEMPTS } from "../lib/transient-fs-lock-retry.js";
 import { errorMessage } from "../shared/error-message.js";
-import { syncExistingFile, writeUtf8FileAtomic, replaceUtf8FileAtomicIf, isMissingPathError, syncExistingFileSync, syncDirectorySync } from "../lib/atomic-file.js";
+import { isCommittedAtomicWriteError, syncExistingFile, writeUtf8FileAtomic, replaceUtf8FileAtomicIf, isMissingPathError, syncExistingFileSync, syncDirectorySync } from "../lib/atomic-file.js";
 import { isSessionTaskItem, type SessionTaskItem } from "../shared/session-tasks.js";
 import { isSessionGoal, type SessionGoal } from "../shared/session-goal.js";
 import { type ChatRouteRef, isChatRouteRef } from "../shared/chat-route.js";
@@ -1120,6 +1120,12 @@ export interface TranscriptReplacement {
   verifyUnchanged?(): void;
 }
 
+/** Set only at publication. A replacement owner may verify these exact
+ * prepared bytes, but must never replay an indeterminate input grant. */
+export interface SessionInputPublication {
+  expected?: { lines: string; guarded: boolean };
+}
+
 interface SessionTurnOwner {
   begin(home: string, sessionId: string): Promise<() => Promise<void>> | undefined;
   signal(): AbortSignal | undefined;
@@ -1358,7 +1364,47 @@ export class SessionRepository {
       throw new Error(`saveSession: invalid sessionId "${sessionId}"`);
     }
     const targetPath = join(this.sessionsDir, `${sessionId}.jsonl`);
-    await withFileLock(targetPath, () => this.saveSessionLocked(sessionId, targetPath, messages.slice(), undefined, hint), { createTarget: false });
+    const input: SessionInputPublication | undefined = hint === "before-journal" ? {} : undefined;
+    try {
+      await this.withLiveOwner(sessionId, () => withFileLock(targetPath, async () => {
+        // A restored owner gets fresh authority, but no second write after a lost grant.
+        if (input?.expected) return this.confirmSessionInput(sessionId, targetPath, input.expected);
+        try {
+          await this.saveSessionLocked(sessionId, targetPath, messages.slice(), undefined, hint, undefined, input);
+        } catch (error) {
+          if (!input?.expected) throw error;
+          await this.confirmSessionInput(sessionId, targetPath, input.expected);
+        }
+      }, { createTarget: false }));
+    } catch (error) {
+      if (!input?.expected) throw error;
+      // Includes loss of the file lock or owner during verification. Do not
+      // surface filesystem paths or transport details in an input response.
+      throw Object.assign(new Error("session-input-unconfirmed"), { code: "AVE_SESSION_INPUT_UNCONFIRMED" });
+    }
+  }
+
+  protected withLiveOwner<T>(_sessionId: string, save: () => Promise<T>): Promise<T> {
+    return save();
+  }
+
+  /** Run only on the error path, still under the transcript lock. Derived
+   * history (including a recovered journal) is not evidence of a durable row. */
+  private async confirmSessionInput(sessionId: string, targetPath: string, expected: { lines: string; guarded: boolean }): Promise<void> {
+    const binding = this.bindTranscriptReplacement(sessionId, targetPath);
+    if (expected.guarded && !binding.verifyUnchanged) throw new Error("Transcript owner unavailable");
+    const initial = lstatSync(targetPath, { bigint: true });
+    const verify = () => {
+      this.assertSessionWritable(sessionId);
+      binding.verifyUnchanged?.();
+      const file = lstatSync(targetPath, { bigint: true });
+      if (!file.isFile() || file.nlink !== 1n || versionOf(file) !== versionOf(initial)) {
+        throw new Error("Transcript changed during input verification");
+      }
+    };
+    verify();
+    await syncExistingFile(targetPath);
+    await verifySyncedTranscript(targetPath, Buffer.from(expected.lines), verify);
   }
 
   /** A store without a separate runtime has no additional turn lifetime. */
@@ -1378,16 +1424,16 @@ export class SessionRepository {
     return false;
   }
 
-  protected async saveSessionLocked(sessionId: string, targetPath: string, messages: unknown[], schedules?: ScheduleRunRecord[], hint?: "before-journal", archiveNumber?: number): Promise<void> {
-    const commit = () => this.commitSessionLocked(sessionId, targetPath, messages, schedules, archiveNumber);
+  protected async saveSessionLocked(sessionId: string, targetPath: string, messages: unknown[], schedules?: ScheduleRunRecord[], hint?: "before-journal", archiveNumber?: number, input?: SessionInputPublication): Promise<void> {
+    const commit = () => this.commitSessionLocked(sessionId, targetPath, messages, schedules, archiveNumber, input);
     if ((hint === "before-journal" || this.isTurnJournalLive(sessionId)) && await this.indexAfterTurn(sessionId, commit)) return;
     await commit();
     this.indexSessionForSearch(sessionId, messages);
   }
 
-  protected async commitSessionLocked(sessionId: string, targetPath: string, messages: unknown[], schedules?: ScheduleRunRecord[], archiveNumber?: number): Promise<void> {
+  protected async commitSessionLocked(sessionId: string, targetPath: string, messages: unknown[], schedules?: ScheduleRunRecord[], archiveNumber?: number, input?: SessionInputPublication): Promise<void> {
     const retire = this.prepareJournalRetirement(sessionId);
-    await this.writeSessionTranscriptLocked(sessionId, targetPath, messages, schedules, archiveNumber);
+    await this.writeSessionTranscriptLocked(sessionId, targetPath, messages, schedules, archiveNumber, input);
     // A whole-history save may absorb only a journal that preceded it.
     if (retire && !this.isTurnJournalLive(sessionId)) await retire();
   }
@@ -1497,7 +1543,7 @@ export class SessionRepository {
     if (saved) reportTranscriptRecovery(saved);
   }
 
-  protected async writeSessionTranscriptLocked(sessionId: string, targetPath: string, messages: unknown[], schedules?: ScheduleRunRecord[], archiveNumber?: number): Promise<void> {
+  protected async writeSessionTranscriptLocked(sessionId: string, targetPath: string, messages: unknown[], schedules?: ScheduleRunRecord[], archiveNumber?: number, input?: SessionInputPublication): Promise<void> {
     this.assertSessionWritable(sessionId);
     if (!schedules && this.isLargeSession(sessionId) && !this.continuesLargeTranscript(targetPath, messages)) {
       throw new Error("Large session resume required before saving");
@@ -1517,11 +1563,15 @@ export class SessionRepository {
     const lines = `${mergeScheduleRunRecords(prepared.messages, records, (record) => record).map((m) => JSON.stringify(m)).join("\n")}\n`;
     let synced = false;
     if (bytes?.equals(Buffer.from(lines, "utf8"))) {
+      if (input) input.expected = { lines, guarded: !!publication.verifyUnchanged };
       publication.verifyUnchanged?.();
       try {
         await syncExistingFile(targetPath);
         synced = true;
-      } catch {
+      } catch (error) {
+        // An identical input may already have been acknowledged by a previous
+        // owner. Recheck durability without publishing that input again.
+        if (input) throw error;
         // Only a failed sync may use the atomic writer, never a lost owner or changed source.
       }
     }
@@ -1531,7 +1581,21 @@ export class SessionRepository {
         await this.keepDamagedOriginal(sessionId, bytes);
       }
       if (!schedules && source !== fileVersion(targetPath)) throw new Error("Transcript changed during save");
-      await publication.replace(lines);
+      if (!input) await publication.replace(lines);
+      else {
+        input.expected = { lines, guarded: !!publication.verifyUnchanged };
+        try {
+          await publication.replace(lines);
+        } catch (error) {
+          // An ordinary staging/rename refusal with the old destination still
+          // intact is a definite failure. A lost grant can still land later.
+          if (!isCommittedAtomicWriteError(error) &&
+              (error as NodeJS.ErrnoException)?.code !== "AVE_RENAME_UNCONFIRMED" && source === fileVersion(targetPath)) {
+            delete input.expected;
+          }
+          throw error;
+        }
+      }
     }
     else if (bytes && publication.verifyUnchanged) await verifySyncedTranscript(targetPath, bytes, publication.verifyUnchanged);
     const version = fileVersion(targetPath);

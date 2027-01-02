@@ -288,7 +288,13 @@ export function useConversationInput({
     const typed = withTyped(intent);
     void (async () => {
       try {
-        await onAsk(draft.question, typed, options);
+        await onAsk(draft.question, typed, draft.appSource === undefined
+          ? { ...options, canReplaceDraft: () => {
+            const current = draftRef.current;
+            return current === draft || (current.currentSessionId === draft.currentSessionId
+              && !current.question && !current.attachments.length && !current.appSource);
+          } }
+          : options);
       } finally {
         submittedDrafts.current.delete(draft);
       }

@@ -145,6 +145,7 @@ describe("runStreamedTurn answer receipts", () => {
     const { loop, runTurn } = makeLoop();
     const sink = vi.fn();
     runTurn.mockImplementation(async (_input, callbacks) => {
+      (callbacks as TurnCallbacks).onInputAdmitted?.();
       (callbacks as TurnCallbacks).onAssistantRound?.({ ...round, messageId: "earlier-row", continuesForGuidance: true });
       (callbacks as TurnCallbacks).onAssistantRound?.({ ...round, roundIndex: 1 });
       expect(eventsOf(sink).find(event => event.kind === "turn.completed")).toBeUndefined();
@@ -165,6 +166,7 @@ describe("runStreamedTurn answer receipts", () => {
     const { loop, runTurn } = makeLoop();
     const sink = vi.fn();
     runTurn.mockImplementation(async (_input, callbacks) => {
+      (callbacks as TurnCallbacks).onInputAdmitted?.();
       (callbacks as TurnCallbacks).onAssistantRound?.(round);
       return { ...success, ...outcome };
     });
@@ -178,6 +180,7 @@ describe("runStreamedTurn answer receipts", () => {
     const sink = vi.fn();
     const abort = new AbortController();
     runTurn.mockImplementation(async (_input, callbacks) => {
+      (callbacks as TurnCallbacks).onInputAdmitted?.();
       (callbacks as TurnCallbacks).onAssistantRound?.({ ...round, text: reason === "no answer text" ? " \n " : round.text });
       if (reason === "aborted") abort.abort();
       return success;

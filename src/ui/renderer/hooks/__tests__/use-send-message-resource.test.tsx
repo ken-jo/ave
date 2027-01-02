@@ -9,8 +9,10 @@ import { fileURLToPath } from "node:url";
 import { act, renderHook } from "@testing-library/react";
 import { useSendMessage, type UseSendMessageDeps } from "../use-send-message.js";
 import { useChatState } from "../use-chat-state.js";
+import { discardDeletedSessionDrafts, getRefusedDrafts, hasPendingQueueDraft } from "../../state/refused-conversation-drafts.js";
 import { takeComposerDraft } from "../../state/composer-draft-store.js";
 import { makeMockAveApi } from "../../../../../test/renderer/mock-ave-api.js";
+import { deferred } from "../../../../__tests__/support/deferred.js";
 import type { AveApi } from "../../types.js";
 import { MCP_RESOURCE_FENCE_OPEN } from "../../../../shared/mcp-resource-bounds.js";
 import type { Attachment } from "../../types/attachments.js";
@@ -271,6 +273,64 @@ describe("handleAsk — a turn carrying an attached resource", () => {
     expect(restoredParts([RESOURCE])).toEqual([RESOURCE]);
   });
 
+  it("empties the field immediately but retains the input through the matching receipt", async () => {
+    const pending = deferred<void>();
+    const chatSend = vi.fn(async (..._args: unknown[]) => {
+      await pending.promise;
+      throw new Error("answer failed");
+    });
+    const s = setup({ chatSend });
+    const text = "summarize [Resource #1]";
+    let turn: Promise<void> | undefined;
+    await act(async () => {
+      turn = s.result.current.handleAsk(text);
+    });
+    expect(s.appendUserEntry).toHaveBeenCalledWith(text, undefined);
+    expect(s.setQuestion.mock.calls).toEqual([[""]]);
+    expect(s.setAttachments.mock.calls).toEqual([[[]]]);
+    const { sendRequestId } = chatSend.mock.calls[0][5] as { sendRequestId: string };
+    act(() => s.emitChatStream({ type: "user_message", streamId: 1, text, sendRequestId: "other" }));
+    expect(hasPendingQueueDraft("fixture-session")).toBe(true);
+    act(() => s.emitChatStream({ type: "user_message", streamId: 2, text, sendRequestId }));
+    expect(hasPendingQueueDraft("fixture-session")).toBe(false);
+    await act(async () => {
+      pending.resolve();
+      await turn;
+    });
+    expect(s.setQuestion).toHaveBeenCalledOnce();
+    expect(s.setAttachments).toHaveBeenCalledOnce();
+    expect(getRefusedDrafts("fixture-session")).toEqual([]);
+    expect(s.dropUserEntry).not.toHaveBeenCalled();
+    expect(s.setErrorWithThought).toHaveBeenCalledOnce();
+  });
+
+  it.each(["session-input-unconfirmed", "turn-cancelled-before-start"])("keeps the original text and files for manual recovery on %s", async reason => {
+    let available = true;
+    const chatSend = vi.fn(async () => {
+      // In the cancellation case a new draft has taken the empty field.
+      available = reason === "session-input-unconfirmed";
+      throw new Error(`Error: ${reason}`);
+    });
+    const s = setup({ chatSend });
+    const text = "summarize [Resource #1]";
+    try {
+      await act(async () => s.result.current.handleAsk(text, "default", undefined, { canReplaceDraft: () => available }));
+      expect(s.chatSend).toHaveBeenCalledOnce();
+      expect(s.setQuestion.mock.calls).toEqual([[""]]);
+      expect(s.setAttachments.mock.calls).toEqual([[[]]]);
+      expect(s.dropUserEntry).toHaveBeenCalledOnce();
+      expect(hasPendingQueueDraft("fixture-session")).toBe(false);
+      expect(getRefusedDrafts("fixture-session")).toEqual([
+        expect.objectContaining({ question: text, attachments: [RESOURCE], error: reason }),
+      ]);
+      if (reason === "session-input-unconfirmed") {
+        expect(s.setErrorWithThought).toHaveBeenCalledWith("reasonCodes.command-outcome-unknown");
+      }
+    } finally {
+      discardDeletedSessionDrafts("fixture-session");
+    }
+  });
+
   it("acknowledges staged composer history only after host admission", async () => {
     const onAccepted = vi.fn();
     const s = setup({ attachments: [], settingsReady: false });
@@ -499,7 +559,7 @@ describe("handleAsk — the host refuses the send with a resolved value", () => 
       currentSessionIdRef.current = "replacement-session";
       return { ok: false, error: "session-mismatch" };
     });
-    const { result, setQuestion, dropUserEntry } = setup({ chatSend, currentSessionIdRef });
+    const { result, setQuestion, dropUserEntry } = setup({ chatSend, currentSessionIdRef, attachments: [] });
 
     await act(async () => { await result.current.handleAsk("original text"); });
 
@@ -507,6 +567,27 @@ describe("handleAsk — the host refuses the send with a resolved value", () => 
     expect(dropUserEntry).not.toHaveBeenCalled();
     expect(takeComposerDraft("fixture-session").text).toBe("original text");
     expect(takeComposerDraft("replacement-session").text).toBe("");
+  });
+
+  it("keeps the attachments with a late refusal in the original session instead of parking stripped markers", async () => {
+    const currentSessionIdRef = { current: "fixture-session" };
+    const chatSend = vi.fn(async () => {
+      currentSessionIdRef.current = "replacement-session";
+      return { ok: false, error: "session-mismatch" };
+    });
+    const s = setup({ chatSend, currentSessionIdRef, attachments: [RESOURCE] });
+    const text = "summarize [Resource #1]";
+    try {
+      await act(async () => s.result.current.handleAsk(text));
+      expect(s.setQuestion.mock.calls).toEqual([[""]]);
+      expect(s.setAttachments.mock.calls).toEqual([[[]]]);
+      expect(s.dropUserEntry).not.toHaveBeenCalled();
+      expect(takeComposerDraft("fixture-session").text).toBe("");
+      expect(getRefusedDrafts("fixture-session")).toEqual([expect.objectContaining({ question: text, attachments: [RESOURCE] })]);
+      expect(getRefusedDrafts("replacement-session")).toEqual([]);
+    } finally {
+      discardDeletedSessionDrafts("fixture-session");
+    }
   });
 
   it("treats a turn result as success — it has no error and no ok flag", async () => {

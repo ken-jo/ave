@@ -103,6 +103,25 @@ async function renderBusyComposer(beforeAdd: (input: Extract<ConversationInputCo
   return { textarea: field(), field, type, sendAfter, rows, command, switchSession };
 }
 
+it("distinguishes the pending keyboard draft from a new one with identical text", async () => {
+  const pending = deferred<void>();
+  const onAsk = vi.fn<Parameters<typeof useConversationInput>[0]["onAsk"]>(() => pending.promise);
+  const { result, rerender } = renderHook((draftIdentity: object) => useConversationInput({
+    composerRef: useRef<ComposerHandle>(null), currentSessionId: "session", question: DRAFT.text, attachments: NO_ATTACHMENTS,
+    draftIdentity, setQuestion: vi.fn(), setAttachments: vi.fn(), onAsk, onAbort: vi.fn(),
+  }), { initialProps: DRAFT });
+  act(() => {
+    result.current.handleComposerSend(captureComposerKeyboardIntent());
+    result.current.handleComposerSend(captureComposerKeyboardIntent());
+  });
+  expect(onAsk).toHaveBeenCalledOnce();
+  const current = onAsk.mock.calls[0][2]?.canReplaceDraft;
+  expect(current?.()).toBe(true);
+  rerender({ ...DRAFT });
+  expect(current?.()).toBe(false);
+  await act(async () => { pending.resolve(); });
+});
+
 it("hands over a typing proof with a composer message and an edit, and none with a suggestion card", async () => {
   const command = vi.fn(async (_input: ConversationInputCommand, _intent?: unknown): Promise<ConversationInputReply> =>
     ({ ok: true, sessionId: "session", snapshot: queue.snapshot(), held: false, running: true, revision: 1 }));
@@ -379,6 +398,19 @@ describe("after-turn composer submissions", () => {
     fireEvent.change(composer.textarea, { target: { value: "" } });
     fireEvent.click(restore);
     expect(composer.textarea.value).toBe("refused draft");
+  });
+
+  it.each(["session-input-unconfirmed", "command-outcome-unknown"])("asks for a delivery check instead of retry on %s", async error => {
+    const refusal = deferred<ConversationInputReply>();
+    const composer = await renderBusyComposer(() => refusal.promise);
+    composer.type("unconfirmed");
+    composer.sendAfter();
+    await act(async () => { refusal.resolve({ ok: false, error }); });
+    expect(screen.getByText(t("reasonCodes.command-outcome-unknown"))).toBeVisible();
+    expect(screen.queryByText(t("messageQueuePanel.sendFailed"), { exact: false })).toBeNull();
+    expect(composer.textarea.value).toBe("");
+    fireEvent.click(screen.getByRole("button", { name: t("messageQueuePanel.restoreDraft") }));
+    expect(composer.textarea.value).toBe("unconfirmed");
   });
 
   it("keeps each refusal in its original session after remount and restores its provenance on request", async () => {

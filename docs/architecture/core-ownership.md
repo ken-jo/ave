@@ -330,6 +330,22 @@ A waiting message stays in its queue until the owner admits the input.
 Progress before admission cannot consume the row. Owner loss pauses the
 queue for the user to resume explicitly.
 
+### Input acknowledgement
+
+For a model turn with persistence enabled, both session runtimes wait for
+the existing pre-journal save before reporting input acceptance. The
+desktop can display the pending message immediately. A crash before the
+first save can still lose an unacknowledged draft. A crash after the
+rename can leave a saved row without a receipt. Check the conversation
+before submitting it again.
+
+A definite write failure permits an in-memory conversation and reports
+that the input was not saved. A lost publication receipt requires proof
+of the same synced transcript under the current owner's file lock. If
+confirmation fails, do not start a model, repeat the write, or release
+a paired attachment for a second request. Commands and blocked prompts
+have their own acknowledgement paths.
+
 ### Paired remote turns
 
 The host checks the paired share and reserves the conversation synchronously.

@@ -2,7 +2,7 @@ import { Pause, Play, TriangleAlert } from "lucide-react";
 import { Button } from "../../../components/ui/button.js";
 import { useTranslation } from "../../../i18n/react.js";
 import type { RefusedConversationDraft } from "../state/refused-conversation-drafts.js";
-import { queueRefusalMessage } from "../utils/queue-refusal-message.js";
+import { deliveryUnconfirmed, queueRefusalMessage } from "../utils/queue-refusal-message.js";
 
 interface QueueNoticeProps {
   messages: readonly string[];
@@ -57,7 +57,9 @@ export function QueueNotice({
             {drafts.map(draft => (
               <li className="flex min-w-0 items-center gap-2" key={draft.id}>
                 <div className="min-w-0 flex-1">
-                  <div>{t("messageQueuePanel.draftRefused", { reason: queueRefusalMessage(draft.error) })}</div>
+                  <div>{deliveryUnconfirmed(draft.error)
+                    ? queueRefusalMessage(draft.error)
+                    : t("messageQueuePanel.draftRefused", { reason: queueRefusalMessage(draft.error) })}</div>
                   <div className="truncate">{draft.question}</div>
                 </div>
                 <Button type="button" variant="outline" size="sm" disabled={!canRestoreDraft} onClick={() => onRestoreDraft?.(draft.id)}>

@@ -1346,11 +1346,15 @@ describe("Tailnet observer HTTP boundary", () => {
     pending.resolve();
   });
 
-  it.each(["revoked", "deleted", "stopped"] as const)("does not acknowledge an image when the reserved turn is %s before entry", async (reason) => {
+  it.each(["revoked", "deleted", "stopped", "unconfirmed"] as const)("does not acknowledge an image when the reserved turn is %s before entry", async (reason) => {
     const sharing = pairedSharing({ observe: true, control: true });
     const runtime = createConversationSurfaceRuntime();
     const finish = deferred<void>();
-    const runTurn = vi.fn(async () => {
+    const runTurn = vi.fn(async (_input: string, callbacks: { onInputAdmitted?: () => void }) => {
+      if (reason === "unconfirmed") {
+        throw Object.assign(new Error("session-input-unconfirmed"), { code: "AVE_SESSION_INPUT_UNCONFIRMED" });
+      }
+      callbacks.onInputAdmitted?.();
       await finish.promise;
       return { text: "done", toolCalls: [], route: "default", stopReason: "end_turn" };
     });
@@ -1378,13 +1382,22 @@ describe("Tailnet observer HTTP boundary", () => {
       method: "POST", headers: { ...controllerHeaders(), "content-type": "image/png", "x-ave-tailnet-scope": scope }, body: PNG,
     });
     const { attachment } = await upload.json() as { attachment: { id: string } };
-    const send = () => fetch(url(server, "/tailnet/v1/commands"), {
+    const send = (id = "early-refusal-image-0001") => fetch(url(server, "/tailnet/v1/commands"), {
       method: "POST", headers: { ...controllerHeaders(), "content-type": "application/json" },
-      body: JSON.stringify({ id: "early-refusal-image-0001", type: "conversation.send", input: "read image", attachmentIds: [attachment.id], scope }),
+      body: JSON.stringify({ id, type: "conversation.send", input: "read image", attachmentIds: [attachment.id], scope }),
     });
     const refused = await send();
-    expect(runTurn).not.toHaveBeenCalled();
     release();
+    if (reason === "unconfirmed") {
+      for (const response of [refused, await send()]) {
+        expect(response.status).toBe(409);
+        expect(await response.json()).toEqual({ ok: false, error: "command-outcome-unknown" });
+      }
+      expect(await (await send("another-image-command-0002")).json()).toMatchObject({ error: "attachment-unavailable" });
+      expect(runTurn).toHaveBeenCalledOnce();
+      return;
+    }
+    expect(runTurn).not.toHaveBeenCalled();
     if (reason === "revoked") {
       expect(refused.status).toBe(403);
       return;

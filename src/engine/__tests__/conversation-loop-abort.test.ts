@@ -559,6 +559,47 @@ describe("turn completion notification delivery", () => {
   });
 });
 
+describe("the first transcript receipt", () => {
+  it.each(["committed", "no-space", "unknown"] as const)("settles input before model work (%s)", async outcome => {
+    const fire = vi.fn();
+    const { loop } = makeHarness({ fire } as unknown as NotificationService);
+    const entered = deferred<void>();
+    const release = deferred<void>();
+    const events: string[] = [];
+    const save = vi.fn(async (_id: string, _rows: unknown[], hint?: string) => {
+      if (hint !== "before-journal") return;
+      events.push("saving");
+      entered.resolve();
+      await release.promise;
+      if (outcome === "unknown") throw Object.assign(new Error("session-input-unconfirmed"), { code: "AVE_SESSION_INPUT_UNCONFIRMED" });
+      if (outcome === "no-space") throw Object.assign(new Error("disk full"), { code: "ENOSPC" });
+      events.push("committed");
+    });
+    Object.assign(loop.deps.memoryManager.sessions, { saveSession: save });
+    loop.provider = { vendor: "openai", async *streamTurn(): AsyncIterable<StreamEvent> {
+      events.push("model");
+      yield { type: "text_delta", text: "response" };
+      yield { type: "message_complete", stopReason: "end_turn" };
+    } };
+    const pending = loop.runTurn("private prompt", { onInputAdmitted: () => events.push("receipt") }, undefined, userKeyboardTurn());
+    await entered.promise;
+    expect(events).toEqual(["saving"]);
+    release.resolve();
+    if (outcome === "unknown") {
+      await expect(pending).rejects.toThrow("session-input-unconfirmed");
+      expect(events).toEqual(["saving"]);
+      expect(save).toHaveBeenCalledOnce();
+    } else {
+      expect((await pending).text).toBe("response");
+      expect(events).toEqual(["saving", ...(outcome === "committed" ? ["committed"] : []), "receipt", "model"]);
+      expect(save.mock.calls.filter(call => call[2] === "before-journal")).toHaveLength(1);
+    }
+    const notices = fire.mock.calls.filter(([cue]) => cue.kind === "system");
+    expect(notices).toHaveLength(outcome === "no-space" ? 1 : 0);
+    expect(JSON.stringify(notices)).not.toContain("private prompt");
+  });
+});
+
 describe("a conversation that is not being saved", () => {
   it("is named in the turn's own notice, without anything the turn said", async () => {
     const fire = vi.fn();
