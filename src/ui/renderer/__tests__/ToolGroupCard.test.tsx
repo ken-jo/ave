@@ -656,14 +656,14 @@ describe("ToolGroupCard — tool row header cells", () => {
     return Array.from(header.querySelectorAll("[data-testid]")).map((el) => el.getAttribute("data-testid"));
   }
 
-  it("single tool: name → builtin → review chip → status → duration on one wrapping row", () => {
+  it("single tool: name → builtin → review chip → status → duration on one row", () => {
     const base = makeGroup().tools[0]!;
     const group = makeGroup({ tools: [{ ...base, source: "builtin", durationMs: 2300 }] });
     const { getByTestId } = render(
       <ToolGroupCard group={group} permissionReviews={new Map([["tu-1", makeReview("tu-1")]])} />,
     );
     const header = getByTestId("tool-row-header");
-    expect(header.className).toContain("flex-wrap");
+    expect(header.className).not.toContain("flex-wrap");
     expect(headerCellOrder(header)).toEqual(HEADER_CELL_ORDER);
 
     const nameButton = header.querySelector("button") as HTMLButtonElement;
@@ -698,7 +698,7 @@ describe("ToolGroupCard — tool row header cells", () => {
     const headers = getAllByTestId("tool-row-header");
     expect(headers).toHaveLength(2);
     for (const header of headers) {
-      expect(header.className).toContain("flex-wrap");
+      expect(header.className).not.toContain("flex-wrap");
       expect(headerCellOrder(header)).toEqual(HEADER_CELL_ORDER);
     }
   });
@@ -713,7 +713,7 @@ describe("ToolGroupCard — tool row header cells", () => {
     const chip = getByTestId("permission-review-status-card");
     expect(chip.getAttribute("tabindex")).toBe("0");
     fireEvent.focus(chip);
-    await waitFor(() => expect(getByRole("tooltip").textContent).toBe(reason));
+    await waitFor(() => expect(getByRole("tooltip").textContent).toBe(`${t("permissionReviewStatusCard.autoApproved")} — ${reason}`));
   });
 
   it("without a recorded rationale the chip is a plain cell — no tooltip, nothing to focus", () => {

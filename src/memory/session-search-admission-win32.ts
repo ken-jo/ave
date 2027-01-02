@@ -18,6 +18,7 @@ export class WindowsSearchAdmission {
   constructor(
     private readonly refresh: Refresh,
     private readonly revision: () => number | undefined,
+    private readonly publication?: () => Promise<void> | undefined,
   ) {}
 
   idle(): Promise<void> {
@@ -73,6 +74,15 @@ export class WindowsSearchAdmission {
   private async drain(bootQuery?: symbol): Promise<void> {
     try {
       while (this.waiting.size) {
+        // Starting another probe revokes the receipt used to seal the index.
+        // Let the transaction settle first. Keep requests cancellable and
+        // capture both the revision and the fresh authority only afterwards.
+        const publishing = this.publication?.();
+        if (publishing) {
+          await publishing;
+          bootQuery = undefined;
+          if (!this.waiting.size) break;
+        }
         const batch = this.waiting;
         this.waiting = new Set();
         const revision = this.revision();

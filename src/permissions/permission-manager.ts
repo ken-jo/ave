@@ -37,7 +37,7 @@ import { isRunStageSession, requireRunGrantKey, runGrantKeyOfSession, runSession
 import { JudgeContractError, JudgeFailure, isSameOrStricter, type JudgeLane, type JudgeRequest } from "./judge/judge-contract.js";
 import { resolveJudge, type JudgeEngineDeps, type JudgeGate, type JudgeOutcome } from "./judge/judge-engine.js";
 import { DEFAULT_JUDGE_SETTINGS, type JudgeBreakerSettings } from "./judge/judge-settings.js";
-import { dirname, normalize, resolve } from "node:path";
+import { basename, dirname, normalize, resolve } from "node:path";
 import { AGENTS_DOC_NAME, aveHome } from "../shared/ave-home.js";
 import { exactCanonicalStringify } from "../shared/exact-json.js";
 import { spendStandingAnswer, type StandingAnswer } from "./pending-answer-policy.js";
@@ -127,6 +127,7 @@ import { isSensitivePath,
   type PermissionPathEvidence,
   canonicalizePathForMatch,
   caseFoldForMatch,
+  keepSecretNames,
   protectedControlEntryFor,
 } from "./sensitive-paths.js";
 import { validateSandboxPath } from "../sandbox/path-validator.js";
@@ -775,6 +776,8 @@ export class PermissionManager {
   private readonly unpersistedRestrictions: PermissionRule[] = [];
   // Unread deny rules fail admission closed for every tool category.
   private rulesLoadError: PermissionRulesFileCorruptError | undefined;
+  // The file could not be read at start, so its saved mode is still to come. A mode chosen meanwhile wins.
+  private savedModeUnread = false;
   private readonly projectRuleScopes: ProjectRuleScopes;
   private mode: ExecutionMode = "strict";
   // "Allow always" grants keyed by pattern → highest granted {@link GrantTier}. Was a flat `Set<string>` (category-blind). The Map structurally enforces the "1 grant, highest tier" invariant so a re-grant can only widen coverage (monotone), never desynchronize.
@@ -1097,6 +1100,7 @@ export class PermissionManager {
   // Settings
 
   setMode(mode: ExecutionMode): void {
+    this.savedModeUnread = false;
     if (this.mode === mode) return;
     this.modeGeneration += 1;
     this.mode = mode;
@@ -1575,6 +1579,8 @@ export class PermissionManager {
 
   // load a project's rule file before a synchronous decision names it in `context.projectRulesCwd`. Idempotent; a corrupt file is recorded and every decision for that project fails closed to an ask.
   async ensureProjectRulesLoaded(projectCwd: string): Promise<void> {
+    // Unread user rules refuse every call, so each call looks again: the next good read, or the file's removal, ends the refusal.
+    if (this.rulesLoadError) await this.refreshUserRulesIfChanged();
     await this.projectRuleScopes.ensureLoaded(projectCwd);
   }
 
@@ -1757,6 +1763,13 @@ export class PermissionManager {
     return { rules, errors };
   }
 
+  /** For a person: whose rules cannot be read, and the place that ends the refusals. */
+  unreadableRulesNotice(projectCwd?: string): string | undefined {
+    if (this.rulesLoadError) return t("be_permissionRules.userUnreadable");
+    const state = projectCwd === undefined ? undefined : this.projectRuleScopes.stateFor(projectCwd);
+    return state?.ok === false ? t("be_permissionRules.projectUnreadable", { project: basename(state.projectRoot) }) : undefined;
+  }
+
   // the user-global Store A load error, if permissions.json is corrupt.
   getRulesLoadError(): string | undefined {
     return this.rulesLoadError?.message;
@@ -1856,6 +1869,7 @@ export class PermissionManager {
       // Boot continues so the user can fix the policy; admission denies until the unread rules can be loaded.
       console.error(`[permission] ${error.message}`);
       this.rulesLoadError = error;
+      this.savedModeUnread = true;
       this.policyGeneration += 1;
       return;
     }
@@ -1890,7 +1904,7 @@ export class PermissionManager {
     await this.userRulesRefresh;
   }
 
-  // The mode is not reloaded: a session-scoped mode deliberately differs from the file, and durable changes write both.
+  // The mode is not reloaded once it was read: a session-scoped mode deliberately differs from the file, and durable changes write both.
   private async reloadUserRules(): Promise<void> {
     const policyVersion = capturePersistedPolicyVersion(this.permissionsFilePath, { withheld: true });
     let file: Awaited<ReturnType<typeof readPermissionsFile>>;
@@ -1907,6 +1921,8 @@ export class PermissionManager {
     this.rules = this.baseRules.map((rule) => ({ ...rule }));
     this.alwaysAllowed.clear();
     if (file) this.mergeFileRules(file);
+    if (this.savedModeUnread && file?.mode) this.setMode(file.mode);
+    this.savedModeUnread = false;
     for (const rule of this.unpersistedRestrictions) {
       if (!this.rules.some((r) => sameRule(r, rule) && !r.source)) this.rules.unshift({ ...rule });
     }
@@ -2667,7 +2683,10 @@ export class PermissionManager {
     let headlessEditTargetEligible = (headlessProjectEdit || scheduleFiles !== undefined) && !!context.paths?.length &&
       (context.fileWritePolicy?.insideProject === true || context.fileWritePolicy?.destinationInsideProject === true);
     let insideGrantScope = insideRuleProject !== undefined;
-    const fileTouches = (context.paths ?? []).map((path) => ({ path, evidence: withoutOwnStageFloor(evidenceForPath(path), path.runtimePath) }));
+    const fileTouches = (context.paths ?? []).map((path) => ({ path, evidence: { ...withoutOwnStageFloor(evidenceForPath(path), path.runtimePath), ...(path.newName === undefined ? {} : { renamed: true as const }) } }));
+    for (const { path, evidence } of fileTouches) if (path.newName !== undefined) {
+      keepSecretNames([evidence], fileTouches.filter((other) => other.path.lexical === path.newName).map((other) => other.evidence));
+    }
     noteTouches(judgeTouches(fileTouches.map(({ evidence }) => evidence), { escapeReason: "The target escapes the project boundary." }));
     for (const { path, evidence } of fileTouches) {
       if (headlessEditTargetEligible) {

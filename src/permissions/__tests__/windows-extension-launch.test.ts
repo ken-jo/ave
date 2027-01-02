@@ -1126,7 +1126,7 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
       const review = (await content.reload())[0]?.extensionBuilds?.[0];
       if (!review) throw new Error("Local extension review is missing");
       const decide = async () => true;
-      expect(probeExtensionStart()).toBe("refused");
+      expect(probeExtensionStart()).toBe("confined");
       await content.decideExtension(review.id, { kind: "extension", digest: review.digest, action: "use" }, undefined, decide);
       expect(listPendingExtensionStarts()).toHaveLength(1);
       expect(ask).not.toHaveBeenCalled();

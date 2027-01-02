@@ -36,7 +36,15 @@ These references do not specify cryptographic hook signing as the trust requirem
 Goals:
 
 - Preserve legacy command hooks, lifecycle event names, deny precedence, DLP and command sandbox admission.
-- Review every non-managed definition against its current hash. New and changed definitions are quarantined and skipped until explicitly trusted.
+- Review every non-managed definition against its current hash. New and changed definitions are quarantined and skipped until explicitly trusted, and a notice names each one that is switched off.
+- One rule (`src/lib/entry-state.ts`) says what is at a path, for the list, the hooks folder, each hook file, `hooks.json` and the permission rules files. An entry is *missing* only when the system says that the entry itself is not there, *good* when it can be read, and otherwise *unusable*: no access, too many open files, a folder in its place, a link without a target, a closed folder above it, damaged content. An unusable entry never counts as empty and never changes a record. Where nothing was recorded it is as silent as a missing one; when the hooks folder is closed and the list in it was not read in this run, that is unknown, and calls are refused. A `hooks.json` is also unusable while a script it starts is there but cannot be read; a missing script is a changed definition. A link to a hook that can be read is good.
+- An accepted hook that is unusable itself, or whose hooks folder or list is unusable, is *unconfirmed*: it stays where it is and keeps its entry.
+  - The list is read again a few times at start and before a change, and the last list read in this run stands in while it cannot be read.
+  - A damaged list is copied once to `.lockfile.json.damaged-<hash>.bak`. The first answer of the person writes a new list with `lostAt`; a hook without an entry whose file is older than `lostAt` stays unconfirmed.
+- An unconfirmed hook never runs. What its event blocks (`pre`, `perm` and `UserPromptSubmit`, one list: `BLOCKING_HOOK_EVENTS`) is refused when its matcher fits, with or without a person, and the refusal names the hook. An unusable `hooks.json` or hooks folder may judge every such event. Other unconfirmed hooks are skipped. One notice tells the person.
+- Settings > Permissions ends every such state: trust or disable the hook by name, or set the list or the folder aside, which renames it and deletes nothing.
+- While the list is lost, an untrusted project may have been a trusted one, so its unconfirmed hooks refuse too. Once the person has answered, the hooks of an untrusted project refuse nothing, and a notice says that they are off.
+- Every change of the list looks at the hooks and the list again under the lock. A list that cannot be written at start stays as it is.
 - Show source, current hash, trust state and trust/disable controls in the review surface.
 - Load project hooks only for a trusted project; user and system sources are independent.
 - Enforce administrator `allowManagedHooksOnly`; user settings cannot disable managed hooks.

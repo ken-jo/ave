@@ -10,8 +10,8 @@ import { captureShellWorkingDirectoryIdentity, sameShellWorkingDirectoryIdentity
 import { caseFoldForMatch } from "../sensitive-paths.js";
 import type { ScopedPermissionRuleError } from "../../shared/permissions-events.js";
 import type { PermissionRule } from "../permission-manager.js";
-import { PermissionRulesFileCorruptError, inertRulePatterns, invalidJsonDetail, unverifiedDenyRules, validateRuleList } from "./rule-files.js";
-import { assertAveHomeInputWritable, readAveHomeInput } from "../../shared/ave-home-trust.js";
+import { PermissionRulesFileCorruptError, inertRulePatterns, invalidJsonDetail, parseUnverifiedRules, readRulesInput, unverifiedDenyRules, validateRuleList } from "./rule-files.js";
+import { assertAveHomeInputWritable } from "../../shared/ave-home-trust.js";
 import { withShellPolicyMutation } from "../shell-policy-handoff.js";
 import { admitLocalPath, admitLocalRoute, localFs, rethrowLocalityFailure, withLiveLookups, withLocalityDecision } from "../../shared/local-path-io.js";
 
@@ -193,14 +193,14 @@ export function projectRulesLocation(baseDir: string, projectCwd: string): Proje
 }
 
 // In a home refused at boot the file is unverified: it reads as absent apart from the deny rules it holds for its own project
-// (R2 restriction overlay), and bytes that do not parse read as absent rather than corrupt.
+// (R2 restriction overlay). Bytes that do not parse may have held deny rules, so they are corrupt here too.
 // The same holds for a file pending review in the home content trust manifest.
 export async function readProjectRulesFile(location: ProjectRulesLocation): Promise<ProjectRulesFile | null> {
-  const input = await readAveHomeInput(location.filePath);
+  const input = await readRulesInput(location.filePath);
   if (input.status === "untrusted") return readUnverifiedProjectRulesFile(location, input.bytes);
   if (input.status === "absent") return null;
   const raw = input.bytes.toString("utf8");
-  // The lock helper creates an empty placeholder before the first write.
+  // An earlier version left an empty file when its first write was cut short.
   if (!raw.trim()) return null;
   let parsed: unknown;
   try {
@@ -226,14 +226,7 @@ export async function readProjectRulesFile(location: ProjectRulesLocation): Prom
 }
 
 function readUnverifiedProjectRulesFile(location: ProjectRulesLocation, bytes: Buffer): ProjectRulesFile | null {
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(bytes.toString("utf8"));
-  } catch {
-    return null;
-  }
-  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
-  const file = parsed as Record<string, unknown>;
+  const file = parseUnverifiedRules(location.filePath, bytes);
   if (file.projectRoot !== location.projectRoot) return null;
   const rules = unverifiedDenyRules(file.rules, { specifiersOnly: true });
   return rules.length === 0 ? null : { version: 1, projectRoot: location.projectRoot, rules, updatedAt: "" };
@@ -267,7 +260,7 @@ export async function updateProjectRulesFile(
         await writeAveHomeAuthorityFileAsync(location.filePath, `${JSON.stringify(file, null, 2)}\n`, 0o600);
       }
       return file;
-    }, { createTarget: authority === undefined });
+    }, { createTarget: false });
   });
 }
 
@@ -311,15 +304,14 @@ export async function listStoredProjectRules(baseDir: string): Promise<{
     try {
       if (!/^[a-f0-9]{64}\.json$/.test(name)) throw new PermissionRulesFileCorruptError(filePath, "invalid file identity");
       const identity = name.slice(0, -".json".length);
-      // An unverified file (a refused home's, or one pending review) reads only as its deny rules; unparseable ones are absent, not listing errors.
-      const input = await readAveHomeInput(filePath);
+      // An unverified file (a refused home's, or one pending review) reads only as its deny rules; unparseable ones are listing errors.
+      const input = await readRulesInput(filePath);
       if (input.status === "absent") continue;
       const unverified = input.status === "untrusted";
       const raw = input.bytes.toString("utf8");
-      if (!raw.trim()) continue;
+      if (!raw.trim() && !unverified) continue;
       let parsed: unknown;
       try { parsed = JSON.parse(raw); } catch (error) {
-        if (unverified) continue;
         throw new PermissionRulesFileCorruptError(filePath, invalidJsonDetail(error, raw));
       }
       const projectRoot = parsed && typeof parsed === "object" ? (parsed as { projectRoot?: unknown }).projectRoot : undefined;

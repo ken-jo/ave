@@ -69,6 +69,10 @@ describe("onboarding-proposal-store", () => {
     );
     const state = await readOnboardingProposalState();
     expect(Object.keys(state.answers)).toEqual(["c:three"]);
+    const original = readFileSync(proposalsPath());
+    await recordOnboardingProposalAnswer("d:four", "later");
+    expect(readFileSync(`${proposalsPath()}.damaged.bak`)).toEqual(original);
+    expect(Object.keys((await readOnboardingProposalState()).answers)).toEqual(["c:three", "d:four"]);
   });
 
   it("returns the empty state for a corrupt file rather than throwing", async () => {

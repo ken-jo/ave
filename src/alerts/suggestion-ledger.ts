@@ -6,7 +6,7 @@ import { errorMessage } from "../shared/error-message.js";
 import { isRecord } from "../shared/is-record.js";
 import {
   openFeatureNamespace,
-  readJsonFileOrEmpty,
+  readStoredJson,
   writeJsonAtomic,
 } from "../main/storage/feature-namespace.js";
 
@@ -25,6 +25,16 @@ interface LedgerFile {
 }
 
 /** Drop malformed entries; expire valid entries on the next write. */
+const suggestionStorage = {
+  policy: "preserve",
+  validate(raw: unknown) {
+    if (!isRecord(raw)) return false;
+    if (raw.version !== undefined && raw.version !== LEDGER_VERSION) throw new Error("Unsupported suggestion ledger version");
+    return raw.version === LEDGER_VERSION && isRecord(raw.accepted)
+      && Object.values(raw.accepted).every((sources) => isRecord(sources) && Object.values(sources).every(Number.isFinite));
+  },
+} as const;
+
 function hydrate(parsed: unknown): Acceptances {
   const out: Acceptances = new Map();
   if (!isRecord(parsed) || parsed.version !== LEDGER_VERSION || !isRecord(parsed.accepted)) return out;
@@ -51,10 +61,11 @@ export class SuggestionLedger {
   ) {}
 
   load(): Promise<void> {
-    this.loading ??= readJsonFileOrEmpty<Acceptances>(
+    this.loading ??= readStoredJson<Acceptances>(
       join(this.dir(), LEDGER_FILE),
       () => new Map(),
       hydrate,
+      suggestionStorage,
     ).then(
       (acceptances) => {
         this.acceptances = acceptances;
@@ -98,7 +109,7 @@ export class SuggestionLedger {
         [...acceptances].map(([id, sources]) => [id, Object.fromEntries(sources)]),
       ),
     };
-    void this.writes(() => writeJsonAtomic(this.dir(), LEDGER_FILE, file)).catch((err: unknown) => {
+    void this.writes(() => writeJsonAtomic(this.dir(), LEDGER_FILE, file, suggestionStorage)).catch((err: unknown) => {
       log.warn(`could not persist suggestion acceptances: ${errorMessage(err)}`);
     });
   }

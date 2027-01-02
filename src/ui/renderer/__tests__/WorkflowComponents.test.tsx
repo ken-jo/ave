@@ -761,6 +761,12 @@ describe("SessionGoalPanel", () => {
       .toBe("3/50");
   });
 
+  it.each([["error", "pausedError"], ["usage-limit", "pausedUsageLimit"], ["no-progress", "pausedNoProgress"], [undefined, undefined]] as const)("says why Ave paused the goal: %s", async (pausedBecause, label) => {
+    const paused = { ...GOAL, status: "paused" as const, ...(pausedBecause ? { pausedBecause } : {}) };
+    const { container } = await mount(fakeApi({ getSessionGoal: () => Promise.resolve(paused) as never }));
+    expect(container.querySelector('[data-testid="session-goal-paused-because"]')?.textContent).toBe(label && t(`sessionGoalPanel.${label}`));
+  });
+
   it("stops the loop from the chip while the goal is running", async () => {
     const pause = vi.fn().mockResolvedValue({ ok: true });
     const { container } = await mount(fakeApi({
