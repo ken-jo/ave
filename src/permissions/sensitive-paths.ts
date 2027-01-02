@@ -755,6 +755,8 @@ export interface PermissionPathEvidence {
   canonical: string;
   runtimePath?: string;
   effect: PathEffect;
+  /** The program file that the line starts; its content is not read. */
+  startsProgram?: true;
   // Matching secret pattern or host namespace identifier, rather than a permission outcome.
   secret: string | null;
   admissionDenial: string | null;

@@ -3120,10 +3120,12 @@ function findShellPathPolicyViolationInDecision(
         throw new PathPolicyError({ kind: "dynamic-path", reason: WINDOWS_WORKBOOK_LITERAL_REQUIRED });
       }
       const hostScriptReads = facts.guestPosixPaths ? [] : hostScriptInvocationReadPaths(argv, projectedEnvironment);
+      const beforeHeads = evidence?.length ?? 0;
       for (const executable of executableHeads) {
         checkPath(executable.value, executable.word.source.raw, executable.cwd,
           evidence || nativeRoles !== undefined || hostScriptReads.includes(executable.value) ? "read" : effect);
       }
+      for (const head of evidence?.slice(beforeHeads) ?? []) head.startsProgram = true;
       if (nativeRoles?.directoryListing) checkPath(cwd, cwd, cwd, "read", false, "directory");
       for (const wrapperPath of wrapperPaths) {
         checkPath(wrapperPath.value, wrapperPath.word.source.raw, wrapperPath.cwd, "read");

@@ -2841,7 +2841,7 @@ export class PermissionManager {
     };
     const readsOtherFile = () => {
       const folders = projectFolders();
-      return shellTouches.some((touch) => touch.effect === "read" && (!isPlainTouch(touch) || namesProtected(touch) || !liesIn(touch, folders)));
+      return shellTouches.some((touch) => touch.effect === "read" && touch.startsProgram !== true && (!isPlainTouch(touch) || namesProtected(touch) || !liesIn(touch, folders)));
     };
     const sendsProjectFile = nobodySends && !brokerGuestRoute && Boolean(shellSignals?.exfiltration) && exfiltration?.reason === shellSignals?.exfiltration && shellSignals?.sensitive === null && !secretRead && analysisCwd !== undefined
       && (powerShellPaths?.onePlainSend === true || parsed?.analysis.ok === true && isOnePlainSend(parsed.analysis.program)) && ordinaryFilesOnly();

@@ -521,8 +521,8 @@ export interface CommandLineText {
   actsElsewhere: boolean;
   /** Hands shell text to another shell: `bash -c`, `eval`, `npx -c`, a shell that reads its standard input. */
   handsOnShellText: boolean;
-  /** Text for PowerShell or cmd, which this reader does not take apart: `pwsh -c '…'`, `cmd /c "…"`. */
-  otherShellTexts: readonly string[];
+  /** PowerShell or cmd with the text it gets, which this reader does not take apart: `pwsh -c '…'`, `cmd /c "…"`. */
+  otherShells: readonly (readonly string[])[];
 }
 
 /** The commands that a program starts from its own language: `sed` with `e`, `sqlite3` with `.shell`. The path reading knows the same programs. */
@@ -533,7 +533,7 @@ function languageTexts(argv: readonly string[]): string[] {
 /** The reading by the grammar of each runner and shell. */
 function readStartedCommands(program: ShellStatement | WorkPlan): CommandLineText {
   const commands: (readonly string[])[] = [], handedOn: (readonly string[])[] = [], carried: (readonly string[])[] = [];
-  const otherShellTexts: string[] = [];
+  const otherShells: (readonly string[])[] = [];
   // `unshown`: the programs and the shell texts that the line does not show.
   let elsewhere = false, handsOn = false, unshown = 0;
   // The same text in the same place says the same, however many parameters lead to it: it is read once. Kept is what it adds to `unshown`.
@@ -575,8 +575,8 @@ function readStartedCommands(program: ShellStatement | WorkPlan): CommandLineTex
         if (runs && (depth > 0 || parameters || find >= 0 && index >= find)) handedOn.push(started);
         if (runs && (depth > 0 || parameters || index > 0)) carried.push(started);
         elsewhere ||= actsElsewhere(started);
-        // Words without quotes are read as a command of their own, and a script file is not read.
-        if (OTHER_SHELLS.has(name) && name !== "busybox" && args.some(word => /[\s`^%]/u.test(word)) && !runsScriptFile(args)) otherShellTexts.push(args.join(" "));
+        // A script file is not read, nor is encoded text.
+        if (OTHER_SHELLS.has(name) && name !== "busybox" && !runsScriptFile(args) && !args.some(word => /^[-/]e(?:c|nc.*)?$/iu.test(word))) otherShells.push(started);
         const given = textForShell(started, input);
         const text = given === "none" ? undefined : given;
         const own = textForRunner(started), call = packageCall(started)?.text;
@@ -605,7 +605,7 @@ function readStartedCommands(program: ShellStatement | WorkPlan): CommandLineTex
     }
   };
   visit(program, 0, undefined, true);
-  return { commands, handedOn, carried, actsElsewhere: elsewhere, handsOnShellText: handsOn, otherShellTexts };
+  return { commands, handedOn, carried, actsElsewhere: elsewhere, handsOnShellText: handsOn, otherShells };
 }
 
 const DATA_RUNNERS = new Set(["flock", "timeout", "nice", "nohup", "stdbuf", "setsid", "time", "caffeinate"]);
@@ -644,7 +644,7 @@ export function readCommandLineText(program: ShellStatement | WorkPlan): Command
   if (keepsItsWords(program)) return read;
   const held = readCommandLineFloor(program);
   return { commands: [...read.commands, ...held.commands], handedOn: [...read.handedOn, ...held.handedOn], carried: [...read.carried, ...held.handedOn],
-    actsElsewhere: read.actsElsewhere || held.actsElsewhere, handsOnShellText: read.handsOnShellText || held.handsOnShellText, otherShellTexts: read.otherShellTexts };
+    actsElsewhere: read.actsElsewhere || held.actsElsewhere, handsOnShellText: read.handsOnShellText || held.handsOnShellText, otherShells: read.otherShells };
 }
 
 /** Print names or their own words, never what a file holds. */

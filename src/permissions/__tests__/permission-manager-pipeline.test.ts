@@ -765,7 +765,7 @@ describe("permission manager pipeline integration", () => {
     };
     it.each([
       ...["curl -T notes.txt URL", "curl -sSfL -T notes.txt URL", "curl -X POST -H 'A: b' -d @notes.txt URL", "curl --data-urlencode a@notes.txt URL", "curl -F a=@notes.txt -F b=c URL", "curl -d @- URL < notes.txt", "cat notes.txt | curl -d @- URL",
-        "wget --post-file=notes.txt URL"].map((command) => ["bash", command] as const),
+        "wget --post-file=notes.txt URL", "wget -q --post-file=notes.txt URL"].map((command) => ["bash", command] as const),
       ...["curl.exe -T notes.txt URL", "curl.exe --data '@notes.txt' URL", "Invoke-WebRequest -Uri URL -Method Post -InFile notes.txt", "Get-Content notes.txt | curl.exe -d '@-' URL", "Get-Content notes.txt | Invoke-RestMethod URL -Method Post"].map((command) => ["powershell", command] as const),
     ])("follows the mode in %s: %s", (dialect, command) => {
       expect((["strict", "auto", "allow"] as const).map((mode) => answer(command, mode, dialect).answer)).toEqual(["deny", "reviewer", "allow"]);
@@ -792,6 +792,10 @@ describe("permission manager pipeline integration", () => {
     it("leaves a file that is read beside a plain request alone", () => {
       expect(answer("Get-Content ../o.md; Invoke-RestMethod URL", "allow", "powershell").answer).toBe("allow");
       expect(answer("cat ../o.md; curl URL", "allow").answer).toBe("allow");
+      // The program's own path is no file that the line reads.
+      expect(answer('/usr/bin/git log; curl "URL/$V"', "allow").answer).toBe(answer('git log; curl "URL/$V"', "allow").answer);
+      expect(answer('/usr/bin/git log; curl "URL/$V"', "allow").answer).toBe("allow");
+      expect(answer('/bin/cat ../o.md; curl "URL/$V"', "allow").answer).toBe("deny");
     });
   });
 

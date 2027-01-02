@@ -11,6 +11,7 @@ import { isShellFloorLiteralData } from "./shell-floor-policy.js";
 import { literalShellBodies } from "../../shared/shell-literal-bodies.js";
 import { isDestructiveShellArgv, noReusableRuleReason, MAX_LITERAL_COMMAND_LENGTH, SHELLS } from "./shell-prefix-values.js";
 import { errorMessage } from "../../shared/error-message.js";
+import { otherShellCommands } from "./powershell-exfiltration.js";
 import { readCommandLineText } from "./project-work.js";
 import { literalRuleWord, type RuleSpecifier } from "./rule-specifier.js";
 import { canonicalPowerShellName } from "./powershell-command-policy.js";
@@ -340,19 +341,21 @@ export type ShellRuleEvaluation = {
   | { decision: null; askMatch?: never }
 );
 
-// What starts a program without naming it: `& $x`, `. (…)`, `iex`, `%X% …`, or a name broken by an escape.
-const STARTS_UNNAMED = /(?:&|(?:^|[\s;{(|])\.)\s*[$(]|(?<![\w-])(?:iex|invoke-expression)(?![\w-])|(?:^|[&|(]|(?:^|\s)\/{1,2}[ck])\s*@?%[^%\s]+%|\w[`^]+\w/iu;
-
-/** What in a text for PowerShell or cmd may be the command that a deny rule names, or undefined where it cannot be. */
-function mayStartDenied(text: string, tokens: readonly (string | undefined)[]): string | undefined {
-  const unnamed = STARTS_UNNAMED.exec(text)?.[0].trim();
-  if (unnamed) return unnamed;
+/** What PowerShell or cmd starts there that a deny rule may name, or undefined where it cannot be. A null word is one that the text leaves open. */
+function mayStartDenied(argv: readonly (string | null)[], rule: ShellRuleInput, tokens: readonly (string | undefined)[]): string | undefined {
   const same = (word: string) => canonicalPowerShellName(baseProgram(word)).toLowerCase();
-  const [head, ...rest] = tokens, words = text.split(/[^\w.:\\/~@-]+/u).filter(Boolean);
-  const names = words.filter((word) => head !== undefined && [word, word.split("/")[0] ?? ""].some((name) => same(name) === same(head)));
-  // `git push *` needs a `push` too, or a word that the text leaves open.
-  const open = names.some((name) => /^[^|;&\n]*[$(%]/u.test(text.slice(text.indexOf(name) + name.length)));
-  return open || rest.every((token) => token === undefined || token.startsWith("-") || words.includes(token)) ? names[0] : undefined;
+  const [head, ...rest] = tokens, words = argv.map((word) => word ?? undefined), [name] = words;
+  if (name === undefined) return "";
+  if (matchesBashRuleForRestriction(rule.spec, words, tokens, new Map())) return name;
+  if (head === undefined || same(name) !== same(head)) return undefined;
+  // A cmdlet such as `rm` spells its options in its own way, so there only the operands count.
+  const cmdlet = same(head).includes("-"), plain = (word: string | undefined) => !cmdlet || !word?.startsWith("-");
+  const named = rest.filter(plain);
+  return [1, globalOptionsEnd([head, ...words.slice(1)], 0, new Map())].some((start) => {
+    const given = words.slice(start).filter(plain);
+    return given.length >= named.length && (rule.spec.wildcard || cmdlet || given.length === named.length)
+      && named.every((token, index) => token === undefined || given[index] === undefined || given[index] === token);
+  }) ? name : undefined;
 }
 
 /** The commands that the line hands on, in shell text or behind a carrier such as `npx`, as the judgement of project work reads them.
@@ -412,9 +415,9 @@ export function evaluateShellRules(input: ShellCommandInput, rules: ShellRuleSet
     const read = rules.deny.length > 0 && parsed.analysis.ok ? readCommandLineText(parsed.analysis.program) : undefined;
     const deny = rules.deny.length > 0 ? matching(rules.deny, [...withNestedShellText(visible), ...(read ? handedOnCommands(read) : [])]) : undefined;
     if (deny) return { decision: "deny", analysisComplete, pattern: deny.pattern, reason: `deny rule ${deny.pattern}` };
-    for (const text of read?.otherShellTexts ?? []) for (const rule of rules.deny) {
-      const word = mayStartDenied(text, rule.spec.tokens.map((raw) => literalRuleWord(raw, "bash")));
-      if (word !== undefined) return { decision: "deny", analysisComplete, pattern: rule.pattern, maybe: word, reason: `deny rule ${rule.pattern}` };
+    for (const shell of read?.otherShells ?? []) for (const started of otherShellCommands(shell)) for (const rule of rules.deny) {
+      const word = mayStartDenied(started, rule, rule.spec.tokens.map((raw) => literalRuleWord(raw, "bash")));
+      if (word !== undefined) return { decision: "deny", analysisComplete, pattern: rule.pattern, maybe: word || shell.slice(1).join(" ").slice(0, 80), reason: `deny rule ${rule.pattern}` };
     }
     const ask = matching(rules.ask, visible);
     if (ask) return { decision: "ask", analysisComplete, askMatch: ask.pattern, reason: `ask rule ${ask.pattern}` };
