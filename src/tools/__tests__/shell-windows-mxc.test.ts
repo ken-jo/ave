@@ -32,7 +32,7 @@ import { runWithEffectGateContext } from "../../permissions/effect-enforcement.j
 import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { withTemporaryPolicyHome } from "../../__tests__/support/temporary-policy-home.js";
 import { captureTerminalCommands } from "../../__tests__/support/terminal-observation.js";
-import { getHostShellExecutionPlanAuditProjection } from "../../permissions/host-shell-execution-plan.js";
+import { getHostShellExecutionPlanAuditProjection, type HostShellExecutionPlan } from "../../permissions/host-shell-execution-plan.js";
 import { logger } from "../../lib/logger.js";
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
 
@@ -115,7 +115,7 @@ vi.mock("../../permissions/sandbox-process-home.js", async (importOriginal) => {
 
 import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
 import { offerWindowsInstallationAdoption } from "../../shared/verified-executable.js";
-import { unattendedGitPartContext, BashTool, parsePowerShellAstBeforeCard, PowerShellTool } from "../shell-tools.js";
+import { unattendedGitPartContext, BashTool, parsePowerShellAstBeforeCard, PowerShellTool, type RunningPowerShellParse, startPowerShellParseAtCard } from "../shell-tools.js";
 import * as unattendedGit from "../unattended-git.js";
 import type { UnattendedGitStep } from "../../work-board/workflow/repository-remote.js";
 import { runWithAgentObservationInvocation, runWithAgentObservationTurn } from "../agent-observation-context.js";
@@ -164,7 +164,7 @@ import {
 } from "../../boot/steps/windows-sandbox-plan.js";
 import * as shellResolver from "../../lib/shell-resolver.js";
 import { setProcessPlatform } from "../../__tests__/support/process-platform.js";
-import { deferred } from "../../__tests__/support/deferred.js";
+import { afterQueuedCallbacks, deferred } from "../../__tests__/support/deferred.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import type { PrepareMxcShellLaunchInput } from "../mxc-shell-launch.js";
 import type { ContainedShellLifecycle } from "../contained-shell-lifecycle.js";
@@ -890,6 +890,99 @@ describe("builtin shell — Windows MXC containers", () => {
       rmSync(cwd, { recursive: true, force: true });
     }
     expect(childProcessMock.spawn).not.toHaveBeenCalled();
+  });
+
+  describe("a parse that starts when the card opens", () => {
+    const command = "Write-Output hi";
+
+    /** One parse that stays without an answer until `answer` is called. */
+    async function startAtCard(ctx: ToolExecutionContext) {
+      const plan = ctx.hostShellExecutionPlan;
+      const launch = childProcessMock.spawn.getMockImplementation();
+      if (plan === undefined || launch === undefined) throw new Error("Expected the container plan and the launch mock");
+      const parser = hangingChild();
+      let first = true;
+      const close = (code: number) => {
+        Object.assign(parser, { exitCode: code });
+        parser.emit("exit", code, null);
+        parser.emit("close", code, null);
+      };
+      const ended = vi.fn(() => { queueMicrotask(() => { close(1); }); });
+      childProcessMock.spawn.mockImplementation((file: string, args: readonly string[], options: unknown) => {
+        if (/taskkill\.exe$/iu.test(file) && args.includes(String(parser.pid))) ended();
+        if (!args.includes(PARSER_REQUEST) || !first) return launch(file, args, options);
+        first = false;
+        return parser;
+      });
+      const running = startPowerShellParseAtCard(command, ctx.cwd, plan, undefined, 7, ctx.abortSignal);
+      if (running === undefined) throw new Error("Expected the running parse");
+      await vi.waitFor(() => expect(first).toBe(false));
+      expect(ended).not.toHaveBeenCalled();
+      const answer = () => {
+        (parser.stdout as PassThrough).end(PARSED);
+        (parser.stderr as PassThrough).end();
+        close(0);
+      };
+      return { running, ended, answer };
+    }
+    const parserLaunches = () => mxcLaunchMock.prepare.mock.calls
+      .filter(([input]) => isParserLaunch(input as { commandLine: string })).length;
+
+    let cwd: string;
+    beforeEach(() => {
+      bootMxcShells();
+      cwd = realpathSync(mkdtempSync(join(tmpdir(), "ave-mxc-workspace-")));
+    });
+    afterEach(() => {
+      rmSync(cwd, { recursive: true, force: true });
+    });
+
+    it("hands its answer to the tool, which starts no second parser", async () => {
+      const ctx = { ...context("at-card"), cwd };
+      const { running, ended, answer } = await startAtCard(ctx);
+      const executing = executePowerShell({ ...ctx, runningPowerShellParse: running });
+      answer();
+      expect(await executing).toMatchObject({ isError: false, metadata: { sandboxed: true } });
+      expect(ended).not.toHaveBeenCalled();
+      expect(parserLaunches()).toBe(1);
+    });
+
+    it.each([
+      { other: "text", change: (running: RunningPowerShellParse) => ({ ...running, command: "Write-Output bye" }) },
+      { other: "folder", change: (running: RunningPowerShellParse) => ({ ...running, cwd: join(running.cwd, "other") }) },
+      { other: "plan", change: (running: RunningPowerShellParse) => ({ ...running, plan: { ...running.plan } as HostShellExecutionPlan }) },
+      { other: "conversation", change: (running: RunningPowerShellParse) => ({ ...running, sessionId: "another" }) },
+    ])("is ended and read fresh when it belongs to another $other", async ({ change }) => {
+      const ctx = { ...context("at-card-other"), cwd };
+      const { running, ended } = await startAtCard(ctx);
+      expect(await executePowerShell({ ...ctx, runningPowerShellParse: change(running) })).toMatchObject({ isError: false });
+      await vi.waitFor(() => expect(ended).toHaveBeenCalledOnce());
+      expect(parserLaunches()).toBe(2);
+    });
+
+    it("is not used when the route changed while the tool waited for it", async () => {
+      const ctx = { ...context("at-card-route"), cwd };
+      const { running, answer } = await startAtCard(ctx);
+      const executing = executePowerShell({ ...ctx, runningPowerShellParse: running });
+      await afterQueuedCallbacks();
+      endMxcRoute();
+      answer();
+      expect((await executing).isError).toBe(true);
+      expect(parserLaunches()).toBe(1);
+      expect(mxcLaunchMock.prepare).toHaveBeenCalledOnce();
+    });
+
+    it("ends with the request that the person stops while the tool waits for it", async () => {
+      const abort = new AbortController();
+      const ctx = { ...context("at-card-stopped"), cwd, abortSignal: abort.signal };
+      const { running, ended } = await startAtCard(ctx);
+      const executing = executePowerShell({ ...ctx, runningPowerShellParse: running }).catch(() => undefined);
+      await afterQueuedCallbacks();
+      abort.abort(new Error("stopped"));
+      await executing;
+      await vi.waitFor(() => expect(ended).toHaveBeenCalledOnce());
+      expect(mxcLaunchMock.prepare).toHaveBeenCalledOnce();
+    });
   });
 
   it("runs a PowerShell command through wxc-exec with this invocation's token and closes its listener after", async () => {

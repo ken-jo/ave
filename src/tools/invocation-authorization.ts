@@ -123,6 +123,8 @@ export interface AuthorizationStageContext {
   overlayTriggerOrigin: string | null | undefined;
   hostShellRequiresExplicitApproval: boolean;
   hostShellExecutionPlan: HostShellExecutionPlan | undefined;
+  /** Starts work that only the approved run uses. */
+  onCardOpens?: (() => void) | undefined;
   verifiedShellCommand?: import("../permissions/verified-shell-command.js").VerifiedShellCommand;
   preparedShellInvocation?: PreparedShellInvocation;
   commandRoute: CommandRoute | undefined;
@@ -229,6 +231,7 @@ export async function authorizeToolInvocation(
     overlayTriggerOrigin,
     hostShellRequiresExplicitApproval,
     hostShellExecutionPlan,
+    onCardOpens,
     verifiedShellCommand,
     preparedShellInvocation,
     hostShellExecutionPlanAudit,
@@ -1185,6 +1188,7 @@ export async function authorizeToolInvocation(
             );
           }
           const approvalPort: Pick<ApprovalPort, "requestAndWait"> = services.approvalGate;
+          onCardOpens?.();
           decision = await approvalPort.requestAndWait(bindPendingAnswerRequest({
             ...(verifiedShellCommand ? { verifiedShellCommand } : {}),
             ...(hostShellExecutionPlan === undefined ? {} : { hostShellExecutionPlan }),

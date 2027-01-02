@@ -68,6 +68,8 @@ import {
   powerShellTextReadsOutside,
   parsePowerShellAstBeforeCard,
   type PreCardPowerShellParse,
+  type RunningPowerShellParse,
+  startPowerShellParseAtCard,
   validatePowerShellCommandStructure,
 } from "./shell-tools.js";
 import { containedCommandLengthRefusal } from "./contained-command-length.js";
@@ -545,6 +547,7 @@ async function runToolInvocationAttempt(
     let conversationRouteSelection: ConversationShellRouteSelection | undefined;
     let preparedShellInvocation: PreparedShellInvocation | undefined;
     let preCardPowerShellParse: PreCardPowerShellParse | undefined;
+    let runningPowerShellParse: RunningPowerShellParse | undefined;
     let shellApprovalDirectory: ShellApprovalDirectory | undefined;
     let verifiedShellCommand: VerifiedShellCommand | undefined;
     let commandRoute: CommandRoute | undefined;
@@ -3361,7 +3364,16 @@ async function runToolInvocationAttempt(
     });
 
     assertIssuedConversationShellRoute(hostShellExecutionPlan);
+    // The approved command waits for its parse, so that begins while the person reads the card. An answer without a yes ends it.
+    const startParseAtCard = hostShellToolName === "powershell" && hostShellExecutionPlan !== undefined && typeof finalInput.command === "string"
+      && invocationPermissionContext.disposableSubstrate === undefined && invocationPermissionContext.admissionDenial === undefined
+      ? { text: finalInput.command, plan: hostShellExecutionPlan } : undefined;
     const authorization = await authorizeToolInvocation({
+      onCardOpens: startParseAtCard && (() => {
+        runningPowerShellParse ??= startPowerShellParseAtCard(startParseAtCard.text,
+          resolveHostShellWorkingDirectory(executionCwd, typeof finalInput.cwd === "string" ? finalInput.cwd : undefined), startParseAtCard.plan, sessionId,
+          typeof finalInput.timeoutSeconds === "number" ? finalInput.timeoutSeconds : undefined, abortSignal);
+      }),
       hostTerminalReapproval: hostTerminalReapproval !== undefined,
       ...(taintedProjectRead ? { taintedProjectRead: true as const } : {}),
       ...(checksSearchedFiles ? { checksSearchedFiles: true as const } : {}),
@@ -3608,6 +3620,7 @@ async function runToolInvocationAttempt(
         : undefined,
       preparedShellInvocation,
       ...(preCardPowerShellParse !== undefined ? { preCardPowerShellParse } : {}),
+      ...(runningPowerShellParse !== undefined ? { runningPowerShellParse } : {}),
       verifiedShellCommand,
       invocationRuntimeAllowedDirectories,
       answeredRoots,
@@ -3673,6 +3686,8 @@ async function runToolInvocationAttempt(
         ? await generationAccess.runWithLease(generationLease, executeAdmitted)
         : await executeAdmitted();
     } finally {
+      // Refused, denied and cancelled requests end here as well.
+      runningPowerShellParse?.stop();
       conversationRouteSelection?.release();
       shellApprovalDirectory?.dispose();
       disposePreparedShellInvocation(preparedShellInvocation);

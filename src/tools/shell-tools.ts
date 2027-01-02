@@ -151,6 +151,7 @@ import {
   detectMxcShellCapability,
   isShellSandboxRequestedAtBoot,
   isWindowsShellRoutePending,
+  type SandboxCapability,
 } from "../permissions/sandbox-capability.js";
 import {
   getHostShellExecutionPlanAuditProjection,
@@ -4153,7 +4154,7 @@ function interactiveHint(command: string, output: string): string | null {
 
 /** A part starts with no proof made for the line: those name the line's text. Only the identity of a folder serves a part too, when it runs in the line's folder; elsewhere its own is taken at its start. */
 export function unattendedGitPartContext(ctx: ToolExecutionContext, lineCwd: string, folder: string, privateRead?: PrivateReadGrant): ToolExecutionContext {
-  return { ...ctx, unattendedGit: undefined, preparedShellInvocation: undefined, verifiedShellCommand: undefined, preCardPowerShellParse: undefined,
+  return { ...ctx, unattendedGit: undefined, preparedShellInvocation: undefined, verifiedShellCommand: undefined, preCardPowerShellParse: undefined, runningPowerShellParse: undefined,
     windowsNativeInvocation: undefined, verifiedHostRead: undefined, hostShellExecutionPermit: undefined,
     windowsContainerShellCwd: canonicalizePathForMatch(folder) === canonicalizePathForMatch(lineCwd) ? ctx.windowsContainerShellCwd : undefined,
     // For this one part alone: nothing comes from the line or another part.
@@ -4808,7 +4809,8 @@ export class PowerShellTool extends ZodTool<typeof PowerShellToolInputSchema> {
     try {
       if (parsesInMxc && mxcCwdIdentity == null) return notStarted(mxcSpawnFailure("working directory admission is unavailable"), "container-refused");
       // The parser's summary depends only on the text, so a pre-card parse of the same text, cwd and plan stands in for a second launch.
-      const preCardAst = takePreCardPowerShellParse(ctx, input.command, resolvedCwd, hostShellPlan);
+      const preCardAst = takePreCardPowerShellParse(ctx, input.command, resolvedCwd, hostShellPlan)
+        ?? await takeRunningPowerShellParse(ctx, input.command, resolvedCwd, hostShellPlan);
       if (preCardAst === undefined && mxcCwdIdentity != null) await adoptOfferedWindowsInstallation(ctx.abortSignal);
       const parsed = preCardAst ?? (mxcCwdIdentity != null
         ? await parsePowerShellAstInMxc(input.command, resolvedCwd, mxcCwdIdentity, ctx, input.timeoutSeconds, hostShellPlan, markMxcTiming)
@@ -5772,6 +5774,56 @@ export interface PreCardPowerShellParse {
   readonly ast: PowerShellAstSummary;
 }
 
+async function parsePowerShellAstInHome(
+  command: string, plan: HostShellExecutionPlan, sessionId: string | undefined, seconds: number, signal: AbortSignal | undefined,
+): Promise<PowerShellAstSummary | undefined> {
+  // The parser starts in the HOME its launch gets anyway, so it needs no other folder.
+  const home = createSandboxProcessHome();
+  const parseCwd = home.path;
+  try {
+    const identity = await withWindowsShellDirectory(parseCwd, () => captureShellWorkingDirectoryIdentity(parseCwd), signal);
+    if (identity == null) return undefined;
+    const response = { ...parserResponseTo(command), home };
+    const result = await spawnPowerShellInMxc(containedPowerShellAstParser(), parseCwd, identity, [], seconds, plan, signal,
+      undefined, undefined, undefined, response, [], undefined, sessionId, undefined, [], startMxcPowerShellTiming());
+    signal?.throwIfAborted();
+    if (result.isError) {
+      logger.debug({ reason: result.output }, "PowerShell parse in a HOME unavailable");
+      return undefined;
+    }
+    return normalizePowerShellAstSummary(JSON.parse(response.read()));
+  } finally {
+    await home.cleanup();
+  }
+}
+
+/** A parse in the isolation that starts when the approval card opens. No decision reads it: only the tool takes its answer, after the yes. */
+export interface RunningPowerShellParse {
+  readonly command: string;
+  readonly cwd: string;
+  readonly plan: HostShellExecutionPlan;
+  readonly capability: SandboxCapability;
+  readonly sessionId: string | undefined;
+  readonly answer: Promise<PowerShellAstSummary | undefined>;
+  stop(): void;
+}
+
+export function startPowerShellParseAtCard(
+  command: string, cwd: string, plan: HostShellExecutionPlan, sessionId: string | undefined, timeoutSeconds: number | undefined, signal?: AbortSignal,
+): RunningPowerShellParse | undefined {
+  // The tool reads a text that may load from the project in that folder, so a parse in a HOME does not stand in for it.
+  if (!powerShellReadFromText(plan) || mayParseFromWorkingDirectory(command)) return undefined;
+  const capability = detectMxcShellCapability();
+  if (capability === undefined) return undefined;
+  const ended = new AbortController();
+  const parse = async () => {
+    await adoptOfferedWindowsInstallation(ended.signal);
+    return parsePowerShellAstInHome(command, plan, sessionId, timeoutSeconds ?? SHELL_DEFAULT_TIMEOUT_SECONDS,
+      signal === undefined ? ended.signal : AbortSignal.any([signal, ended.signal]));
+  };
+  return { command, cwd, plan, capability, sessionId, answer: parse().catch(() => undefined), stop: () => { ended.abort(); } };
+}
+
 /**
  * Parses a host-plan PowerShell command in the contained parser before its card. The container works
  * in its own fresh HOME and gets no write root, so nothing of the command's own directory is granted. Undefined
@@ -5785,28 +5837,8 @@ export async function parsePowerShellAstBeforeCard(
   if (capability === undefined) return undefined;
   // The installation check comes before the parse's budget.
   await adoptOfferedWindowsInstallation(signal);
-  const parse = async (parseSignal: AbortSignal | undefined) => {
-    // The parser starts in the HOME its launch gets anyway, so it needs no other folder.
-    const home = createSandboxProcessHome();
-    const parseCwd = home.path;
-    try {
-      const identity = await withWindowsShellDirectory(parseCwd, () => captureShellWorkingDirectoryIdentity(parseCwd), parseSignal);
-      if (identity == null) return undefined;
-      const response = { ...parserResponseTo(command), home };
-      const result = await spawnPowerShellInMxc(containedPowerShellAstParser(), parseCwd, identity, [], HOST_PRE_CARD_PARSE_BUDGET_MS / 1000, plan, parseSignal,
-        undefined, undefined, undefined, response, [], undefined, sessionId, undefined, [], startMxcPowerShellTiming());
-      parseSignal?.throwIfAborted();
-      if (result.isError) {
-        logger.debug({ reason: result.output }, "PowerShell pre-card parse unavailable");
-        return undefined;
-      }
-      return normalizePowerShellAstSummary(JSON.parse(response.read()));
-    } finally {
-      await home.cleanup();
-    }
-  };
   try {
-    const ast = await parse(signal);
+    const ast = await parsePowerShellAstInHome(command, plan, sessionId, HOST_PRE_CARD_PARSE_BUDGET_MS / 1000, signal);
     return ast === undefined ? undefined : { command, cwd, plan, ast };
   } catch (error) {
     if (error instanceof UnattendedShellIsolationError || error instanceof ConversationShellRouteChangedError || signal?.aborted === true) throw error;
@@ -5833,6 +5865,29 @@ export function takePreCardPowerShellParse(ctx: ToolExecutionContext, command: s
   if (parse === undefined) return undefined;
   ctx.preCardPowerShellParse = undefined;
   return parse.command === command && parse.cwd === cwd && parse.plan === plan ? parse.ast : undefined;
+}
+
+/** The answer of a parse that was still running at the card, only while text, folder, plan, conversation and route are the same when it is used. */
+async function takeRunningPowerShellParse(ctx: ToolExecutionContext, command: string, cwd: string, plan: HostShellExecutionPlan): Promise<PowerShellAstSummary | undefined> {
+  const running = ctx.runningPowerShellParse;
+  if (running === undefined) return undefined;
+  ctx.runningPowerShellParse = undefined;
+  const current = (): boolean => running.command === command && running.cwd === cwd && running.plan === plan
+    && running.sessionId === boundarySessionOf(ctx) && running.capability === detectMxcShellCapability();
+  if (!current()) {
+    running.stop();
+    return undefined;
+  }
+  const stop = (): void => { running.stop(); };
+  ctx.abortSignal?.addEventListener("abort", stop, { once: true });
+  try {
+    if (ctx.abortSignal?.aborted === true) stop();
+    const ast = await running.answer;
+    ctx.abortSignal?.throwIfAborted();
+    return current() ? ast : undefined;
+  } finally {
+    ctx.abortSignal?.removeEventListener("abort", stop);
+  }
 }
 
 interface VerifiedPowerShellExecution {
