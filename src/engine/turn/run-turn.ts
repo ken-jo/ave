@@ -361,6 +361,9 @@ async function runTurnInSpan(
     // The row this turn will add, which a move away from an easy model that lost its provider names before the row exists.
     const userMessageId = options.userMessageId ?? createDlpSafeUuid();
     try {
+      // Cancelled commands must never switch a session or change a setting,
+      // even when the provider is already ready and there is no await.
+      if (routeResult.route === "command") turnSignal.throwIfAborted();
       if (self.providerPending) {
         await raceWithAbort(self.whenProviderReady(), turnSignal);
         turnSignal.throwIfAborted();
@@ -408,7 +411,7 @@ async function runTurnInSpan(
         // Skills run as model turns with visible loading; builtins and user command files win name collisions.
         routeResult = { route: "llm", input: turnInput };
       } else {
-        if (options.replay && turnSignal.aborted) return { text: "", toolCalls: [], route: "general", stopReason: "interrupted" };
+        if (turnSignal.aborted) return { text: "", toolCalls: [], route: "general", stopReason: "interrupted" };
         // Session commands must release the turn controller before entering a session transition.
         if (routeResult.command !== "compact") self.currentAbortController = null;
         const replay = options.replay && { ...options.replay, signal: turnSignal };
@@ -1292,10 +1295,10 @@ async function runTurnInSpan(
     }
     await notifyUnsaved(self, effectiveSessionId);
     await finalizeTurnState();
-    // Notify settlement last, after persistence and guidance dispositions, before observers can start work.
-    self.emitTurnSettled(effectiveSessionId);
     } finally {
-      runningTurn.settle();
+      // A cleanup failure must not strand listeners waiting for this turn.
+      try { self.emitTurnSettled(effectiveSessionId); }
+      finally { runningTurn.settle(); }
     }
   }
 }
