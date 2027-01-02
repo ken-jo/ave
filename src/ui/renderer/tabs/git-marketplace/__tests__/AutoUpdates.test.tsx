@@ -760,6 +760,7 @@ describe("the update review's consent rows (§18.7.3)", () => {
         { field: "hook:notify", checkpoint: "staged", before: null, after, runs: { after: ["https://hooks.example.com/stop"] } },
         { field: "hook:old", checkpoint: "staged", before, after: null, runs: { before: ["node hooks/old.js"] } },
         { field: "hook:files", checkpoint: "staged", before, after, runs: { before: ["node a.js", "node b.js"], after: ["node a.js", "node c.js"] } },
+        { field: "hook:0", checkpoint: "staged", before, after, event: "pre", runs: { before: ["node server/hook.mjs"], after: ["node server/hook.mjs"] }, changedFiles: { code: ["dist/server.js", "hooks/audit.js"], nonCode: ["README.md"] } },
         { field: "mcpServer:unread", checkpoint: "staged", before, after, changedFiles: { code: ["mcp/unread.js"], nonCode: [] } },
       ],
     }) });
@@ -767,16 +768,21 @@ describe("the update review's consent rows (§18.7.3)", () => {
     const sheet = await openReview(fake);
     const row = (field: string) => within(sheet).getByTestId(`git-marketplace:consent-row:${field}`);
 
-    expect(row("mcpServer:notes")).toHaveTextContent("MCP 서버 notes실행 내용이 바뀌었습니다이전node dist/server.js이후node dist/server.js --sync https://notes.example.com바뀐 코드: dist/server.js");
-    // The same command line: one line, and the sentence says the change is elsewhere.
-    expect(row("hook:audit")).toHaveTextContent("훅 audit실행 명령은 그대로이고 다른 내용이 바뀌었습니다실행node hooks/audit.js바뀐 코드: hooks/audit.js");
+    expect(row("mcpServer:notes").textContent).toBe("MCP 서버 notes실행 내용이 바뀌었습니다이전node dist/server.js이후node dist/server.js --sync https://notes.example.com");
+    // The same command line: one line, and the sentence says so.
+    expect(row("hook:audit").textContent).toBe("훅 audit실행 명령은 그대로입니다실행node hooks/audit.js");
+    // A package's hook has a number, not a name: it is called by when it runs.
+    expect(row("hook:0").textContent).toBe("도구 실행 전 훅실행 명령은 그대로입니다실행node server/hook.mjs");
+    // The changed files stand once for all rows.
+    expect(within(sheet).getByTestId("git-marketplace:consent-changed-code").textContent).toBe("바뀐 코드: dist/server.js, hooks/audit.js, mcp/unread.js");
+    expect(within(sheet).getByTestId("git-marketplace:consent-changed-other").textContent).toBe("바뀐 기타 파일: README.md");
     expect(within(sheet).queryByTestId("git-marketplace:consent-ran:hook:audit")).toBeNull();
     // A hook that calls an address shows the address.
     expect(row("hook:notify")).toHaveTextContent("훅 notify새로 추가되었습니다실행https://hooks.example.com/stop");
     expect(row("hook:old")).toHaveTextContent("훅 old제거되었습니다이전node hooks/old.js");
     expect(within(sheet).getByTestId("git-marketplace:consent-runs:hook:files").querySelector("code")?.textContent).toBe("node a.js\nnode c.js");
     // No line to show: the sentence and the changed files.
-    expect(row("mcpServer:unread")).toHaveTextContent("MCP 서버 unread내용이 바뀌었습니다바뀐 코드: mcp/unread.js");
+    expect(row("mcpServer:unread").textContent).toBe("MCP 서버 unread내용이 바뀌었습니다");
     // No digest anywhere in the review.
     expect(sheet.textContent).not.toMatch(/[0-9a-f]{12}/u);
   });

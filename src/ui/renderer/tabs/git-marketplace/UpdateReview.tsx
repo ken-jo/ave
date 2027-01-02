@@ -2,6 +2,7 @@
  * catalog-key validation. */
 import { useState } from "react";
 import { revealHiddenCharacters } from "../../../../shared/display-safe-text.js";
+import { hookNameByEvent } from "../../utils/hook-event-label.js";
 import { Button } from "../../../../components/ui/button.js";
 import { Checkbox } from "../../../../components/ui/checkbox.js";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "../../../../components/ui/dialog.js";
@@ -22,9 +23,10 @@ import { MarketplaceProblem } from "./MarketplaceProblem.js";
 import { OTHER_SUBJECT } from "./labels.js";
 
 /** A consent field's label (§18.7.3's table). A field outside it is a contract violation between main and this renderer. */
-function consentFieldLabel(t: Translate, field: string): string {
+function consentFieldLabel(t: Translate, field: string, event?: string): string {
   if (field.startsWith("mcpServer:")) return t("gitMarketplace.consent.field.mcpServer", { id: field.slice("mcpServer:".length) });
-  if (field.startsWith("hook:")) return t("gitMarketplace.consent.field.hook", { id: field.slice("hook:".length) });
+  // A package's hook has a number, not a name: it is called by when it runs. An extension's hook keeps the name its author gave it.
+  if (field.startsWith("hook:")) return event !== undefined ? hookNameByEvent(t, event) : t("gitMarketplace.consent.field.hook", { id: field.slice("hook:".length) });
   if (field.startsWith("dependencyOrigin:")) return t("gitMarketplace.consent.field.dependencyOrigin", { id: field.slice("dependencyOrigin:".length) });
   switch (field) {
     case "*": return t("gitMarketplace.consent.field.all");
@@ -97,19 +99,13 @@ function DeltaRow({ entry, approve }: { entry: ConsentDeltaEntry; approve?: { ch
     : known;
   const body = (
     <span className="min-w-0 flex-1 space-y-0.5">
-      <span className="block font-medium">{consentFieldLabel(t, entry.field)}</span>
+      <span className="block font-medium">{consentFieldLabel(t, entry.field, entry.event)}</span>
       <span className="block break-all text-muted-foreground">{sentence}</span>
       {known !== null && ran !== undefined && !sameRun && (
         <RunLines label={t("gitMarketplace.consent.runBefore")} lines={ran} testId={`git-marketplace:consent-ran:${entry.field}`} />
       )}
       {known !== null && runs !== undefined && (
         <RunLines label={t(ran !== undefined && !sameRun ? "gitMarketplace.consent.runAfter" : "gitMarketplace.consent.runs")} lines={runs} testId={`git-marketplace:consent-runs:${entry.field}`} />
-      )}
-      {entry.changedFiles && entry.changedFiles.code.length > 0 && (
-        <span className="block break-all text-muted-foreground">{t("gitMarketplace.consent.changedCode", { files: entry.changedFiles.code.join(", ") })}</span>
-      )}
-      {entry.changedFiles && entry.changedFiles.nonCode.length > 0 && (
-        <span className="block break-all text-muted-foreground">{t("gitMarketplace.consent.changedOther", { files: entry.changedFiles.nonCode.join(", ") })}</span>
       )}
     </span>
   );
@@ -178,10 +174,19 @@ export function UpdateConsentReview({ plan, approved, onApprovedChange }: {
     if (plan.backgroundWork && !plan.backgroundWork.allowed) return null;
     return <p className="text-micro text-muted-foreground" data-testid="git-marketplace:consent-unchanged">{t("gitMarketplace.consent.unchanged")}</p>;
   }
+  const changedCode = [...new Set(delta.flatMap((entry) => entry.changedFiles?.code ?? []))].sort();
+  const changedOther = [...new Set(delta.flatMap((entry) => entry.changedFiles?.nonCode ?? []))].sort();
   return (
     <div className="space-y-1" data-testid="git-marketplace:consent-review">
       <p className="text-micro font-medium">{t("gitMarketplace.consent.title")}</p>
       {plan.reviewComponents.length > 0 && <p className="text-micro text-muted-foreground">{t("gitMarketplace.consent.approveHelp")}</p>}
+      {/* The files that changed stand once, above the rows: each server and hook of a package is checked against all of them. */}
+      {changedCode.length > 0 && (
+        <p className="break-all text-micro text-muted-foreground" data-testid="git-marketplace:consent-changed-code">{t("gitMarketplace.consent.changedCode", { files: changedCode.join(", ") })}</p>
+      )}
+      {changedOther.length > 0 && (
+        <p className="break-all text-micro text-muted-foreground" data-testid="git-marketplace:consent-changed-other">{t("gitMarketplace.consent.changedOther", { files: changedOther.join(", ") })}</p>
+      )}
       <ConsentDeltaRows
         delta={delta}
         approvable={new Set(plan.reviewComponents.map((component) => component.field))}

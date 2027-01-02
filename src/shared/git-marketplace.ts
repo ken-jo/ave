@@ -365,8 +365,9 @@ export type ComponentStartConfinement = "off" | "contained" | "contained-or-ask"
 export type ConsentJson = null | boolean | number | string | ConsentJson[] | { [key: string]: ConsentJson };
 
 /** Checkpoint distinguishes catalog and staged-byte evidence; null after means removal, added means a new component. Changed paths are display-only.
- * `runs` is display-only too: what a server or hook ran in the installed version and runs in this one, one command line
- * or address to an item, read from the two versions' own declarations. The approval binds the digest alone. */
+ * `runs` and `event` are display-only too: what a server or hook ran in the installed version and runs in this one, one
+ * command line or address to an item, read from the two versions' own declarations, and the event a hook runs at. The
+ * approval binds the digest alone. */
 export interface ConsentDeltaEntry {
   field: string;
   checkpoint: "catalog" | "staged";
@@ -374,16 +375,43 @@ export interface ConsentDeltaEntry {
   after: ConsentJson;
   changedFiles?: { code: string[]; nonCode: string[] };
   runs?: { before?: string[]; after?: string[] };
+  event?: string;
 }
 
-/** What a bundled server runs, as the review shows it: its command line, or the address it calls. */
-export function serverRunLine(server: { transport: "stdio"; command: string; args?: readonly string[] } | { transport: "http"; url: string }): string {
-  return server.transport === "stdio" ? [server.command, ...(server.args ?? [])].join(" ") : server.url;
+/** A path inside the package as a person reads it: `server/index.mjs`, not `${PLUGIN_ROOT}/server/index.mjs`; the folder itself is `.`. */
+export function packagePathForDisplay(text: string): string {
+  return text.replaceAll(PACKAGE_ROOT_PREFIX, "").replaceAll(PACKAGE_ROOT, ".");
+}
+const PACKAGE_ROOT = ["$", "{PLUGIN_ROOT}"].join("");
+const PACKAGE_ROOT_PREFIX = `${PACKAGE_ROOT}/`;
+
+/** The values a declaration sets for the program stand before the command, as a shell writes them. */
+function withEnv(env: Readonly<Record<string, string>> | undefined, command: string): string {
+  const set = Object.entries(env ?? {}).map(([name, value]) => `${name}=${value}`);
+  return packagePathForDisplay([...set, command].join(" "));
 }
 
-/** What a bundled hook runs, as the review shows it: its command line, or the address it calls. */
-export function hookRunLine(hook: { command: readonly string[]; handlerType?: "http"; http?: { url: string } }): string {
-  return hook.handlerType === "http" && hook.http ? hook.http.url : hook.command.join(" ");
+/**
+ * The address a server or hook calls, as a review shows it: where it goes. The rest of the address can hold a secret
+ * (a webhook's path or query), so no screen shows it.
+ */
+export function addressForDisplay(url: string): string {
+  try {
+    const { origin, pathname, search } = new URL(url);
+    return pathname === "/" && search === "" ? origin : `${origin}/…`;
+  } catch {
+    return "…";
+  }
+}
+
+/** What a bundled server runs, as the review shows it: its command line with the values it sets, or where it calls. */
+export function serverRunLine(server: { transport: "stdio"; command: string; args?: readonly string[]; env?: Readonly<Record<string, string>> } | { transport: "http"; url: string }): string {
+  return server.transport === "stdio" ? withEnv(server.env, [server.command, ...(server.args ?? [])].join(" ")) : addressForDisplay(server.url);
+}
+
+/** What a bundled hook runs, as the review shows it: its command line with the values it sets, or where it calls. */
+export function hookRunLine(hook: { command: readonly string[]; env?: Readonly<Record<string, string>>; handlerType?: "http"; http?: { url: string } }): string {
+  return hook.handlerType === "http" && hook.http ? addressForDisplay(hook.http.url) : withEnv(hook.env, hook.command.join(" "));
 }
 
 export type ConsentDelta = ConsentDeltaEntry[];

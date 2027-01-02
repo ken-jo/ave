@@ -79,7 +79,7 @@ export function HomeContentReview() {
   }
   const snapshotId = review.snapshotId;
   return (
-    <section data-testid="home-trust-review" className="space-y-2 rounded-lg border border-warning-fill bg-warning-wash p-3 text-body-sm">
+    <section data-testid="home-trust-review" className="space-y-2 rounded-lg border p-3 text-body-sm">
       <h3 className="font-semibold">{t("permissionsTab.homeTrustTitle")}</h3>
       {review.unavailable !== undefined ? (
         <p data-testid="home-trust-unavailable" className="break-all">{review.unavailable === "recovery"

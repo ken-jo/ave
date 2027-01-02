@@ -695,7 +695,12 @@ describe("GitMarketplaceTab package sheet", () => {
     fireEvent.click(await within(sheet).findByTestId("git-marketplace:plan"));
     const review = await within(sheet).findByTestId("git-marketplace:review");
     expect(review).toHaveTextContent("컨테이너 없이 사용자 권한으로 실행됩니다");
-    expect(review).toHaveTextContent("${PLUGIN_ROOT}/server/hook.js");
+    // The hook is named by when it runs, and its path reads as a path inside the package.
+    expect(within(review).getByTestId("git-marketplace:hook-consent:0").textContent).toBe("도구 실행 전 훅 실행 승인node server/hook.js제한 시간: 1200ms");
+    // Version, source and date; the commit is under "Details" and nowhere else in the review.
+    expect(within(review).getByTestId("git-marketplace:review:origin").textContent).toBe("team에서 받음 · 2026. 9. 20. 게시10분 안에 진행하지 않으면 다시 확인합니다자세히커밋 aaaaaaa에 고정");
+    expect(within(review).getByTestId("git-marketplace:review:more")).not.toHaveAttribute("open");
+    expect(review.textContent?.replace(within(review).getByTestId("git-marketplace:review:more").textContent ?? "", "")).not.toMatch(/aaaaaaa|커밋/u);
     fireEvent.click(within(review).getByTestId("git-marketplace:hook-consent:0").querySelector('[role="checkbox"]')!);
     fireEvent.click(within(sheet).getByTestId("git-marketplace:confirm"));
     await waitFor(() => expect(fake.market.executeInstall).toHaveBeenCalledWith("plan-1", [{ kind: "hook", index: 0, digest: "a".repeat(64) }]));
@@ -1596,7 +1601,7 @@ describe("a package from a folder (§18.4.8)", () => {
 
     fireEvent.click(await within(sheet).findByTestId("git-marketplace:plan"));
     expect(await within(sheet).findByTestId("git-marketplace:review:not-installed")).toHaveTextContent("node_modules/, package.json, src/");
-    expect(within(sheet).getByTestId("git-marketplace:review")).toHaveTextContent("폴더 내용 ccccccc에 고정");
+    expect(within(sheet).getByTestId("git-marketplace:review:origin").textContent).toBe("My folder에서 받음폴더가 바뀌어도 여기서 검토한 내용이 설치됩니다10분 안에 진행하지 않으면 다시 확인합니다자세히폴더 내용 ccccccc");
   });
 });
 

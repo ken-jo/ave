@@ -95,7 +95,7 @@ import { SnapshotBuilder, type SourceSnapshot } from "../sources/snapshot.js";
 import { gitAccess, GitTree, rootNameOf, StagedTree, stagedAccess } from "../sources/source-tree.js";
 import { openStoredFolder, shouldSyncSource, type SourceSyncer, type SyncResult } from "../sources/sync.js";
 import type { SyncDiscovery } from "../updates/history.js";
-import { agentPluginRuns, catalogDelta, extensionRuns, installedExtensionRuns, isCodeFreeChange, mcpConsent, pluginConsent, requireConsentEqual, stagedDelta, withChangedFiles, withRuns, type ConsentFingerprint } from "../updates/consent.js";
+import { agentPluginHookEvents, agentPluginRuns, catalogDelta, extensionRuns, installedExtensionRuns, isCodeFreeChange, mcpConsent, pluginConsent, requireConsentEqual, stagedDelta, withChangedFiles, withRuns, type ConsentFingerprint } from "../updates/consent.js";
 import { classifyApplyError, type ApplyOutcome } from "../updates/apply.js";
 import { requiresPackage, type UpdateChange, type UpdateFacts } from "../updates/eligibility.js";
 import type { PluginConfigRetention } from "../../plugins/retired-config.js";
@@ -1784,7 +1784,7 @@ export class MarketplaceService implements RetirementEntryLookup {
       if (key.kind === "agent-plugin" && components) {
         const previous = await this.options.installers.content.installedComponents(key.name);
         componentsDelta = componentDelta(previous, components);
-        consentDelta = withRuns(consentDelta, agentPluginRuns(previous), agentPluginRuns(components));
+        consentDelta = withRuns(consentDelta, agentPluginRuns(previous), agentPluginRuns(components), agentPluginHookEvents(previous, components));
       } else if (held.kind === "plugin" && held.staged && staged?.files) {
         consentDelta = withRuns(consentDelta, baseline.files ? installedExtensionRuns(baseline.files) : null, extensionRuns(held.staged.manifestDocument, staged.files));
       }
@@ -2396,7 +2396,7 @@ export class MarketplaceService implements RetirementEntryLookup {
       }
       consentDelta.push({ field: component.field, checkpoint: "staged", before: null, after: component.approvalDigest });
     }
-    return { installId, consentDelta: withRuns(consentDelta, null, agentPluginRuns(components)), components: consents };
+    return { installId, consentDelta: withRuns(consentDelta, null, agentPluginRuns(components), agentPluginHookEvents(components)), components: consents };
   }
 
   async callsInFlight(name: string): Promise<boolean> {

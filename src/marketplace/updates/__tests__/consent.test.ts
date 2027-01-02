@@ -4,6 +4,7 @@ import type { AgentPluginComponents, IndexVersion } from "../../catalog/types.js
 import { payloadFile as file } from "../../__tests__/fixtures/package-files.js";
 import {
   agentPluginConsent,
+  agentPluginHookEvents,
   agentPluginRuns,
   catalogDelta,
   contentConsent,
@@ -280,31 +281,38 @@ describe("storage", () => {
 
 describe("what a changed server or hook ran and runs: shown, never decided on", () => {
   const D1 = "1".repeat(64), D2 = "2".repeat(64);
+  const ROOT = ["$", "{PLUGIN_ROOT}"].join("");
 
   it("reads an agent plugin's command lines and addresses by consent field", () => {
     const runs = agentPluginRuns(components({
       mcpServers: {
-        notes: { transport: "stdio", command: "node", args: ["dist/server.js"], cwd: "dist", digest: D1 },
-        remote: { transport: "http", url: "https://mcp.example.com/notes", digest: D2 },
+        notes: { transport: "stdio", command: "node", args: [`${ROOT}/dist/server.js`], env: { NOTES_MODE: "sync" }, cwd: ROOT, digest: D1 },
+        remote: { transport: "http", url: "https://mcp.example.com/notes?key=secret", digest: D2 },
+        plain: { transport: "http", url: "https://mcp.example.com", digest: D2 },
       },
       hooks: [
         { event: "PreToolUse", command: ["node", "dist/hook.js"], timeoutMs: 5000, digest: D1 },
-        { event: "Stop", command: [], handlerType: "http", http: { url: "https://hooks.example.com/stop", method: "POST" }, timeoutMs: 5000, digest: D2 },
+        { event: "Stop", command: [], handlerType: "http", http: { url: "https://hooks.example.com/T0KEN/stop", method: "POST" }, timeoutMs: 5000, digest: D2 },
       ],
     }));
+    // A path inside the package reads without the package root, the values a declaration sets stand before the command,
+    // and an address shows where it goes: the rest of it can hold a secret.
     expect(Object.fromEntries(runs)).toEqual({
-      "mcpServer:notes": ["node dist/server.js"],
-      "mcpServer:remote": ["https://mcp.example.com/notes"],
+      "mcpServer:notes": ["NOTES_MODE=sync node dist/server.js"],
+      "mcpServer:remote": ["https://mcp.example.com/…"],
+      "mcpServer:plain": ["https://mcp.example.com"],
       "hook:0": ["node dist/hook.js"],
-      "hook:1": ["https://hooks.example.com/stop"],
+      "hook:1": ["https://hooks.example.com/…"],
     });
+    expect(JSON.stringify([...runs])).not.toMatch(/secret|T0KEN/u);
+    expect(Object.fromEntries(agentPluginHookEvents(components(), null, undefined))).toEqual({ "hook:0": "PreToolUse" });
   });
 
   it("reads an extension's command lines from the files that declare them, and nothing from a file it cannot read", () => {
     const { document, files } = pluginPayload();
     expect(Object.fromEntries(extensionRuns(document, files))).toEqual({
       "mcpServer:notes": ["node ../dist/server.js"],
-      "hook:audit": [expect.stringMatching(/^node \S+\/hooks\/audit\.js$/u)],
+      "hook:audit": ["node hooks/audit.js"],
     });
     expect(Object.fromEntries(installedExtensionRuns(files) ?? [])).toEqual(Object.fromEntries(extensionRuns(document, files)));
     const damaged = files.map((item) => item.path === "mcp/notes.json" ? file("mcp/notes.json", "{") : item);
@@ -323,7 +331,8 @@ describe("what a changed server or hook ran and runs: shown, never decided on", 
       { field: "hook:2", checkpoint: "staged", before: D1, after: null },
       { field: "hook:9", checkpoint: "staged", before: D1, after: D2 },
       { field: "capabilities", checkpoint: "catalog", before: ["a"], after: ["a", "b"] },
-    ], installed, next);
+    ], installed, next, new Map([["hook:0", "pre"], ["hook:9", "post"]]));
+    expect(delta.map((entry) => entry.event)).toEqual(["pre", undefined, undefined, undefined, "post", undefined]);
     expect(delta.map((entry) => entry.runs)).toEqual([
       { before: ["node old.js"], after: ["node new.js"] },
       { after: ["node server.js"] },

@@ -255,10 +255,12 @@ export function extensionRuns(manifestDocument: unknown, files: readonly Payload
       continue;
     }
     if (typeof raw !== "object" || raw === null) continue;
-    const config = raw as { transport?: unknown; command?: unknown; args?: unknown; url?: unknown };
+    const config = raw as { transport?: unknown; command?: unknown; args?: unknown; env?: unknown; url?: unknown };
     if (config.transport === "stdio" && typeof config.command === "string") {
       const args = Array.isArray(config.args) ? config.args.filter((arg): arg is string => typeof arg === "string") : [];
-      runs.set(`mcpServer:${declaration.localId}`, [serverRunLine({ transport: "stdio", command: config.command, args })]);
+      const env = typeof config.env === "object" && config.env !== null && !Array.isArray(config.env)
+        ? Object.fromEntries(Object.entries(config.env).filter((pair): pair is [string, string] => typeof pair[1] === "string")) : undefined;
+      runs.set(`mcpServer:${declaration.localId}`, [serverRunLine({ transport: "stdio", command: config.command, args, ...(env ? { env } : {}) })]);
     } else if (config.transport === "http" && typeof config.url === "string") {
       runs.set(`mcpServer:${declaration.localId}`, [serverRunLine({ transport: "http", url: config.url })]);
     }
@@ -279,15 +281,28 @@ export function installedExtensionRuns(files: readonly PayloadFile[]): Map<strin
   return extensionRuns(document, files);
 }
 
-/** Put on each server and hook row what it ran and what it runs now. A side the consent record does not know
- * (`unknown`, or absent) gets no line. */
-export function withRuns(delta: ConsentDelta, installed: ReadonlyMap<string, string[]> | null, next: ReadonlyMap<string, string[]> | null): ConsentDelta {
+/** The event each hook of an agent plugin runs at, by consent field. */
+export function agentPluginHookEvents(...versions: ReadonlyArray<Pick<AgentPluginComponents, "hooks"> | null | undefined>): Map<string, string> {
+  const events = new Map<string, string>();
+  for (const components of versions) for (const [index, hook] of (components?.hooks ?? []).entries()) events.set(`hook:${index}`, hook.event);
+  return events;
+}
+
+/** Put on each server and hook row what it ran and what it runs now, and on a hook row the event it runs at. A side
+ * the consent record does not know (`unknown`, or absent) gets no line. */
+export function withRuns(delta: ConsentDelta, installed: ReadonlyMap<string, string[]> | null, next: ReadonlyMap<string, string[]> | null,
+  events?: ReadonlyMap<string, string>): ConsentDelta {
   return delta.map((entry) => {
     if (!isComponentField(entry.field)) return entry;
     const before = entry.before !== "unknown" && entry.before !== null ? installed?.get(entry.field) : undefined;
     const after = entry.after !== null ? next?.get(entry.field) : undefined;
-    if (before === undefined && after === undefined) return entry;
-    return { ...entry, runs: { ...(before !== undefined ? { before } : {}), ...(after !== undefined ? { after } : {}) } };
+    const event = events?.get(entry.field);
+    if (before === undefined && after === undefined && event === undefined) return entry;
+    return {
+      ...entry,
+      ...(before !== undefined || after !== undefined ? { runs: { ...(before !== undefined ? { before } : {}), ...(after !== undefined ? { after } : {}) } } : {}),
+      ...(event !== undefined ? { event } : {}),
+    };
   });
 }
 

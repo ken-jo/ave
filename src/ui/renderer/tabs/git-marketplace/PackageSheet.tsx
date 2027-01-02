@@ -24,7 +24,8 @@ import type {
   SourceWarning,
   UpdatePlanView,
 } from "../../../../shared/git-marketplace.js";
-import { hookRunLine, serverRunLine } from "../../../../shared/git-marketplace.js";
+import { hookRunLine, packagePathForDisplay, serverRunLine } from "../../../../shared/git-marketplace.js";
+import { hookEventLabel, hookNameByEvent } from "../../utils/hook-event-label.js";
 import { BackgroundWorkList } from "../../components/BackgroundWorkList.js";
 import type { PluginBackgroundWork } from "../../../../shared/plugin-background-work.js";
 import { ComponentStartNotice } from "./ComponentStartNotice.js";
@@ -149,13 +150,20 @@ function RungList({ rungs }: { rungs: RungView[] }) {
   );
 }
 
+/** One component as the lists name it: its kind and its name. A hook has no name of its own (its identity is `event#index`), so it is
+ * called by when it runs. */
+function componentLine(t: ReturnType<typeof useTranslation>["t"], item: { kind: string; name: string }) {
+  if (item.kind === "hook") return <>{t("gitMarketplace.components.hook")} · {hookEventLabel(t, item.name.replace(/#\d+$/u, ""))}</>;
+  return <>{t(`gitMarketplace.components.${item.kind}`)} · <span className="font-mono">{item.name}</span></>;
+}
+
 function ComponentsList({ components }: { components: AgentPluginComponents }) {
   const { t } = useTranslation();
   const items = componentInventory(components);
   if (items.length === 0) return <p className="text-muted-foreground">{t("gitMarketplace.components.none")}</p>;
   return <ul className="space-y-0.5">{items.map((item) => (
     <li key={`${item.kind}:${item.name}`}>
-      {t(`gitMarketplace.components.${item.kind}`)} · <span className="font-mono">{item.name}</span>
+      {componentLine(t, item)}
     </li>
   ))}</ul>;
 }
@@ -552,13 +560,35 @@ export function PackageSheet({ api, alertsApi, onOpenPluginSettings, onOpenModel
                 {actionLabel(t, reviewPlan.action)} · <span className="font-mono">{reviewPlan.displayName} {reviewPlan.version}</span>
               </p>
               {reviewPlan.mcp && <McpRunSentence review={reviewPlan.mcp} update={isUpdatePlan(reviewPlan)} />}
-              <p className="text-micro text-muted-foreground">
+              {/* Which version, where it comes from and when it was published. The commit is Ave's pin, not something a person
+                  checks: it stands under "Details". */}
+              <div className="space-y-0.5 text-micro text-muted-foreground" data-testid="git-marketplace:review:origin">
+                {isUpdatePlan(reviewPlan) && <p className="text-foreground">{t("gitMarketplace.review.versionChange", { from: reviewPlan.from ?? "—", to: reviewPlan.version })}</p>}
+                {detail && (
+                  <p>
+                    {t("gitMarketplace.review.from", { source: detail.provenance.sourceLabel })}
+                    {detail.provenance.publishedAt && detail.provenance.versionCommit === reviewPlan.versionCommit
+                      ? ` · ${t("gitMarketplace.review.published", { date: new Date(detail.provenance.publishedAt).toLocaleDateString(locale) })}` : ""}
+                  </p>
+                )}
                 {/* A folder's pin is its contents revision (`local-…`, §18.4.3), not a commit. */}
-                {reviewPlan.versionCommit.startsWith("local-")
-                  ? t("gitMarketplace.review.boundToFolder", { revision: shortSha(reviewPlan.versionCommit) })
-                  : t("gitMarketplace.review.boundTo", { commit: shortSha(reviewPlan.versionCommit) })} ·{" "}
-                {t("gitMarketplace.review.expiresIn", { time: `${Math.floor(expiresIn / 60)}:${String(expiresIn % 60).padStart(2, "0")}` })}
-              </p>
+                {reviewPlan.versionCommit.startsWith("local-") && <p>{t("gitMarketplace.review.boundToFolder")}</p>}
+                <p>{t("gitMarketplace.review.expiresIn", { minutes: Math.max(1, Math.ceil(expiresIn / 60)) })}</p>
+                <details data-testid="git-marketplace:review:more">
+                  <summary className="w-fit cursor-pointer rounded-sm">{t("gitMarketplace.review.more")}</summary>
+                  <div className="space-y-0.5 pt-1 font-mono">
+                    <p>{reviewPlan.versionCommit.startsWith("local-")
+                      ? t("gitMarketplace.review.folderRevision", { revision: shortSha(reviewPlan.versionCommit) })
+                      : t("gitMarketplace.review.boundTo", { commit: shortSha(reviewPlan.versionCommit) })}</p>
+                    {isUpdatePlan(reviewPlan) && (
+                      <p>{t("gitMarketplace.review.commitRange", { from: reviewPlan.commitRange.from ? shortSha(reviewPlan.commitRange.from) : "—", to: shortSha(reviewPlan.commitRange.to) })}</p>
+                    )}
+                    {isUpdatePlan(reviewPlan) && reviewPlan.historyRewritten && (
+                      <p>{t("gitMarketplace.review.rewrittenCommits", { candidate: shortSha(reviewPlan.historyRewritten.candidate), pinned: reviewPlan.historyRewritten.pinned ? shortSha(reviewPlan.historyRewritten.pinned) : "—" })}</p>
+                    )}
+                  </div>
+                </details>
+              </div>
               {/* First in the review, so it is on screen before the button that allows it. */}
               {reviewPlan.backgroundWork && (
                 <ReviewSection title={t("backgroundWork.title")}>
@@ -579,13 +609,9 @@ export function PackageSheet({ api, alertsApi, onOpenPluginSettings, onOpenModel
                 <>
                   {reviewPlan.historyRewritten && (
                     <div className="rounded-md border border-warning-fill bg-warning-wash px-3 py-2 text-micro text-foreground [&>svg]:text-warning-fill" data-testid="git-marketplace:rewritten">
-                      {t("gitMarketplace.review.rewritten", { candidate: shortSha(reviewPlan.historyRewritten.candidate), pinned: reviewPlan.historyRewritten.pinned ? shortSha(reviewPlan.historyRewritten.pinned) : "—" })}
+                      {t("gitMarketplace.review.rewritten")}
                     </div>
                   )}
-                  <p className="text-micro">
-                    {t("gitMarketplace.review.versionChange", { from: reviewPlan.from ?? "—", to: reviewPlan.version })} ·{" "}
-                    {t("gitMarketplace.review.commitRange", { from: reviewPlan.commitRange.from ? shortSha(reviewPlan.commitRange.from) : "—", to: shortSha(reviewPlan.commitRange.to) })}
-                  </p>
                   {delta && (!background || hasAuthority(delta.added) || hasAuthority(delta.removed)) && (
                     <ReviewSection title={t("gitMarketplace.review.whatChanges")}>
                       <AuthorityList authority={delta.added} sign="+" />
@@ -597,7 +623,7 @@ export function PackageSheet({ api, alertsApi, onOpenPluginSettings, onOpenModel
                       <ul className="space-y-0.5">
                         {(["added", "removed", "changed"] as const).flatMap((change) => reviewPlan.componentsDelta![change].map((item) => (
                           <li key={`${change}:${item.kind}:${item.name}`}>
-                            {t(`gitMarketplace.components.${change}`)} · {t(`gitMarketplace.components.${item.kind}`)} · <span className="font-mono">{item.name}</span>
+                            {t(`gitMarketplace.components.${change}`)} · {componentLine(t, item)}
                           </li>
                         )))}
                       </ul>
@@ -634,7 +660,8 @@ export function PackageSheet({ api, alertsApi, onOpenPluginSettings, onOpenModel
                         <span className="space-y-1">
                           <span className="block font-medium">{t("gitMarketplace.review.mcpConsent", { name })}</span>
                           <code className="block break-all">{serverRunLine(server)}</code>
-                          {server.transport === "stdio" && <span className="block">{t("gitMarketplace.review.mcpCwd", { cwd: server.cwd })}</span>}
+                          {server.transport === "stdio" && <span className="block">{packagePathForDisplay(server.cwd) === "."
+                            ? t("gitMarketplace.review.mcpCwdPackage") : t("gitMarketplace.review.mcpCwd", { cwd: packagePathForDisplay(server.cwd) })}</span>}
                           {server.auth === "api-key" && <span className="block">{t("gitMarketplace.review.mcpCredential")}</span>}
                         </span>
                       </label>
@@ -651,7 +678,7 @@ export function PackageSheet({ api, alertsApi, onOpenPluginSettings, onOpenModel
                         <Checkbox checked={approvedHooks[index] === true}
                           onCheckedChange={(checked) => setApprovedHooks((current) => ({ ...current, [index]: checked === true }))} />
                         <span className="space-y-1">
-                          <span className="block font-medium">{t("gitMarketplace.review.hookConsent", { event: hook.event })}</span>
+                          <span className="block font-medium">{t("gitMarketplace.review.hookConsent", { event: hookNameByEvent(t, hook.event) })}</span>
                           <code className="block break-all">{hookRunLine(hook)}</code>
                           {hook.matcher && <span className="block">{hook.matcher}</span>}
                           <span className="block">{t("gitMarketplace.review.hookTimeout", { timeout: hook.timeoutMs })}</span>
