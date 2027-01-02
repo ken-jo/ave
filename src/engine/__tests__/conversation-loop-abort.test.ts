@@ -112,6 +112,43 @@ describe("turn owner lifetime", () => {
     };
   }
 
+  it.each(["before", "pending", "lost"] as const)("never starts a cancelled command (%s)", async phase => {
+    const loop = makeLoop();
+    const owner = attachOwner(loop);
+    const stop = new AbortController();
+    const release = vi.fn(async () => {});
+    const admitted = deferred<void>();
+    const claim = vi.fn(async () => {
+      await admitted.promise;
+      if (phase === "lost") throw new Error("lost");
+      return release;
+    });
+    Object.defineProperty(loop.deps.memoryManager.sessions, "beginOwnedTurn", { value: claim });
+    if (phase === "before") stop.abort();
+    const run = loop.runTurn("/clear", undefined, stop.signal, userKeyboardTurn());
+    expect(claim).toHaveBeenCalledTimes(phase === "before" ? 0 : 1);
+    if (phase === "lost") owner.lose();
+    else stop.abort();
+    admitted.resolve();
+    await expect(run).resolves.toMatchObject({ stopReason: "interrupted", route: "general" });
+    expect(release).toHaveBeenCalledTimes(phase === "pending" ? 1 : 0);
+    expect(loop.currentAbortController).toBeNull();
+  });
+
+  it("notifies settlement even when the live writer refuses a release", async () => {
+    const loop = makeLoop();
+    attachOwner(loop);
+    const notify = vi.spyOn(loop, "emitTurnSettled");
+    const stop = new AbortController();
+    Object.defineProperty(loop.deps.memoryManager.sessions, "beginOwnedTurn", { value: async () => {
+      stop.abort();
+      return async () => { throw new Error("release refused"); };
+    } });
+    await expect(loop.runTurn("ask", undefined, stop.signal, userKeyboardTurn())).rejects.toThrow("release refused");
+    expect(notify).toHaveBeenCalledOnce();
+    expect(loop.currentAbortController).toBeNull();
+  });
+
   it("stops a silent stream without replay, rejects entry during recovery and accepts a new turn after confirmation", async () => {
     const loop = makeLoop();
     const owner = attachOwner(loop);

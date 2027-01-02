@@ -132,7 +132,14 @@ export class WindowsQueryCore {
     return async () => {
       // Losing the writer already discarded its turns. Never send an old
       // ticket to its replacement, even if that process issued the same number.
-      if (current()) await core.windowsTurn(epoch, sessionId, ticket);
+      if (!current()) return;
+      try {
+        await core.windowsTurn(epoch, sessionId, ticket);
+      } catch (error) {
+        // Losing the epoch while awaiting the receipt retires the ticket.
+        // A refusal from the same live writer is still an error.
+        if (current()) throw error;
+      }
     };
   }
 

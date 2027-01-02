@@ -358,17 +358,23 @@ async function runTurnInSpan(
       callbacks?.onError?.(err);
       throw new Error(err);
     }
-    if (!turnSignal.aborted) {
-      const admission = self.deps.memoryManager.sessions?.beginOwnedTurn?.(effectiveSessionId);
-      if (admission) {
-        releaseTurn = await admission;
-        turnSignal.throwIfAborted();
-      }
-    }
     let routeResult = routeInput(turnInput);
     // The row this turn will add, which a move away from an easy model that lost its provider names before the row exists.
     const userMessageId = options.userMessageId ?? createDlpSafeUuid();
     try {
+      // A pre-cancelled local chat still records its interruption. A command
+      // or a turn requiring a separate writer must not start without a claim.
+      const sessions = self.deps.memoryManager.sessions;
+      if (turnSignal.aborted && (routeResult.route === "command" || sessions?.turnOwnerSignal)) {
+        return { text: "", toolCalls: [], route: "general", stopReason: "interrupted" };
+      }
+      const admission = !turnSignal.aborted && sessions?.beginOwnedTurn?.(effectiveSessionId);
+      if (admission) {
+        // An in-flight claim can still succeed after Stop. Collect the ticket
+        // so the outer finally releases it before the next turn starts.
+        releaseTurn = await admission;
+        turnSignal.throwIfAborted();
+      }
       if (self.providerPending) {
         await raceWithAbort(self.whenProviderReady(), turnSignal);
         turnSignal.throwIfAborted();
@@ -1304,11 +1310,11 @@ async function runTurnInSpan(
       try {
         if (releaseTurn) await releaseTurn();
       } finally {
-        runningTurn.settle();
+        // A failed release cannot strand listeners waiting for settlement.
+        try { self.emitTurnSettled(effectiveSessionId); }
+        finally { runningTurn.settle(); }
       }
     }
-    // Observers can start another turn only after persistence and release.
-    self.emitTurnSettled(effectiveSessionId);
   }
 }
 
