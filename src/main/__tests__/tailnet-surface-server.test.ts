@@ -172,7 +172,7 @@ describe("Tailnet observer lifecycle", () => {
       expect(f.startServer).not.toHaveBeenCalled();
 
       const service = createTailnetObserverConfigService({
-        pairedSharingBootstrapFailed: () => false,
+        sharing: { start: async () => false, end: async () => undefined, failed: () => false },
         env, readConfigFile: read,
         writeConfigFile: file => writeTailnetObserverConfigFile(file, namespace),
         readOwnDeviceAdmission: async () => false,
@@ -764,7 +764,7 @@ function settingsForPortTest(
     return { ok: true as const };
   });
   const settings = createTailnetObserverConfigService({
-    pairedSharingBootstrapFailed: () => false,
+    sharing: { start: async () => false, end: async () => undefined, failed: () => false },
     env: bootEnv,
     readConfigFile,
     writeConfigFile,
@@ -964,7 +964,7 @@ describe.each(["win32", "darwin", "linux"] as const)("Tailnet observer port stat
     const hint = vi.spyOn(portHints, "getWindowsTailnetPortHint").mockResolvedValue(null);
     const settings = createTailnetObserverConfigService({
       env, readConfigFile, writeConfigFile,
-      pairedSharingBootstrapFailed: () => false,
+      sharing: { start: async () => false, end: async () => undefined, failed: () => false },
       readOwnDeviceAdmission: async () => false,
       probeEnvironment: async () => tailscaleEnvironment(null),
     });
@@ -1010,7 +1010,7 @@ describe.each(["win32", "darwin", "linux"] as const)("Tailnet observer port stat
       const { readConfigFile, writeConfigFile } = settingsForPortTest({ authorization: APP_CAPABILITY }, {}, null, steps);
       await maybeStartTailnetObserverServer({ ...input, dependencies: { ...input.dependencies, readConfigFile } });
       const settings = createTailnetObserverConfigService({
-        pairedSharingBootstrapFailed: () => false,
+        sharing: { start: async () => false, end: async () => undefined, failed: () => false },
         env: {},
         readConfigFile,
         writeConfigFile,
@@ -1259,7 +1259,7 @@ describe.each(["win32", "darwin", "linux"] as const)("Tailnet observer Apply on 
       const writeConfigFile = vi.fn(async (_file: TailnetObserverConfigFile) => undefined);
       const settings = createTailnetObserverConfigService({
         env,
-        pairedSharingBootstrapFailed: () => false,
+        sharing: { start: async () => false, end: async () => undefined, failed: () => false },
         writeConfigFile,
         readOwnDeviceAdmission: async () => false,
         probeEnvironment: async () => tailscaleEnvironment(null),
@@ -1310,7 +1310,7 @@ describe.each(["win32", "darwin", "linux"] as const)("Tailnet observer Apply on 
         file = next;
         readConfigFile.mockRejectedValueOnce(new Error(error));
       },
-      pairedSharingBootstrapFailed: () => false,
+      sharing: { start: async () => false, end: async () => undefined, failed: () => false },
       readOwnDeviceAdmission: async () => false,
       probeEnvironment: async () => tailscaleEnvironment(null),
     });
@@ -1350,7 +1350,7 @@ describe.each(["win32", "darwin", "linux"] as const)("Tailnet observer Apply on 
     const settings = createTailnetObserverConfigService({
       env, readConfigFile,
       writeConfigFile: async next => { file = next; },
-      pairedSharingBootstrapFailed: () => true,
+      sharing: { start: async () => false, end: async () => undefined, failed: () => true },
       readOwnDeviceAdmission: async () => false,
       probeEnvironment: async () => tailscaleEnvironment(null),
     });
@@ -1384,7 +1384,7 @@ describe.each(["win32", "darwin", "linux"] as const)("Tailnet observer Apply on 
     const hint = vi.spyOn(portHints, "getWindowsTailnetPortHint").mockResolvedValue(null);
     const settings = createTailnetObserverConfigService({
       env,
-      pairedSharingBootstrapFailed: () => false,
+      sharing: { start: async () => false, end: async () => undefined, failed: () => false },
       readConfigFile,
       writeConfigFile: async next => { file = next; },
       readOwnDeviceAdmission: async () => false,
@@ -1486,7 +1486,7 @@ describe("Tailnet observer restart", () => {
     const settings = createTailnetObserverConfigService({
       env: {}, readConfigFile,
       writeConfigFile: async () => { throw new Error("locked"); },
-      pairedSharingBootstrapFailed: () => false,
+      sharing: { start: async () => false, end: async () => undefined, failed: () => false },
       readOwnDeviceAdmission: async () => false,
       probeEnvironment: async () => tailscaleEnvironment(null),
     });
@@ -1524,7 +1524,7 @@ describe("blocked Tailnet listener ports", () => {
     const hint = code === "EACCES" ? "excluded-range" : null;
     const getHint = vi.spyOn(portHints, "getWindowsTailnetPortHint").mockResolvedValue(hint);
     const settings = createTailnetObserverConfigService({
-      pairedSharingBootstrapFailed: () => false,
+      sharing: { start: async () => false, end: async () => undefined, failed: () => false },
       env: {},
       readConfigFile: async () => file,
       writeConfigFile: async next => { file = next; },

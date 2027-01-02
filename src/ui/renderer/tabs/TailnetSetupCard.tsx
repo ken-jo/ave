@@ -62,7 +62,7 @@ function ConnectButton({
 }) {
   return (
     <Button
-      className="gap-1.5"
+      className="min-w-28 gap-1.5"
       disabled={busy}
       onClick={() => void onConnect()}
       data-testid={testId}
@@ -288,18 +288,14 @@ export function TailnetSetupCard({ api, onCreateInvitation, onSetupClosed, onSna
     : admissionError?.enabling === false ? t("tailnetSetup.ownDeviceAdmissionReleaseFailed")
     : snapshot.ownDeviceAdmission === null ? t("tailnetSetup.ownDeviceAdmissionUnavailable")
     : admissionError ? tailnetObserverErrorText(admissionError.code, t) : null;
-  const ownDeviceAdmissionControl = snapshot.effective.pairedSharingEnabled ? (
+  const ownDeviceAdmissionControl = snapshot.effective.enabled && snapshot.effective.pairedSharingEnabled ? (
     <div className="min-w-0 space-y-1" data-testid="tailnet-own-device-admission">
       <div className="flex flex-wrap items-center gap-2">
-        {snapshot.ownDeviceAdmission === true && (
-          <Badge variant="secondary" data-testid="tailnet-own-device-admission-state">
-            {t("tailnetSetup.ownDeviceAdmissionOn")}
-          </Badge>
-        )}
         {snapshot.ownDeviceAdmission !== false ? (
           <Button
             key="release"
-            variant="ghost"
+            className="min-w-28"
+            variant="outline"
             disabled={admissionBusy}
             onClick={() => void setOwnDeviceAdmission(false)}
             data-testid="tailnet-own-device-admission-release"
@@ -308,6 +304,7 @@ export function TailnetSetupCard({ api, onCreateInvitation, onSetupClosed, onSna
           </Button>
         ) : (
           <Button
+            className="min-w-28"
             variant="outline"
             disabled={admissionBusy}
             onClick={() => void setOwnDeviceAdmission(true)}
@@ -315,6 +312,11 @@ export function TailnetSetupCard({ api, onCreateInvitation, onSetupClosed, onSna
           >
             {t("tailnetSetup.ownDeviceAdmissionAllow")}
           </Button>
+        )}
+        {snapshot.ownDeviceAdmission === true && (
+          <Badge variant="secondary" data-testid="tailnet-own-device-admission-state">
+            {t("tailnetSetup.ownDeviceAdmissionOn")}
+          </Badge>
         )}
       </div>
       {admissionWarning === null ? (
@@ -372,7 +374,7 @@ export function TailnetSetupCard({ api, onCreateInvitation, onSetupClosed, onSna
           </Button>
         </div>
       ) : null}
-      {!showSetup ? (
+      {!showSetup && snapshot.effective.enabled ? (
         <div className="min-w-0 space-y-3" data-testid="tailnet-setup-status">
           <p className="text-body-sm font-medium">{t("tailnetSetup.statusTitle")}</p>
           <p

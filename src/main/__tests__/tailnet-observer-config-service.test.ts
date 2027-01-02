@@ -49,6 +49,7 @@ function service(options: {
   } | null;
   lastStartError?: string | null;
   pairedSharingBootstrapFailed?: boolean;
+  sharing?: { start?: () => Promise<boolean>; end?: () => Promise<void> };
   writeConfigFile?: (file: TailnetObserverConfigFile) => Promise<void>;
   environment?: TailscaleEnvironment;
   probeEnvironment?: () => Promise<TailscaleEnvironment>;
@@ -61,7 +62,7 @@ function service(options: {
   writeOwnDeviceAdmission?: (enabled: boolean) => Promise<void>;
 } = {}) {
   return createTailnetObserverConfigService({
-    pairedSharingBootstrapFailed: () => options.pairedSharingBootstrapFailed === true,
+    sharing: { start: async () => true, end: async () => undefined, ...options.sharing, failed: () => options.pairedSharingBootstrapFailed === true },
     readConfigFile: options.readConfigFile ?? (async () => options.file ?? null),
     writeConfigFile: options.writeConfigFile ?? (async () => undefined),
     env: options.env ?? {},
@@ -399,6 +400,7 @@ describe("Tailnet observer configuration service", () => {
         enabled: true,
         authorization: TAILNET_IDENTITY,
         port: DEFAULT_TAILNET_OBSERVER_PORT,
+        controllerEnabled: true,
         pairedSharingEnabled: true,
         webEnabled: true,
         webOrigin: WEB_ORIGIN,
@@ -595,4 +597,44 @@ it.each(["environment probe", "admission read"] as const)("discards forwarding e
     },
   };
   expect(await service(live).snapshot()).toMatchObject({ listeningPort: null, verifiedWebOrigin: null });
+});
+
+describe("the phone connection follows the person's press", () => {
+  const view = (over: Partial<TailnetObserverConfigView>): TailnetObserverConfigView => ({
+    enabled: true, authorization: { kind: "tailnet-identity" }, port: 47_800, controllerEnabled: true, pairedSharingEnabled: true, webEnabled: false, webOrigin: "", ...over,
+  });
+  const setup = (sharing?: { start?: () => Promise<boolean> }) => {
+    const steps: string[] = [];
+    const config = service({
+      listeningPort: 47_800,
+      writeConfigFile: async () => { steps.push("save"); },
+      restartListener: async () => { steps.push("listener"); },
+      sharing: { start: async () => { steps.push("start"); return true; }, end: async () => { steps.push("end"); }, ...sharing },
+    });
+    return { config, steps };
+  };
+
+  it("starts it before saving and before the listener", async () => {
+    const { config, steps } = setup();
+    await config.apply(view({}));
+    expect(steps).toEqual(["start", "save", "listener"]);
+  });
+
+  it("saves nothing when it cannot start", async () => {
+    const { config, steps } = setup({ start: async () => { throw new Error("tailnet-paired-sharing-runtime-unavailable"); } });
+    await expect(config.apply(view({}))).rejects.toThrow("tailnet-paired-sharing-runtime-unavailable");
+    expect(steps).toEqual([]);
+  });
+
+  it("ends it after the listener let go", async () => {
+    const { config, steps } = setup();
+    await config.apply(view({ enabled: false }));
+    expect(steps).toEqual(["save", "listener", "end"]);
+  });
+
+  it.each([[undefined, true], [{ enabled: true, authorization: { kind: "tailnet-identity" as const }, pairedSharingEnabled: true }, false]])("guided setup lets phones act, and keeps an earlier off (%o)", async (file, expected) => {
+    let saved: TailnetObserverConfigFile | undefined;
+    await service({ file: file ?? null, listeningPort: 47_800, writeConfigFile: async (next) => { saved = next; } }).guidedSetup();
+    expect(saved?.controllerEnabled === true).toBe(expected);
+  });
 });

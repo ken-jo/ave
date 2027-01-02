@@ -110,6 +110,7 @@ const STEP_STATUS = {
 } as const;
 
 const PHONE_PREVIEW = {
+  "not-connected": "tailnetAccessTab.notConnected",
   identity: "tailnetWorkReviews.reauthorizeHeading",
   unavailable: "tailnetAccessTab.webUnavailable",
   shared: "tailnetWorkReviews.connected",
@@ -149,7 +150,7 @@ function PairingStepRow({ step, number, title, reason, children }: {
             {t(STEP_STATUS[step.status])}
           </span>
         </div>
-        {reason ? <p className={step.status === "blocked" ? "text-micro ave-mark-destructive" : "text-micro text-muted-foreground"}>{reason}</p> : null}
+        {reason && step.status !== "waiting" ? <p className={step.status === "blocked" ? "text-micro ave-mark-destructive" : "text-micro text-muted-foreground"}>{reason}</p> : null}
         {children}
       </div>
     </li>
@@ -201,7 +202,8 @@ export function TailnetAccessContent({ api, onCompleted }: TailnetAccessContentP
         return;
       }
       setSnapshot(null);
-      setFeedback({ tone: "error", text: errorText(result.error, t) });
+      // Not switched on yet is no error.
+      if (result.error !== "tailnet-sharing-disabled") setFeedback({ tone: "error", text: errorText(result.error, t) });
     } catch {
       if (request !== refreshRequest.current) return;
       setSnapshot(null);
@@ -328,6 +330,7 @@ export function TailnetAccessContent({ api, onCompleted }: TailnetAccessContentP
     return step.reason ? t(STEP_REASONS[step.reason]) : null;
   };
   const preview = identityError ? "identity"
+    : steps.setup.status !== "done" && steps.setup.reason !== "web-unavailable" ? "not-connected"
     : steps.origin === null ? "unavailable"
     : steps.sharingCurrentConversation ? "shared"
     : steps.pending.length > 0 ? "approval"

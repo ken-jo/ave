@@ -1,6 +1,7 @@
 // Revalidate renderer proposals with the boot resolver and persist in the tailnet namespace; settings cannot grant this authority.
 import { EndedNotSavedError } from "../shared/ended-not-saved.js";
 import { resolveTailnetObserverApply } from "./tailnet-observer-apply.js";
+import type { TailnetSharing } from "./tailnet-sharing-host.js";
 import { assertTailnetListenerPortAllowed } from "../permissions/tailnet-listener-policy.js";
 import {
   chooseObserverPort,
@@ -47,7 +48,7 @@ export interface TailnetObserverConfigService {
 
 export interface TailnetObserverConfigServiceOptions {
   // Boot already knows whether paired-sharing setup failed; it cannot be re-derived.
-  readonly pairedSharingBootstrapFailed: () => boolean;
+  readonly sharing: Pick<TailnetSharing, "start" | "end" | "failed">;
   // @internal deterministic injection for tests.
   readonly readConfigFile?: () => Promise<TailnetObserverConfigFile | null>;
   // @internal deterministic injection for tests.
@@ -199,17 +200,24 @@ export function createTailnetObserverConfigService(
     const { config } = await loadTailnetObserverConfig({ env, readConfigFile: async () => file });
     const reduceOnly = mode === "apply" && config !== null && file.enabled !== true && enableOverride === true;
     if (config && !reduceOnly) await assertTailnetListenerPortAllowed(config.port);
+    const paired = config?.pairedSharingEnabled === true;
+    // Before saving, so that a start that fails leaves the switch as it was.
+    const startedNow = paired && !reduceOnly && await options.sharing.start();
     try {
       await writeConfigFile(file);
     } catch (error) {
+      if (startedNow) await options.sharing.end();
       // Switching it off holds for this run even when it cannot be saved; the failure is still the answer.
       if (config !== null) throw error;
       await closeListener();
+      await options.sharing.end();
       throw new EndedNotSavedError(error);
     }
     let startupFailed = false;
     if (reduceOnly) await reduceTailnetObserverCapabilities(config);
     else startupFailed = await restartListener(mode === "apply" ? "apply" : undefined) === "startup-failed";
+    // After the listener let go of it.
+    if (!paired) await options.sharing.end();
 
     const { listeningPort, portBlock, lastStartError } = runtimeState();
     return resolveTailnetObserverApply(file.enabled === true, enableOverride, config?.port ?? null, {
@@ -251,7 +259,7 @@ export function createTailnetObserverConfigService(
         listeningPort: state.listeningPort,
         lastStartError: state.lastStartError,
         portBlock: state.portBlock,
-        pairedSharingBootstrapFailed: options.pairedSharingBootstrapFailed(),
+        pairedSharingBootstrapFailed: options.sharing.failed(),
         ownDeviceAdmission,
         environment: environmentView(environment),
         derivedWebOrigin,

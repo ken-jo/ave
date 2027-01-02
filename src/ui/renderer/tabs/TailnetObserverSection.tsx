@@ -188,7 +188,9 @@ export function TailnetObserverSection({ api, onHostStateChanged }: TailnetObser
     const result = await api.tailnetObserver.snapshot();
     if (result.ok) {
       setSnapshot(result.snapshot);
-      setDraft(result.snapshot.saved);
+      // After a failed start nothing runs, so the switch says off. A blocked port keeps it: the next step there is another port.
+      const { saved: kept, listeningPort, lastStartError, portBlock } = result.snapshot;
+      setDraft({ ...kept, enabled: kept.enabled && (listeningPort !== null || lastStartError === null || portBlock !== null) });
       const saved = result.snapshot.saved.authorization;
       if (saved.kind === "app-capability") setCapabilityDraft(saved.capability);
       setFeedback(null);
@@ -225,6 +227,7 @@ export function TailnetObserverSection({ api, onHostStateChanged }: TailnetObser
       await refresh();
       onHostStateChanged?.();
     } else {
+      if (result.error === "tailnet-paired-sharing-runtime-unavailable") await refresh();
       setFeedback({ tone: "error", text: tailnetObserverErrorText(result.error, t) });
     }
     setBusy(false);
@@ -367,7 +370,7 @@ export function TailnetObserverSection({ api, onHostStateChanged }: TailnetObser
         </p>
       ) : null}
 
-      {snapshot.pairedSharingBootstrapFailed ? (
+      {snapshot.pairedSharingBootstrapFailed && startErrorText === null && feedback === null ? (
         <p className="mt-2 text-micro ave-mark-destructive" data-testid="tailnet-observer-pairing-failed">
           {t("tailnetObserver.pairedSharingBootstrapFailed")}
         </p>

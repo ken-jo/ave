@@ -247,7 +247,7 @@ describe("TailnetObserverSection", () => {
     fireEvent.click(screen.getByTestId("tailnet-observer-apply"));
 
     const feedback = await screen.findByTestId("tailnet-observer-feedback");
-    expect(feedback.textContent).toContain("paired sharing");
+    expect(feedback.textContent).toContain("connected devices");
     expect(feedback.textContent).not.toContain("tailnet-controller");
   });
 

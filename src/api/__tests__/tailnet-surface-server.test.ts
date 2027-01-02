@@ -3027,7 +3027,7 @@ it("reports the port as applied when manual enable binds a fileless observer", a
   const service = createTailnetObserverConfigService({
     env, readConfigFile,
     writeConfigFile: async saved => { file = saved; },
-    pairedSharingBootstrapFailed: () => false,
+    sharing: { start: async () => false, end: async () => undefined, failed: () => false },
     readOwnDeviceAdmission: async () => false,
     probeEnvironment: async () => ({
       state: "ready", cliPath: null, login: null, dnsName: null,
@@ -3081,7 +3081,7 @@ it.each([
   const settings = createTailnetObserverConfigService({
     env, readConfigFile,
     writeConfigFile: async saved => { file = saved; },
-    pairedSharingBootstrapFailed: () => false,
+    sharing: { start: async () => false, end: async () => undefined, failed: () => false },
     readOwnDeviceAdmission: async () => false,
     probeEnvironment: async () => ({
       state: "ready", cliPath: null, login: null, dnsName: null,
@@ -3146,7 +3146,7 @@ it.each([
   const settings = createTailnetObserverConfigService({
     env, readConfigFile,
     writeConfigFile: async saved => { file = saved; },
-    pairedSharingBootstrapFailed: () => false,
+    sharing: { start: async () => false, end: async () => undefined, failed: () => false },
     readOwnDeviceAdmission: async () => false,
     probeEnvironment: async () => ({
       state: "ready", cliPath: null, login: null, dnsName: null,
@@ -3241,7 +3241,7 @@ it.each(["controller", "pairing", "web"] as const)("applies a saved %s reduction
     const service = createTailnetObserverConfigService({
       env, readConfigFile,
       writeConfigFile: async file => { saved = file; },
-      pairedSharingBootstrapFailed: () => false,
+      sharing: { start: async () => false, end: async () => undefined, failed: () => false },
       readOwnDeviceAdmission: async () => false,
       probeEnvironment: async () => ({
         state: "ready", cliPath: null, login: "owner@example.com", dnsName: new URL(WEB_ORIGIN).hostname,

@@ -44,10 +44,7 @@ import {
   openFeatureNamespace,
   type FeatureNamespaceHandle,
 } from "./storage/feature-namespace.js";
-import {
-  createTailnetPairedSharingRuntime,
-  type TailnetPairedSharingRuntime,
-} from "./tailnet-paired-sharing-runtime.js";
+import type { TailnetPairedSharingRuntime } from "./tailnet-paired-sharing-runtime.js";
 import {
   isTailnetShareActorId,
   type TailnetOwnerPairingSummary,
@@ -156,6 +153,8 @@ interface TailnetObserverServerDependencies {
 }
 
 export interface StartTailnetObserverServerOptions {
+  /** What the person can switch during a run. Read at each start of the listener, and it wins over the fields of the same name. */
+  readonly connections?: () => Pick<StartTailnetObserverServerOptions, "tailnetPairedSharingRuntime" | "ownComputers" | "ownComputerJobs" | "remoteEnvironment">;
   readonly encryption: SecretEncryption;
   readonly conversationSurfaceRuntime: ConversationSurfaceRuntime;
   readonly getCurrentConversationId: () => string;
@@ -644,10 +643,11 @@ function recordTailnetObserverStartError(error: unknown): void {
 }
 
 async function startForBoot(
-  options: StartTailnetObserverServerOptions,
+  composed: StartTailnetObserverServerOptions,
   generation: number,
   mode?: "apply",
 ): Promise<TailnetObserverServer | null> {
+  const options = { ...composed, ...composed.connections?.() };
   // Resolve before listener construction so a disabled observer opens no port.
   const resolved = dependencies(options.dependencies);
   const env = options.env ?? process.env;
@@ -668,16 +668,10 @@ async function startForBoot(
   const receiptStore = config.controllerEnabled
     ? options.tailnetControllerReceiptStore ?? createTailnetControllerReceiptStore()
     : undefined;
-  const injectedPairedSharingRuntime = options.tailnetPairedSharingRuntime;
-  if (config.pairedSharingEnabled && injectedPairedSharingRuntime === null) {
+  const pairedSharingRuntime = config.pairedSharingEnabled ? options.tailnetPairedSharingRuntime ?? undefined : undefined;
+  if (config.pairedSharingEnabled && pairedSharingRuntime === undefined) {
     throw new Error("tailnet-paired-sharing-runtime-unavailable");
   }
-  const pairedSharingRuntime = config.pairedSharingEnabled
-    ? injectedPairedSharingRuntime ?? await createTailnetPairedSharingRuntime({
-      encryption: options.encryption,
-        getCurrentConversationId: options.getCurrentConversationId,
-      })
-    : undefined;
 
   const identityPolicy = pairedSharingRuntime?.authorizer ?? createTailnetOwnerIdentityPolicy();
   const recordPairingDisplay = (record: (store: ReturnType<typeof getTailnetPairingDisplayStore>) => void) => {

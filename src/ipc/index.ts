@@ -92,7 +92,7 @@ import type { AppServices } from "../boot/types.js";
 import type { ConversationSurfaceRuntime } from "../engine/conversation-surface-runtime.js";
 import type { ConversationCommandPort } from "../main/conversation-command-port.js";
 import type { OwnComputers } from "../main/own-computers.js";
-import type { TailnetSharingOwnerService } from "../main/tailnet-sharing-owner-service.js";
+import type { TailnetSharing } from "../main/tailnet-sharing-host.js";
 import type { TelegramConnectionService } from "../main/telegram-connection-service.js";
 import type { TailnetObserverConfigService } from "../main/tailnet-observer-config-service.js";
 
@@ -118,7 +118,7 @@ export function registerIpcHandlers(
   getAppWindows: () => Array<MainWindow | null | undefined> = () => [getMainWindow()],
   conversationSurfaceRuntime?: ConversationSurfaceRuntime,
   conversationCommandPort?: ConversationCommandPort,
-  tailnetSharingOwnerService?: TailnetSharingOwnerService,
+  tailnetSharing?: TailnetSharing,
   telegramConnectionService?: TelegramConnectionService,
   tailnetObserverConfigService?: TailnetObserverConfigService,
   ownComputers?: OwnComputers,
@@ -129,7 +129,7 @@ export function registerIpcHandlers(
     getAppWindows,
     ...(conversationSurfaceRuntime ? { conversationSurfaceRuntime } : {}),
     ...(conversationCommandPort ? { conversationCommandPort } : {}),
-    ...(tailnetSharingOwnerService ? { tailnetSharingOwnerService } : {}),
+    ...(tailnetSharing ? { tailnetSharing } : {}),
     ...(telegramConnectionService ? { telegramConnectionService } : {}),
     ...(tailnetObserverConfigService ? { tailnetObserverConfigService } : {}),
     ...(ownComputers ? { ownComputers } : {}),
