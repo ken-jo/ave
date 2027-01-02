@@ -13,7 +13,7 @@ vi.mock("electron", () => ({
 }));
 
 const channel = CHANNELS.notification.revealFile;
-const files = new Map<string, string | null>([["main:1", "/fixture/home/copy.json"], ["main:2", null]]);
+const files = new Map<string, string | null>([["main:1", "/fixture/ave/copy.json"], ["main:2", null]]);
 const noticeFile = vi.fn((id: string) => files.get(id));
 
 it("shows only the file main keeps for the number, and only to the window of this computer", async () => {
@@ -28,9 +28,9 @@ it("shows only the file main keeps for the number, and only to the window of thi
   }
   expect(isPublicChannel(channel)).toBe(false);
   expect(noticeFile).not.toHaveBeenCalled();
-  for (const unknown of ["main:9", "/fixture/home/copy.json", { id: "main:1" }, 1, undefined]) expect(await invoke(channel, unknown)).toBeNull();
+  for (const unknown of ["main:9", "/fixture/ave/copy.json", { id: "main:1" }, 1, undefined]) expect(await invoke(channel, unknown)).toBeNull();
   expect(await invoke(channel, "main:2")).toBe("gone");
   expect(showItemInFolder).not.toHaveBeenCalled();
   expect(await invoke(channel, "main:1")).toBe("shown");
-  expect(showItemInFolder).toHaveBeenCalledExactlyOnceWith("/fixture/home/copy.json");
+  expect(showItemInFolder).toHaveBeenCalledExactlyOnceWith("/fixture/ave/copy.json");
 });

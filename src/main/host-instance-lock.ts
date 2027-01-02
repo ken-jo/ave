@@ -5,6 +5,8 @@ import { openFeatureNamespace } from "./storage/feature-namespace.js";
 import { PRIVATE_DIR_MODE, PRIVATE_FILE_MODE } from "../lib/atomic-file.js";
 import { AveHomeConfigurationNotOwnerError, setAveHomeConfigurationOwner } from "../shared/ave-home-configuration-access.js";
 import { requireAveHomeEffectSeal } from "../shared/ave-home.js";
+import { SessionCoreStartupError } from "./session-core.js";
+import { attachSessionCore, sessionCore } from "./session-runtime.js";
 import { windowsQueryCore } from "./windows-paths/query-core.js";
 
 // Keep ownership until the OS process exits, including after a cleanup timeout.
@@ -51,7 +53,11 @@ async function acquire(): Promise<void> {
             throw new AveHomeConfigurationNotOwnerError();
           }
         });
-      } catch {
+      } catch (error) {
+        // Reader setup or confirmation can fail after the writer was reserved.
+        // Drain that connection before a failed desktop or headless boot returns.
+        await core.shutdown()?.catch(() => {});
+        if (error instanceof SessionCoreStartupError) throw error;
         throw new AveHomeConfigurationNotOwnerError();
       }
     } else {
@@ -63,13 +69,16 @@ async function acquire(): Promise<void> {
       }
       database = new Database(path, { timeout: 0 });
       database.exec("BEGIN EXCLUSIVE");
+      const lock = database;
+      await attachSessionCore(() => lock.open && lock.inTransaction);
     }
     if (!database) throw new AveHomeConfigurationNotOwnerError();
     processLock = database;
+    const runtime = sessionCore();
     setAveHomeConfigurationOwner({
       hasSingleInstanceLock: isHostInstanceLockHeld,
       // The reader survives a lost Rust peer. It cannot authorize a write.
-      hasProfileReader: () => core !== undefined && core === windowsQueryCore()
+      hasProfileReader: () => runtime !== undefined && runtime === sessionCore()
         && processLock?.open === true && processLock.inTransaction,
     });
   } catch (error) {

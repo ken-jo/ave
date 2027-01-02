@@ -3,6 +3,7 @@ import { spendUserKeyboardIntent } from "../../../shared/keyboard-intent.js";
 import { installNativeChatWindow, invokeNativeChatHandler as invokeRegisteredHandler } from "../../../__tests__/support/native-chat-window.js";
 import { afterAll, afterEach, beforeAll, onTestFinished, describe, it, expect, vi, beforeEach } from "vitest";
 import { withSourceHostResources } from "../../../__tests__/support/source-host-resources.js";
+import { withInProcessFileQueue } from "../../../lib/with-file-lock.js";
 import { SessionRepository } from "../../../memory/session-repository.js";
 import { ConversationLoop } from "../../../engine/conversation-loop.js";
 import { makeBasicConversationLoopDeps, ScriptedTurnProvider } from "../../../engine/__tests__/support/conversation-loop-fixtures.js";
@@ -2706,6 +2707,45 @@ describe("keyboard attestation at chat IPC", () => {
       expect(events).toEqual(["turn.started/pending", "turn.completed/accepted"]);
     },
   );
+
+  it.each(["publication", "retired owner"])("orders a live history read behind its own %s", async phase => {
+    const aveDir = mkdtempSync(path.join(os.tmpdir(), "chat-publication-"));
+    const sessions = new SessionRepository({ aveDir });
+    const lifetime = new AbortController();
+    const release = deferred<void>();
+    onTestFinished(async () => {
+      release.resolve();
+      sessions.closeSearchIndex();
+      await cleanupTmpDir(aveDir);
+    });
+    const loop = makeConversationLoop(SESSION, [{ role: "user", content: "question", meta: { messageId: "question" } }]);
+    Object.assign(loop, { getSessionProjectRoot: () => null, getSessionProjectName: () => null });
+    const deps = await setupHandlers(loop);
+    const barrier = vi.spyOn(sessions, "readAfterPublication");
+    const title = vi.fn(() => null);
+    Object.assign(deps.memoryManager.sessions, {
+      turnOwnerSignal: lifetime.signal, getSessionListEntry: title,
+      readAfterPublication: sessions.readAfterPublication.bind(sessions),
+    });
+    const write = withInProcessFileQueue(path.join(aveDir, "sessions", `${SESSION}.jsonl`), () => release.promise);
+    const response = invokeRegisteredHandler(handlers, CHANNELS.chat.getHistory, "main");
+    try {
+      await vi.waitFor(() => expect(barrier).toHaveBeenCalledOnce());
+      expect(title).not.toHaveBeenCalled();
+      await expect(sessions.readAfterPublication("f2700582-e04f-4d0c-bd97-8ff3e5c13f19", () => true)).resolves.toBe(true);
+      if (phase === "retired owner") lifetime.abort(new Error("writer retired"));
+    } finally {
+      release.resolve();
+      await write;
+    }
+    if (phase === "retired owner") {
+      await expect(response).rejects.toThrow("writer retired");
+      expect(title).not.toHaveBeenCalled();
+    } else {
+      await expect(response).resolves.toMatchObject({ sessionId: SESSION });
+      expect(title).toHaveBeenCalledOnce();
+    }
+  });
 
   it("includes the live replay in history for a window or local stream joining mid-turn", async () => {
     const runtime = createConversationSurfaceRuntime();

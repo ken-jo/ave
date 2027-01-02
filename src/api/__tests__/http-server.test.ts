@@ -234,6 +234,128 @@ describe("http-server — auth on every route", () => {
   });
 });
 
+describe("http-server — owner authorization", () => {
+  const bearer = "ab".repeat(32);
+  const body = JSON.stringify({ command: "permission.mode" });
+  const post = { method: "POST", headers: authHeaders(bearer), body };
+
+  async function owned(authorize: (token: string) => Promise<boolean>, secret = "") {
+    const controller = new AbortController();
+    const api = stubApi(() => ({ ok: true, data: {} }));
+    const broadcaster = createStreamBroadcaster();
+    const log = vi.fn();
+    const server = await startLocalApiHttpServer({
+      api, secret, broadcaster, log,
+      owner: { signal: controller.signal, authorize },
+      a2aRouter: {
+        handlerIds: ["child"],
+        isPublicAgentCardRequest: (path, method) => path === "/a2a/card" && method === "GET",
+        async tryHandle(_req, res, path) {
+          if (path !== "/a2a/card") return false;
+          res.end("card");
+          return true;
+        },
+      },
+    });
+    servers.push(server);
+    return { controller, api, server, broadcaster, log };
+  }
+
+  it("keeps public cards public and rejects malformed or duplicate credentials before asking the owner", async () => {
+    const authorize = vi.fn(async () => true);
+    const { server } = await owned(authorize);
+    expect(await (await fetch(url(server, "/a2a/card"))).text()).toBe("card");
+    for (const authorization of [
+      "", "Bearer", `bearer ${bearer}`, `Bearer  ${bearer}`, `Bearer ${bearer.toUpperCase()}`,
+      `Bearer ${bearer.slice(1)}`, `Bearer ${bearer}0`, `Bearer ${"z".repeat(64)}`,
+    ]) {
+      const response = await fetch(url(server, "/v1/health"), { headers: { authorization } });
+      expect(response.status).toBe(401);
+    }
+    const status = await new Promise<number | undefined>((resolve, reject) => {
+      const req = httpRequest(url(server, "/v1/health"), { headers: authHeaders(bearer) },
+        (res) => { res.resume(); resolve(res.statusCode); });
+      req.appendHeader("Authorization", `Bearer ${bearer}`);
+      req.on("error", reject);
+      req.end();
+    });
+    expect(status).toBe(401);
+    expect(authorize).not.toHaveBeenCalled();
+    expect((await fetch(url(server, "/v1/dispatch"), post)).status).toBe(200);
+    expect(authorize).toHaveBeenCalledExactlyOnceWith(bearer);
+  });
+
+  it("never falls back to matching a local secret or exposes owner failures", async () => {
+    const authorize = vi.fn(async () => true)
+      .mockResolvedValueOnce(false)
+      .mockRejectedValueOnce(new Error(bearer));
+    const { server, api, log } = await owned(authorize, bearer);
+    for (const path of ["/v1/dispatch", "/a2a/card"]) {
+      const response = await fetch(url(server, path), { ...post, body: "malformed" });
+      expect(response.status).toBe(401);
+      expect(await response.json()).toEqual({ ok: false, error: "unauthorized" });
+    }
+    expect(api.run).not.toHaveBeenCalled();
+    expect(JSON.stringify(log.mock.calls)).not.toContain(bearer);
+  });
+
+  it("bounds pending checks separately from open streams and frees the slots after authorization", async () => {
+    let release!: (allowed: boolean) => void;
+    const pending = new Promise<boolean>((resolve) => { release = resolve; });
+    const authorize = vi.fn(() => pending).mockResolvedValueOnce(true);
+    const { server, broadcaster } = await owned(authorize);
+    const stream = await fetch(url(server, "/v1/events"), { headers: authHeaders(bearer) });
+    expect(broadcaster.subscriberCount()).toBe(1);
+    const health = () => fetch(url(server, "/v1/health"), { headers: authHeaders(bearer) });
+    const waiting = Promise.all(Array.from({ length: 8 }, health));
+    try {
+      await vi.waitFor(() => expect(authorize).toHaveBeenCalledTimes(9));
+      expect((await health()).status).toBe(503);
+      expect(authorize).toHaveBeenCalledTimes(9);
+    } finally {
+      release(true);
+      await stream.body?.cancel();
+    }
+    expect((await waiting).every((response) => response.status === 200)).toBe(true);
+    expect((await health()).status).toBe(200);
+  });
+
+  it("owner loss closes SSE, a partial body and a pending check without dispatching a late grant", async () => {
+    let release!: (allowed: boolean) => void;
+    const pending = new Promise<boolean>((resolve) => { release = resolve; });
+    const authorize = vi.fn(() => pending).mockResolvedValueOnce(true).mockResolvedValueOnce(true);
+    const { controller, api, server, broadcaster } = await owned(authorize);
+    const stream = await fetch(url(server, "/v1/events"), { headers: authHeaders(bearer) });
+    if (!stream.body) throw new Error("missing event stream");
+    const reader = stream.body.getReader();
+    await readUntil(reader, (s) => s.includes(": connected"));
+    const slow = httpRequest(url(server, "/v1/dispatch"), { method: "POST", headers: post.headers });
+    slow.on("error", () => undefined);
+    const closed = new Promise<void>((resolve) => slow.once("close", resolve));
+    slow.write("{");
+    await vi.waitFor(() => expect(authorize).toHaveBeenCalledTimes(2));
+    const waiting = fetch(url(server, "/v1/dispatch"), post).catch(() => null);
+    await vi.waitFor(() => expect(authorize).toHaveBeenCalledTimes(3));
+    controller.abort();
+    expect(broadcaster.subscriberCount()).toBe(0);
+    release(true);
+    await closed;
+    expect(await waiting).toBeNull();
+    expect(await reader.read().then((chunk) => chunk.done, () => true)).toBe(true);
+    expect(api.run).not.toHaveBeenCalled();
+    await Promise.all([server.close(), server.close()]);
+  });
+
+  it("rejects an owner lost during listen admission", async () => {
+    const controller = new AbortController();
+    await expect(startLocalApiHttpServer({
+      api: stubApi(() => ({ ok: true, data: {} })), broadcaster: createStreamBroadcaster(), secret: "",
+      admitListen: () => controller.abort(),
+      owner: { signal: controller.signal, authorize: async () => true },
+    })).rejects.toThrow("owner unavailable");
+  });
+});
+
 describe("http-server — POST /v1/dispatch", () => {
   it("public-read success → 200 {ok:true,data}", async () => {
     const api = stubApi(() => ({ ok: true, data: { mode: "plan" } }));

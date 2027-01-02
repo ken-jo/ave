@@ -2561,6 +2561,121 @@
             "type": "null"
           }
         },
+        "core/sessionLocalApi": {
+          "description": "Open, check or close a local API digest on the negotiated session control connection.",
+          "params": {
+            "additionalProperties": false,
+            "properties": {
+              "deadlineMs": {
+                "type": "number"
+              },
+              "digest": {
+                "type": "string"
+              },
+              "operation": {
+                "$ref": "#/$defs/types/CoreWindowsLocalApiOperation"
+              }
+            },
+            "required": [
+              "deadlineMs",
+              "digest",
+              "operation"
+            ],
+            "type": "object"
+          },
+          "result": {
+            "additionalProperties": false,
+            "properties": {
+              "accepted": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "accepted"
+            ],
+            "type": "object"
+          }
+        },
+        "core/sessionRemoteTurn": {
+          "description": "Register, cancel or finish a remote turn on the negotiated session control connection.",
+          "params": {
+            "additionalProperties": false,
+            "properties": {
+              "binding": {
+                "type": "string"
+              },
+              "deadlineMs": {
+                "type": "number"
+              },
+              "operation": {
+                "$ref": "#/$defs/types/CoreWindowsRemoteTurnOperation"
+              },
+              "ticket": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "binding",
+              "deadlineMs",
+              "operation",
+              "ticket"
+            ],
+            "type": "object"
+          },
+          "result": {
+            "additionalProperties": false,
+            "properties": {
+              "ticket": {
+                "type": [
+                  "number",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "ticket"
+            ],
+            "type": "object"
+          }
+        },
+        "core/sessionTurn": {
+          "description": "Claim or release a turn on the negotiated session control connection.",
+          "params": {
+            "additionalProperties": false,
+            "properties": {
+              "deadlineMs": {
+                "type": "number"
+              },
+              "sessionId": {
+                "type": "string"
+              },
+              "ticket": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "deadlineMs",
+              "sessionId",
+              "ticket"
+            ],
+            "type": "object"
+          },
+          "result": {
+            "additionalProperties": false,
+            "properties": {
+              "ticket": {
+                "type": [
+                  "number",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "ticket"
+            ],
+            "type": "object"
+          }
+        },
         "core/shutdown": {
           "description": "Runs the core's teardown and answers with its receipt before the core exits.",
           "params": {
@@ -2700,6 +2815,41 @@
                 "type": "object"
               }
             ]
+          }
+        },
+        "core/windowsLocalApi": {
+          "description": "The profile owner checks a SHA-256 digest without receiving the local API credential.",
+          "params": {
+            "additionalProperties": false,
+            "properties": {
+              "deadlineMs": {
+                "type": "number"
+              },
+              "digest": {
+                "type": "string"
+              },
+              "operation": {
+                "$ref": "#/$defs/types/CoreWindowsLocalApiOperation"
+              }
+            },
+            "required": [
+              "deadlineMs",
+              "digest",
+              "operation"
+            ],
+            "type": "object"
+          },
+          "result": {
+            "additionalProperties": false,
+            "properties": {
+              "accepted": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "accepted"
+            ],
+            "type": "object"
           }
         },
         "core/windowsPolicy": {
@@ -2863,6 +3013,48 @@
             ]
           }
         },
+        "core/windowsRemoteTurn": {
+          "description": "Register an opaque binding with ticket zero. Cancellation and completion require the issued ticket.",
+          "params": {
+            "additionalProperties": false,
+            "properties": {
+              "binding": {
+                "type": "string"
+              },
+              "deadlineMs": {
+                "type": "number"
+              },
+              "operation": {
+                "$ref": "#/$defs/types/CoreWindowsRemoteTurnOperation"
+              },
+              "ticket": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "binding",
+              "deadlineMs",
+              "operation",
+              "ticket"
+            ],
+            "type": "object"
+          },
+          "result": {
+            "additionalProperties": false,
+            "properties": {
+              "ticket": {
+                "type": [
+                  "number",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "ticket"
+            ],
+            "type": "object"
+          }
+        },
         "core/windowsSessionIndex": {
           "description": "Stages and commits bounded index work for the reserved profile.",
           "params": {
@@ -2921,6 +3113,44 @@
             },
             "required": [
               "response"
+            ],
+            "type": "object"
+          }
+        },
+        "core/windowsTurn": {
+          "description": "Ticket zero claims the session. A nonzero ticket releases that exact turn.",
+          "params": {
+            "additionalProperties": false,
+            "properties": {
+              "deadlineMs": {
+                "type": "number"
+              },
+              "sessionId": {
+                "type": "string"
+              },
+              "ticket": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "deadlineMs",
+              "sessionId",
+              "ticket"
+            ],
+            "type": "object"
+          },
+          "result": {
+            "additionalProperties": false,
+            "properties": {
+              "ticket": {
+                "type": [
+                  "number",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "ticket"
             ],
             "type": "object"
           }
@@ -2995,6 +3225,10 @@
               },
               "protocolVersion": {
                 "type": "string"
+              },
+              "sessionControl": {
+                "const": true,
+                "type": "boolean"
               },
               "windowsConfigurationRoot": {
                 "type": "string"
@@ -3979,6 +4213,22 @@
             "type": "object"
           }
         ]
+      },
+      "CoreWindowsLocalApiOperation": {
+        "enum": [
+          "open",
+          "check",
+          "close"
+        ],
+        "type": "string"
+      },
+      "CoreWindowsRemoteTurnOperation": {
+        "enum": [
+          "register",
+          "cancel",
+          "finish"
+        ],
+        "type": "string"
       },
       "DockAppearance": {
         "additionalProperties": false,
