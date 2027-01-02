@@ -87,7 +87,7 @@ export interface SeatbeltHolderFloors {
 }
 
 /** The host's floors for a start with these write roots: `seatbeltHolderFloorRows` plus the write-root protections. */
-export async function captureSeatbeltHolderFloors(input: Pick<SeatbeltHolderLaunchInput, "cwd" | "writeRoots">, denies: StartFileDenies, signal?: AbortSignal): Promise<SeatbeltHolderFloors> {
+export async function captureSeatbeltHolderFloors(input: Pick<SeatbeltHolderLaunchInput, "cwd" | "writeRoots" | "floorPierces">, denies: StartFileDenies, signal?: AbortSignal): Promise<SeatbeltHolderFloors> {
   assertSavedRulesHeld(denies.rules.filter(deny => !seatbeltHoldsFileDeny(deny)).map(deny => deny.rule));
   const asStored = posixPolicyLookups(getPolicyHome(), false);
   const fileDenies = { ...denies, locked: await foldersOfClosedFiles(denies.rules, input.writeRoots.filter(path => !denies.own.some(own => atOrUnder(path, own, false)))
@@ -105,7 +105,7 @@ export async function captureSeatbeltHolderFloors(input: Pick<SeatbeltHolderLaun
   const lookups = posixPolicyLookups(home, false);
   const foldsCase = [home, input.cwd, ...mandatory.allowWrite].every(path => posixPathFoldsCase(lookups.canonical(path)));
   return {
-    floors: Object.freeze([...seatbeltHolderFloorRows(), ...mandatory.literalRows, ...mandatory.patternRows]),
+    floors: Object.freeze([...seatbeltHolderFloorRows(input.floorPierces), ...mandatory.literalRows, ...mandatory.patternRows]),
     allowWrite: Object.freeze([...mandatory.allowWrite]),
     routingPins: Object.freeze(mandatory.routingPins),
     closedGitContainers: Object.freeze(mandatory.closedGitContainers),

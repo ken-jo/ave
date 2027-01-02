@@ -9,6 +9,7 @@ const floors = vi.hoisted(() => ({ root: "", home: "" }));
 vi.mock("../os-sandbox.js", async (importOriginal) => ({
   ...await importOriginal<typeof import("../os-sandbox.js")>(),
   getDefaultSensitiveReadDenyPaths: () => [join(floors.home, ".ssh")],
+  holderReadBoundaries: () => [join(floors.home, ".ssh"), join(floors.home, ".ave")],
   aveHomeReadBoundaryRoots: () => [join(floors.home, ".ave")],
   appOwnedSandboxPrivateRoots: () => [],
   getProtectedReadDenyFloor: () => [join(floors.home, ".aws")],
