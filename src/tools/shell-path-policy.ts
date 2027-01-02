@@ -392,7 +392,8 @@ const NON_PATH_OPERAND_SPECS: ReadonlyMap<string, NonPathOperandSpec> = new Map<
   }],
   ...(["cp", "mv", "install", "ln"] as const).map((verb) => [verb, {
     valueOptions: new Set([
-      "-S", "--suffix",
+      // For `cp -S`, see `transferOperands`.
+      "--suffix", ...(verb === "cp" ? [] : ["-S"]),
       ...(verb === "install" ? ["-m", "--mode", "-o", "--owner", "-g", "--group"] : []),
     ]),
     pathValueOptions: new Set(["-t", "--target-directory"]),
@@ -1946,7 +1947,10 @@ function transferOperands(argv: readonly (string | undefined)[], verb: string, d
   if (!table || argv[0] === undefined || (argv[0].split(/[\\/]/u).at(-1) ?? "").replace(/\.exe$/iu, "").toLowerCase() !== verb) return undefined;
   const parsed = parseGitOptions(argv.slice(1), table);
   if (!parsed) return undefined;
-  const words = parsed.operandIndices.map((index) => index + 1);
+  // On macOS `-S` of `cp` takes no value, so the word behind it is an operand. It counts as one on every system: a suffix does not look like a secret file.
+  const behindSwitch = verb !== "cp" ? [] : [...parsed.optionValues].filter(([index, { name, value }]) =>
+    name === "suffix" && argv[index + 1] === value && /^-[^-]*S$/u.test(argv[index] ?? "")).map(([index]) => index + 1);
+  const words = [...parsed.operandIndices.map((index) => index + 1), ...behindSwitch].sort((a, b) => a - b);
   const folders = [...parsed.optionValues].filter(([, { name }]) => name === "target-directory").map(([index]) => index + 1);
   if (folders.length > 1) return undefined;
   const { options } = parsed;
@@ -1960,7 +1964,7 @@ function transferOperands(argv: readonly (string | undefined)[], verb: string, d
   const target = words.at(-1) ?? 0;
   // With these the target is a name, also where it is a link to a folder.
   const plainName = options.has("no-target-directory") || verb === "ln" && options.has("no-dereference");
-  return { sources: words.slice(0, -1), target, folder: plainName ? "no" : words.length > 2 || /[\\/]$/u.test(argv[target] ?? "") ? "yes" : "look", backupSuffixes };
+  return { sources: words.slice(0, -1), target, folder: plainName ? "no" : parsed.operandIndices.length > 2 || /[\\/]$/u.test(argv[target] ?? "") ? "yes" : "look", backupSuffixes };
 }
 
 // git clone's default directory: the source's last path part without a trailing .git (a bare clone keeps .git).

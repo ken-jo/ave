@@ -63,6 +63,8 @@ describe("moving a protected file asks like copying it", () => {
     ["bash", "ln -fb a.txt server.pem"], ["bash", "cp -b a.txt server.pem"], ["bash", "cp --back --suf=.example a.txt .env"], ["bash", "mv -b .env a.md"],
     ["bash", "cp -b server.pem box"], ["bash", "mv -b -t box server.pem"], ["bash", "SIMPLE_BACKUP_SUFFIX=.example mv -b a.txt .env.local"], ["bash", "mv -b a.txt .env"],
     ["bash", "mv -T .env box"], ["bash", "ln -sfn .env box"],
+    // `-S` takes a suffix on Linux and nothing on macOS.
+    ["bash", "cp -S .env b.md"], ["bash", "cp -pS .env b.md"], ["bash", "cp -S .env a.txt box"], ["bash", "cp -S .example a.txt .env"],
     ["bash", "ln .env a.md"], ["bash", "ln -s .env a.md"], ["bash", "ln .env"], ["bash", "mv .env .env.example"],
     ["powershell", "Move-Item .env a.md"], ["powershell", "Move-Item -Path .env -Destination a.md"], ["powershell", "Move-Item -Destination a.md .env"],
     ["powershell", "Move-Item -LiteralPath .env,a.txt -Destination out"], ["powershell", "Move-Item .env out/"], ["powershell", "Remove-Item -Recurse box; Move-Item .env box"], ["powershell", "Rename-Item .env a.md"], ["powershell", "Move-Item -Weird a.txt .env a.md"], ["powershell", "Move-Item -Weird a.txt b.txt .env"],
@@ -76,6 +78,7 @@ describe("moving a protected file asks like copying it", () => {
     ["bash", "cp a.txt .env -v"], ["bash", "cp -b a.txt .env.local"], ["bash", "mv -b -S .old a.txt .env"], ["bash", "ln -fb a.txt .env.local"], ["bash", "mv -b a.txt a.md"],
     ["bash", "mv --backup=none a.txt server.pem"], ["bash", "mv a.txt server.pem"], ["bash", "cp -b a.txt box"], ["bash", "mv -b .env .env.local"],
     ["bash", "cp a.txt a.md --suf=.env.x"],
+    ["bash", "cp -S .old a.txt b.md"], ["bash", "cp -bS .old a.txt .env"], ["bash", "cp -S.env a.txt b.md"],
     ["bash", "mv .env box"], ["bash", "mv .env box/"], ["bash", "mv .env new/"], ["bash", "mv a.txt .env out"], ["bash", "mv -t out .env"], ["bash", "ln .env box"],
     ["powershell", "Move-Item .env box"], ["powershell", "Move-Item -LiteralPath a.txt,.env -Destination box"],
     ["powershell", "Move-Item a.txt a.md"], ["powershell", "Move-Item config cfg2"], ["powershell", "Move-Item a.txt .env"],
