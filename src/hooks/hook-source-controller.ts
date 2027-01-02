@@ -4,7 +4,7 @@ import { bindAveHomeAuthority, bindAveHomeFilesSync, replaceAveHomeAuthorityFile
 import { basename, dirname, join, resolve } from "node:path";
 import { createHash } from "node:crypto";
 import { t } from "../i18n/index.js";
-import { asidePath, defaultLockfilePath, disableHook, isOlderThan, isSameHooksDir, readHookList, readHookListForChange, readLockfile, reportProjectHooksOff, reportUnconfirmedHooks, setHookListAside, UNREAD_HOOK_SHA256, type DiscoveredHook } from "./hook-discovery.js";
+import { asidePath, defaultLockfilePath, disableHook, isOlderThan, isSameHooksDir, readHookList, readHookListForChange, readLockfile, reportProjectHooksOff, reportUnconfirmedHooks, setHookListAside, UNREAD_HOOK_SHA256, type DiscoveredHook, unreviewedHookFile } from "./hook-discovery.js";
 import { HOOKS_CONFIG_FILENAME, lookAtActiveHooks } from "./hook-config-trust.js";
 import { refusingEntries, type HookConfigEntry } from "./hook-config.js";
 import { acceptHookTrust, disableHookTrust, hookEntrySummary, listHookTrustState, type HookTrustCommandOptions, type HookTrustCommandResult, type HookTrustRow } from "./hook-trust-commands.js";
@@ -115,10 +115,12 @@ function trustedSource(source: HookSourceLocation, controller: SourceController)
     ...(source.id === "user" ? {} : { sourceId: source.id }),
     ...(source.projectRoot ? { projectRoot: source.projectRoot } : {}),
   });
+  const configTrusted = found.config.errors.length === 0 && trusted.some((hook) => hook.fileName === HOOKS_CONFIG_FILENAME);
+  const unreviewedFile = unreviewedHookFile(source.hooksDir, [...trusted.map((hook) => hook.path), ...(configTrusted ? found.config.entries.flatMap((entry) => entry.fileDependencies ?? []) : [])]);
   return { shHooks: [...trusted.filter((hook) => hook.fileName !== HOOKS_CONFIG_FILENAME)
-    .map((hook) => ({ ...hook, hookSource: source.kind, sourceId: source.id, validateTrust: validator(hook.fileName, hook.sha256) })), ...scriptGuards],
-    configEntries: [...(found.config.errors.length === 0 && trusted.some((hook) => hook.fileName === HOOKS_CONFIG_FILENAME)
-      ? found.config.entries.map((entry) => ({ ...entry, hookSource: source.kind,
+    .map((hook) => ({ ...hook, hookSource: source.kind, sourceId: source.id, unreviewedFile, validateTrust: validator(hook.fileName, hook.sha256) })), ...scriptGuards],
+    configEntries: [...(configTrusted
+      ? found.config.entries.map((entry) => ({ ...entry, hookSource: source.kind, unreviewedFile,
         validateTrust: validator(HOOKS_CONFIG_FILENAME, found.config.trustHash ?? "") })) : []), ...configGuards],
     signature: JSON.stringify([trusted.map((hook) => [hook.fileName, hook.sha256]), guardSignature]),
   };

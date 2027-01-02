@@ -4,7 +4,7 @@ import { once } from "node:events";
 import { execFile } from "node:child_process";
 import { createRequire } from "node:module";
 import { expect } from "@playwright/test";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, writeFileSync,
+import { existsSync, mkdirSync, mkdtempSync, writeFileSync,
 } from "node:fs";
 import { tmpdir, userInfo } from "node:os";
 import { dirname, isAbsolute, resolve } from "node:path";
@@ -331,7 +331,7 @@ export async function launchSeededElectron(opts: {
     throw error;
   }
   const home = tempHome;
-  owner?.seeded(home, async () => { makeTreeWritableSync(home); await cleanupTmpDir(home); });
+  owner?.seeded(home, () => cleanupTmpDir(home));
   const aveHome = resolve(tempHome, ".ave");
 
   let app: ElectronApplication | undefined;
@@ -487,25 +487,11 @@ export async function teardownSeededElectron(
 async function removeSeededElectronDirectories(userDataDir: string, tempHome: string): Promise<void> {
   const results = await Promise.allSettled([
     cleanupTmpDir(userDataDir),
-    Promise.resolve().then(() => {
-      makeTreeWritableSync(tempHome);
-      return cleanupTmpDir(tempHome);
-    }),
+    cleanupTmpDir(tempHome),
   ]);
   const errors = results.flatMap(result => result.status === "rejected" ? [result.reason] : []);
   if (errors.length === 1) throw errors[0];
   if (errors.length > 1) throw new AggregateError(errors, "Seeded Electron directory cleanup failed");
-}
-
-export function makeTreeWritableSync(root: string): void {
-  try {
-    chmodSync(root, 0o700);
-  } catch {
-    return;
-  }
-  for (const entry of readdirSync(root, { withFileTypes: true })) {
-    if (entry.isDirectory()) makeTreeWritableSync(resolve(root, entry.name));
-  }
 }
 
 export async function sendRendererStreamEvent(

@@ -10,6 +10,7 @@ import { homeAsTilde } from "../shared/home-tilde.js";
 import { bindAveHomeFilesSync, writeAveHomeAuthorityFileAsync } from "../shared/ave-home-authority.js";
 import { HOOKS_CONFIG_FILENAME, loadHookConfig } from "./hook-config-trust.js";
 import { disabledHookOriginalName } from "./hook-disable-state.js";
+import { ACCEPTED_TEXT_DIR } from "./hook-discovery.js";
 
 const log = createLogger("hook-accepted-text");
 
@@ -117,7 +118,7 @@ export function readHookText(hook: { path: string; fileName: string }, configBas
 }
 
 function keptPath(lockfilePath: string, sourceId: string | undefined, fileName: string): string {
-  return join(dirname(lockfilePath), ".accepted-text", `${sha256Hex(`${sourceId ?? ""}\0${fileName}`).slice(0, 32)}.json`);
+  return join(dirname(lockfilePath), ACCEPTED_TEXT_DIR, `${sha256Hex(`${sourceId ?? ""}\0${fileName}`).slice(0, 32)}.json`);
 }
 
 function drop(path: string): void {

@@ -405,7 +405,7 @@ process.stdin.on('end', () => process.stdout.write(JSON.stringify({action:'allow
       label: "hook:hook-plugin", cwd: generationRoot,
       allowRead: [generationRoot], allowWrite: [dataDir], ownedReadRoots: [generationRoot], workspaceRoots: [],
       command: windowsNode, args: [script],
-      holderEnv: expect.objectContaining({ PLUGIN_ROOT: generationRoot, PLUGIN_DATA: dataDir, HOOK_PROBE: "-a=b" }),
+      holderEnv: expect.objectContaining({ PLUGIN_ROOT: generationRoot, PLUGIN_DATA: dataDir, HOOK_PROBE: "-a=b", PYTHONDONTWRITEBYTECODE: "1" }),
     }));
     expect(JSON.parse(input)).toMatchObject({ event: "pre" });
     expect(spawnManaged).not.toHaveBeenCalled();

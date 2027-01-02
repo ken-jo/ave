@@ -123,18 +123,37 @@ export class PluginHookTrustStore implements ProjectionTrust<PreparedPluginHookP
   }
 }
 
-/** Whether the folder still holds exactly the approved files: none edited, added, removed or swapped, and no link. A file's bytes are read again only when its own record changed. */
-export function createApprovedFolderCheck(root: string, files: readonly { path: string; data: Buffer }[]): () => boolean {
+export interface ApprovedFolderCheck {
+  /** Whether every approved file is there as it was approved: none edited, removed or swapped for a link. */
+  holds(): boolean;
+  /** Something in the folder that is no part of what was approved. Nothing makes it a part. */
+  added(): string | undefined;
+}
+
+/** A file's bytes are read again only when its own record changed. */
+export function createApprovedFolderCheck(root: string, files: readonly { path: string; data: Buffer }[]): ApprovedFolderCheck {
   const approved = new Map(files.map(({ path, data }) => [path, sha256Hex(data)]));
+  const folders = new Set([...approved.keys()].flatMap((path) => path.split("/").slice(0, -1).map((_, index, parts) => parts.slice(0, index + 1).join("/"))));
   const proven = new Map<string, string>();
-  return () => withLocalityDecision(() => {
+  const firstAdded = (folder: string, prefix: string): string | undefined => {
+    for (const entry of readdirSync(folder, { withFileTypes: true })) {
+      const path = prefix + entry.name;
+      if (entry.isDirectory() && folders.has(path)) {
+        const inside = firstAdded(join(folder, entry.name), `${path}/`);
+        if (inside !== undefined) return inside;
+      } else if (!approved.has(path)) return path;
+    }
+    return undefined;
+  };
+  const holds = () => withLocalityDecision(() => {
     let found = 0;
-    const holds = (folder: string, prefix: string): boolean => readdirSync(folder, { withFileTypes: true }).every((entry) => {
+    const visit = (folder: string, prefix: string): boolean => readdirSync(folder, { withFileTypes: true }).every((entry) => {
       const file = join(folder, entry.name);
       const path = prefix + entry.name;
-      if (entry.isDirectory()) return holds(file, `${path}/`);
+      if (entry.isDirectory() && folders.has(path)) return visit(file, `${path}/`);
       const digest = approved.get(path);
-      if (!entry.isFile() || digest === undefined) return false;
+      if (digest === undefined) return true;
+      if (!entry.isFile()) return false;
       found += 1;
       const { dev, ino, size, mtimeNs, ctimeNs } = lstatSync(file, { bigint: true });
       const record = [dev, ino, size, mtimeNs, ctimeNs].join(":");
@@ -143,8 +162,9 @@ export function createApprovedFolderCheck(root: string, files: readonly { path: 
       proven.set(path, record);
       return true;
     });
-    return lstatSync(root).isDirectory() && holds(root, "") && found === approved.size;
+    return lstatSync(root).isDirectory() && visit(root, "") && found === approved.size;
   });
+  return { holds, added: () => withLocalityDecision(() => firstAdded(root, "")) };
 }
 
 // Parse/fingerprint-only preparation. It performs no spawn or hook registration.
@@ -158,7 +178,7 @@ export function preparePluginHookGeneration(
   files: readonly { path: string; data: Buffer }[],
 ): readonly PreparedPluginHookProjection[] {
   const projections: PreparedPluginHookProjection[] = [];
-  const folderHolds = createApprovedFolderCheck(payloadRoot, files);
+  const folder = createApprovedFolderCheck(payloadRoot, files);
   for (const contribution of generation.contributions) {
     if (contribution.kind !== "hook") continue;
     if (contribution.files.length !== 1) {
@@ -203,8 +223,9 @@ export function preparePluginHookGeneration(
       anchoredEntries.push(Object.freeze({ ...entry, command, configDir, fileDependencies: Object.freeze(checked.files),
         validateTrust: () => {
           const current = hashHookCommandFiles(command, configDir);
-          return current.errors.length === 0 && current.hash === checked.hash && folderHolds();
+          return current.errors.length === 0 && current.hash === checked.hash && folder.holds();
         },
+        unreviewedFile: folder.added,
         ...(entry.env ? { env: Object.fromEntries(envEntries.map(([key], index) => [key, resolved.argv[entry.command.length + index]!])) } : {}),
       }));
     }

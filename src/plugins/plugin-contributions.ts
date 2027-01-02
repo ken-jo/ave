@@ -395,12 +395,18 @@ export async function materializePluginGenerationRoot(
   return finalPayload;
 }
 
-async function sealRetainedGeneration(directory: string): Promise<void> {
+/** Makes the folders of an installed package read-only, so that what runs from it can add nothing. Windows folder modes do not stop that. */
+export async function sealInstalledFolders(directory: string): Promise<void> {
+  if (process.platform !== "win32") await sealRetainedGeneration(directory, false);
+}
+
+async function sealRetainedGeneration(directory: string, sealFiles = true): Promise<void> {
   for (const entry of await readdir(directory, { withFileTypes: true })) {
     const path = resolve(directory, entry.name);
     if (entry.isDirectory()) {
-      await sealRetainedGeneration(path);
+      await sealRetainedGeneration(path, sealFiles);
     } else if (entry.isFile()) {
+      if (!sealFiles) continue;
       // Directly executed bundled commands need owner read/execute while write access is removed.
       await bindAveHomeFiles(path).chmod(path, 0o500);
     } else {

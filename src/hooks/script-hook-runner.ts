@@ -7,7 +7,7 @@ import { withLocalityDecision } from "../shared/local-path-io.js";
 import { logPermissionEvent, permissionLogId } from "../lib/permission-log.js";
 import { bindAveHomeAuthority } from "../shared/ave-home-authority.js";
 import type { ChildProcess } from "node:child_process";
-import { buildSafeChildEnv } from "../tools/safe-env.js";
+import { buildSafeChildEnv, pythonCacheEnv } from "../tools/safe-env.js";
 import { isHostProgramNotFound, resolveHostProgram } from "../shared/host-program-path.js";
 import { t } from "../i18n/index.js";
 import { raceWithAbort } from "../shared/abortable-deadline.js";
@@ -98,6 +98,8 @@ export interface RunnableHook {
   handlerType?: "http";
   http?: HttpHookDefinition;
   validateTrust?: () => boolean;
+  /** A file of the hook's folder that nobody reviewed or approved, as the folder is now. */
+  unreviewedFile?: () => string | undefined;
   hookSource?: HookSourceKind | "plugin";
   env?: Record<string, string>;
   // Optional matcher — surfaced to the hook via `AVE_HOOK_MATCHER`.
@@ -135,6 +137,7 @@ export function runnableFromDiscovered(hook: DiscoveredHook): RunnableHook {
     fileDependencies: [hook.path],
     ...(hook.matcher !== undefined ? { matcher: hook.matcher } : {}),
     ...(hook.validateTrust ? { validateTrust: hook.validateTrust } : {}),
+    ...(hook.unreviewedFile ? { unreviewedFile: hook.unreviewedFile } : {}),
     hookSource: hook.hookSource ?? "user",
     hookPath: hook.path,
     source: "sh",
@@ -308,7 +311,7 @@ export async function runOneHookScript(
 
   // The host-owned variables every route gives the hook on top of the forwarded runtime keys; a container receives the same.
   const pluginEnv: Record<string, string> = confinement ? { PLUGIN_ROOT: confinement.generationRoot, PLUGIN_DATA: confinement.dataDir } : {};
-  const hookHostEnv: Record<string, string> = { ...runnable.env, ...hookEnv, ...pluginEnv };
+  const hookHostEnv: Record<string, string> = { ...pythonCacheEnv(), ...runnable.env, ...hookEnv, ...pluginEnv };
   const childEnvBase = buildSafeChildEnv(hookHostEnv);
 
   let spawnCmd: string;

@@ -1,5 +1,6 @@
 // (docs/architecture/permission-policy-design.md)
-import { describe, expect, it } from "vitest";
+import { tmpdir } from "node:os";
+import { describe, expect, it, vi } from "vitest";
 import {
   parseHookStdout,
   runHookChain,
@@ -109,6 +110,17 @@ describe("Permission policy P4 runOneHookScript", () => {
     expect(userR.decision).toBe("allow");
     expect(llmR.decision).toBe("deny");
     expect(llmR.reason).toContain("non-user origin");
+  });
+
+  it("starts a hook without Python's module cache, and the hook's own value wins", async () => {
+    const shown = async (env?: Record<string, string>) => (await runOneHookScript({ id: "env", hookType: "pre", hookPath: process.execPath, configDir: tmpdir(), env: { ELECTRON_RUN_AS_NODE: "1", ...env },
+      command: [process.execPath, "-e", "process.stdin.resume(); process.stdin.on('end', () => console.log(JSON.stringify({ action: 'allow', reason: 'value=' + process.env.PYTHONDONTWRITEBYTECODE })))"] },
+    samplePayload, shellIntegrationOptions)).reason;
+    vi.stubEnv("PYTHONDONTWRITEBYTECODE", undefined);
+    try {
+      expect(await shown()).toBe("value=1");
+      expect(await shown({ PYTHONDONTWRITEBYTECODE: "" })).toBe("value=");
+    } finally { vi.unstubAllEnvs(); }
   });
 
   it("round-trips wire-shape stdin to the hook script", async () => {

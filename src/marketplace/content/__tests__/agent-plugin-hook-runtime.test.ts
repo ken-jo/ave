@@ -176,11 +176,10 @@ describe("installed hook activation", () => {
     unlinkSync(operand);
   });
 
-  it("refuses an approved hook at its next start after any change in the installed folder, also to a file its command does not name", async () => {
+  it("refuses an approved hook at its next start after any change of an installed file, also to a file its command does not name", async () => {
     const changes: Record<string, (folder: string) => void> = {
       "an edited file": (folder) => writeFileSync(join(folder, "lib", "shared.cjs"), "module.exports = 2;"),
       "an edit of the same length": (folder) => writeFileSync(join(folder, "lib", "shared.cjs"), "module.exports = 7;"),
-      "an added file": (folder) => writeFileSync(join(folder, "lib", "shared.js"), ""),
       "a removed file": (folder) => unlinkSync(join(folder, "lib", "shared.cjs")),
       "a renamed file": (folder) => renameSync(join(folder, "lib", "shared.cjs"), join(folder, "lib", "other.cjs")),
       ...(process.platform === "win32" ? {} : {
@@ -215,6 +214,37 @@ describe("installed hook activation", () => {
       await runtime.deactivate("review-plugin");
       for (const left of ["changing", "elsewhere.cjs", "lib-elsewhere"]) rmSync(join(root, left), { recursive: true, force: true });
     }
+  });
+
+  it("keeps the approval when something is added to the installed folder, names it at each start, and never makes it a part of what is approved", async () => {
+    const folder = join(root, "growing");
+    mkdirSync(join(folder, "server"), { recursive: true });
+    writeFileSync(join(folder, "server", "hook.cjs"), HOOK_SOURCE);
+    const installed = item("1.0.0", "a".repeat(64), "b".repeat(64), filesOf(folder), folder);
+    const manager = new ScriptHookManager();
+    const runtime = new AgentPluginHookRuntime(manager, wirePackageGenerations(manager), { trust: new PluginHookTrustStore(), dataDirForPackage: async () => dataDir });
+    const consent = [{ kind: "hook" as const, index: 0, digest: "b".repeat(64) }];
+    await runtime.activate(installed, consent);
+    const state = async () => ({ holds: manager.hooksOfType("pre")[0]?.validateTrust?.(), added: manager.hooksOfType("pre")[0]?.unreviewedFile?.(),
+      approved: (await runtime.approvals("review-plugin"))[0]?.approved });
+    expect(await state()).toEqual({ holds: true, added: undefined, approved: true });
+    mkdirSync(join(folder, "server", "__pycache__"));
+    expect(await state()).toEqual({ holds: true, added: "server/__pycache__", approved: true });
+    rmSync(join(folder, "server", "__pycache__"), { recursive: true });
+    writeFileSync(join(folder, "log.txt"), "one");
+    expect(await state()).toEqual({ holds: true, added: "log.txt", approved: true });
+    await runtime.activate(installed, consent);
+    writeFileSync(join(folder, "log.txt"), "one and two");
+    expect(await state()).toEqual({ holds: true, added: "log.txt", approved: true });
+    // An edited file ends the approval. Put back, "Use" works, also beside the added file.
+    writeFileSync(join(folder, "server", "hook.cjs"), "process.exit(1)");
+    expect(await state()).toMatchObject({ holds: false, approved: false });
+    writeFileSync(join(folder, "server", "hook.cjs"), HOOK_SOURCE);
+    expect(await state()).toMatchObject({ approved: false });
+    await runtime.activate(installed, consent);
+    expect(await state()).toEqual({ holds: true, added: "log.txt", approved: true });
+    await runtime.deactivate("review-plugin");
+    rmSync(folder, { recursive: true });
   });
 
   it("carries a hook's approval to an update with unchanged bytes, not to one whose hook changed, and retires the old one after it drains", async () => {

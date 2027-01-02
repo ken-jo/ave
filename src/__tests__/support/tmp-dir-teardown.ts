@@ -1,14 +1,22 @@
 /** Use shared async lock retries; foreign non-share-delete handles cause Windows EPERM, while Node handles allow deletion. */
 import type { ChildProcess } from "node:child_process";
 import { once } from "node:events";
-import { lstatSync, readdirSync, rmdirSync, unlinkSync } from "node:fs";
+import { chmodSync, lstatSync, readdirSync, rmdirSync, unlinkSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { join } from "node:path";
 
 import { retryOnTransientFsLock } from "../../lib/transient-fs-lock-retry.js";
 
 export async function cleanupTmpDir(dir: string, retry?: Parameters<typeof retryOnTransientFsLock>[1]): Promise<void> {
+  makeTreeWritableSync(dir);
   await retryOnTransientFsLock(() => rm(dir, { recursive: true, force: true }), retry);
+}
+
+/** An installed package's folders are read-only. Links are not followed. */
+export function makeTreeWritableSync(root: string): void {
+  if (process.platform === "win32" || !lstatSync(root, { throwIfNoEntry: false })?.isDirectory()) return;
+  chmodSync(root, 0o700);
+  for (const entry of readdirSync(root, { withFileTypes: true })) if (entry.isDirectory()) makeTreeWritableSync(join(root, entry.name));
 }
 
 /** Remove links non-recursively; unlink or non-recursive rmdir must never traverse junction targets. */

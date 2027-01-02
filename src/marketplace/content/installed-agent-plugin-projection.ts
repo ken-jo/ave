@@ -90,9 +90,9 @@ export function readFolderAgentPluginProjection(entry: LedgerEntry): InstalledAg
   return receipt.projection;
 }
 
-export async function readVerifiedFolderAgentPlugin(entry: LedgerEntry, dir: string, concurrency?: number) {
+export async function readVerifiedFolderAgentPlugin(entry: LedgerEntry, dir: string, concurrency?: number, known?: ReadonlySet<string>) {
   const projection = readFolderAgentPluginProjection(entry);
-  const files = await readVerifiedInstalledFiles(dir, entry.origin.contentSha256, projection.executablePaths, concurrency);
+  const files = await readVerifiedInstalledFiles(dir, entry.origin.contentSha256, projection.executablePaths, concurrency, known);
   verifyAgentPluginProjectionFiles(projection, files);
   return { projection, files };
 }

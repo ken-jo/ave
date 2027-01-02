@@ -6,6 +6,7 @@ import { aveHome } from "../shared/ave-home.js";
 import { canonicalizePathForMatch, caseFoldForMatch } from "../permissions/sensitive-paths.js";
 import { bindAveHomeFilesSync, withAveHomeAuthorityLock, writeAveHomeAuthorityFileAsync } from "../shared/ave-home-authority.js";
 import { readEntryState } from "../lib/entry-state.js";
+import { withLocalityDecision } from "../shared/local-path-io.js";
 import { sha256Hex } from "../lib/hex-digest-equal.js";
 import type { HookSourceKind } from "./hook-source-policy.js";
 import { EVERY_TOOL_CALL, judgedCalls, type HookEvent, type JudgedCalls, type ScriptHookType } from "./script-hook-types.js";
@@ -15,6 +16,8 @@ const log = createLogger("hook-discovery");
 
 export interface DiscoveredHook {
   validateTrust?: () => boolean;
+  // See `RunnableHook.unreviewedFile`.
+  unreviewedFile?: () => string | undefined;
   hookSource?: HookSourceKind;
   sourceId?: string;
   path: string;
@@ -129,8 +132,31 @@ export function isSameHooksDir(path: string, hooksDir: string = defaultHooksDir(
   return physical(path) === physical(hooksDir);
 }
 
+/** Ave's own entries of a hooks folder; its list of accepted hooks and the copies of a damaged one begin with the list's name. */
+export const ACCEPTED_TEXT_DIR = ".accepted-text";
+const LIST_NAME = ".lockfile.json";
+const isAvesOwn = (name: string): boolean => name === ".disabled" || name === ACCEPTED_TEXT_DIR || name.startsWith(LIST_NAME);
+
+/** Looks for a file of the hooks folder that no hook the person reviewed names. A reviewed script may load such a file without anybody having read it. */
+export function unreviewedHookFile(hooksDir: string, reviewedFiles: readonly string[]): () => string | undefined {
+  return () => withLocalityDecision(() => {
+    const physical = (path: string) => caseFoldForMatch(canonicalizePathForMatch(path));
+    const reviewed = new Set(reviewedFiles.map(physical));
+    const first = (folder: string, prefix: string): string | undefined => {
+      for (const entry of readdirSync(folder, { withFileTypes: true })) {
+        if (prefix === "" && isAvesOwn(entry.name)) continue;
+        const path = pathResolve(folder, entry.name);
+        const inside = entry.isDirectory() ? first(path, `${prefix}${entry.name}/`) : reviewed.has(physical(path)) ? undefined : prefix + entry.name;
+        if (inside !== undefined) return inside;
+      }
+      return undefined;
+    };
+    return first(hooksDir, "");
+  });
+}
+
 export function defaultLockfilePath(): string {
-  return pathResolve(defaultHooksDir(), ".lockfile.json");
+  return pathResolve(defaultHooksDir(), LIST_NAME);
 }
 
 // Rejected hooks remain inspectable in .disabled and cannot run.

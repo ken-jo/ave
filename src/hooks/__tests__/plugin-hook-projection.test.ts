@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { afterAll, describe, expect, it, vi } from "vitest";
@@ -213,7 +213,9 @@ describe("plugin-owned Hook projections", () => {
     }
   });
 
-  it("no longer trusts an approved hook once a file that its command does not name was added to the folder", async () => {
+  it("keeps an approved hook and names what was added to its folder", async () => {
+    const data = join(payloadRoot, "data");
+    rmSync(data, { recursive: true });
     const trust = new PluginHookTrustStore();
     const [projection] = preparePluginHookGeneration(generation("1.0.0", "sibling"), payloadRoot, join(payloadRoot, "data"));
     if (!projection) throw new Error("the hook was not prepared");
@@ -221,7 +223,10 @@ describe("plugin-owned Hook projections", () => {
     expect(trust.isApproved(projection)).toBe(true);
     const added = join(payloadRoot, "hooks", "added.mjs");
     writeFileSync(added, "");
-    try { expect(trust.isApproved(projection)).toBe(false); } finally { unlinkSync(added); }
+    try {
+      expect(trust.isApproved(projection)).toBe(true);
+      expect(projection.entries[0]?.unreviewedFile?.()).toBe("hooks/added.mjs");
+    } finally { unlinkSync(added); mkdirSync(data); }
   });
 
   it("tells the person once when an update brings changed hooks, and not after they turned the hook off", async () => {

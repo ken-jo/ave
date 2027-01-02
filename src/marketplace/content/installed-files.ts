@@ -100,11 +100,15 @@ async function readInstalledFileEntry(full: string, path: string): Promise<Conte
   return file;
 }
 
-async function scanInstalledTree(dir: string, concurrency?: number): Promise<{ files: ContentFile[]; directories: Set<string> }> {
+async function scanInstalledTree(dir: string, concurrency?: number, known?: ReadonlySet<string>): Promise<{ files: ContentFile[]; directories: Set<string> }> {
   const files: ContentFile[] = [];
   const directories = new Set<string>();
+  const knownFolders = known && new Set([...known].flatMap((path) => path.split("/").slice(0, -1).map((_, index, parts) => parts.slice(0, index + 1).join("/"))));
   const walk = async (current: string, prefix: string): Promise<void> => {
-    const entries = await readdir(current, { withFileTypes: true });
+    const entries = (await readdir(current, { withFileTypes: true })).filter(({ name }) => {
+      const path = prefix ? `${prefix}/${name}` : name;
+      return !known || known.has(path) || knownFolders?.has(path);
+    });
     entries.sort((a, b) => a.name.localeCompare(b.name));
     for (let i = 0; i < entries.length;) {
       const entry = entries[i];
@@ -143,14 +147,16 @@ export async function readInstalledFiles(dir: string, concurrency?: number): Pro
   return (await scanInstalledTree(dir, concurrency)).files;
 }
 
+/** `known`: the paths of the installed files. Anything else in the folder is no part of the package and is left out; the digest still covers every installed file. */
 export async function readVerifiedInstalledFiles(
   dir: string,
   expectedDigest: string,
   executablePaths?: readonly string[],
   concurrency?: number,
+  known?: ReadonlySet<string>,
 ): Promise<ContentFile[]> {
   await assertInstalledDirectory(dir);
-  const { files, directories } = await scanInstalledTree(dir, concurrency);
+  const { files, directories } = await scanInstalledTree(dir, concurrency, known);
   const executable = executablePaths && new Set(executablePaths);
   for (const file of files) {
     if (process.platform === "win32") file.executable = executable?.has(file.path) ?? false;

@@ -38,6 +38,8 @@ interface BaseHookRegistryEntry {
   http?: HttpHookDefinition;
   hookSource?: HookSourceKind;
   validateTrust?: () => boolean;
+  // See `RunnableHook.unreviewedFile`.
+  unreviewedFile?: () => string | undefined;
   reviewedHash?: string;
   env?: Record<string, string>;
   // Exact plugin-owned trust identity; absent for user/global hooks.
@@ -107,6 +109,7 @@ function fromConfigEntry(entry: HookConfigEntry): ConfigHookRegistryEntry {
     ...(entry.handlerType ? { handlerType: entry.handlerType, http: entry.http } : {}),
     ...(entry.hookSource ? { hookSource: entry.hookSource } : {}),
     ...(entry.validateTrust ? { validateTrust: entry.validateTrust } : {}),
+    ...(entry.unreviewedFile ? { unreviewedFile: entry.unreviewedFile } : {}),
     ...(entry.reviewedHash ? { reviewedHash: entry.reviewedHash } : {}),
     ...(entry.env ? { env: entry.env } : {}),
     source: "config",

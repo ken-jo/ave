@@ -135,7 +135,7 @@ export class AgentPluginHookRuntime {
     const pluginId = `${this.ownerPrefix}${item.name}`;
     const digests = agentPluginComponentDigests(item.content.components, item.content.files, !!item.localExecution).hooks;
     // A local package is checked as a whole by its own sealed generation.
-    const folderHolds = item.localExecution ? undefined : createApprovedFolderCheck(item.dir, item.content.files);
+    const folder = item.localExecution ? undefined : createApprovedFolderCheck(item.dir, item.content.files);
     return item.content.components.hooks.map((hook, index) => {
       const generationRoot = item.localExecution?.componentDir("hook", String(index)) ?? item.dir;
       const configDir = realpathSync(generationRoot);
@@ -161,8 +161,9 @@ export class AgentPluginHookRuntime {
             item.localExecution?.assertStart();
             if (!checked) return true;
             const current = hashHookCommandFiles(command, configDir);
-            return current.errors.length === 0 && current.hash === checked.hash && (folderHolds?.() ?? true);
+            return current.errors.length === 0 && current.hash === checked.hash && (folder?.holds() ?? true);
           } } : {}),
+          ...(checked && folder ? { unreviewedFile: folder.added } : {}),
           ...(hook.handlerType ? { handlerType: hook.handlerType, http: hook.http } : {}),
           ...(hook.env ? { env: Object.fromEntries(envEntries.map(([key], offset) => [key, resolved.argv[hook.command.length + offset]!])) } : {}),
           timeoutMs: hook.timeoutMs, source: "config" }],

@@ -73,6 +73,8 @@ async function removeTree(path: string): Promise<void> {
   if (!entry) return;
   const files = bindAveHomeFiles(path);
   if (entry.isDirectory()) {
+    // An installed folder is read-only.
+    if (process.platform !== "win32") await files.chmod(path, 0o700);
     for (const name of await readdir(path)) await removeTree(join(path, name));
     await files.rmdir(path);
   } else {

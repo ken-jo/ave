@@ -16,6 +16,7 @@ import { PermissionManager } from "../../permissions/permission-manager.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { createHookCommandAuthorizer, type HookCommandAuthorizer } from "../hook-command-policy.js";
 import { runOneHookScript, type RunnableHook } from "../script-hook-runner.js";
+import { createApprovedFolderCheck } from "../plugin-hook-projection.js";
 import { ScriptHookManager } from "../script-hook-manager.js";
 import { wireHookSystem } from "../../boot/steps/hook-system-wiring.js";
 import { listRuntimeHookTrustState, reviewRuntimeHookTrust } from "../hook-source-controller.js";
@@ -248,7 +249,7 @@ describe("hook command permission admission", () => {
         if (rule) p.permissionManager.setRules([{ pattern: "Bash(node *)", action: rule }]);
         sandboxedHost.active = !host;
         setProcessPlatform(platform);
-        const authorize = () => p.authorizeCommand({ ...hook, configDir, command, fileDependencies: files.map((file) => join(configDir, file)), ...extra }, payload, configDir, join(p.root, "project"));
+        const authorize = () => p.authorizeCommand({ ...hook, configDir, command, fileDependencies: files.map((file) => join(configDir, file)), unreviewedFile: () => undefined, ...extra }, payload, configDir, join(p.root, "project"));
         const result = await (headless ? turnExtensionPolicyContext.run({ allowExternalHooks: true, headless, approvalSurface: "unavailable", start: undefined, floor: undefined }, authorize) : authorize());
         return { decision: result.decision, cards: p.requestAndWait.mock.calls.length, reviews: classify?.mock.calls.length ?? 0 };
       }
@@ -265,6 +266,8 @@ describe("hook command permission admission", () => {
           "no isolation": { command: ["node", script], host: true },
           "an ask rule": { command: ["node", script], rule: "ask" },
           "a project's hook": { command: ["node", script], folder: "project" },
+          "a helper file in the folder": { command: ["node", script], extra: { unreviewedFile: () => "helper.cjs" } },
+          "a folder nobody looked through": { command: ["node", script], extra: { unreviewedFile: undefined } },
           "a file that was not reviewed": { command: ["node", script], files: ["data.json"] },
           "a secret file": { command: ["cat", ".env"], files: [".env"] },
           "a secret argument": { command: ["node", script, ".env"] },
@@ -294,10 +297,21 @@ describe("hook command permission admission", () => {
         const call = () => manager.runPreToolUse({ toolName: "read_file", source: "builtin", category: "read", input: {}, sessionId: "own", trustOrigin: "user-keyboard" }, { cwd: p.root });
         await call();
         expect(starts).toEqual(["allow"]);
+        // A file beside it that no reviewed hook names takes the free start away, in a folder too.
+        mkdirSync(join(layout.hooksDir, "lib"));
+        await call();
+        writeFileSync(join(layout.hooksDir, "lib", "helper.sh"), "");
+        await call();
+        expect(starts).toEqual(["allow", "allow", "deny"]);
+        expect(p.requestAndWait.mock.calls[0]?.[0].reason).toContain("lib/helper.sh");
+        unlinkSync(join(layout.hooksDir, "lib", "helper.sh"));
+        starts.length = 0;
+        await call();
+        expect(starts).toEqual(["allow"]);
         writeFileSync(join(layout.hooksDir, "pre-own.sh"), "#!/bin/sh\necho changed\n");
         expect((await call()).decision).toBe("deny");
         expect(starts).toEqual(["allow"]);
-        expect(p.requestAndWait).not.toHaveBeenCalled();
+        expect(p.requestAndWait).toHaveBeenCalledOnce();
       });
 
       it.each(platforms)("stays refused on %s where a command is refused", async (platform) => {
@@ -312,9 +326,10 @@ describe("hook command permission admission", () => {
 
       const ALLOW = { decision: "allow", cards: 0 }, CARD = { decision: "allow", cards: 1 }, DENY = { decision: "deny", cards: 0 };
       const modes = ["strict", "auto", "allow"] as const;
+      const why: unknown[] = [];
       // `outside`: the turn has read outside content, which says nothing about a hook the person approved.
-      async function startOf(kind: "own" | "extension" | "project" | "managed", { mode, nobody = false, isolated = true, command = ["node", script], rule, outside = false }:
-        { mode: typeof modes[number]; nobody?: boolean; isolated?: boolean; command?: string[]; rule?: "ask" | "deny" | "allow"; outside?: boolean }) {
+      async function startOf(kind: "own" | "extension" | "project" | "managed", { mode, nobody = false, isolated = true, command = ["node", script], rule, outside = false, added }:
+        { mode: typeof modes[number]; nobody?: boolean; isolated?: boolean; command?: string[]; rule?: "ask" | "deny" | "allow"; outside?: boolean; added?: string }) {
         const p = policy("allow-once");
         const own = hookFolder(p.root);
         const project = join(p.root, "project");
@@ -329,12 +344,64 @@ describe("hook command permission admission", () => {
         sandboxedHost.active = isolated;
         container.active = isolated;
         const words = command.map((word) => word.replace("DATA", dataDir));
-        const authorize = () => p.authorizeCommand({ ...hook, configDir, command: words, fileDependencies: [join(configDir, "check.cjs")],
+        const authorize = () => p.authorizeCommand({ ...hook, configDir, command: words, fileDependencies: [join(configDir, "check.cjs")], unreviewedFile: () => added,
           ...(kind === "extension" ? { confinement: { kind: "bundled" as const, pluginId: "x", dataDir, generationRoot: payloadRoot } } : {}) }, payload, configDir, project);
         const result = await turnExtensionPolicyContext.run({ allowExternalHooks: true, headless: nobody, ...(nobody ? { approvalSurface: "unavailable" as const } : {}), start: undefined,
           floor: outside ? { code: "other-principal", reason: "A page came in" } : undefined }, authorize);
+        why.push(p.requestAndWait.mock.calls[0]?.[0].reason);
         return { decision: result.decision, cards: p.requestAndWait.mock.calls.length };
       }
+
+      it("asks as for any command while the folder holds a file nobody reviewed, and says which", async () => {
+        for (const kind of ["own", "extension"] as const) for (const mode of modes) for (const nobody of [false, true]) {
+          // An extension's folder counts as changed in isolation; without it, and for the person's own hook, the start is asked about.
+          for (const isolated of kind === "own" ? [true] : [true, false]) {
+            const row = `${kind} ${mode} nobody=${nobody} isolated=${isolated}`;
+            const result = await startOf(kind, { mode, nobody, isolated, added: "helper.cjs" });
+            if (kind === "extension" && isolated) expect(result, row).toEqual(DENY);
+            else if (mode === "allow" && (isolated || !nobody)) expect(result, row).toEqual(ALLOW);
+            else expect(result, row).toEqual(nobody ? DENY : CARD);
+            if (result.cards) expect(why.at(-1), row).toContain("helper.cjs");
+          }
+        }
+      });
+
+      it("asks once in a conversation while the added file grows, and not again for a second one", async () => {
+        const p = policy();
+        p.permissionManager.setMode("strict");
+        container.active = false;
+        const folder = join(p.root, "home", ".ave", "packages", "x"), dataDir = join(p.root, "data");
+        for (const path of [folder, dataDir]) mkdirSync(path, { recursive: true });
+        writeFileSync(join(folder, "check.cjs"), "1");
+        const check = createApprovedFolderCheck(folder, [{ path: "check.cjs", data: Buffer.from("1") }]);
+        const wc = { isDestroyed: vi.fn(() => false), send: vi.fn() };
+        const gate = new ApprovalGate(testSurface(wc));
+        const authorize = createHookCommandAuthorizer({ permissionManager: p.permissionManager, approvalGate: gate });
+        const start = () => authorize({ ...hook, configDir: folder, command: ["node", script], unreviewedFile: check.added, confinement: { kind: "bundled", pluginId: "x", dataDir, generationRoot: folder } }, payload, folder, p.root);
+        expect((await start()).decision).toBe("allow");
+        expect(wc.send).not.toHaveBeenCalled();
+        writeFileSync(join(folder, "log.txt"), "one");
+        const pending = start();
+        await vi.waitFor(() => expect(wc.send).toHaveBeenCalled());
+        const request = wc.send.mock.calls[0]?.[1] as ApprovalRequest;
+        expect(request).toMatchObject({ reason: expect.stringContaining("log.txt"), shellRule: { conversationAllowed: true }, sandboxCapability: { kind: "none" } });
+        // As the approval IPC does for "this conversation".
+        const snapshot = gate.getRequestSnapshot(request.id);
+        if (!snapshot) throw new Error("the card is missing");
+        const token = gate.beginApprovalRuleSave(request.id, p.permissionManager.getPolicyEpoch());
+        expect(await saveApprovalCardRule(snapshot, { action: "allow", scope: "session" },
+          { decision: "allow", scope: "session", displayedVerdictAtApproval: snapshot.verdictAtApproval }, p.permissionManager)).toMatchObject({ ok: true });
+        gate.completeApprovalRuleSave(token, p.permissionManager.getPolicyEpoch(), "session");
+        gate.resolve(request.id, { requestId: request.id, choice: "allow-once", nonce: request.nonce, hmac: request.hmac });
+        expect((await pending).decision).toBe("allow");
+        const cards = wc.send.mock.calls.length;
+        writeFileSync(join(folder, "log.txt"), "one and two");
+        expect((await start()).decision).toBe("allow");
+        writeFileSync(join(folder, "a-second.txt"), "");
+        expect((await start()).decision).toBe("allow");
+        expect(wc.send.mock.calls.length).toBe(cards);
+        expect(check.holds()).toBe(true);
+      });
 
       it("starts what the person approved in every mode, with somebody there or not, also after outside content", async () => {
         for (const kind of ["own", "extension"] as const) for (const mode of modes) for (const nobody of [false, true]) for (const outside of [false, true]) {
