@@ -88,7 +88,7 @@ describe("explicit host execution approval", () => {
   it("shares the session choice predicate with the environment text", () => {
     const source = (file: string) => readFileSync(join(process.cwd(), "src/ui/renderer/components", file), "utf8");
     expect(source("ToolApprovalContent.tsx")).toMatch(/sessionOffered: offersFloorSessionWaiver\(request\.shellRule\)/);
-    expect(source("permissions/approval-decision.ts")).toMatch(/"allow-session": offersFloorSessionWaiver\(rule\)/);
+    expect(source("../../../permissions/approval-decision-model.ts")).toMatch(/"allow-session": offersFloorSessionWaiver\(rule\)/);
   });
 
   it("shows the exact host warning, reason, environment and full command before consent", () => {

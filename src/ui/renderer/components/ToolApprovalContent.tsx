@@ -10,7 +10,6 @@ import {
   type ReactNode,
 } from "react";
 import {
-  isSessionOnlyApprovalMemoryScope,
   resolveUserApprovalVerdict,
   type ApprovalRuleSave,
   type UserApprovalScope,
@@ -22,7 +21,6 @@ import { Checkbox } from "../../../components/ui/checkbox.js";
 import { Label } from "../../../components/ui/label.js";
 import { NativeSelect, NativeSelectOption } from "../../../components/ui/native-select.js";
 import { ChevronDown } from "lucide-react";
-import { buildApprovalScopeOptions } from "../../../permissions/approval-scope-options.js";
 import { SOURCE_BADGE } from "../constants.js";
 import { useApprovalSurfaceNotice, type ApprovalDecisionExtras } from "../hooks/use-approval.js";
 import { HOME_FOLDER_REFUSED } from "../../../shared/permissions-events.js";
@@ -76,16 +74,14 @@ import { choiceOutcomeText, describeChoiceOutcome, evidenceScopeText, outsideSan
 import { useApprovalHelp } from "../hooks/use-approval-help.js";
 import {
   allowRefusalKey,
-  exactDecisionModel,
-  oneShotDecisionModel, conversationAskDecisionModel,
+  folderScopesOf,
+  isMcpElicitationRequest,
+  isOneShotRequest,
   offersFloorSessionWaiver,
   FOLDER_ALLOW_LABEL_KEY,
-  pathGrantDecisionModel,
+  requestDecisionModel,
   ruleSaveErrorText,
   shellRuleSaveFor,
-  shellDecisionModel,
-  offeredRulesOnly,
-  noSavedAllow,
   type ApprovalCardChoice,
   type RememberingChoice,
 } from "./permissions/approval-decision.js";
@@ -374,16 +370,6 @@ function buildElicitationContent(
   return content;
 }
 
-function isMcpElicitationRequest(request: ApprovalRequest | null): boolean {
-  return Boolean(
-    request &&
-      request.source === "mcp" &&
-      request.kind === "agent-action" &&
-      request.toolName.startsWith("mcp:") &&
-      request.toolName.endsWith(":elicitation"),
-  );
-}
-
 function hasRequestedElicitationSchema(request: ApprovalRequest | null): boolean {
   const args = request?.args;
   return isRecord(args) && args.requestedSchema !== undefined;
@@ -540,11 +526,6 @@ function browserTargetText(
   );
 }
 
-function isSessionOnlyRemember(request: Pick<ApprovalRequest, "approvalMemory"> | null | undefined): boolean {
-  const memory = request?.approvalMemory;
-  return memory?.kind === "key" && isSessionOnlyApprovalMemoryScope(memory.scope);
-}
-
 export function ToolApprovalContent({
   open,
   request,
@@ -642,25 +623,7 @@ export function ToolApprovalContent({
   const outOfDir = isOutOfDir ? request?.outOfAllowedDir : undefined;
   const outOfDirCandidatePath = outOfDir?.candidatePath ?? "";
   const outOfDirSuggestedParent = outOfDir?.suggestedParent ?? null;
-  const outOfDirScopes = useMemo(() => {
-    if (!isOutOfDir) return null;
-    const options = buildApprovalScopeOptions({
-      candidatePath: outOfDirCandidatePath,
-      suggestedParent: outOfDirSuggestedParent,
-      ...(request?.allowedChoices ? { allowedChoices: request.allowedChoices } : {}),
-    });
-    return {
-      deny: options.find((scope) => scope.choice === "deny-once") ?? null,
-      always: options.find((scope) => scope.choice === "allow-always") ?? null,
-      session: options.find((scope) => scope.choice === "allow-session") ?? null,
-      once: options.find((scope) => scope.choice === "allow-once") ?? null,
-    };
-  }, [
-    isOutOfDir,
-    outOfDirCandidatePath,
-    outOfDirSuggestedParent,
-    request?.allowedChoices,
-  ]);
+  const outOfDirScopes = useMemo(() => folderScopesOf(request), [request]);
   const elicitationFields = elicitationParse.fields;
   const isMcpElicitation = isMcpElicitationRequest(request);
   const hasElicitationSchema = isMcpElicitation && hasRequestedElicitationSchema(request);
@@ -689,9 +652,6 @@ export function ToolApprovalContent({
   }, [request?.id, elicitationFields]);
 
   const finalVerdict = resolveUserApprovalVerdict(request ?? {});
-  const isAgentAction =
-    request?.category === "agent-action" && request.kind === "agent-action";
-
   const elicitationInvalid = isElicitationFormInvalid(elicitationFields, elicitationValues);
   const elicitationContent = useMemo(
     () => buildElicitationContent(elicitationFields, elicitationValues),
@@ -710,59 +670,12 @@ export function ToolApprovalContent({
 
   // Host-constrained approvals remain per-invocation. The "Always allow" control
   // stays visible for layout/decision consistency but is disabled with an explicit explanation.
-  const isHostConstrainedToOneShot =
-    request?.allowedChoices !== undefined &&
-    !request.allowedChoices.includes("allow-always") &&
-    (!isOutOfDir || !request.allowedChoices.includes("allow-session"));
-  const approvalIsOneShot =
-    isMcpElicitation ||
-    isAgentAction ||
-    isHostConstrainedToOneShot;
-  // For a path grant, availability comes from the shared scope authority (buildApprovalScopeOptions): allow-always exists only when the host resolved a safe parent AND the host
-  // did not narrow the choices. A browser scope is remembered until restart only; the remember button says so and records `scope: "session"` (the record handler enforces it).
-  const rememberIsSessionOnly = !outOfDirScopes && isSessionOnlyRemember(request);
+  const approvalIsOneShot = isOneShotRequest(request);
   const shellRule = request?.shellRule;
-  // An exact tool approval is remembered only where the host allows it; the host checks again from its own snapshot.
-  const exactAllowRefusal = request?.persistentAllowAllowed === false
-    ? "toolApprovalDialog.persistentUnavailableOneShot"
-    : finalVerdict === "high" && request?.persistentAllowAllowed !== true
-      ? "toolApprovalDialog.persistentUnavailableHighRisk"
-      : null;
-  // The host records no exact decision, an Always deny included, for a one-shot ask (`one-shot-not-recordable`); such a card offers none.
-  const exactDenyRefusal = request?.exactRecordAllowed === false ? "toolApprovalDialog.persistentUnavailableOneShot" : null;
-  const settingsEditing = onOpenPermanentDeny !== undefined;
-  const hasSession = Boolean(request?.sessionId);
-  // The template-run stage this card was raised for (host-derived); its card lists "Allow for this run".
-  const runStage = request?.runStage;
-  // One decision row for every approval type (owner 2026-10-25, unified approval card); only this model is type-specific. A request the host
-  // answers once only is one-shot whatever else it is, so that is decided before the folder card.
   const explicitAskRule = request?.explicitAskRule === true;
+  const settingsEditing = onOpenPermanentDeny !== undefined;
   const conversationAskOffered = request?.allowedChoices?.includes("allow-session") === true;
-  // A web_fetch conversation allow by origin is also the agent browser's grant for that site (owner decision 2026-12-11).
-  const coversSite = request?.toolName === "web_fetch" && request.source === "builtin"
-    && request.approvalMemory?.kind === "key" && request.approvalMemory.scope.kind === "origin";
-  const fullDecisionModel = useMemo(() => {
-    if (explicitAskRule || conversationAskOffered && !isOutOfDir) return conversationAskDecisionModel(conversationAskOffered);
-    if (shellRule) return shellDecisionModel(shellRule, runStage);
-    if (approvalIsOneShot) {
-      return oneShotDecisionModel(finalVerdict === "high" ? "toolApprovalDialog.persistentUnavailableHighRisk" : "toolApprovalDialog.persistentUnavailableOneShot");
-    }
-    if (outOfDirScopes) {
-      return pathGrantDecisionModel(
-        outOfDirScopes.always?.path ?? null,
-        outOfDirSuggestedParent ? "toolApprovalDialog.persistentUnavailableOneShot" : "toolApprovalDialog.persistentUnavailableNoParent",
-        settingsEditing,
-        exactDenyRefusal,
-        outOfDirScopes.session?.path ?? null,
-      );
-    }
-    return exactDecisionModel({ sessionOnly: rememberIsSessionOnly, hasSession, allowRefusalKey: exactAllowRefusal, denyRefusalKey: exactDenyRefusal, settingsEditing,
-      ...(runStage === undefined ? {} : { stage: runStage }), ...(coversSite ? { sessionLabelKey: "toolApprovalDialog.siteAllow" } : {}) });
-  }, [explicitAskRule, conversationAskOffered, isOutOfDir, shellRule, outOfDirScopes, outOfDirSuggestedParent, settingsEditing, approvalIsOneShot, finalVerdict, rememberIsSessionOnly, hasSession, exactAllowRefusal, exactDenyRefusal, runStage, coversSite]);
-  const decisionModel = useMemo(() => {
-    const offered = request?.offeredRulesOnly ? offeredRulesOnly(fullDecisionModel) : fullDecisionModel;
-    return request?.noSavedAllow ? noSavedAllow(offered) : offered;
-  }, [request?.offeredRulesOnly, request?.noSavedAllow, fullDecisionModel]);
+  const decisionModel = useMemo(() => requestDecisionModel(request, settingsEditing), [request, settingsEditing]);
   const decision = useApprovalDecisionState(request?.id ?? null);
   const readjudicationOffered = request?.readjudication !== undefined && request.source === "plugin"
     && finalVerdict === "high" && decisionModel.variant === "exact" && !approvalIsOneShot
