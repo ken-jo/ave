@@ -637,14 +637,14 @@ export function useChatState(
     setIsRecoveryExhausted(false);
   }, [releaseActiveStream, resetHistoryPage, retireEdit, suggestions]);
 
-  const appendUserMessage = useCallback((content: string, injectHint?: "queue" | "interrupt"): void => {
+  const appendUserMessage = useCallback((content: string, injectHint?: "queue" | "interrupt", sendRequestId?: string): void => {
     flushStreamingText();
     suggestions.reset();
-    setEntries((p) => appendUserEntry(p, content, injectHint));
+    setEntries((p) => appendUserEntry(p, content, injectHint, undefined, sendRequestId));
   }, [flushStreamingText, suggestions]);
 
-  const dropUserMessage = useCallback((content: string): void => {
-    setEntries((p) => dropOptimisticUserEntry(p, content));
+  const dropUserMessage = useCallback((content: string, sendRequestId?: string): void => {
+    setEntries((p) => dropOptimisticUserEntry(p, content, sendRequestId));
   }, []);
 
   const appendAssistantStatus = useCallback((content: string): void => {

@@ -70,8 +70,6 @@ export class WindowsSessionRepository extends SessionRepository {
   private searchIndexChecked = false;
   private searchClosed = false;
   private localIndexIdentity?: string;
-  /** Conversations whose last save failed, and whether the person was told. */
-  private readonly unsaved = new Map<string, boolean>();
   /** The exact journal each loaded history was folded from. */
   private readonly foldedJournals = new Map<string, string>();
 
@@ -255,25 +253,8 @@ export class WindowsSessionRepository extends SessionRepository {
     return bindWindowsSessionWrite(this.aveDir, sessionId, targetPath, () => this.assertSessionWritable(sessionId), archiveNumber) ?? local;
   }
 
-  override appendSessionProgress(sessionId: string, readMessages: unknown[] | (() => unknown[])): Promise<"appended" | "rewritten" | "unchanged"> {
-    return this.withLiveOwner(sessionId, () => super.appendSessionProgress(sessionId, readMessages));
-  }
-
-  protected override async withLiveOwner<T>(sessionId: string, save: () => Promise<T>): Promise<T> {
-    try {
-      const result = await withRestoredSessionOwner(this.aveDir, sessionId, save);
-      this.unsaved.delete(sessionId);
-      return result;
-    } catch (error) {
-      if (hasWindowsSessionOwner(this.aveDir) && !this.unsaved.has(sessionId)) this.unsaved.set(sessionId, false);
-      throw error;
-    }
-  }
-
-  override claimUnsavedNotice(sessionId: string): boolean {
-    if (this.unsaved.get(sessionId) !== false) return false;
-    this.unsaved.set(sessionId, true);
-    return true;
+  protected override withLiveOwner<T>(sessionId: string, save: () => Promise<T>): Promise<T> {
+    return super.withLiveOwner(sessionId, () => withRestoredSessionOwner(this.aveDir, sessionId, save));
   }
 
   protected override async saveSessionLocked(sessionId: string, targetPath: string, messages: unknown[], schedules?: ScheduleRunRecord[], hint?: "before-journal", archiveNumber?: number, input?: SessionInputPublication): Promise<void> {

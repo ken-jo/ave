@@ -113,7 +113,6 @@ describe("SessionRepository", () => {
   describe("input publication before opening a journal", () => {
     const id = "aaaaaaaa-1111-2222-3333-444444444444";
     const row = { role: "user", content: "hello", meta: { messageId: "first" } };
-    const uncertain = { code: "AVE_SESSION_INPUT_UNCONFIRMED", message: "session-input-unconfirmed" };
     const save = () => repository.saveSession(id, [row], "before-journal");
 
     it("does not reread or resync an acknowledged publication", async () => {
@@ -129,6 +128,45 @@ describe("SessionRepository", () => {
       expect(syncExistingFile).not.toHaveBeenCalled();
     });
 
+    it.each(["empty", "existing", "changed"])("retries a transient refusal only with an intact original (%s)", async state => {
+      const path = join(dir, "sessions", `${id}.jsonl`);
+      const previous = { role: "user", content: "old", meta: { messageId: "prior" } };
+      const rows = state === "empty" ? [row] : [previous, row];
+      const body = `${JSON.stringify(previous)}\n`;
+      if (state !== "empty") writeFileSync(path, body);
+      vi.mocked(writeUtf8FileAtomic).mockImplementationOnce(async () => {
+        if (state === "changed") writeFileSync(path, body.replace("old", "new"));
+        throw Object.assign(new Error("interrupted before publication"), { code: "EINTR" });
+      });
+      const pending = repository.saveSession(id, rows, "before-journal");
+      if (state === "changed") {
+        await expect(pending).rejects.toThrow("Unable to save session input");
+        expect(readFileSync(path, "utf8")).toBe(body.replace("old", "new"));
+      } else {
+        await pending;
+        expect(repository.loadSession(id)).toEqual(rows);
+      }
+      expect(repository.claimUnsavedNotice(id)).toBe(state === "changed");
+    });
+
+    it("warns once per failed stretch, including across unchanged progress", async () => {
+      await save();
+      const full = Object.assign(new Error("disk full"), { code: "ENOSPC" });
+      const fail = async () => {
+        vi.mocked(writeUtf8FileAtomic).mockRejectedValueOnce(full);
+        await expect(repository.saveSession(id, [row, { role: "assistant", content: "reply" }])).rejects.toBe(full);
+      };
+      await fail();
+      expect(repository.claimUnsavedNotice(id)).toBe(true);
+      expect(repository.claimUnsavedNotice(id)).toBe(false);
+      expect(await repository.appendSessionProgress(id, [row])).toBe("unchanged");
+      await fail();
+      expect(repository.claimUnsavedNotice(id)).toBe(false);
+      await repository.saveSession(id, [row]);
+      await fail();
+      expect(repository.claimUnsavedNotice(id)).toBe(true);
+    });
+
     it.each(["confirmed", "different bytes", "sync failed", "missing"] as const)(
       "requires a durable byte-for-byte match after a lost receipt (%s)", async outcome => {
         vi.mocked(writeUtf8FileAtomic).mockImplementationOnce(async (path, body) => {
@@ -139,7 +177,8 @@ describe("SessionRepository", () => {
         if (outcome === "confirmed") {
           await save();
           expect(repository.loadSession(id)).toEqual([row]);
-        } else await expect(save()).rejects.toMatchObject(uncertain);
+        } else await expect(save()).rejects.toThrow("Unable to save session input");
+        expect(repository.claimUnsavedNotice(id)).toBe(outcome !== "confirmed");
         expect(writeUtf8FileAtomic).toHaveBeenCalledTimes(1);
       },
     );
@@ -149,7 +188,7 @@ describe("SessionRepository", () => {
       const body = `${JSON.stringify(row)}\n`;
       writeFileSync(path, body);
       vi.mocked(syncExistingFile).mockRejectedValue(new Error("not durable"));
-      await expect(save()).rejects.toMatchObject(uncertain);
+      await expect(save()).rejects.toThrow("Unable to save session input");
       expect(writeUtf8FileAtomic).not.toHaveBeenCalled();
       expect(readFileSync(path, "utf8")).toBe(body);
     });

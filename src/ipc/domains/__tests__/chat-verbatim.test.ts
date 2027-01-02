@@ -3804,21 +3804,6 @@ describe("host input queue through the main chat adapter", () => {
     expect((await f.readQueue()).snapshot).toMatchObject({ retired: true, rows: [] });
   });
 
-  it("keeps an unconfirmed save paused without announcing or resending it", async () => {
-    const f = await fixture();
-    f.loop.runTurn.mockRejectedValueOnce(Object.assign(new Error("session-input-unconfirmed"), {
-      code: "AVE_SESSION_INPUT_UNCONFIRMED",
-    }));
-    await f.add("check the conversation first");
-    await vi.waitFor(async () => expect((await f.readQueue()).snapshot).toMatchObject({
-      paused: true,
-      rows: [{ delivery: { state: "paused", reason: "command-outcome-unknown" } }],
-    }));
-    f.ready(false);
-    f.ready(true);
-    expect(f.loop.runTurn).toHaveBeenCalledOnce();
-  });
-
   it("keeps an admission with an unknown result paused until an explicit retry", async () => {
     const f = await fixture();
     const expansion = vi.spyOn(fileMentionContext, "expandFileMentionContext")

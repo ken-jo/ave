@@ -1133,6 +1133,8 @@ interface SessionTurnOwner {
 
 export class SessionRepository {
   private readonly turnOwner?: SessionTurnOwner;
+  /** Conversations whose last save failed, and whether the person was told. */
+  private readonly unsaved = new Map<string, boolean>();
   /** Hold the service ticket until the turn settles, including publication. */
   beginOwnedTurn(sessionId: string): Promise<() => Promise<void>> | undefined {
     return this.turnOwner?.begin(this.aveDir, sessionId);
@@ -1358,7 +1360,8 @@ export class SessionRepository {
       && isRecord(first) && isRecord(first.meta) && first.meta.compactNum === state.snapshot;
   }
 
-  // The hint affects only when a derived search row is written, never transcript durability.
+  // The first save also settles input admission. A lost receipt is resolved
+  // under the existing transcript lock before the caller can accept input.
   async saveSession(sessionId: string, messages: unknown[], hint?: "before-journal"): Promise<void> {
     if (!isValidSessionId(sessionId)) {
       throw new Error(`saveSession: invalid sessionId "${sessionId}"`);
@@ -1380,12 +1383,19 @@ export class SessionRepository {
       if (!input?.expected) throw error;
       // Includes loss of the file lock or owner during verification. Do not
       // surface filesystem paths or transport details in an input response.
-      throw Object.assign(new Error("session-input-unconfirmed"), { code: "AVE_SESSION_INPUT_UNCONFIRMED" });
+      throw new Error("Unable to save session input");
     }
   }
 
-  protected withLiveOwner<T>(_sessionId: string, save: () => Promise<T>): Promise<T> {
-    return save();
+  protected async withLiveOwner<T>(sessionId: string, save: () => Promise<T>): Promise<T> {
+    try {
+      const result = await save();
+      if (result !== "unchanged") this.unsaved.delete(sessionId);
+      return result;
+    } catch (error) {
+      if (!this.unsaved.has(sessionId)) this.unsaved.set(sessionId, false);
+      throw error;
+    }
   }
 
   /** Run only on the error path, still under the transcript lock. Derived
@@ -1419,9 +1429,11 @@ export class SessionRepository {
     return withInProcessFileQueue(join(this.sessionsDir, `${sessionId}.jsonl`), async () => read());
   }
 
-  /** True once for each stretch in which this conversation's saves fail. Only a store with a core of its own reports it. */
-  claimUnsavedNotice(_sessionId: string): boolean {
-    return false;
+  /** One warning per conversation until a write actually succeeds. */
+  claimUnsavedNotice(sessionId: string): boolean {
+    if (this.unsaved.get(sessionId) !== false) return false;
+    this.unsaved.set(sessionId, true);
+    return true;
   }
 
   protected async saveSessionLocked(sessionId: string, targetPath: string, messages: unknown[], schedules?: ScheduleRunRecord[], hint?: "before-journal", archiveNumber?: number, input?: SessionInputPublication): Promise<void> {
@@ -1581,20 +1593,33 @@ export class SessionRepository {
         await this.keepDamagedOriginal(sessionId, bytes);
       }
       if (!schedules && source !== fileVersion(targetPath)) throw new Error("Transcript changed during save");
-      if (!input) await publication.replace(lines);
-      else {
-        input.expected = { lines, guarded: !!publication.verifyUnchanged };
-        try {
-          await publication.replace(lines);
-        } catch (error) {
-          // An ordinary staging/rename refusal with the old destination still
-          // intact is a definite failure. A lost grant can still land later.
-          if (!isCommittedAtomicWriteError(error) &&
-              (error as NodeJS.ErrnoException)?.code !== "AVE_RENAME_UNCONFIRMED" && source === fileVersion(targetPath)) {
-            delete input.expected;
-          }
+      if (input) input.expected = { lines, guarded: !!publication.verifyUnchanged };
+      try {
+        await publication.replace(lines);
+      } catch (error) {
+        // A live grant can still land even if the destination is absent.
+        // Only a definite transient refusal can spend one fresh attempt.
+        const code = (error as NodeJS.ErrnoException)?.code;
+        if (!input || isCommittedAtomicWriteError(error) || code === "AVE_RENAME_UNCONFIRMED"
+          || source !== fileVersion(targetPath)) throw error;
+        if (code !== "EBUSY" && code !== "EINTR" && code !== "EAGAIN") {
+          delete input.expected;
           throw error;
         }
+        const verify = () => {
+          this.assertSessionWritable(sessionId);
+          publication.verifyUnchanged?.();
+          const file = lstatSync(targetPath, { bigint: true, throwIfNoEntry: false });
+          if (file) {
+            if (!file.isFile() || file.nlink !== 1n || !bytes || versionOf(file) !== source) throw error;
+          } else if (bytes || source !== undefined) throw error;
+        };
+        if (bytes) await verifySyncedTranscript(targetPath, bytes, verify);
+        verify();
+        // Native bindings own their grant and the original identity. The
+        // ordinary local writer needs a predicate at rename, too.
+        if (publication.verifyUnchanged) await publication.replace(lines);
+        else await replaceUtf8FileAtomicIf(targetPath, lines, () => { verify(); return true; });
       }
     }
     else if (bytes && publication.verifyUnchanged) await verifySyncedTranscript(targetPath, bytes, publication.verifyUnchanged);
@@ -1625,7 +1650,7 @@ export class SessionRepository {
       throw new Error(`appendSessionProgress: invalid sessionId "${sessionId}"`);
     }
     const targetPath = join(this.sessionsDir, `${sessionId}.jsonl`);
-    return withFileLock(targetPath, async () => {
+    return this.withLiveOwner(sessionId, () => withFileLock(targetPath, async () => {
       this.assertSessionWritable(sessionId);
       const onDisk = await stat(targetPath).catch((err: unknown) => {
         if (isMissingPathError(err)) return null;
@@ -1652,7 +1677,7 @@ export class SessionRepository {
       }
       await this.rewriteSessionProgressLocked(sessionId, targetPath, messages);
       return "rewritten";
-    }, { createTarget: false });
+    }, { createTarget: false }));
   }
 
   protected appendTranscriptRows(

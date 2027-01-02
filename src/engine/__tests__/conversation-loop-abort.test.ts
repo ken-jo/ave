@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { hookInfluenceContext } from "../../hooks/hook-influence.js";
 import { SessionOwnerLostError } from "../../shared/host-exit-abort.js";
 import { ConversationLoop } from "../conversation-loop.js";
 import type { LLMProvider, StreamEvent } from "../llm/types.js";
@@ -571,31 +572,36 @@ describe("the first transcript receipt", () => {
       events.push("saving");
       entered.resolve();
       await release.promise;
-      if (outcome === "unknown") throw Object.assign(new Error("session-input-unconfirmed"), { code: "AVE_SESSION_INPUT_UNCONFIRMED" });
+      if (outcome === "unknown") throw new Error("lost receipt");
       if (outcome === "no-space") throw Object.assign(new Error("disk full"), { code: "ENOSPC" });
       events.push("committed");
     });
-    Object.assign(loop.deps.memoryManager.sessions, { saveSession: save });
+    const claim = vi.fn().mockReturnValueOnce(outcome !== "committed").mockReturnValue(false);
+    Object.assign(loop.deps.memoryManager.sessions, { saveSession: save, claimUnsavedNotice: claim });
+    vi.spyOn(loop, "fireUserPromptSubmit").mockImplementation(async () => {
+      hookInfluenceContext.getStore()?.context.push({ text: "hook note", origin: "outside" });
+      return { decision: "allow", reason: "" };
+    });
     loop.provider = { vendor: "openai", async *streamTurn(): AsyncIterable<StreamEvent> {
       events.push("model");
       yield { type: "text_delta", text: "response" };
       yield { type: "message_complete", stopReason: "end_turn" };
     } };
-    const pending = loop.runTurn("private prompt", { onInputAdmitted: () => events.push("receipt") }, undefined, userKeyboardTurn());
+    const pending = loop.runTurn("private prompt", {
+      onInputAdmitted: () => events.push("receipt"),
+      onGuidanceInjected: text => events.push(text),
+    }, undefined, userKeyboardTurn());
     await entered.promise;
     expect(events).toEqual(["saving"]);
     release.resolve();
-    if (outcome === "unknown") {
-      await expect(pending).rejects.toThrow("session-input-unconfirmed");
-      expect(events).toEqual(["saving"]);
-      expect(save).toHaveBeenCalledOnce();
-    } else {
-      expect((await pending).text).toBe("response");
-      expect(events).toEqual(["saving", ...(outcome === "committed" ? ["committed"] : []), "receipt", "model"]);
-      expect(save.mock.calls.filter(call => call[2] === "before-journal")).toHaveLength(1);
-    }
+    expect((await pending).text).toBe("response");
+    expect(events).toEqual(["saving", ...(outcome === "committed" ? ["committed"] : []), "receipt", "hook note", "model"]);
+    const firstWrites = save.mock.calls.filter(call => call[2] === "before-journal");
+    expect(firstWrites).toHaveLength(1);
+    expect(firstWrites[0][1]).toContainEqual(expect.objectContaining({ content: "hook note" }));
+    expect(loop.getHistory().getMessages().filter(row => row.content === "private prompt")).toHaveLength(1);
     const notices = fire.mock.calls.filter(([cue]) => cue.kind === "system");
-    expect(notices).toHaveLength(outcome === "no-space" ? 1 : 0);
+    expect(notices).toHaveLength(outcome === "committed" ? 0 : 1);
     expect(JSON.stringify(notices)).not.toContain("private prompt");
   });
 });

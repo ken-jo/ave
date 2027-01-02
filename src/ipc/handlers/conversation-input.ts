@@ -9,7 +9,7 @@ import { formatAppMessageEnvelope } from "../../shared/mcp-app-message-source.js
 import type { ConversationLoop } from "../../engine/conversation-loop.js";
 import { llmSettingsForRoute } from "../../engine/conversation-route.js";
 import { onSubscriptionRuntimeStatusChanged } from "../../main/subscription-runtime-service.js";
-import { isUnconfirmedSessionInput, type QueueDelivery } from "../../shared/chat-origin.js";
+import type { QueueDelivery } from "../../shared/chat-origin.js";
 import type { IpcDeps } from "../types.js";
 import type { SendFromPage } from "../../engine/conversation-surface-runtime.js";
 import { type ConversationInputClaim, ConversationInputQueue } from "../../engine/conversation-input-queue.js";
@@ -148,7 +148,6 @@ export function observeQueueReadiness(loop: ConversationLoop, deps: IpcDeps, cha
 }
 
 function queueRefusal(result: unknown): string | undefined {
-  if (isUnconfirmedSessionInput(result)) return "command-outcome-unknown";
   if (result instanceof Error) return "send-failed";
   if (typeof result === "object" && result !== null && "error" in result && typeof result.error === "string") return result.error;
   return undefined;

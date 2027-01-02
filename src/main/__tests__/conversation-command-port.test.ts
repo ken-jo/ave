@@ -268,13 +268,13 @@ describe("ConversationCommandPort", () => {
     });
     // Reservation and runTurn entry alone must not acknowledge the input.
     const decision = vi.fn();
-    void submission?.admitted?.then(decision, decision);
+    void submission?.admission?.then(decision, decision);
     await turnStarted;
     await Promise.resolve();
     expect(decision).not.toHaveBeenCalled();
     expect(submission?.publicTurnId).toBe(turnId);
     admit();
-    await expect(submission?.admitted).resolves.toBe(true);
+    await expect(submission?.admission).resolves.toEqual({ requestId: turnId, status: "accepted" });
     expect(runTurn).toHaveBeenCalledOnce();
     expect(observedSignal).toBeInstanceOf(AbortSignal);
     await expect(port.execute(otherActor, { kind: "turn.cancel-own", turnId }))
@@ -445,7 +445,7 @@ describe("profile-bound public turns", () => {
     calls.mockResolvedValueOnce(null).mockRejectedValueOnce(new Error("peer lost"));
     for (let i = 0; i < 2; i++) {
       const submission = port.submit?.(actor, message);
-      await expect(submission?.admitted).resolves.toBe(false);
+      await expect(submission?.admission).resolves.toEqual({ requestId: message.publicTurn.turnId, status: "refused", reason: "remote-controller-revoked" });
       await expect(submission?.completion).resolves.toEqual({ ok: false, error: "remote-controller-revoked" });
       expect(port.ownTurn?.(actor)).toBeUndefined();
     }
@@ -464,7 +464,7 @@ describe("profile-bound public turns", () => {
     const stops = [port.execute(actor, cancel), port.execute(actor, cancel)];
     accept(81);
     expect(await Promise.all(stops)).toEqual(Array(2).fill({ ok: true, cancelled: true }));
-    await expect(turn?.admitted).resolves.toBe(false);
+    await expect(turn?.admission).resolves.toEqual({ requestId: message.publicTurn.turnId, status: "refused", reason: "remote-controller-revoked" });
     await turn?.completion;
     const digest = calls.mock.calls[0]?.[1];
     expect(digest).toMatch(/^[0-9a-f]{64}$/);
@@ -474,23 +474,6 @@ describe("profile-bound public turns", () => {
       ["finish", digest, 81, profile.signal],
     ]);
     expect(runTurn).not.toHaveBeenCalled();
-  });
-
-  it("keeps an unconfirmed save distinct from refusal even when the profile is lost", async () => {
-    const { actor, message, profile } = setup();
-    const { port, runTurn } = makeFixture();
-    const error = Object.assign(new Error("session-input-unconfirmed"), { code: "AVE_SESSION_INPUT_UNCONFIRMED" });
-    runTurn.mockImplementationOnce(async () => {
-      profile.abort();
-      throw error;
-    });
-    const submission = port.submit?.(actor, message);
-    await Promise.all([
-      expect(submission?.admitted).rejects.toBe(error),
-      expect(submission?.completion).rejects.toBe(error),
-    ]);
-    expect(runTurn).toHaveBeenCalledOnce();
-    expect(port.ownTurn?.(actor)).toBeUndefined();
   });
 
   it("does not acknowledge an input when the profile dies between registration and admission", async () => {
@@ -506,7 +489,7 @@ describe("profile-bound public turns", () => {
     });
     const submission = port.submit?.(actor, message);
     const result = submission?.completion.catch(() => null);
-    await expect(submission?.admitted).resolves.toBe(false);
+    await expect(submission?.admission).resolves.toEqual({ requestId: message.publicTurn.turnId, status: "refused", reason: "send-failed" });
     expect(await result).not.toEqual(completedTurn);
     expect(runTurn).toHaveBeenCalledOnce();
     expect(calls.mock.calls.map(([op]) => op)).toEqual(["register"]);
@@ -524,7 +507,7 @@ describe("profile-bound public turns", () => {
     await vi.waitFor(() => expect(calls).toHaveBeenCalledOnce());
     expect(runTurn).not.toHaveBeenCalled();
     ticket.resolve(81);
-    await expect(submission?.admitted).resolves.toBe(true);
+    await expect(submission?.admission).resolves.toEqual({ requestId: message.publicTurn.turnId, status: "accepted" });
     await vi.waitFor(() => expect(runTurn).toHaveBeenCalledOnce());
     expect(runtime.activity.activeTurn()).not.toBeNull();
     answer.resolve(completedTurn);
@@ -548,7 +531,7 @@ describe("profile-bound public turns", () => {
     const busy = runtime.activity.tryTrackTurn(async () => {});
     const queued = port.submit?.(actor, message);
     expect(queued?.waiting).toBe(true);
-    expect(queued).not.toHaveProperty("admitted");
+    expect(queued).not.toHaveProperty("admission");
     await busy;
     expect(calls).not.toHaveBeenCalled();
     const send = await held.promise;

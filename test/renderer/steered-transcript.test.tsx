@@ -2,7 +2,7 @@ import { TurnSignalTracker } from "../../src/ui/renderer/accessibility-signal-en
 import "./setup.js";
 import { act, fireEvent, render, renderHook, waitFor, within } from "@testing-library/react";
 import { useRef } from "react";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { legacyChatSink } from "../../src/__tests__/support/legacy-chat-sink.js";
 import { deferStopHookRevision } from "../../src/__tests__/support/stop-hook-revision.js";
 import { receivedKeyboardIntent, streamedKeyboardTurn } from "../../src/__tests__/support/user-keyboard-turn.js";
@@ -26,6 +26,7 @@ import { MessageQueuePanel } from "../../src/ui/renderer/components/MessageQueue
 import { TranscriptWithView as TranscriptRenderer } from "../../src/__tests__/support/transcript-renderer.js";
 import { useChatState } from "../../src/ui/renderer/hooks/use-chat-state.js";
 import { useConversationInput } from "../../src/ui/renderer/hooks/use-conversation-input.js";
+import { discardDeletedSessionDrafts, getRefusedDrafts } from "../../src/ui/renderer/state/refused-conversation-drafts.js";
 import { useSendMessage, type HandleAskRefFn } from "../../src/ui/renderer/hooks/use-send-message.js";
 import { useSideChat } from "../../src/ui/renderer/hooks/use-side-chat.js";
 import type { AveApi } from "../../src/ui/renderer/types.js";
@@ -146,6 +147,8 @@ const NEXT_PROMPT = "Successor prompt";
 const LATE = "Late frame must not render";
 const SUMMARY = { turnDurationMs: 25, toolCount: 0, cumulativeToolMs: 0, tokensIn: 12, freshInputTokens: 12, tokensOut: 7, endedByEndTurn: true } as const;
 
+afterEach(() => discardDeletedSessionDrafts(SESSION_ID));
+
 function mountSurface(surface: typeof SURFACES[number]) {
   const { api: base, emitChatStream } = makeMockAveApi();
   let sideListener: ((frame: ChatStreamEvent) => void) | undefined;
@@ -194,19 +197,23 @@ function mountSurface(surface: typeof SURFACES[number]) {
     if (isMain) emitChatStream(frame);
     else sideListener?.(frame);
   };
-  const sink = (streamId: number, sendRequestId = send.mock.calls.at(-1)?.[3]) => legacyChatSink(
+  const requestId = () => isMain
+    ? (base.chatSend.mock.calls.at(-1)?.[5] as Parameters<AveApi["chatSend"]>[5])?.sendRequestId
+    : send.mock.calls.at(-1)?.[3];
+  const sink = (streamId: number, sendRequestId = requestId()) => legacyChatSink(
     (_channel, payload) => emit(payload as ChatStreamEvent), { streamId, conversationId: SESSION_ID, includeSessionId: true, sendRequestId },
   );
   return {
     wire, emit, sink, abort, setQuestion, draft: () => draft,
-    sendRequestId: () => send.mock.calls.at(-1)?.[3],
+    sendRequestId: requestId,
     armInterrupt: () => { if (isMain) main.current.markLastAssistantInterrupted(); },
     entries: () => isMain ? main.current.entries : side.current.entries,
     streaming: () => isMain ? main.current.streaming : side.current.isStreaming,
     send: (text: string, invoke: () => Promise<{ ok: true; result: unknown } | { ok: false; error: string }>, queue = false) => {
       if (isMain) {
         base.chatSend.mockImplementationOnce(invoke);
-        return main.current.handleAsk(text);
+        const submitted = draft;
+        return main.current.handleAsk(text, "default", undefined, { canReplaceDraft: () => draft === submitted || !draft });
       }
       send.mockImplementationOnce(invoke);
       return side.current.send(text, queue ? { inputOrigin: "queue-auto" } : undefined);
@@ -271,6 +278,7 @@ async function expectStoppedSteersToResume(view: ReturnType<typeof mountSurface>
   const secondSteer = "Include examples";
   const steers = [STEER, secondSteer];
   const resumed = vi.fn(async (input: string, callbacks: TurnCallbacks): Promise<TurnResult> => {
+    callbacks.onInputAdmitted?.();
     round(callbacks, NEXT, "resumed-row");
     return { text: input, toolCalls: [], route: "chat", stopReason: "end_turn" };
   });
@@ -628,6 +636,7 @@ describe.each(SURFACES)("committed answers on %s in all processing displays", (s
       const entered = deferred<void>();
       let nextStreamId = 10;
       const runTurn = async (input: string, callbacks: TurnCallbacks): Promise<TurnResult> => {
+        callbacks.onInputAdmitted?.();
         if (input === "After failure") {
           round(callbacks, NEXT, "after-failure-row");
           return { text: NEXT, toolCalls: [], route: "chat", stopReason: "end_turn" };
@@ -776,7 +785,10 @@ describe.each(SURFACES)("committed answers on %s in all processing displays", (s
     if (path === TerminalPath.PreEntryCancel) {
       await act(async () => pending);
       expect(view.draft()).toBe("Next draft");
-      expect.soft(view.entries()).toMatchObject([{ kind: "user", text: "Start" }]);
+      // An interrupted invoke before the loop started did not accept the
+      // optimistic row. The new draft wins and the original stays recoverable.
+      expect(view.entries()).toMatchObject([{ kind: "assistant", text: t("messageQueuePanel.sendFailed") }]);
+      expect(getRefusedDrafts(SESSION_ID)).toMatchObject([{ question: "Start", error: "turn-cancelled-before-start" }]);
       expect.soft(view.streaming()).toBe(false);
       expect.soft(view.wire).toMatchObject([{ type: "done", streamId: firstStream }]);
       const signals = new TurnSignalTracker("main");

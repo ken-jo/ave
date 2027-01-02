@@ -11,6 +11,8 @@ const MAX_TRACKED_KEYS = 128;
 export type TelegramControlNotice =
   | "conversation-not-shared"
   | "commands-not-supported"
+  | "input-refused"
+  | "receipt-unavailable"
   // Sent once to the account that just redeemed a live pairing code, so the phone learns the pairing took instead of seeing a code vanish into a silent
   // bot. It confirms nothing a stranger could not already learn: only the holder of the one-time code can trigger it.
   | "paired";
@@ -72,6 +74,10 @@ function noticeText(notice: TelegramControlNotice): string {
       return t("be_telegramBridge.conversationNotShared");
     case "commands-not-supported":
       return t("be_telegramBridge.commandsNotSupported");
+    case "input-refused":
+      return t("be_telegramBridge.inputRefused");
+    case "receipt-unavailable":
+      return t("be_telegramBridge.receiptUnavailable");
     case "paired":
       return t("be_telegramBridge.paired");
   }

@@ -71,6 +71,8 @@ const ADVANCING_RESULTS: ReadonlySet<PlatformBridgeInboundResult> = new Set([
   "slash-command-rejected",
   "authorization-denied",
   "idempotency-conflict",
+  // A refusal ends this update. The owner can send a fresh message.
+  "input-refused",
   // The receipt is retained and replay is deliberately blocked, so retrying could never resolve it either.
   "command-outcome-unknown",
 ]);
@@ -477,24 +479,21 @@ async function handleUpdate(
   // Count only failures before envelope normalization; deliberate pairing consumption is not lost data.
   const preEnvelope = preEnvelopeGatewayReason(result);
   if (preEnvelope !== undefined) drops.record(preEnvelope);
-  // Notify paired owners only for understood policy refusals such as no share or slash commands; handled or retryable outcomes stay silent.
-  if (SILENTLY_CONSUMED_RESULTS.has(result)) {
-    await notifyIfPairedOwner(options, envelope.senderId, noticeFor(result));
-  }
+  // Only paired owners receive a fixed notice. Handled or retryable outcomes stay silent.
+  const notice = noticeFor(result);
+  if (notice) await notifyIfPairedOwner(options, envelope.senderId, notice);
   return ADVANCING_RESULTS.has(result) ? "advance" : "retry";
 }
 
-// Outcomes where the paired owner's message is consumed and nothing is done with it. Each needs a different sentence, because "nothing is shared" and
-// "commands are not supported" are different problems for the owner to fix.
-const SILENTLY_CONSUMED_RESULTS: ReadonlySet<PlatformBridgeInboundResult> = new Set([
-  "authorization-denied",
-  "slash-command-rejected",
-]);
-
-function noticeFor(result: PlatformBridgeInboundResult): TelegramControlNotice {
-  return result === "slash-command-rejected"
-    ? "commands-not-supported"
-    : "conversation-not-shared";
+// Never forward an adapter error or a private refusal reason to the provider.
+function noticeFor(result: PlatformBridgeInboundResult): TelegramControlNotice | undefined {
+  switch (result) {
+    case "authorization-denied": return "conversation-not-shared";
+    case "slash-command-rejected": return "commands-not-supported";
+    case "input-refused": return "input-refused";
+    case "command-outcome-unknown": return "receipt-unavailable";
+    default: return undefined;
+  }
 }
 
 async function notifyIfPairedOwner(

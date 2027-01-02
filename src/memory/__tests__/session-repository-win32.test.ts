@@ -2066,6 +2066,32 @@ describe("SessionRepository", () => {
       expect(existsSync(journal)).toBe(true);
     });
 
+    it.runIf(process.platform === "win32").each(["transient", "twice", "granted", "owner lost"])(
+      "limits recovery of a first input to a single pre-grant retry (%s)", async phase => {
+        const replace = mockSessionWrites();
+        replace.mockImplementation(async (message, grant) => {
+          if (phase === "transient" && replace.mock.calls.length === 2) {
+            grant();
+            writeFileSync(target, message.split("\n").slice(8).join("\n"));
+            return "C";
+          }
+          if (phase === "granted") grant();
+          if (phase === "owner lost") setAveHomeConfigurationOwner(undefined);
+          throw Object.assign(new Error("interrupted"), { code: "EINTR" });
+        });
+        const pending = repository.saveSession(id, [first], "before-journal");
+        if (phase === "transient") {
+          await pending;
+          expect(repository.loadSession(id)).toEqual([first]);
+        } else {
+          await expect(pending).rejects.toThrow();
+          expect(existsSync(target)).toBe(false);
+        }
+        expect(replace).toHaveBeenCalledTimes(phase === "transient" || phase === "twice" ? 2 : 1);
+        expect(repository.claimUnsavedNotice(id)).toBe(phase !== "transient");
+      },
+    );
+
     it.runIf(process.platform === "win32").each(["before", "after"])("restores a lost input grant %s rename by verification only", async phase => {
       let held = true;
       let epoch = 1;
@@ -2087,7 +2113,7 @@ describe("SessionRepository", () => {
         await save;
         expect(repository.loadSession(id)).toEqual([first]);
       } else {
-        await expect(save).rejects.toMatchObject({ code: "AVE_SESSION_INPUT_UNCONFIRMED" });
+        await expect(save).rejects.toThrow("Unable to save session input");
         expect(existsSync(target)).toBe(false);
       }
       expect(epoch).toBe(2);

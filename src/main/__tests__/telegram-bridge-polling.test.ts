@@ -330,6 +330,20 @@ describe("startTelegramPollingIngress", () => {
     await vi.waitFor(() => expect(h.currentOffset()).toBe(56));
   });
 
+  it.each([
+    ["input-refused", "input-refused"],
+    ["command-outcome-unknown", "receipt-unavailable"],
+  ] as const)("advances a %s update with a fixed notice for its paired owner", async (outcome, notice) => {
+    const notifyUnroutable = vi.fn(async () => {});
+    const h = harness({ isPairedOwner: () => true, notifyUnroutable });
+    h.handleWebhook.mockResolvedValue(outcome);
+    h.queue({ ok: true, value: [textUpdate(59, "private message")] });
+    start(h.options);
+    await vi.waitFor(() => expect(h.currentOffset()).toBe(60));
+    expect(notifyUnroutable).toHaveBeenCalledExactlyOnceWith(String(OWNER_ID), notice);
+    expect(h.handleWebhook).toHaveBeenCalledOnce();
+  });
+
   it("stays silent for a sender who is not the paired owner", async () => {
     const notifyUnroutable = vi.fn(async () => {});
     const h = harness({ isPairedOwner: () => false, notifyUnroutable });

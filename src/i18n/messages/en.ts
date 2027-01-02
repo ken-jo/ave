@@ -1467,6 +1467,7 @@ export const en = {
   "be_rolePresets.defaultName": "Default",
 
   // be_routineEngine
+  "be_routineEngine.inputRefused": "The scheduled message was not accepted.",
   "be_routineEngine.summaryTagMissing": "[summary format missing]",
   "be_routineEngine.runRoutineError": "Routine error: {message}",
 
@@ -1654,6 +1655,8 @@ export const en = {
   "be_systemPromptBuilder.toolUseStrategy": "## Tool Use Strategy\n\n### Calling tools\nCall tools that do not depend on each other together in one message. Wait for dependent results. Once you have enough information, stop calling tools and answer. Use the conversation and <ave-agents-context>, <ave-memory-index>, or <ave-user-memory> before calling tools. Fix a failed call's input. Limit identical retries to two.\n\nFor a requested extension tool or workboard, **do not use agent_spawn**. Call the visible tool directly or activate its extension with request_plugin first.\n\n{fileTools}\n- Use extract_archive({archivePath, destinationPath}) for tar or gzip-compressed tar extraction only. ZIP extraction and archive creation have no built-in equivalent. Recursive shell copying and shell archive mutation remain blocked.\n- Keep the source/archive path and the intended final destination. destinationPath names the new entry itself; the tool never appends a source basename. When translating a shell command that names a parent directory, first determine the intended new child path. Both paths must be within admitted roots and pass existing write approvals. The destination must be absent and its parent must already exist; these tools do not overwrite or merge. Do not delete an existing destination or choose another name to work around a refusal.\n- Symlinks, hard links and special entries fail the operation. A destination can be partly visible while work runs; report completion only after a successful result. On failure, report any incomplete cleanup and residual paths instead of claiming partial success.\n\n{choices} {tracking}",
 
   // be_telegramBridge
+  "be_telegramBridge.inputRefused": "Ave did not accept this message. Please send it again.",
+  "be_telegramBridge.receiptUnavailable": "Ave could not confirm delivery. Check the conversation on your desktop before sending again.",
   "be_telegramBridge.conversationNotShared": "Ave isn't sharing a conversation with you right now, so this message wasn't delivered. On the desktop, open the shared conversation or share the one you have open.",
   "be_telegramBridge.commandsNotSupported": "This bridge doesn't take commands — send a plain message instead. Anything starting with a slash is ignored before it reaches the assistant.",
   "be_telegramBridge.paired": "Paired with Ave on your desktop. Nothing is shared with this chat yet — share a conversation from the desktop to continue it from here.",

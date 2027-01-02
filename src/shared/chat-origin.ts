@@ -248,10 +248,13 @@ export interface UserKeyboardIntent {
   userActivation: true;
 }
 
-/** The writer may have committed the input before losing its receipt. */
-export function isUnconfirmedSessionInput(error: unknown): boolean {
-  return typeof error === "object" && error !== null && "code" in error
-    && error.code === "AVE_SESSION_INPUT_UNCONFIRMED";
+/** A host binds one decision to one submission, independently of how its answer ends. */
+export type InputAdmissionDecision =
+  | { requestId: string; status: "accepted" }
+  | { requestId: string; status: "refused"; reason: string };
+export interface InputAdmission {
+  requestId: string;
+  settle: (decision: InputAdmissionDecision) => void;
 }
 
 /** Internal handoff failures. Desktop decisions keep their existing public refusal. */

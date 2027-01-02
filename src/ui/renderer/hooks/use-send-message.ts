@@ -31,7 +31,6 @@ import {
 } from "../../../shared/session-lookup.js";
 import type { TranslateFn } from "../../../i18n/translate.js";
 import { keepForNextComposer, trackQueueDraft } from "../state/refused-conversation-drafts.js";
-import { deliveryUnconfirmed } from "../utils/queue-refusal-message.js";
 import { retainDraftAttachments } from "./use-attachment-reclaim.js";
 import { parkComposerDraft, takeComposerDraft } from "../state/composer-draft-store.js";
 import { errorMessage } from "../../../shared/error-message.js";
@@ -364,13 +363,11 @@ export function useSendMessage(deps: UseSendMessageDeps): UseSendMessageResult {
       } else {
         resetStreamAccumulators();
       }
-      if (mode === "default") {
-        appendUserEntry(displayText, opts?.injectHint);
-      }
+      const sendRequestId = mode === "default" ? crypto.randomUUID() : undefined;
+      if (sendRequestId !== undefined) appendUserEntry(displayText, opts?.injectHint, sendRequestId);
       const pluginPromptId = mode === "plugin-prompt" ? opts?.pluginPromptId : undefined;
       // Let the composer take another message immediately. Keep the original
       // text and the right to read its files together until the host answers.
-      const sendRequestId = mode === "default" ? crypto.randomUUID() : undefined;
       const settleDraft = interactiveComposerSend ? trackQueueDraft(currentSessionId, {
         question: q, attachments: draftAttachments, releaseAttachments: retainDraftAttachments(draftAttachments),
       }) : undefined;
@@ -406,7 +403,10 @@ export function useSendMessage(deps: UseSendMessageDeps): UseSendMessageResult {
         );
         const refusal = chatSendRefusal(result);
         if (refusal !== undefined) throw new ChatSendRefusedError(refusal.code, refusal.interrupted);
-        accept();
+        // A stop before admission may still return a normal interrupted turn.
+        // Only the matching user_message confirms a named send.
+        if (sendRequestId === undefined) accept();
+        else if (!accepted()) throw new ChatSendRefusedError("turn-cancelled-before-start", false);
         if (debugStreamEnabled) debugLog("handleAsk", "chatSend:resolved", { requestId });
       } catch (err) {
         const rawMessage = errorMessage(err);
@@ -416,23 +416,25 @@ export function useSendMessage(deps: UseSendMessageDeps): UseSendMessageResult {
         const current = ownsHostStream() && activeRequestRef.current === request;
         const sameSession = currentSessionIdRef.current === currentSessionId;
         notifyRefused();
+        // An interrupt may already own the stream. Only retire this send's
+        // own unclaimed row, even if the newer message has identical text.
+        if (!accepted() && sameSession && sendRequestId !== undefined) dropUserEntry(displayText, sendRequestId);
         if (settleDraft && !accepted()) {
           if (code === "session-mismatch" && keepForNextComposer(currentSessionId, q, draftAttachments)) {
             settleDraft(true);
             return;
           }
-          if (!deliveryUnconfirmed(code) && current && sameSession && opts?.canReplaceDraft?.() !== false) {
+          if (current && sameSession && opts?.canReplaceDraft?.() !== false) {
             // The composer reclaims both halves before its in-flight hold ends.
             setQuestion(value => value || q);
             if (draftAttachments.length) setAttachments(parts => parts.length ? parts : draftAttachments);
             settleDraft(true);
-          } else if (!deliveryUnconfirmed(code) && !sameSession && !draftAttachments.length) {
+          } else if (!sameSession && !draftAttachments.length) {
             const parked = takeComposerDraft(currentSessionId);
             parkComposerDraft(currentSessionId, parked.text || q, parked.appSource, parked.pendingAppDrafts);
             settleDraft(!parked.text, code);
           } else {
-            // Never overwrite a newer draft or put an uncertain send back
-            // under the Enter key. Offer manual recovery in the original chat.
+            // Offer manual recovery without overwriting the newer draft.
             settleDraft(false, code);
           }
         }
@@ -442,17 +444,13 @@ export function useSendMessage(deps: UseSendMessageDeps): UseSendMessageResult {
         // did not go.
         const mappedKey = code === "user-keyboard-required"
           ? "app.sendNeedsKeyboard"
-          : deliveryUnconfirmed(code)
-            ? "reasonCodes.command-outcome-unknown"
-            : resolveIpcErrorKey(code);
+          : resolveIpcErrorKey(code);
         const message = mappedKey ? t(mappedKey) : t("app.errorGeneric", { message: rawMessage });
         if (accepted()) {
           // A later failure belongs to the answer. Never offer the input again.
           setErrorWithThought(message);
           return;
         }
-        // Retire the unclaimed echo so it cannot take the next message id.
-        if (mode === "default") dropUserEntry(displayText);
         // An interrupting send that failed took the badge (and the user-stop mark) back unless the host reports it did abort the
         // running turn: refused after the abort, that turn's own closing frame finalizes it as interrupted.
         if (interrupt && !(err instanceof ChatSendRefusedError && err.interrupted)) unmarkLastAssistantInterrupted?.();

@@ -2211,36 +2211,57 @@ function renderTailnetWebDocument(nonce: string, state: TailnetWebPageState): st
     "      }",
     "    }",
     "  }",
+    "  const sendButton = document.getElementById(\"send\");",
+    "  let retrySend = null;",
     "  command.addEventListener(\"submit\", async (event) => {",
     "    event.preventDefault();",
-    "    if (snapshot === null) return;",
-    "    const text = input.value.trim();",
+    "    if (snapshot === null || pageEnded || sendButton.disabled) return;",
+    "    const scope = snapshot.scope;",
+    "    const draft = input.value;",
+    "    const text = draft.trim();",
     "    if (!text) return;",
+    "    const files = attachments.files;",
+    "    sendButton.disabled = true;",
     "    commandStatus.textContent = workText(\"sending\");",
     "    try {",
-    "      const attachmentIds = await stageSelectedImages(snapshot.scope);",
-    "      const id = typeof crypto.randomUUID === \"function\"",
-    "        ? crypto.randomUUID()",
-    "        : String(Date.now()) + \"-\" + Math.random().toString(36).slice(2);",
+    "      // A slow hook or history load may outlive the connection. A manual retry",
+    "      // of this same draft must use the original receipt and staged handles.",
+    "      if (!retrySend || retrySend.scope !== scope || retrySend.text !== text || retrySend.files !== files) {",
+    "        const attachmentIds = await stageSelectedImages(scope);",
+    "        if (pageEnded || snapshot?.scope !== scope) return;",
+    "        const id = typeof crypto.randomUUID === \"function\"",
+    "          ? crypto.randomUUID()",
+    "          : String(Date.now()) + \"-\" + Math.random().toString(36).slice(2);",
+    "        retrySend = { id, text, files, scope, attachmentIds };",
+    "      }",
+    "      const { id, attachmentIds } = retrySend;",
     "      const response = await request(endpoint + \"/commands\", {",
     "        method: \"POST\",",
     "        headers: { \"content-type\": \"application/json\" },",
     "        body: JSON.stringify({",
-    "          id, type: \"conversation.send\", input: text, scope: snapshot.scope,",
+    "          id, type: \"conversation.send\", input: text, scope,",
     "          ...(attachmentIds.length === 0 ? {} : { attachmentIds }),",
     "        }),",
     "      });",
     "      const body = await response.json();",
-    "      if (!response.ok || !body.ok) throw refused(body.error);",
+    "      if (!response.ok || !body.ok) {",
+    "        if (body.error === \"attachment-unavailable\") retrySend = null;",
+    "        throw refused(body.error);",
+    "      }",
+    "      if (!body.accepted || body.command?.id !== id || body.command.scope !== scope) throw refused();",
+    "      retrySend = null;",
+    "      if (pageEnded || snapshot?.scope !== scope) return;",
     "      if (!body.waiting) activeTurnId = body.turn && typeof body.turn.id === \"string\" ? body.turn.id : null;",
     "      cancelTurn.hidden = activeTurnId === null;",
-    "      input.value = \"\";",
-    "      attachments.value = \"\";",
+    "      if (input.value === draft) input.value = \"\";",
+    "      if (attachments.files === files) attachments.value = \"\";",
     "      showAttached();",
     "      commandStatus.textContent = workText(body.duplicate ? \"alreadyReceived\" : \"received\");",
     "      scheduleRefresh(false, 0);",
     "    } catch (error) {",
     "      commandStatus.textContent = refusalText(error?.code, \"sendFailed\");",
+    "    } finally {",
+    "      sendButton.disabled = false;",
     "    }",
     "  });",
     "  cancelTurn.addEventListener(\"click\", async () => {",
@@ -3102,7 +3123,7 @@ function createTailnetControllerBroker(
         return submission?.refused ?? "streaming-active";
       }
 
-      const { admitted: registration, waiting, completion } = submission;
+      const { admission, requestId, waiting, completion } = submission;
       const image = claim;
       const accept = (): ControllerSubmitResult => {
         try {
@@ -3115,20 +3136,23 @@ function createTailnetControllerBroker(
         void completion.then(() => settle(keyDigest), () => settle(keyDigest));
         return waiting ? "waiting" : "accepted";
       };
-      if (waiting || !registration) return accept();
+      if (waiting) return accept();
 
       // Observe a possible early rejection without settling a receipt for
       // work that never started. Never wait for the model here.
       void completion.catch(() => {});
-      const decision = registration.then(async (started): Promise<ControllerSubmitResult> => {
-        if (started) return accept();
+      const invalidReply = () => {
+        outcomeUnknownKeys.add(keyDigest);
+        return "command-outcome-unknown" as const;
+      };
+      if (!admission) return invalidReply();
+      const decision = admission.then(async (reply): Promise<ControllerSubmitResult> => {
+        if (requestId !== publicTurn.turnId || reply.requestId !== requestId) return invalidReply();
+        if (reply.status === "accepted") return accept();
         if (image !== undefined) attachmentStore.release(image);
         if (!await releaseReceipt(keyDigest)) return "command-outcome-unknown";
         return isPairedShareCurrent(pairedShare) ? "receipt-unavailable" : "authority-revoked";
-      }, () => {
-        outcomeUnknownKeys.add(keyDigest);
-        return "command-outcome-unknown" as const;
-      });
+      }, invalidReply);
       admissions.set(keyDigest, decision);
       try {
         return await decision;

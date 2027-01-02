@@ -1,4 +1,5 @@
 // Trusted transports supply actor identity and allowed input provenance; request bodies cannot claim either or elevate to user-keyboard.
+import { randomUUID } from "node:crypto";
 import type { TurnResult } from "../engine/conversation-loop.js";
 import {
   createPlatformTurnId,
@@ -13,8 +14,10 @@ import {
   type ChatSendContext,
 } from "../ipc/handlers/chat.js";
 import type { IpcDeps } from "../ipc/types.js";
-import { bindRemoteControllerToSession, isRemoteConnection, isRemoteControllerAuthorityCurrent, isUnconfirmedSessionInput } from "../shared/chat-origin.js";
+import { bindRemoteControllerToSession, isRemoteConnection, isRemoteControllerAuthorityCurrent } from "../shared/chat-origin.js";
 import type {
+  InputAdmission,
+  InputAdmissionDecision,
   PlatformBridgeBinding,
   PlatformBridgeGuard,
   TailnetPairedShareGuard,
@@ -173,8 +176,9 @@ type ConversationCommandResult =
 
 // A turn lease already acquired by the command port, with async completion.
 interface ConversationCommandSubmission {
-  /** An immediate paired send resolves on admission or refusal, and rejects if the first save is uncertain. */
-  readonly admitted?: Promise<boolean>;
+  /** Host-assigned identity for an immediate paired or bridge send. Independent of the model response. */
+  readonly requestId?: string;
+  readonly admission?: Promise<InputAdmissionDecision>;
   readonly completion: Promise<ConversationCommandResult>;
   // Returned only for a host-minted remote public turn.
   readonly publicTurnId?: string;
@@ -220,15 +224,9 @@ export function createConversationCommandPort(
     onTurnSettled: (listener) => runtime.activity.onTurnSettled(listener),
   };
   // `submit` already owns the activity lease. Re-entering `trackStreamTurn` from handleChatSend would reject its own reservation as streaming-active.
-  const reservedContext = (signal: AbortSignal, started?: () => void): ChatSendContext => ({
+  const reservedContext = (signal: AbortSignal, inputAdmission?: InputAdmission): ChatSendContext => ({
     ...context,
-    createStreamEventSink: (streamId, requestId) => {
-      const sink = context.createStreamEventSink(streamId, requestId);
-      return event => {
-        if (event.kind === "turn.started") started?.();
-        sink(event);
-      };
-    },
+    inputAdmission,
     trackStreamTurn: (factory) => factory(signal),
   });
 
@@ -355,36 +353,35 @@ export function createConversationCommandPort(
       const registration = publicTurn && registerTurn(publicTurn);
       if (publicTurn !== undefined && registration === null) return wait(actor, command);
 
-      // Reservation precedes the last share, session and cancellation checks.
-      // The first signal wins, so later failures cannot make a started turn retryable.
-      let decide: ((started: boolean) => void) | undefined;
-      let unconfirmed: ((reason: unknown) => void) | undefined;
-      const admitted = publicTurn && new Promise<boolean>((resolve, reject) => {
-        decide = resolve;
-        unconfirmed = reject;
-      });
+      const requestId = publicTurn?.turnId ?? (actor.kind === "platform-bridge" ? randomUUID() : undefined);
       const releaseWaiting = () => {
         if (actor.kind === "tailnet-controller" && !isRemoteConnection(remoteControllerAuthorityFor(actor))) {
           runtime.waitingMessages?.(deps.conversationLoop.getSessionId())?.releaseAfterAnswer();
         }
       };
-      const onStarted = admitted && (() => {
-        decide?.(true);
-        releaseWaiting();
+      let inputAdmission: InputAdmission | undefined;
+      const admission = requestId === undefined ? undefined : new Promise<InputAdmissionDecision>(resolve => {
+        inputAdmission = { requestId, settle(decision) {
+          if (!inputAdmission || decision.requestId !== requestId) return;
+          inputAdmission = undefined;
+          resolve(decision);
+          if (decision.status === "accepted") releaseWaiting();
+        } };
       });
       const completion = runtime.activity.tryTrackTurn(
         async (signal) => {
+          let reason = "send-failed";
           try {
             if (registration?.admitted && !await registration.admitted) {
-              return { ok: false as const, error: "remote-controller-revoked" };
+              reason = "remote-controller-revoked";
+              return { ok: false as const, error: reason };
             }
-            return await executeCommand(actor, command, reservedContext(signal, onStarted));
-          } catch (error) {
-            // A lost save acknowledgement must keep the receipt and any staged image reserved.
-            if (isUnconfirmedSessionInput(error)) unconfirmed?.(error);
-            throw error;
+            const result = await executeCommand(actor, command, reservedContext(signal, inputAdmission));
+            if ("error" in result) reason = result.error;
+            return result;
           } finally {
-            decide?.(false);
+            // Registration and the authority fence can refuse before handleChatSend runs.
+            inputAdmission?.settle({ requestId: inputAdmission.requestId, status: "refused", reason });
             await registration?.complete();
           }
         },
@@ -394,10 +391,10 @@ export function createConversationCommandPort(
         return wait(actor, command);
       }
       // Another computer's window has its own button for the messages that wait; the phone page has only the next message.
-      if (!admitted) releaseWaiting();
+      if (!admission) releaseWaiting();
       return Object.freeze({
         completion,
-        ...(admitted && { admitted }),
+        ...(admission && { requestId, admission }),
         ...(publicTurn === undefined ? {} : { publicTurnId: publicTurn.turnId }),
       });
     },

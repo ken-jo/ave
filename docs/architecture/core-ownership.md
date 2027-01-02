@@ -339,12 +339,20 @@ first save can still lose an unacknowledged draft. A crash after the
 rename can leave a saved row without a receipt. Check the conversation
 before submitting it again.
 
-A definite write failure permits an in-memory conversation and reports
-that the input was not saved. A lost publication receipt requires proof
-of the same synced transcript under the current owner's file lock. If
-confirmation fails, do not start a model, repeat the write, or release
-a paired attachment for a second request. Commands and blocked prompts
-have their own acknowledgement paths.
+A lost publication receipt requires proof of the same synced transcript
+under the current owner's file lock. Retry only a transient failure known
+to precede publication, with the same original and authority. Never replay
+an unresolved grant. If saving cannot be confirmed, keep the live input
+once in memory and warn once per outage. Acceptance means that the live
+turn owns the input. It does not guarantee persistence during an outage.
+
+A submission can be refused even when the invocation finishes normally.
+A matching input event confirms the desktop draft. Queued and remote
+submissions use the same admission callback. A remote request carries
+its own host-bound identity. Only a confirmed input releases its pending
+text and attachments. Commands and blocked prompts have their own
+acknowledgement paths. Editing and resubmitting older rows, prepared
+prompts and app-emitted messages can still acknowledge before a save.
 
 ### Paired remote turns
 

@@ -400,19 +400,6 @@ describe("after-turn composer submissions", () => {
     expect(composer.textarea.value).toBe("refused draft");
   });
 
-  it.each(["session-input-unconfirmed", "command-outcome-unknown"])("asks for a delivery check instead of retry on %s", async error => {
-    const refusal = deferred<ConversationInputReply>();
-    const composer = await renderBusyComposer(() => refusal.promise);
-    composer.type("unconfirmed");
-    composer.sendAfter();
-    await act(async () => { refusal.resolve({ ok: false, error }); });
-    expect(screen.getByText(t("reasonCodes.command-outcome-unknown"))).toBeVisible();
-    expect(screen.queryByText(t("messageQueuePanel.sendFailed"), { exact: false })).toBeNull();
-    expect(composer.textarea.value).toBe("");
-    fireEvent.click(screen.getByRole("button", { name: t("messageQueuePanel.restoreDraft") }));
-    expect(composer.textarea.value).toBe("unconfirmed");
-  });
-
   it("keeps each refusal in its original session after remount and restores its provenance on request", async () => {
     const first = deferred<ConversationInputReply>();
     const second = deferred<ConversationInputReply>();

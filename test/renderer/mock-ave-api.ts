@@ -34,6 +34,16 @@ import type { BrowserNativeSurfaceChanged, BrowserNativeSurfaceRequest, BrowserN
 
 export type MockAveApi = Record<string, Mock>;
 
+/** Accept the next input in its originating tile, then hold the answer open. */
+export function holdChatAnswer(api: MockAveApi, completion: Promise<unknown>): void {
+  const announce = api.chatSend.getMockImplementation();
+  if (!announce) throw new Error("Missing mock chat host");
+  api.chatSend.mockImplementationOnce(async (...args: unknown[]) => {
+    await announce(...args);
+    return completion;
+  });
+}
+
 /** A seeded conversation row: the REAL {@link SessionSummary} with everything the mock can derive made optional. Re-declaring the row here let a fixture describe a shape production never
  * produces; the copy was missing `projectRoot`, `projectName`, `archivedAt`, `unreadSince` and `branchedFromCompactNum`, so a test could not seed the fields the sidebar groups and badges by. */
 export type SessionSeed = Partial<SessionSummary> & Pick<SessionSummary, "id" | "modifiedAt">;
@@ -793,7 +803,8 @@ export function makeMockAveApi(overrides: ApiOverrides = {}): {
     captureUserKeyboardIntent: vi.fn(() => ({ inputOrigin: "user-keyboard", token: "mock-user-intent" })),
     // Mirrors `runStreamedTurn`: every accepted turn announces its input and the identity of the row the host appended for it, which is how the transcript's optimistic bubble
     // learns which row it stands for. Without this the bubble would never become addressable and every action that names a past message would be dead in tests but alive in the app.
-    chatSend: vi.fn(async (payload?: unknown, _attachments?: unknown, inputOrigin?: unknown) => {
+    chatSend: vi.fn(async (payload?: unknown, _attachments?: unknown, inputOrigin?: unknown,
+      _intent?: unknown, _persona?: unknown, options?: Parameters<AveApi["chatSend"]>[5]) => {
       const text = typeof payload === "string"
         ? payload
         : (payload as { input?: string } | undefined)?.input ?? "";
@@ -807,6 +818,7 @@ export function makeMockAveApi(overrides: ApiOverrides = {}): {
         text,
         origin,
         messageId: `sent-msg-${sentTurnCount}`,
+        ...(options?.sendRequestId !== undefined ? { sendRequestId: options.sendRequestId } : {}),
       } as ChatStreamEvent));
       return { ok: true };
     }),

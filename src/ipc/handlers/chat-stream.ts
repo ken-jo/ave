@@ -4,7 +4,7 @@ import type {
   PlatformConversationEventSink,
 } from "../../engine/conversation-platform-protocol.js";
 import { deriveTurnFailureSummary } from "../../engine/turn-failure-summary.js";
-import { InputAttestationError, isUnconfirmedSessionInput, type ChatInputOrigin, type QueueDelivery, type RemoteControllerAuthority } from "../../shared/chat-origin.js";
+import { InputAttestationError, type ChatInputOrigin, type QueueDelivery, type RemoteControllerAuthority } from "../../shared/chat-origin.js";
 import type { ActiveRolePrompt } from "../../data/role-presets.js";
 import { redactOutgoingContent } from "../../audit/outgoing-dlp.js";
 import { bindUserKeyboardIntent, type VerifiedUserKeyboardIntent } from "../../shared/keyboard-intent.js";
@@ -130,6 +130,7 @@ export async function runStreamedTurn(
     replay?: NonNullable<RunTurnOptions["replay"]> & { replacesMessageId: string };
     // Host-started turns have no echoed bubble; surfaces must draw the announced input row.
     hostSubmitted?: true;
+    onInputAccepted?: () => void;
     queueDelivery?: QueueDelivery;
     typedText?: readonly string[];
     typedAddresses?: readonly string[];
@@ -152,7 +153,7 @@ export async function runStreamedTurn(
   // command, an interrupted turn, or an unattended or remote authorization.
   const freshInput = options.inputOrigin === "user-keyboard" && options.keyboard && !options.replay &&
     !options.resumesInterruptedTurn && !options.hostSubmitted && !options.unattendedAuthority && !options.remoteControllerAuthority;
-  // A queued row is consumed at turn.started. Let the queue retain a refused
+  // A queued row is consumed at input acceptance. Let the queue retain a refused
   // claim for manual retry rather than carrying it into another generation.
   const queued = options.hostSubmitted && options.queueDelivery !== undefined && !options.remoteControllerAuthority;
   // Registration can precede recording the remote input. A failed generation
@@ -251,13 +252,15 @@ export async function runStreamedTurn(
   };
   let admitted = false;
   const start = () => {
+    if (admitted) return;
     admitted = true;
+    options.onInputAccepted?.();
     beginStream();
     if (!replay) announce();
   };
   // The composer already shows its optimistic row. Transfer the draft,
   // queue claim or paired attachments only after the first save settles.
-  const awaitAdmission = freshInput || reserved;
+  const awaitAdmission = freshInput || reserved || (!!options.onInputAccepted && !replay);
   if (!awaitAdmission) start();
   const result = await conversationLoop.runTurn(
     input,
@@ -511,7 +514,6 @@ export async function runStreamedTurn(
       userMessageId,
     },
   ).catch((error: unknown) => {
-    if (isUnconfirmedSessionInput(error)) throw error;
     if (!admitted && owner?.aborted) throw new Error("session-owner-unavailable");
     // The invoke reports the exception. Close the replay stream if the loop did not report it.
     if (replay && !turnFailed) send({ kind: "turn.completed", ...refusePendingReplay(), interrupted: true });

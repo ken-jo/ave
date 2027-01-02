@@ -54,6 +54,30 @@ function completedEvents(sink: ReturnType<typeof vi.fn>) {
 }
 
 describe("chat turn admission", () => {
+  it.each(["accepted", "stopped", "revoked"] as const)("settles a bound request once when %s", async outcome => {
+    const f = fixture(async () => {});
+    const settle = vi.fn();
+    const context = { ...f.context, inputAdmission: { requestId: "host-request", settle } };
+    const abort = new AbortController();
+    if (outcome === "stopped") abort.abort();
+    if (outcome === "revoked") Object.assign(f.deps.conversationLoop, {
+      runTurn: async () => ({ ...completedTurn, stopReason: "interrupted", projectWorkRevoked: true }),
+    });
+    const result = await handleChatSend(f.deps, {
+      input: "new message", inputOrigin: "user-keyboard", userActivation: true, sendRequestId: "renderer-request",
+    }, { ...context, abortSignal: abort.signal });
+    expect(settle).toHaveBeenCalledOnce();
+    if (outcome === "accepted") {
+      expect(settle).toHaveBeenCalledWith({ requestId: "host-request", status: "accepted" });
+      expect(result).toEqual(completedTurn);
+    } else {
+      const reason = outcome === "stopped" ? "turn-cancelled-before-start" : "project-scope-changed";
+      expect(settle).toHaveBeenCalledWith({ requestId: "host-request", status: "refused", reason });
+      expect(result).toEqual({ ok: false, error: reason });
+      expect(f.sink.mock.calls.some(([event]) => event.kind === "user.message")).toBe(false);
+    }
+  });
+
   it("refuses a turn while the loop still holds a conversation that was deleted", async () => {
     const f = fixture(vi.fn(async () => undefined));
     Object.assign(f.deps.conversationLoop, { holdsDeletedSession: () => true });

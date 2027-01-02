@@ -21,6 +21,16 @@ function harness(overrides: { readonly failSend?: boolean } = {}) {
 }
 
 describe("createTelegramControlReplySender", () => {
+  it("uses separate fixed notices for refused and unconfirmed delivery", async () => {
+    const { sender, sendMessage } = harness();
+    for (const notice of ["input-refused", "receipt-unavailable"] as const) {
+      expect(await sender.notify(OWNER_CHAT, notice)).toBe(true);
+      expect(await sender.notify(OWNER_CHAT, notice)).toBe(false);
+    }
+    expect(sendMessage).toHaveBeenCalledTimes(2);
+    expect(sendMessage).toHaveBeenCalledWith(OWNER_CHAT, expect.any(String));
+  });
+
   it("says something rather than nothing when a surface is idle", async () => {
     const h = harness();
 

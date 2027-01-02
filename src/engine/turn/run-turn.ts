@@ -43,7 +43,7 @@ import { isUnattendedTurn, turnExtensionPolicyContext, turnFloor } from "../../s
 import { stripLeadingSlash } from "../../shared/slash-sanitizer.js";
 import { approveSkillMemoryEvidence } from "../../memory/skill-memory-policy.js";
 import { claimScheduledSkillEvidence, isDirectSkillMemoryOwnerInput } from "../../memory/skill-memory-service.js";
-import { isUnconfirmedSessionInput, isUntaintedToolTrustOrigin, isUserKeyboardOrigin } from "../../shared/chat-origin.js";
+import { isUntaintedToolTrustOrigin, isUserKeyboardOrigin } from "../../shared/chat-origin.js";
 import { spendUserKeyboardIntent } from "../../shared/keyboard-intent.js";
 import { consumeUnattendedTurnAuthority } from "../../shared/authorization-required.js";
 import { countResourceAttachmentFences } from "../../shared/mcp-resource-bounds.js";
@@ -117,11 +117,8 @@ async function flushTranscript(self: LoopContext, reason: string): Promise<boole
     else await sessions.saveSession(self.sessionId, messages);
     return true;
   } catch (err) {
-    if (reason === "turn-accepted" && isUnconfirmedSessionInput(err)) {
-      log.warn("Input save could not be confirmed");
-      throw err;
-    }
-    log.warn(`transcript flush failed (${reason}): %s`, err);
+    if (reason === "turn-accepted") log.warn("Input save could not be confirmed");
+    else log.warn(`transcript flush failed (${reason}): %s`, err);
     return false;
   }
 }
@@ -141,10 +138,10 @@ async function notifyTurnFailed(self: LoopContext): Promise<void> {
 }
 
 /** The answer is on screen but not on disk. Says it once until a save works again. */
-async function notifyUnsaved(self: LoopContext, sessionId: string, inputFailed = false): Promise<void> {
+async function notifyUnsaved(self: LoopContext, sessionId: string): Promise<void> {
   if (self.deps.disableSessionPersistence) return;
   try {
-    if (!self.deps.memoryManager.sessions.claimUnsavedNotice?.(sessionId) && !inputFailed) return;
+    if (!self.deps.memoryManager.sessions.claimUnsavedNotice?.(sessionId)) return;
     await self.deps.notificationService?.fire({
       kind: "system",
       title: t("be_conversationLoop.notificationUnsavedTitle"),
@@ -764,11 +761,16 @@ async function runTurnInSpan(
       });
     }
     const influence = hookInfluenceContext.getStore();
+    // Persist hook context with the question, but publish its progress only
+    // once the receiving surface has a turn to attach it to.
+    let pendingGuidance: Array<() => void> | undefined = influence ? [] : undefined;
     if (influence) {
       influence.onContext = ({ text, ownHook }) => {
         memoryCaptureTaint.add(ownHook ? "own-hook" : "staged-guidance");
         const row = self.history.append({ role: "user", content: text, meta: { hostInjectionId: randomUUID(), withinTurn: true, hostInputKind: "guidance", ...(ownHook ? { ownHook } : {}) } });
-        callbacks?.onGuidanceInjected?.(text, { messageId: row.meta.messageId });
+        const publish = () => callbacks?.onGuidanceInjected?.(text, { messageId: row.meta.messageId });
+        if (pendingGuidance) pendingGuidance.push(publish);
+        else publish();
       };
       for (const added of influence.context) influence.onContext(added);
     }
@@ -776,12 +778,14 @@ async function runTurnInSpan(
       role: "user",
       historySize: self.history.length,
     });
-    // The existing baseline write is the receipt boundary. A lost receipt
-    // must not start a model request, a journal or a second write in finally.
+    // The existing baseline write is the receipt boundary. A save failure
+    // leaves one live in-memory turn, with one notice per storage outage.
     inputSaveFailed = !await flushTranscript(self, "turn-accepted");
     userTurnAppended = true;
     callbacks?.onInputAdmitted?.();
-    if (inputSaveFailed) void notifyUnsaved(self, effectiveSessionId, true);
+    if (pendingGuidance) for (const publish of pendingGuidance) publish();
+    pendingGuidance = undefined;
+    if (inputSaveFailed) void notifyUnsaved(self, effectiveSessionId);
 
     const judged = self.deps.picksModelByTask && self.sessionKind === "main" && !noApprover
       && (userKeyboardVerified || isRemoteControllerTurn) && options.unattendedAuthority === undefined
