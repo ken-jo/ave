@@ -19,7 +19,11 @@ export const ConversationInputCommandSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("select"), generation: InputId, id: InputId, selected: z.boolean() }),
   z.object({ kind: z.literal("resume"), generation: InputId }),
   z.object({ kind: z.literal("clear"), generation: InputId }),
-  z.object({ kind: z.literal("interrupt"), generation: InputId, ids: z.array(InputId).max(CONVERSATION_INPUT_MAX_ROWS), draft: z.object({ text: InputText, appSource: z.string().max(256).optional(), typedAddresses: TypedAddresses }).optional() }),
+  z.object({
+    kind: z.literal("interrupt"), generation: InputId, ids: z.array(InputId).max(CONVERSATION_INPUT_MAX_ROWS),
+    afterStop: z.literal(true).optional(),
+    draft: z.object({ text: InputText, appSource: z.string().max(256).optional(), typedAddresses: TypedAddresses }).strict().optional(),
+  }).strict(),
 ]);
 
 export type ConversationInputCommand = z.infer<typeof ConversationInputCommandSchema>;
@@ -39,6 +43,10 @@ export interface ConversationInputState {
   readonly snapshot: ReturnType<ConversationInputQueue["snapshot"]>;
   readonly held: boolean;
   readonly running: boolean;
+  /** A main conversation is settling Stop and can hold a new typed draft until its turn lease closes. */
+  readonly stopping?: true;
+  /** Only this row will send when the old lease and input holds clear. */
+  readonly afterStopId?: string;
   readonly revision: number;
 }
 
