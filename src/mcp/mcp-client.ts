@@ -2009,6 +2009,7 @@ class StdioTransport implements McpTransport {
       USERPROFILE: process.env.USERPROFILE,
       APPDATA: process.env.APPDATA,
       LANG: process.env.LANG,
+      LC_CTYPE: process.env.LC_CTYPE,
     }, holderEnv);
     const cwd = this.config.cwd ?? this.config.sandboxRoot;
     if (this.config.sandboxEnabled !== undefined) {

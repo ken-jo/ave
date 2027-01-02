@@ -1574,6 +1574,7 @@ describe("CodexConversationRuntime", () => {
         NODE_OPTIONS: "--require C:\\host-hook.js",
         SystemRoot: "C:\\host-windows",
         LANG: "ko_KR.UTF-8",
+        LC_CTYPE: "en_US.UTF-8",
       },
       "win32",
     );
@@ -1589,6 +1590,7 @@ describe("CodexConversationRuntime", () => {
       TMP: "C:\\isolated\\temp",
       TMPDIR: "C:\\isolated\\temp",
       LANG: "ko_KR.UTF-8",
+      LC_CTYPE: "en_US.UTF-8",
     });
     expect(environment.PATH).not.toContain("host-tools");
     expect(JSON.stringify(environment)).not.toContain("secret-api-key");

@@ -85,6 +85,14 @@ export const programSearchPathPending = (): Promise<void> | undefined => pending
 /** The person's own terminal gets the PATH the application was started with; its shell completes it itself. */
 export const launchSearchPath = (): { PATH?: string } => launchPath ?? {};
 
+/**
+ * A desktop start on macOS names no character set either, and tools then count and cut bytes: half a Korean character. Only LC_CTYPE, which
+ * decides about characters alone: LANG would also change the language of messages and the order of sorting.
+ */
+export function completeCharacterSet(env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform): void {
+  if (platform === "darwin" && !env.LANG && !env.LC_ALL && !env.LC_CTYPE) env.LC_CTYPE = "en_US.UTF-8";
+}
+
 /** Starts the question and returns at once. macOS and Linux desktop starts only. */
 export function completeProgramSearchPath({ env = process.env, platform = process.platform, fallback = systemProgramFolders, waitMs = WAIT_MS, stopMs = STOP_MS }: {
   env?: NodeJS.ProcessEnv; platform?: NodeJS.Platform; fallback?: () => string[]; waitMs?: number; stopMs?: number;
