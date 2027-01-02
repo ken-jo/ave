@@ -98,7 +98,11 @@ async function connectionFixture(overrides: {
 
   // The command port's submit contract is SYNCHRONOUS: it returns the submission object (whose `completion` promise settles the receipt), or null while streaming.
   const submit = vi.fn<(actor: unknown, command: unknown) => unknown>(
-    overrides.submit ?? (() => ({ completion: Promise.resolve() })),
+    overrides.submit ?? (() => ({
+      requestId: "telegram",
+      admission: Promise.resolve({ requestId: "telegram", status: "accepted" }),
+      completion: Promise.resolve(),
+    })),
   );
   const onFatal = vi.fn();
   // A recorded offset marks every queued update as LIVE traffic; a null one would make the ingress treat the first batch as pre-pairing backlog and (correctly) skip it.
@@ -239,6 +243,8 @@ describe("Telegram bridge lifecycle (owner-driven connection)", () => {
     const f = await connectionFixture({
       receiptStore,
       submit: () => ({
+        requestId: "before-reconnect",
+        admission: Promise.resolve({ requestId: "before-reconnect", status: "accepted" }),
         completion: new Promise<void>((resolve) => {
           releaseCompletion = resolve;
         }),

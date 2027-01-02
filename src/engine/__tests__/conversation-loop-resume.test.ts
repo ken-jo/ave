@@ -2,7 +2,8 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, statSync, utimesSync, wr
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, win32 } from "node:path";
-import { describe, it, expect, vi } from "vitest";
+import { describe, it, expect, onTestFinished, vi } from "vitest";
+import * as hostResources from "../../main/host-resources.js";
 import { ConversationLoop } from "../conversation-loop.js";
 import type { ConversationLoopDeps } from "../conversation-loop.js";
 import type { GenericMessage } from "../llm/types.js";
@@ -774,6 +775,13 @@ describe("ConversationLoop command routing", () => {
           snapshot.mockRestore();
           restoreResources();
         }
+      }
+      // Only after the pre-boot policy probe can the hook store use the real Windows path helper.
+      if (process.platform === "win32") {
+        const resources = vi.spyOn(hostResources, "getHostResources").mockReturnValue({
+          resourcePath: join(process.cwd(), "resources"), isPackaged: false,
+        });
+        onTestFinished(() => { resources.mockRestore(); });
       }
       mkdirSync(hooksDir, { recursive: true });
       const hookPath = join(hooksDir, "pre-demo.sh");

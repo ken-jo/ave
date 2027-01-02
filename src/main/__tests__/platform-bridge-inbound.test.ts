@@ -66,6 +66,15 @@ function turnResult() {
   };
 }
 
+function acceptedSubmission() {
+  const requestId = "inbound-1";
+  return {
+    requestId,
+    admission: Promise.resolve({ status: "accepted" as const, requestId }),
+    completion: Promise.resolve(turnResult()),
+  };
+}
+
 function createFixture(options: Readonly<{
   enabled?: boolean;
   verify?: (raw: Uint8Array) => unknown | Promise<unknown>;
@@ -87,7 +96,7 @@ function createFixture(options: Readonly<{
     options.verify === undefined ? envelope() : options.verify(incoming.rawBody));
   const authorize = vi.fn((value: PlatformBridgeVerifiedEnvelope) =>
     options.authorize === undefined ? defaultAuthorization() : options.authorize(value));
-  const submit = options.submit ?? vi.fn(() => ({ completion: Promise.resolve(turnResult()) }));
+  const submit = options.submit ?? vi.fn(acceptedSubmission);
   const commandPort = { submit } as ConversationCommandPort;
   const gateway = createPlatformBridgeInboundGateway({
     enabled: options.enabled ?? true,
@@ -118,6 +127,68 @@ afterEach(async () => {
 });
 
 describe("PlatformBridgeInboundGateway", () => {
+  it("waits for the matching receipt without waiting for the reply", async () => {
+    const requestId = "held";
+    let accept!: () => void;
+    let finish!: () => void;
+    const submit = vi.fn(() => ({
+      requestId,
+      admission: new Promise<{ status: "accepted"; requestId: string }>((resolve) => {
+        accept = () => resolve({ status: "accepted", requestId });
+      }),
+      completion: new Promise<ReturnType<typeof turnResult>>((resolve) => { finish = () => resolve(turnResult()); }),
+    }));
+    const fixture = createFixture({ submit });
+    const settled = vi.spyOn(fixture.receiptStore, "settle");
+    const observed = vi.fn();
+    const result = fixture.gateway.handleWebhook(request()).then(observed);
+    await vi.waitFor(() => expect(submit).toHaveBeenCalledOnce());
+    expect(observed).not.toHaveBeenCalled();
+    accept();
+    await result;
+    expect(observed).toHaveBeenCalledWith("accepted");
+    expect(settled).not.toHaveBeenCalled();
+    finish();
+    await vi.waitFor(() => expect(settled).toHaveBeenCalledOnce());
+  });
+
+  it("releases only an explicit refusal even if completion already resolved", async () => {
+    let refuse = true;
+    const fixture = createFixture({ submit: () => refuse ? {
+      requestId: "first",
+      admission: Promise.resolve({ requestId: "first", status: "refused", reason: "private reason" } as const),
+      completion: Promise.resolve(turnResult()),
+    } : acceptedSubmission() });
+    await expect(fixture.gateway.handleWebhook(request())).resolves.toBe("input-refused");
+    refuse = false;
+    await expect(fixture.gateway.handleWebhook(request())).resolves.toBe("accepted");
+    await expect(fixture.gateway.handleWebhook(request())).resolves.toBe("duplicate");
+  });
+
+  it("preserves an accepted receipt when the subsequent answer fails", async () => {
+    const fixture = createFixture({ submit: vi.fn(() => ({
+      ...acceptedSubmission(),
+      completion: Promise.reject(new Error("private answer failure")),
+    })) });
+    await expect(fixture.gateway.handleWebhook(request())).resolves.toBe("accepted");
+    await expect(fixture.gateway.handleWebhook(request())).resolves.toBe("duplicate");
+    expect(fixture.submit).toHaveBeenCalledOnce();
+  });
+
+  it.each(["missing", "mismatched", "rejected"])("blocks replay after a %s receipt", async (failure) => {
+    const submit = vi.fn(() => ({
+      requestId: "original",
+      ...(failure === "missing" ? {} : { admission: failure === "rejected"
+        ? Promise.reject(new Error("private failure"))
+        : Promise.resolve({ status: "refused" as const, requestId: "different", reason: "private reason" }) }),
+      completion: Promise.reject(new Error("not delivered")),
+    }));
+    const fixture = createFixture({ submit });
+    await expect(fixture.gateway.handleWebhook(request())).resolves.toBe("command-outcome-unknown");
+    await expect(fixture.gateway.handleWebhook(request())).resolves.toBe("command-outcome-unknown");
+    expect(submit).toHaveBeenCalledOnce();
+  });
+
   it("is disabled by default without verifying, authorizing, or admitting provider input", async () => {
     const fixture = createFixture({ enabled: false });
 
@@ -152,7 +223,7 @@ describe("PlatformBridgeInboundGateway", () => {
     const stages: string[] = [];
     const submit = vi.fn(() => {
       stages.push("submit");
-      return { completion: Promise.resolve(turnResult()) };
+      return acceptedSubmission();
     });
     const fixture = createFixture({
       verify: (raw) => {

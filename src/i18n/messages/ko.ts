@@ -218,6 +218,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "tailnetWorkReviews.sending": "전송 중…",
   "tailnetWorkReviews.alreadyReceived": "이미 접수된 요청입니다.",
   "tailnetWorkReviews.received": "접수되었습니다.",
+  "tailnetWorkReviews.sendUnconfirmed": "전달 여부를 확인할 수 없어 중복 전송을 막았습니다. 컴퓨터에서 대화를 먼저 확인하세요.",
   "tailnetWorkReviews.sendFailed": "메시지를 보내지 못했습니다.",
   "tailnetWorkReviews.cancelling": "취소 요청 중…",
   "tailnetWorkReviews.cancelled": "취소를 요청했습니다.",
@@ -1476,6 +1477,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "be_rolePresets.defaultName": "기본",
 
   // be_routineEngine
+  "be_routineEngine.inputRefused": "예약 메시지가 접수되지 않았습니다.",
   "be_routineEngine.summaryTagMissing": "[요약 형식 누락]",
   "be_routineEngine.runRoutineError": "루틴 실행 중 오류: {message}",
 
@@ -1663,6 +1665,8 @@ export const ko: Record<MessageCatalogKey, string> = {
   "be_systemPromptBuilder.toolUseStrategy": "## 도구 사용 전략\n\n### 도구 호출\n서로 의존하지 않는 도구는 한 메시지에서 함께 호출하고, 이전 결과가 필요하면 기다리세요. 충분한 정보가 모이면 도구 호출을 멈추고 답하세요. 대화나 <ave-agents-context>, <ave-memory-index>, <ave-user-memory> 에 답이 있으면 도구를 호출하지 마세요. 실패하면 입력을 고치고 같은 입력의 재시도는 두 번까지 하세요.\n\n특정 확장 도구나 익스텐션 UI/업무보드 직접 조회를 요청받으면 agent_spawn 을 쓰지 마세요. 해당 도구가 현재 보이면 직접 호출하고, 아니면 request_plugin으로 먼저 활성화하세요.\n\n{fileTools}\n- tar 또는 gzip으로 압축한 tar의 압축을 해제할 때만 extract_archive({archivePath, destinationPath})를 사용하세요. ZIP 압축 해제와 아카이브 생성에는 내장 대안이 없습니다. 쉘을 통한 재귀 복사와 아카이브 변경 작업은 계속 차단됩니다.\n- 원본 또는 아카이브 경로와 최종적으로 생성할 대상 경로를 유지하세요. destinationPath에는 새 항목 자체의 경로를 지정하며, 도구가 원본 이름을 자동으로 덧붙이지 않습니다. 쉘 명령에서 상위 디렉터리를 대상으로 지정했다면 최종적으로 생성할 하위 경로를 먼저 확인하세요. 두 경로 모두 허용된 루트 안에 있어야 하며 기존 쓰기 승인을 거칩니다. 대상 경로는 존재하지 않아야 하고 상위 디렉터리는 이미 존재해야 합니다. 이 도구는 덮어쓰기와 병합을 지원하지 않습니다. 거부를 피하려고 기존 대상을 삭제하거나 다른 이름을 선택하지 마세요.\n- 심볼릭 링크, 하드 링크 또는 특수 항목이 있으면 작업이 실패합니다. 작업 중에는 대상 일부가 보일 수 있으므로 성공 결과를 받은 뒤에만 완료했다고 알리세요. 실패 후 정리가 끝나지 않았으면 남은 경로와 정리 상태를 알리고, 일부만 성공했다고 보고하지 마세요.\n\n{choices} {tracking}",
 
   // be_telegramBridge
+  "be_telegramBridge.inputRefused": "메시지가 접수되지 않았습니다. 다시 보내 주세요.",
+  "be_telegramBridge.receiptUnavailable": "메시지 접수 여부를 확인할 수 없습니다. 다시 보내기 전에 데스크톱 대화를 확인해 주세요.",
   "be_telegramBridge.conversationNotShared": "지금 Ave가 공유 중인 대화가 없어서 이 메시지는 전달되지 않았습니다. 데스크톱에서 공유한 대화를 열거나, 지금 열어 둔 대화를 공유하세요.",
   "be_telegramBridge.commandsNotSupported": "이 브리지는 명령어를 받지 않습니다. 일반 메시지로 보내세요. 슬래시로 시작하는 메시지는 어시스턴트에 닿기 전에 무시됩니다.",
   "be_telegramBridge.paired": "데스크톱의 Ave 와 페어링되었습니다. 아직 이 채팅에 공유된 대화는 없습니다. 데스크톱에서 대화를 공유하면 여기서 이어서 대화할 수 있습니다.",
@@ -2268,6 +2272,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "chatView.emptyState": "Ave 에이전트가 준비되었습니다. 질문을 입력하거나 /command를 사용하세요.",
   "chatView.jumpToBottom": "맨밑으로",
   "chatView.transcriptLabel": "대화",
+  "chatView.reconnecting": "연결을 다시 준비하는 중...",
   "chatView.responseComplete": "응답 완료",
   "chatView.laterMessages": "이후 대화 불러오기",
   "chatView.loadingLater": "이후 대화를 불러오는 중…",
@@ -3176,6 +3181,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "formatIpcError.checkpointNotFound": "체크포인트를 찾을 수 없습니다.",
   "formatIpcError.sessionMismatch": "세션이 일치하지 않습니다.",
   "formatIpcError.turnStoppedBeforeStart": "메시지를 보내기 전에 중지했습니다.",
+  "formatIpcError.sessionOwnerRetry": "대화 연결이 끊겼습니다. 대화에서 메시지를 확인한 뒤 전송되지 않았다면 다시 보내세요.",
   "formatIpcError.sessionOwnerUnavailable": "대화 저장소에 연결할 수 없어 메시지를 보내지 못했습니다. Ave를 다시 시작한 뒤 시도해 주세요.",
   "formatIpcError.queueNotEmpty": "이 대화에 대기 중인 메시지가 있습니다.",
   "formatIpcError.streamingActive": "아직 응답을 생성하는 중입니다. 중지하거나 끝날 때까지 기다린 뒤 다시 보내 주세요.",

@@ -6,7 +6,7 @@ import {
   type ChatSendContext,
 } from "../chat.js";
 import { collectPermissionEvents } from "../../../__tests__/support/permission-events.js";
-import { turnOptions } from "./chat-test-helpers.js";
+import { admittedTurn, turnOptions } from "./chat-test-helpers.js";
 import * as fileMentionContext from "../file-mention-context.js";
 import { createConversationActivityCoordinator } from "../../../engine/conversation-activity-coordinator.js";
 
@@ -18,7 +18,7 @@ const completedTurn = {
 } as const;
 
 function makeFixture(piiRedactEnabled: boolean) {
-  const runTurn = vi.fn(async (..._args: unknown[]) => completedTurn);
+  const runTurn = vi.fn(admittedTurn(completedTurn));
   const sink = vi.fn();
   const deps = {
     conversationLoop: {

@@ -884,7 +884,7 @@ describe("dropOptimisticUserEntry", () => {
 /** Append externally originated user messages, but reconcile locally echoed inputs without duplicates. */
 describe("applyUserMessageFrame", () => {
   it("claims the echo of a remote user's own tile, and adds a message from another surface", () => {
-    const echo: ChatEntry[] = [{ kind: "user", text: "hello", awaitingHostId: true }];
+    const echo: ChatEntry[] = [{ kind: "user", text: "hello", awaitingHostId: "send-1" }];
     const frame = { origin: "tailnet-surface" as const, text: "hello", messageId: "m1" };
     expect(applyUserMessageFrame(echo, { ...frame, sendRequestId: "send-1" })).toEqual([{ kind: "user", text: "hello", messageId: "m1" }]);
     expect(applyUserMessageFrame(echo, frame)).toHaveLength(2);

@@ -23,7 +23,7 @@ import { catalogProviderIds } from "../../../shared/model-catalog/provider-map.j
 import type { ModelCatalogDocument } from "../../../shared/model-catalog/types.js";
 import { activeModelCatalog, installModelCatalog } from "../../../shared/model-catalog/active.js";
 import { resolveRouteModelRetirement } from "../../../shared/context-budget.js";
-import { activeLlmRouteModel, LLM_VENDOR_DEFAULTS, OPENAI_COMPATIBLE_VENDOR_PRESETS } from "../../../shared/llm-vendor-defaults.js";
+import { activeLlmRouteModel, LLM_VENDOR_DEFAULTS } from "../../../shared/llm-vendor-defaults.js";
 import { catalogChatModelIds } from "../../../shared/model-catalog/vendor-models.js";
 import { withFileLock } from "../../../lib/with-file-lock.js";
 
@@ -198,9 +198,9 @@ describe("refreshModelCatalogCache", () => {
     expect(await selectBootModelCatalog({ env: {}, dir, loadBundled })).toMatchObject({ origin: "cache" });
   });
 
-  it("applies a shipped default's catalog deprecation on the next boot without replacing the saved model", async () => {
+  it("applies a catalog deprecation on the next boot without replacing the saved model", async () => {
     const installed = activeModelCatalog();
-    const model = OPENAI_COMPATIBLE_VENDOR_PRESETS.deepseek.defaultModel;
+    const model = "deepseek-flash";
     const llm = {
       provider: "deepseek" as const,
       vendors: { deepseek: { ...LLM_VENDOR_DEFAULTS.deepseek, model } },

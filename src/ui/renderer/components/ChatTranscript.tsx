@@ -8,7 +8,7 @@ import type { EarlierMessages } from "../hooks/use-earlier-messages.js";
 import { hasTranscriptSelection } from "../state/transcript-selection.js";
 import { windowNavigation } from "../state/transcript-range.js";
 import { SkillBadge, type SkillBadgeProps } from "./SkillBadge.js";
-import { TranscriptLogContext } from "./transcript-log-context.js";
+import { ResumeInProgressContext, TranscriptLogContext } from "./transcript-log-context.js";
 import type { ChatEntry } from "../../../lib/chat-stream-state.js";
 
 export interface ChatTranscriptProps {
@@ -24,6 +24,7 @@ export interface ChatTranscriptProps {
   transcriptEntries: React.ReactNode;
   chatEndRef: RefObject<HTMLDivElement | null>;
   streaming?: boolean;
+  resumeProgress?: import("../../../shared/compact-status.js").ResumeProgress;
   /** Shown in place of the transcript on an empty conversation (suggested tasks). */
   emptyState?: React.ReactNode;
 }
@@ -109,6 +110,7 @@ export function ChatTranscript({
   chatEndRef,
   emptyState,
   streaming = false,
+  resumeProgress,
 }: ChatTranscriptProps) {
   const { t } = useTranslation();
   // Hold ARIA log announcements while streaming; announce completion once from a separate status node.
@@ -116,19 +118,23 @@ export function ChatTranscript({
   const later = usePageStatus(laterMessages);
   const loading = earlier === "loading" ? t("chatView.loadingEarlier")
     : later === "loading" ? t("chatView.loadingLater") : "";
+  const reconnecting = streaming && resumeProgress?.stage === "reconnecting";
   const wasStreamingRef = useRef(streaming);
+  const wasReconnecting = useRef(reconnecting);
   const [completionNotice, setCompletionNotice] = useState("");
   useEffect(() => {
-    if (wasStreamingRef.current && !streaming) setCompletionNotice(t("chatView.responseComplete"));
-    else if (streaming || loading) setCompletionNotice("");
+    if (wasStreamingRef.current && !streaming) {
+      setCompletionNotice(t(wasReconnecting.current ? "formatIpcError.turnStoppedBeforeStart" : "chatView.responseComplete"));
+    } else if (streaming || loading) setCompletionNotice("");
     wasStreamingRef.current = streaming;
-  }, [streaming, t, loading]);
+    wasReconnecting.current = reconnecting;
+  }, [streaming, reconnecting, t, loading]);
   return (
     <>
     {/* Outside the log on purpose: a live region nested in another live
         region is double-read or swallowed depending on the screen reader. */}
     <div className="sr-only" role="status" data-testid="chat-transcript-status">
-      {loading || completionNotice}
+      {reconnecting ? t("chatView.reconnecting") : loading || completionNotice}
     </div>
     <ScrollArea type="always" className="ave-chat-scroll h-full min-h-0 min-w-0 max-w-full" viewportRef={scrollViewportRef}><div
       className={`min-w-0 overflow-x-clip space-y-4 py-5 ${readingColumnClass}`}
@@ -165,7 +171,9 @@ export function ChatTranscript({
           absolutely-positioned chip + overlay popover that keeps both of the
           retired card's destinations (settings / marketplace). */}
       {visibleEntries.length === 0 ? emptyState : null}
-      {transcriptEntries}
+      <ResumeInProgressContext.Provider value={reconnecting ? "reconnecting" : Boolean(resumeProgress)}>
+        {transcriptEntries}
+      </ResumeInProgressContext.Provider>
       {laterMessages && <HistoryPageButton later history={laterMessages} viewport={scrollViewportRef} />}
       <div ref={chatEndRef} />
       </TranscriptLogContext.Provider>

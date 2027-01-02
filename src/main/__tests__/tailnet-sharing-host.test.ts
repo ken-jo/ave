@@ -106,9 +106,14 @@ async function app() {
   const messages: string[] = [];
   const commands = {
     execute: () => undefined,
-    submit: (_actor: unknown, { payload }: { payload: { input: string } }) => {
+    submit: (_actor: unknown, { payload, publicTurn }: { payload: { input: string }; publicTurn: { turnId: string } }) => {
       messages.push(payload.input);
-      return { completion: Promise.resolve({ text: "done", toolCalls: [], route: "default", stopReason: "end_turn" }) };
+      const requestId = publicTurn.turnId;
+      return {
+        requestId,
+        admission: Promise.resolve({ requestId, status: "accepted" }),
+        completion: Promise.resolve({ text: "done", toolCalls: [], route: "default", stopReason: "end_turn" }),
+      };
     },
   } as unknown as ConversationCommandPort;
   await maybeStartTailnetObserverServer({

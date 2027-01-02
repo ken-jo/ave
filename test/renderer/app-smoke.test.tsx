@@ -3,7 +3,7 @@ import { describe, it, expect, vi, afterEach, onTestFinished } from "vitest";
 import { act, fireEvent, waitFor } from "@testing-library/react";
 import { renderApp } from "./render-app.js";
 import { endAnimation, submitChatMessage } from "./helpers.js";
-import { MOCK_DEFAULT_SESSION_ID } from "./mock-ave-api.js";
+import { holdChatAnswer, MOCK_DEFAULT_SESSION_ID } from "./mock-ave-api.js";
 import { TEST_IDS, testIdSelector } from "../../src/shared/test-ids.js";
 import { SUGGESTIONS_SESSION_ID } from "../../src/shared/suggestions-session.js";
 
@@ -88,7 +88,7 @@ describe("App smoke (Phase 1 infra)", () => {
     // their stream; only this pane's own stream may spend this pane's re-reads.
     const { container, api, emitChatStream } = await renderApp();
     await waitFor(() => expect(api.getSettings).toHaveBeenCalled());
-    api.chatSend.mockImplementationOnce(() => new Promise(() => undefined));
+    holdChatAnswer(api, new Promise(() => undefined));
     await submitChatMessage(container, "ask");
     await waitFor(() => expect(api.chatSend).toHaveBeenCalled());
     await act(async () => { emitChatStream({ type: "text_delta", streamId: 1, text: "a" }); });
@@ -103,7 +103,7 @@ describe("App smoke (Phase 1 infra)", () => {
   it("re-reads for an unnamed frame of its own running turn", async () => {
     const { container, api, emitChatStream } = await renderApp();
     await waitFor(() => expect(api.getSettings).toHaveBeenCalled());
-    api.chatSend.mockImplementationOnce(() => new Promise(() => undefined));
+    holdChatAnswer(api, new Promise(() => undefined));
     await submitChatMessage(container, "ask");
     await waitFor(() => expect(api.chatSend).toHaveBeenCalled());
     await act(async () => { emitChatStream({ type: "text_delta", streamId: 1, text: "a" }); });

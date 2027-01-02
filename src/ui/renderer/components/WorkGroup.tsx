@@ -51,9 +51,10 @@ function WorkGroupImpl({ control, stepCount, streaming, children, turnDurationMs
     completed && turnDurationMs !== undefined && turnDurationMs >= 0
       ? formatDuration(turnDurationMs, locale)
       : undefined;
-  const resuming = useContext(ResumeInProgressContext) && streaming;
+  const progress = useContext(ResumeInProgressContext);
+  const resuming = progress === true && streaming;
   const headerLabel = streaming && !resuming
-    ? progressLabel ?? t("workGroup.working")
+    ? progress === "reconnecting" ? t("chatView.reconnecting") : progressLabel ?? t("workGroup.working")
     : completed
       ? completedDuration
         ? t("workGroup.completedWithDuration", { duration: completedDuration })

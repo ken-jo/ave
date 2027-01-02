@@ -1108,6 +1108,7 @@ describe("headless saved shell rules", () => {
       deps: { settingsService: { get: () => ({ piiRedactEnabled: false }) } },
       startRoutineConversation: async () => "scheduled-session",
       runTurn: async (_prompt: string, callbacks: TurnCallbacks) => {
+        callbacks.onInputAdmitted?.();
         callbacks.onToolEnd?.(...completion);
         return { text: "<summary>Finished</summary>" };
       },

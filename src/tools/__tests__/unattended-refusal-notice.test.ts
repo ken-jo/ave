@@ -6,6 +6,7 @@ import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { ScriptHookManager } from "../../hooks/script-hook-manager.js";
 import { t } from "../../i18n/index.js";
 import { PermissionManager } from "../../permissions/permission-manager.js";
+import type { TurnCallbacks } from "../../engine/turn/types.js";
 import { RoutineEngine } from "../../routines/routine-engine.js";
 import { ToolExecutor } from "../executor.js";
 import { ToolRegistry } from "../registry.js";
@@ -24,7 +25,8 @@ async function recordOf(manager: PermissionManager, hooks?: ScriptHookManager): 
     deps: { settingsService: { get: () => undefined } }, getSessionId: vi.fn(() => "night"), dispose: vi.fn(),
     startRoutineConversation: vi.fn(async () => "11111111-1111-4111-8111-111111111111"),
     cleanupSession: vi.fn(async () => undefined), setReasoningEnabled: vi.fn(), abortCurrentTurn: vi.fn(),
-    runTurn: async (_prompt: string, callbacks: object) => {
+    runTurn: async (_prompt: string, callbacks: TurnCallbacks) => {
+      callbacks.onInputAdmitted?.();
       await new ToolExecutor(registry, undefined, manager, undefined, undefined, hooks as never)
         .executeAll([{ id: "call", name: "look", input: {} }], { sessionId: "night", executionCwd: root, permissionContext: { headless: true, trustOrigin: "llm-tool-arg" }, callbacks } as never);
       return { text: "<summary>Done</summary>", toolCalls: [], route: "llm", stopReason: "end_turn" };
