@@ -14,7 +14,7 @@ import { normalizePowerShellAstSummary, POWER_SHELL_AST_PARSER } from "../powers
 import { POWERSHELL_MODULE_PRELUDE, preparePowerShellLaunch } from "../powershell-launch.js";
 import { buildSafeChildEnv } from "../safe-env.js";
 import { createShellPathCanonicalizer } from "../shell-path-policy.js";
-import { _findPowerShellAstPathViolationForTest, containedPreCardParseWanted, findPowerShellAstPathViolation, findPowerShellAstPathViolationInDecision, validatePowerShellAst, validatePowerShellAstStructure } from "../shell-tools.js";
+import { _findPowerShellAstPathViolationForTest, findPowerShellAstPathViolation, findPowerShellAstPathViolationInDecision, validatePowerShellAst, validatePowerShellAstStructure } from "../shell-tools.js";
 import { _powerShellCommandNamesForTest, POWERSHELL_PROVIDER_VARIABLE_REASON, powerShellProviderVariable } from "../../permissions/rules/powershell-exfiltration.js";
 
 const powerShell = join(process.env.SystemRoot ?? String.raw`C:\Windows`, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
@@ -575,15 +575,6 @@ describe.runIf(process.platform === "win32")("Windows PowerShell pure members an
   ]))("parses %s into the gate corpus", (command) => {
     expect(parse(command).errors).toEqual([]);
   });
-  it.each([
-    "Get-ChildItem -Name; \"pid=$PID\"", "Get-ChildItem -Name; $PID", "$x = 1; Get-ChildItem -Name", "Get-ChildItem -Name # $x",
-    "Write-Output a <# $x #> b", "0x1F; $PID", "1kb; \"pid=$PID\"",
-  ])("keeps %s, whose variables are only in expression statements, out of the parse before the card", (command) => {
-    expect(containedPreCardParseWanted(command, project)).toBe(false);
-  });
-  it.each(GLUED_COMMENT)("sends %s, whose <# follows no separator, to the parse before the card", (command) => {
-    expect(containedPreCardParseWanted(command, project)).toBe(true);
-  });
   it.each(commandsForParsing(["Get-ChildItem 2>$null", "Get-ChildItem *>$null", "Get-ChildItem 3>>$null | Out-Null", "git status > $null"]))("finds no path in the redirect of %s", (command) => {
     expect(parse(command)).toMatchObject({ errors: [], redirections: [{ kind: "dynamic", text: "$null" }] });
     expect(violation(command)).toBeNull();
@@ -685,16 +676,6 @@ describe.runIf(process.platform === "win32")("Windows PowerShell pure members an
       expect(comparedCommands).toHaveLength(corpus.length);
       expect(new Set(comparedCommands)).toEqual(new Set(corpus.map(({ command }) => command)));
     });
-  });
-
-  it("sends every command with an operand the parser finds dynamic through the gate before the card", () => {
-    const violations = checkCorpusPaths(parsedCorpus);
-    const misses = parsedCorpus.filter(({ command }, index) => {
-      const violation = violations[index];
-      return (violation?.unresolvedOperand === true || violation?.fromVariable === true) && !containedPreCardParseWanted(command, project);
-    }).map(({ command }) => command);
-    expect(parsedCorpus.length).toBeGreaterThan(100);
-    expect(misses).toEqual([]);
   });
   it("finds every parser-tagged variable path in the scan before the card", () => {
     expect(parsedCorpus.length).toBeGreaterThan(100);

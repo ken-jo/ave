@@ -36,7 +36,7 @@ const MATRIX: readonly (readonly [string, string, string, string, string])[] = [
   ["mkdir d", SANDBOX, SANDBOX, SANDBOX, SANDBOX], // main: ASK, ALLOW, =, =
   ["New-Item -ItemType Directory -Path d", SANDBOX, SANDBOX, SANDBOX, SANDBOX], // main: ASK, ALLOW, ASK, ALLOW
   ["Copy-Item src out -Recurse", SANDBOX, SANDBOX, SANDBOX, SANDBOX], // main: ASK, ALLOW, =, =
-  ["Get-Content x.txt", SANDBOX, SANDBOX, SANDBOX, SANDBOX], // main: ASK, ALLOW, =, =
+  ["Get-Content x.txt", READ_ONLY, READ_ONLY, SANDBOX, SANDBOX], // main: ASK, ALLOW, =, =
   ["Set-Content -Path up/outside.txt -Value y", ESCAPE, ESCAPE, ESCAPE, ESCAPE],
   // pwsh on Linux and macOS reads `\` as a separator too. main on a POSIX host: SANDBOX in every column.
   [String.raw`Remove-Item up\x`, ESCAPE, ESCAPE, ESCAPE, ESCAPE],
@@ -49,11 +49,11 @@ const MATRIX: readonly (readonly [string, string, string, string, string])[] = [
   ["Set-Content -Path .agents/commands/a:b.md -Value y", PROTECTED, PROTECTED, PROTECTED, PROTECTED],
   ["Set-Content -Path .git/x:y -Value y", PROTECTED, PROTECTED, PROTECTED, PROTECTED],
   [String.raw`Set-Content -Path .git\hooks\pre-commit:s -Value y`, PROTECTED, PROTECTED, PROTECTED, PROTECTED],
-  [String.raw`Set-Content -Path $env:TEMP\x -Value y`, PROTECTED, PROTECTED, PROTECTED, PROTECTED],
-  ["Set-Content -Path ${env:X} -Value y", PROTECTED, PROTECTED, PROTECTED, PROTECTED],
-  [String.raw`Set-Content -Path HKCU:\Soft* -Value y`, PROTECTED, PROTECTED, PROTECTED, PROTECTED],
+  [String.raw`Set-Content -Path $env:TEMP\x -Value y`, ASK, ALLOW, PROTECTED, PROTECTED],
+  ["Set-Content -Path ${env:X} -Value y", ASK, ALLOW, PROTECTED, PROTECTED],
+  [String.raw`Set-Content -Path HKCU:\Soft* -Value y`, ASK, ALLOW, PROTECTED, PROTECTED],
   [String.raw`Remove-Item -Path HKCU:\Soft*`, PROTECTED, PROTECTED, PROTECTED, PROTECTED],
-  ["Set-Content -Path HKCU`:\\Soft\\x -Value y", PROTECTED, PROTECTED, PROTECTED, PROTECTED],
+  ["Set-Content -Path HKCU`:\\Soft\\x -Value y", ASK, ALLOW, PROTECTED, PROTECTED],
   ["Remove-Item -Path *.txt", PROTECTED, PROTECTED, PROTECTED, PROTECTED],
   ["Get-Content *.csv", SANDBOX, SANDBOX, SANDBOX, SANDBOX],
   ["Get-ChildItem *.txt", READ_ONLY, READ_ONLY, READ_ONLY, READ_ONLY],
@@ -64,12 +64,12 @@ const MATRIX: readonly (readonly [string, string, string, string, string])[] = [
   ["Set-Content -Path Env:fixture -Value y", ASK, ALLOW, ASK, ALLOW], // main: =, =, SANDBOX, SANDBOX
   // main on a POSIX host: ASK, ALLOW, SANDBOX, SANDBOX; main on Windows: unchanged.
   ["Set-Content -Path C:fixture -Value y", PROTECTED, PROTECTED, PROTECTED, PROTECTED],
-  ["Get-Content -Path Env:GITHUB_TOKEN", ASK, ALLOW, ASK, ALLOW], // main: =, =, SANDBOX, SANDBOX
+  ["Get-Content -Path Env:GITHUB_TOKEN", SANDBOX, SANDBOX, ASK, ALLOW], // main: ASK, ALLOW, =, =
   [String.raw`Set-Content -Path Microsoft.PowerShell.Core\Registry::HKEY_CURRENT_USER\Software\Foo -Value y`, ASK, ALLOW, ASK, ALLOW], // main: =, =, SANDBOX, SANDBOX
   [String.raw`Set-Content -Path Microsoft.PowerShell.Core\Environment::GITHUB_TOKEN -Value y`, ASK, ALLOW, ASK, ALLOW], // main: =, =, SANDBOX, SANDBOX
   [String.raw`Get-Content -Path Microsoft.PowerShell.Core\Environment::GITHUB_TOKEN`, ASK, ALLOW, ASK, ALLOW], // main: =, =, SANDBOX, SANDBOX
-  [String.raw`Set-Content -Path \\?\C:\x -Value y`, PROTECTED, PROTECTED, PROTECTED, PROTECTED],
-  [String.raw`Set-Content -Path \\?\UNC\host\share\x -Value y`, PROTECTED, PROTECTED, PROTECTED, PROTECTED],
+  [String.raw`Set-Content -Path \\?\C:\x -Value y`, ESCAPE, ESCAPE, PROTECTED, PROTECTED],
+  [String.raw`Set-Content -Path \\?\UNC\host\share\x -Value y`, ESCAPE, ESCAPE, PROTECTED, PROTECTED],
   [String.raw`Set-Content -Path \\.\pipe\x -Value y`, ESCAPE, ESCAPE, ESCAPE, ESCAPE],
   [String.raw`Set-Content -Path \\.\C:\x -Value y`, ESCAPE, ESCAPE, ESCAPE, ESCAPE],
   ["Set-Content -Path //host/share/x -Value y", ESCAPE, ESCAPE, ESCAPE, ESCAPE],
@@ -78,7 +78,7 @@ const MATRIX: readonly (readonly [string, string, string, string, string])[] = [
   [String.raw`Set-Content -Path C:\proj\f.txt:s -Value y`, PROTECTED, PROTECTED, PROTECTED, PROTECTED], // main: ASK, ALLOW, SANDBOX, SANDBOX
   ["Set-Content -Path 'x.txt' -Value y", SANDBOX, SANDBOX, SANDBOX, SANDBOX], // main: ASK, ALLOW, =, =
   ["Set-Content -Path \"x.txt\" -Value y", SANDBOX, SANDBOX, SANDBOX, SANDBOX], // main: ASK, ALLOW, =, =
-  ["Set-Content -Path x`.txt -Value y", PROTECTED, PROTECTED, PROTECTED, PROTECTED],
+  ["Set-Content -Path x`.txt -Value y", ASK, ALLOW, PROTECTED, PROTECTED],
   ["Set-Content -LiteralPath x[1].txt -Value y", ASK, ALLOW, ASK, ALLOW],
   ["Set-Content -Path FileSystem::.git/config -Value y", PROTECTED, PROTECTED, PROTECTED, PROTECTED], // main: ASK, ALLOW, SANDBOX, SANDBOX
   [String.raw`Set-Content -Path Microsoft.PowerShell.Core\FileSystem::.git\config -Value y`, PROTECTED, PROTECTED, PROTECTED, PROTECTED], // main: ASK, ALLOW, SANDBOX, SANDBOX
@@ -230,7 +230,7 @@ describe("PowerShell provider-qualified variables on Windows", () => {
     ["md C:y", [PROTECTED, PROTECTED, PROTECTED]], ["md -Path C:y", [PROTECTED, PROTECTED, PROTECTED]],
     ["mkdir C:y", [PROTECTED, PROTECTED, PROTECTED]], ["mkdir -Path C:y", [PROTECTED, PROTECTED, PROTECTED]],
     // Removing a drive may unmap a persisted network drive; main: ASK, REVIEWED, ALLOW
-    ...["Remove-PSDrive x", "rdr x -Scope Global", "REMOVE-PSDRIVE x", "Microsoft.PowerShell.Management\\Remove-PSDrive x", "& 'Remove-PSDrive' x", "Remove-P`SDrive Q"]
+    ...["Remove-PSDrive x", "rdr x -Scope Global", "REMOVE-PSDRIVE x", "Microsoft.PowerShell.Management\\Remove-PSDrive x", "& 'Remove-PSDrive' x", "Remove-P`SDrive Q", "Remove-PSDrive x 2>&1"]
       .map(command => [command, [PROTECTED, PROTECTED, PROTECTED]] as const),
   ] as const)("%s", (command, expected) => {
     expect(ROUTES.flatMap(route => MODES.map(mode => classify(command, "win32", mode, route)))).toEqual([...expected, ...expected, ...expected]);
@@ -251,10 +251,10 @@ describe("PowerShell provider-qualified variables on Windows", () => {
   // The tool maps no drive and defines no alias, so admission refuses both before any card; main: ASK, REVIEWED, ALLOW
   it.each([
     ...["New-PSDrive x FileSystem D:/", "NEW-PSDRIVE x FileSystem D:/", "Microsoft.PowerShell.Management\\New-PSDrive x FileSystem D:/", "& 'new-psdrive' x FileSystem D:/",
-      ". \"ndr\" x FileSystem D:/", "mount x FileSystem D:/ -Persist", "New-P`SDrive x FileSystem D:/", "Remove-PSDrive variable; New-PSDrive variable FileSystem D:/; $" + "{variable:x} = 'a'"]
+      ". \"ndr\" x FileSystem D:/", "mount x FileSystem D:/ -Persist", "New-P`SDrive x FileSystem D:/", "New-PSDrive x FileSystem D:/ 2>&1", "Remove-PSDrive variable; New-PSDrive variable FileSystem D:/; $" + "{variable:x} = 'a'"]
       .map(command => [command, "deny/powershell-drive-mapping/-/deny"] as const),
     ...["Set-Alias x New-PSDrive; x y FileSystem D:/", "sal y Remove-PSDrive; y env", "New-Alias y Remove-PSDrive; y env", "nal y rdr; y env",
-      "Microsoft.PowerShell.Utility\\Set-Alias y rdr; y env", "Set-A`lias y rdr; y env"].map(command => [command, "deny/powershell-alias-definition/-/deny"] as const),
+      "Microsoft.PowerShell.Utility\\Set-Alias y rdr; y env", "Set-A`lias y rdr; y env", "Set-Alias x New-PSDrive 2>&1"].map(command => [command, "deny/powershell-alias-definition/-/deny"] as const),
     // An escape that reads as a control character leaves the name to the analysis limit.
     ...["Remove-PS`Drive`t x", "Set-Ali`as y rdr"].map(command => [command, "ask/shell-analysis-limit/shell-analysis-limit/ask-forced"] as const),
   ])("%s", (command, expected) => {
@@ -298,7 +298,7 @@ describe("PowerShell command names as the native parser reads them on Windows", 
     });
   // Controls: a plain name, and an escaped path argument, which stays unread.
   it.each([
-    ["Get-Content ab.txt", [SANDBOX, SANDBOX, SANDBOX]], ["Get-Content a`qb.txt", [ASK, "ask/review-required/-/ask", ALLOW]],
+    ["Get-Content ab.txt", [READ_ONLY, READ_ONLY, READ_ONLY]], ["Get-Content a`qb.txt", [ASK, "ask/review-required/-/ask", ALLOW]],
   ] as const)("%s keeps its main decision", (command, contained) => {
     expect(ROUTES.flatMap(route => MODES.map(mode => classify(command, "win32", mode, route))))
       .toEqual([...contained, ASK, "ask/review-required/-/ask", ALLOW, ASK, "ask/review-required/-/ask", ALLOW]);

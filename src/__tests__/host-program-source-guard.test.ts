@@ -55,12 +55,14 @@ const LAUNCH_FILES = [
   "main/memory-map/inference-child-win32.ts",
   "main/ngrok-tunnel.ts", // The person's own ngrok: absolute program from the resolver, started only by their click.
   "main/process-group-reaper.ts",
+  "main/program-search-path.ts", // The account's login shell by absolute path, macOS and Linux only, with a fixed question.
   "main/python-runtime.ts",
   "main/tailnet-cli.ts",
   "main/terminal/pwsh-command.ts", // Host image with the resolved node-pty console-list helper and a PID.
   "main/terminal/shell-process.ts",
   "main/windows-folder-capture.ts", // The same verified absolute classifier path as other folder queries.
   "main/windows-job-launcher.ts",
+  "main/posix-core-launch.ts", // Development only. Execute the verified image through the inherited file descriptor.
   "main/windows-paths/path-kind-launcher.ts",
   "main/windows-paths/query-core.ts", // Absolute build-selected image and parents locked through digest verification and spawn.
   "marketplace/git/global-config.ts",

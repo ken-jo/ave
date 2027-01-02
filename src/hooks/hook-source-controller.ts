@@ -7,7 +7,7 @@ import { t } from "../i18n/index.js";
 import { asidePath, defaultLockfilePath, disableHook, isOlderThan, readHookList, readHookListForChange, readLockfile, reportProjectHooksOff, reportUnconfirmedHooks, setHookListAside, UNREAD_HOOK_SHA256, type DiscoveredHook } from "./hook-discovery.js";
 import { HOOKS_CONFIG_FILENAME, lookAtActiveHooks } from "./hook-config-trust.js";
 import { refusingEntries, type HookConfigEntry } from "./hook-config.js";
-import { acceptHookTrust, disableHookTrust, hookDefinitionSummary, listHookTrustState, type HookTrustCommandOptions, type HookTrustCommandResult, type HookTrustRow } from "./hook-trust-commands.js";
+import { acceptHookTrust, disableHookTrust, hookEntrySummary, listHookTrustState, type HookTrustCommandOptions, type HookTrustCommandResult, type HookTrustRow } from "./hook-trust-commands.js";
 import { buildHookRegistry } from "./hook-registry.js";
 import { BLOCKING_HOOK_EVENTS, type HookEvent } from "./script-hook-types.js";
 import type { ScriptHookManager } from "./script-hook-manager.js";
@@ -130,7 +130,7 @@ function asideRows(source: HookSourceLocation, controller: SourceController): Ho
 }
 
 export function registerHookSourceController(manager: ScriptHookManager, policy: HookRuntimePolicy,
-  sources: HookSourceLocation[], lockfilePath = defaultLockfilePath()): void {
+  sources: HookSourceLocation[], lockfilePath = defaultLockfilePath()): { userHooksOff: boolean } {
   const controller: SourceController = { sources: new Map(sources.map((source) => [source.id, source])), policy, lockfilePath, signatures: new Map() };
   controllers.set(manager, controller);
   const { signatures } = controller;
@@ -168,6 +168,7 @@ export function registerHookSourceController(manager: ScriptHookManager, policy:
   });
   // The person hears at the start, and not first with a refused call, that hooks wait for an answer.
   try { refresh(); } catch (error) { log.warn("hook sources not loaded at the start, the next call loads them: %s", (error as Error).message); }
+  return { userHooksOff: policy.allowManagedHooksOnly || userHooksDisabled(controller) };
 }
 
 export function listRuntimeHookTrustState(manager: ScriptHookManager, projectRoot?: string): Extract<HookTrustCommandResult, { verb: "list" }> {
@@ -196,7 +197,7 @@ export function listRuntimeHookTrustState(manager: ScriptHookManager, projectRoo
     active.push({ fileName: entry.id, hookType: entry.event === "post" || entry.event === "perm" ? entry.event : "pre",
       sha256: entry.reviewedHash ?? createHash("sha256").update(JSON.stringify(entry)).digest("hex"), state: "managed", hashState: "trusted",
       sourceId: "managed", hookSource: "managed", source: "config", entryCount: 1,
-      entries: [{ id: entry.id, event: entry.event, ...(entry.matcher ? { matcher: entry.matcher } : {}), command: hookDefinitionSummary(entry) }] });
+      entries: [hookEntrySummary(entry)] });
   }
   return { ok: true, verb: "list", active, disabled };
 }

@@ -217,6 +217,7 @@ describe("unattended permission decisions", () => {
     const manager = new PermissionManager();
     const owner = new queryService.WindowsQueryCore("unused", "");
     vi.spyOn(owner, "ownsProfile", "get").mockReturnValue(true);
+    vi.spyOn(owner, "profileEpoch", "get").mockReturnValue(1);
     const selected = vi.spyOn(queryService, "windowsQueryCore").mockReturnValue(owner);
     const decide = vi.spyOn(owner, "decidePolicy").mockImplementation(async () => {
       if (scenario === "lost") throw new Error("lost");

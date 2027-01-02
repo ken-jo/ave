@@ -1,8 +1,9 @@
 import type { ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { EventEmitter } from "node:events";
+import { EventEmitter, getEventListeners } from "node:events";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { __resetManagedChildProcessesForTest, forceKillAndDrainManagedChildProcesses, getManagedChildProcessCount } from "../../main/managed-child-processes.js";
+import { HostExitAbortError } from "../../shared/host-exit-abort.js";
 import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
 import { TOOL_RESULT_WIRE_PREVIEW_CHARS } from "../../shared/bounded-tool-output.js";
 import type { ToolOutputArtifactInfo } from "../../shared/tool-output-artifact.js";
@@ -29,7 +30,7 @@ beforeEach(() => { vi.useFakeTimers(); manager._resetForTest(); __resetManagedCh
 afterEach(() => { manager._resetForTest(); __resetManagedChildProcessesForTest(); vi.useRealTimers(); vi.restoreAllMocks(); });
 
 describe("held background shell cleanup", () => {
-  function registerHeld(sessionId: string) {
+  function registerHeld(sessionId: string, ownerSignal?: AbortSignal) {
     const child = new EventEmitter() as ChildProcess;
     let settle!: (pin: WindowsHoldVerdict) => void;
     const verdict = new Promise<WindowsHoldVerdict>((resolve) => { settle = resolve; });
@@ -37,9 +38,74 @@ describe("held background shell cleanup", () => {
       setTimeout(() => settle({ kind: "unconfirmed" }), TOOL_TIMEOUT_POLICY.windowsHoldStopMs);
       return verdict;
     });
-    manager.register({ child, sessionId, command: "work", startedAt: "t", held: { stop, verdict } });
-    return { stop, verdict };
+    manager.register({ child, sessionId, ownerSignal, command: "work", startedAt: "t", held: { stop, verdict } });
+    return { stop, verdict, settle };
   }
+
+  it("stops only live launchers from the lost generation and keeps their verdict pending", async () => {
+    const old = new AbortController();
+    const replacement = new AbortController();
+    const first = registerHeld("owner", old.signal);
+    const finished = registerHeld("owner", old.signal);
+    finished.settle({ kind: "ok", stopped: false });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(getEventListeners(old.signal, "abort")).toHaveLength(1);
+    const next = registerHeld("owner", replacement.signal);
+    const unrelated = registerHeld("other");
+    old.abort();
+    const late = registerHeld("owner", old.signal);
+    expect(getEventListeners(old.signal, "abort")).toHaveLength(0);
+    expect(first.stop).toHaveBeenCalledOnce();
+    expect(late.stop).toHaveBeenCalledOnce();
+    expect(finished.stop).not.toHaveBeenCalled();
+    expect(next.stop).not.toHaveBeenCalled();
+    expect(unrelated.stop).not.toHaveBeenCalled();
+    expect(manager.list("owner").filter(item => item.status === "running")).toHaveLength(3);
+    first.settle({ kind: "ok", stopped: true });
+    late.settle({ kind: "ok", stopped: true });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(manager.list("owner").filter(item => item.status === "running")).toHaveLength(1);
+    replacement.abort(new HostExitAbortError());
+    expect(next.stop).not.toHaveBeenCalled(); // The host owns shutdown and its deadline.
+    next.settle({ kind: "ok", stopped: false });
+    unrelated.settle({ kind: "ok", stopped: false });
+    await vi.advanceTimersByTimeAsync(0);
+  });
+
+  it("retains an isolated task until owner loss is confirmed by the backend", async () => {
+    const owner = new AbortController();
+    const stop = vi.fn();
+    let ended!: () => void;
+    const id = manager.registerContained({
+      sessionId: "owner", ownerSignal: owner.signal, command: "work", cwd: process.cwd(), startedAt: "t",
+      initialOutput: "", outputStart: 0, stop,
+      completion: new Promise(resolve => { ended = () => resolve({ status: "killed", exitCode: null, cleanupUnverified: false }); }),
+    });
+    owner.abort();
+    expect(stop).toHaveBeenCalledOnce();
+    expect(manager.list("owner")[0]).toMatchObject({ shellId: id, status: "running" });
+    ended();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(manager.list("owner")[0]).toMatchObject({ shellId: id, status: "killed", endedBy: "backend-lost" });
+  });
+
+  it("requests cleanup of an unconfirmed supervisor on owner loss without restarting it", async () => {
+    const owner = new AbortController();
+    const stop = vi.fn();
+    const retryStop = vi.fn(async () => true);
+    manager.registerContained({
+      sessionId: "owner", ownerSignal: owner.signal, command: "work", cwd: process.cwd(), startedAt: "t",
+      initialOutput: "", outputStart: 0, stop, retryStop,
+      completion: Promise.resolve({ status: "failed", exitCode: null, cleanupUnverified: true }),
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(manager.list("owner")[0]?.canStop).toBe(true);
+    owner.abort();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(stop).not.toHaveBeenCalled();
+    expect(retryStop).toHaveBeenCalledOnce();
+    expect(manager.list("owner")[0]?.canStop).toBe(false);
+  });
 
   it("reports an unresponsive launcher by the session end deadline", async () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});

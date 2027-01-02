@@ -774,7 +774,7 @@ describe("ChatView", () => {
 
     await waitFor(() => {
       expect(container.querySelector('[title="second_permission_tool"]')).not.toBeNull();
-      expect(container.textContent).toContain("내장");
+      expect(container.textContent).not.toContain("익스텐션");
       expect(container.textContent).toContain("두 번째 승인 목적");
       expect(container.querySelector('[title="first_permission_tool"]')).toBeNull();
       expect(container.textContent).not.toContain("첫 번째 승인 목적");

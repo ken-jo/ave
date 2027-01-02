@@ -1,5 +1,6 @@
 //! The profile uses a permanently empty rollback-mode database as a mutex.
 //! No user SQL, paths or SQLite extensions are accepted by the private RPC.
+use crate::session_control::SessionControl;
 use ave_windows_effects::ProfilePin;
 use std::ffi::{CString, c_char, c_int, c_void};
 
@@ -36,6 +37,7 @@ impl Drop for Connection {
 }
 
 pub(crate) struct Owner<'a> {
+    control: SessionControl,
     connection: Connection,
     pin: ProfilePin<'a>,
 }
@@ -49,8 +51,20 @@ impl<'a> Owner<'a> {
         ))
         .ok()?;
         let connection = Connection::transaction(&name, if resume { RESUME } else { RESERVE })?;
-        let owner = Self { connection, pin };
+        let owner = Self {
+            connection,
+            pin,
+            control: SessionControl::default(),
+        };
         owner.valid().then_some(owner)
+    }
+
+    pub(crate) fn control(&mut self) -> Option<&mut SessionControl> {
+        if !self.valid() {
+            self.control.revoke_access();
+            return None;
+        }
+        Some(&mut self.control)
     }
 
     pub(crate) fn valid(&self) -> bool {

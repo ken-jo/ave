@@ -6,12 +6,12 @@ import { analyzeShell, staticShellWord, type ShellCommand, type ShellRedirect, t
 import { commandLeaf } from "../../shared/shell-effective-command.js";
 import { resolveShellFilesystemPath } from "../../shared/shell-filesystem-path.js";
 import { LANGUAGE_PROGRAMS, literalShellBodies } from "../../shared/shell-literal-bodies.js";
-import { isReadOnlyShellLeaf, selectsExecutionTarget } from "../reviewer/host-risk-inspector.js";
+import { isHarmlessGitVariable, isReadOnlyGitLeaf, isReadOnlyShellLeaf, selectsExecutionTarget } from "../reviewer/host-risk-inspector.js";
 import { createPermissionPathEvidence, createProjectMembership, protectedControlEntryFor } from "../sensitive-paths.js";
 import { isPlainProjectPath } from "../touches.js";
 import { ENVIRONMENT_SELECTORS } from "./git-readonly-argv.js";
 import { readCommandLineFloor } from "./command-line-floor.js";
-import { canonicalPowerShellName } from "./powershell-command-policy.js";
+import { POWERSHELL_COMMAND_POLICIES, canonicalPowerShellName } from "./powershell-command-policy.js";
 import { proveStaticArgv } from "./shell-argument-grammar.js";
 import { hasWrapperGrammar, stripGlobalOptions, wrapperCommand } from "./shell-prefix-policy.js";
 import { changesServer, isDestructiveShellArgv, noReusableRuleReason, programName, SHELLS, WRAPPER_SET } from "./shell-prefix-values.js";
@@ -63,6 +63,9 @@ function plainName(word: string): string {
   // `programName` reads `bunx` as a version of `bun`; it is a runner of its own.
   return /(?:^|[\\/])bunx(?:\.exe)?$/iu.test(program) ? "bunx" : programName(program);
 }
+
+/** An installed program, known by its name wherever it lies. A script is not: its path keeps the question when it lies outside the project. */
+export function isProgramFile(path: string): boolean { return /\.exe$/iu.test(path); }
 
 const RUNS_NEXT_WORD = new Set(["npx", "pnpx", "bunx", "uvx", "corepack"]);
 // They start an installed program by its bare name, but one of the project's scripts comes first.
@@ -195,7 +198,7 @@ export function startsDirectly(argv: readonly string[]): string[][] {
 }
 
 /** The command and, behind each runner in it, the command that it starts, every one under its plain name. With `wrappers`, also the command behind a wrapper. */
-function startedCommands(argv: readonly string[], wrappers = false): string[][] {
+export function startedCommands(argv: readonly string[], wrappers = false): string[][] {
   // `-mpipx` is `-m pipx`.
   const words = argv.some(word => /^-m\w/u.test(word)) && argv.some(word => RUNS_MODULE.has(plainName(word))) ? argv.flatMap(word => /^-m\w/u.test(word) ? ["-m", word.slice(2)] : [word]) : argv;
   const starts = new Set([0]), parameters = new Set<number>();
@@ -446,7 +449,7 @@ function commandsIn(node: unknown, input: Input, found: StartedCommand[], functi
 
 /** The same for a plan, whose every command is already read. */
 function commandsOf(plan: WorkPlan, input: Input, found: StartedCommand[]): void {
-  if (plan.kind === "command") found.push({ argv: plan.argv, input, sets: [] });
+  if (plan.kind === "command") { if (plan.argv.length > 0) found.push({ argv: plan.argv, input, sets: [] }); }
   else if ("parts" in plan) plan.parts.forEach((part, index) => { commandsOf(part, plan.kind === "pipeline" && index > 0 ? "unread" : input, found); });
   else for (const part of [plan.left, plan.right]) commandsOf(part, input, found);
 }
@@ -643,15 +646,20 @@ const PRINTS_NAMES = new Set(["ls", "pwd", "cd", "echo", "printf", "true", "fals
 const READS_FILES = new Set(["cat", "head", "tail", "wc", "nl", "cut", "sort", "uniq", "tr", "sed"]);
 const SEARCHES_TEXT = new Set(["grep", "egrep", "fgrep", "rg"]);
 
+/** Whether a word names a file among `paths`. */
+export function fileAmong(paths: readonly { canonical: string; runtimePath?: string }[]): (word: string) => boolean {
+  return (word) => {
+    const named = paths.map((path) => path.runtimePath ?? path.canonical).filter((path) => basename(path) === basename(word));
+    return word !== "" && named.length > 0 && named.every((path) => { try { return statSync(path).isFile(); } catch { return false; } });
+  };
+}
+
 /**
  * Whether every command surely reads nothing but the files it names: what is not certain is not. A search counts where each place it
  * searches is a file of `paths`, or a pipe; with a folder, or with nothing named, it may read files that nobody saw.
  */
 export function readsOnlyNamedFiles(command: string, paths: readonly { canonical: string; runtimePath?: string }[]): boolean {
-  const isFile = (word: string): boolean => {
-    const named = paths.map((path) => path.runtimePath ?? path.canonical).filter((path) => basename(path) === basename(word));
-    return word !== "" && named.length > 0 && named.every((path) => { try { return statSync(path).isFile(); } catch { return false; } });
-  };
+  const isFile = fileAmong(paths);
   const analysis = analyzeShell(command);
   return analysis.ok && readCommandLineText(analysis.program).commands.every(([name = "", ...args]) => {
     if (PRINTS_NAMES.has(name) || READS_FILES.has(name)) return true;
@@ -662,6 +670,94 @@ export function readsOnlyNamedFiles(command: string, paths: readonly { canonical
     if (!options.every((word) => (name === "rg" ? /^-[FHchilnoqsvwx]+$/u : /^-[EFHchilnoqrRsvwx]+$/u).test(word))) return false;
     return places.length > 0 ? places.every(isFile) : name !== "rg" && !options.some((word) => /r/iu.test(word));
   });
+}
+
+/** The options of a search program that take the next word, and the letters of its short ones. */
+const SEARCH_VALUES: Record<"grep" | "rg", { letters: string; words: RegExp }> = {
+  grep: { letters: "ABCDdefm", words: /^--(?:regexp|file|after-context|before-context|context|max-count|include|exclude|exclude-dir|exclude-from|label|directories|devices|binary-files)$/u },
+  rg: { letters: "ABCEMTdefgjmrt", words: /^--(?:regexp|file|after-context|before-context|context|max-count|max-columns|max-depth|max-filesize|glob|iglob|type|type-not|replace|sort|sortr|threads|encoding|engine|color|colors|ignore-file|pre|pre-glob|context-separator|path-separator)$/u },
+};
+const SELECT_STRING_SWITCHES = ["allmatches", "casesensitive", "list", "noemphasis", "notmatch", "quiet", "raw", "simplematch"];
+const SELECT_STRING_VALUES = ["pattern", "path", "pspath", "literalpath", "lp", "include", "exclude", "encoding", "context", "culture", "inputobject"];
+
+/** The places a search of text names, as written. `folder`: it searches a folder that no place names. Undefined where the command is no such search, and "open" where its words do not tell. */
+function searchedPlaces(name: string, args: readonly string[]): { places: readonly string[]; folder: boolean } | "open" | undefined {
+  if (name === "select-string" || name === "sls") return selectStringPlaces(args);
+  if (name === "findstr") {
+    const places: string[] = [];
+    let pattern = false;
+    for (const word of args) {
+      const [, option, value] = /^(?:\/{1,2}|-)([a-z]+)(:?)/iu.exec(word) ?? [];
+      if (option === undefined) { if (pattern) places.push(word); else pattern = true; }
+      else if (value ? !/^[acg]$/iu.test(option) : /s/iu.test(option)) return "open";
+      else if (value) pattern ||= !/^a$/iu.test(option);
+    }
+    return { places, folder: false };
+  }
+  if (!SEARCHES_TEXT.has(name)) return undefined;
+  const { letters, words } = SEARCH_VALUES[name === "rg" ? "rg" : "grep"];
+  const gives = (option: string): void => { pattern ||= /^(?:-[ef]|--regexp|--file)$/u.test(option); };
+  const places: string[] = [];
+  let ended = false, pattern = false, recursive = false;
+  for (let at = 0; at < args.length; at += 1) {
+    const word = args[at] ?? "";
+    if (ended || !word.startsWith("-") || word === "-") { places.push(word); continue; }
+    if (word === "--") { ended = true; continue; }
+    if (word.startsWith("--")) {
+      // These show names or a help text, never what a file holds.
+      if (name === "rg" && /^--(?:files|version|help|type-list)$/u.test(word)) return undefined;
+      const [option = ""] = word.split("=");
+      gives(option);
+      recursive ||= /^--(?:dereference-)?recursive$/u.test(option) || word === "--directories=recurse";
+      if (words.test(word)) at += 1;
+      continue;
+    }
+    for (let index = 1; index < word.length; index += 1) {
+      const letter = word[index] ?? "";
+      recursive ||= name !== "rg" && /r/iu.test(letter);
+      if (!letters.includes(letter)) continue;
+      gives(`-${letter}`);
+      const attached = word.slice(index + 1), value = attached || args[at + 1];
+      if (!attached) at += 1;
+      recursive ||= name !== "rg" && letter === "d" && value === "recurse";
+      break;
+    }
+  }
+  return { places: pattern ? places : places.slice(1), folder: recursive };
+}
+
+function selectStringPlaces(args: readonly string[]): { places: readonly string[]; folder: boolean } | "open" {
+  // A list is one argument: `-Path a, b`.
+  const values: string[][] = [];
+  for (const word of args) {
+    const last = values.at(-1);
+    if (last && !last[0]?.startsWith("-") && (word === "," || last.length > 1 && last.at(-1) === ",")) last.push(word);
+    else values.push([word]);
+  }
+  const places: string[] = [];
+  const files = (words: readonly string[]) => { places.push(...words.filter((word) => word !== ",")); };
+  let pattern = false;
+  for (let at = 0; at < values.length; at += 1) {
+    const given = values[at] ?? [], [, written, attached] = /^-([a-z]+)(?::(.*))?$/isu.exec(given[0] ?? "") ?? [];
+    if (written === undefined) { if (pattern) files(given); else pattern = true; continue; }
+    const option = written.toLowerCase(), named = SELECT_STRING_VALUES.filter((name) => name.startsWith(option));
+    const value = named.includes(option) ? option : named[0];
+    if (SELECT_STRING_SWITCHES.some((name) => name.startsWith(option))) continue;
+    if (value === undefined) return "open";
+    const own = attached ? [attached] : values[at + 1] ?? [""];
+    if (!attached) at += 1;
+    if (["path", "pspath", "literalpath", "lp"].includes(value)) files(own);
+    else if (value === "pattern") pattern = true;
+  }
+  return { places, folder: false };
+}
+
+/** Whether a command may search a file for text that it does not name: a folder, a file pattern, or nothing named at all. `fed` where a search without a place has a pipe to read. */
+export function searchesUnnamedText([program = "", ...args]: readonly string[], fed: boolean, isFile: (word: string) => boolean): boolean {
+  const search = searchedPlaces(program.replace(/^.*[\\/]/su, "").replace(/\.exe$/iu, "").toLowerCase(), args);
+  if (search === undefined || search === "open") return search === "open";
+  if (search.places.length === 0) return search.folder || !fed;
+  return !search.places.every((word) => word === "-" || word === "/dev/null" || STANDARD_INPUT.test(word) || isFile(word));
 }
 
 const GIT_WITH_SERVER_OR_SETTINGS = new Set(["clone", "config", "fetch", "ls-remote", "pull", "push", "remote", "submodule"]);
@@ -727,6 +823,10 @@ interface WorkCommand {
   /** Redirect targets and assigned values. */
   targets: readonly string[];
   values: readonly string[];
+  /** Keeps its question: `person` where a person can answer, `always` for a run from the command line too. */
+  asks?: "person" | "always";
+  /** Opens a connection. */
+  sends?: true;
 }
 /** A command whose every part Ave read and none of which asks by itself, apart from where its paths lead. */
 export type WorkPlan = WorkCommand
@@ -735,7 +835,7 @@ export type WorkPlan = WorkCommand
   | { kind: "and" | "or"; left: WorkPlan; right: WorkPlan };
 
 // Names that decide which program starts, what it loads first, or where its connections go.
-const STARTUP_VARIABLE = /^(?:PATH|PATHEXT|COMSPEC|SHELL|HOME|USERPROFILE|HOMEDRIVE|HOMEPATH|APPDATA|LOCALAPPDATA|PWD|PSMODULEPATH|BASH_.*|.*_PROXY|(?:GNU)?MAKEFLAGS|MAKEFILES|NPM_CONFIG_.*|(?:JAVA_TOOL|_JAVA|JDK_JAVA)_OPTIONS|RUSTC.*|CARGO_(?:HOME|BUILD_RUSTC.*|TARGET_.*_(?:RUNNER|LINKER))|RUSTFLAGS|GOFLAGS|CLASSPATH|CC|CXX|EDITOR|VISUAL|BROWSER|.*_OPTS|DOTNET_STARTUP_HOOKS)$/i;
+export const STARTUP_VARIABLE = /^(?:PATH|PATHEXT|COMSPEC|SHELL|HOME|USERPROFILE|HOMEDRIVE|HOMEPATH|APPDATA|LOCALAPPDATA|PWD|PSMODULEPATH|BASH_.*|.*_PROXY|(?:GNU)?MAKEFLAGS|MAKEFILES|NPM_CONFIG_.*|(?:JAVA_TOOL|_JAVA|JDK_JAVA)_OPTIONS|RUSTC.*|CARGO_(?:HOME|BUILD_RUSTC.*|TARGET_.*_(?:RUNNER|LINKER))|RUSTFLAGS|GOFLAGS|CLASSPATH|CC|CXX|EDITOR|VISUAL|BROWSER|.*_OPTS|DOTNET_STARTUP_HOOKS)$/i;
 
 // Keywords, and the built-in functions and aliases of Windows PowerShell 5.1 that have no policy: the shell's own commands, no programs.
 const POWERSHELL_OWN_NAMES = new Set(("begin break catch class continue data do dynamicparam else elseif end enum exit filter finally for function if in param process return switch throw trap try until using while workflow "
@@ -802,7 +902,7 @@ export function planWorkCommand(
   targets: readonly string[] = [], assignments: readonly (readonly [name: string, value: string])[] = [], reads = false, input: readonly string[] = [],
   standard: Input = stdin ? "unread" : undefined,
 ): WorkCommand | undefined {
-  if (assignments.some(([name, value]) => STARTUP_VARIABLE.test(name) || ENVIRONMENT_SELECTORS.test(name) || selectsExecutionTarget(`${name}=${value}`))) return undefined;
+  if (assignments.some(([name, value]) => !(reads && argv[0] === "git" && isHarmlessGitVariable(name, value)) && (STARTUP_VARIABLE.test(name) || ENVIRONMENT_SELECTORS.test(name) || selectsExecutionTarget(`${name}=${value}`)))) return undefined;
   const command: WorkCommand = { kind: "command", argv, unknown: false, ...(reads ? { reads: true as const } : {}), targets, values: assignments.map(([, value]) => value) };
   if (argv.length === 0) return command;
   const behind = dialect === "bash" ? behindPlainRunner(argv) : undefined;
@@ -817,7 +917,8 @@ export function planWorkCommand(
     const folder = argv[1];
     return argv.length === 2 && folder !== undefined && !folder.startsWith("-") ? { ...command, enters: folder } : undefined;
   }
-  if (reads) return command;
+  // Bash hands its answer in; PowerShell asks the same check here.
+  if (reads || dialect === "powershell" && argv[0] === "git" && namesProgram(argv, dialect) && isReadOnlyGitLeaf(argv)) return command;
   if (proof.kind !== "unproven" || !proof.unregisteredProgram || !namesUnknownProgram(argv, dialect) || unknownProgramAsks(argv, stdin)) return undefined;
   const read = codeRead(argv, stdin);
   const shell = read.shell.map(planShellText);
@@ -827,22 +928,32 @@ export function planWorkCommand(
 }
 
 /**
- * A PowerShell command of literal words that `planWorkCommand` leaves out because of what the program does: a program with a grammar of its own,
- * a form with a question of its own. `readCommandLineText` answers for that, as for the commands of a Bash text. Another shell, an alias, `Remove-Item`
- * and a cmdlet that Ave does not read completely stay out.
+ * A PowerShell command that `planWorkCommand` leaves out because of what the program does: it loses files, publishes, acts on a server or opens a
+ * connection. `readCommandLineText` answers for that, as for the commands of a Bash text. An unread word is empty. Any other program counts as
+ * code; another shell, an alias and a cmdlet stay out.
  */
-export function planShownCommand(argv: readonly string[], raw: readonly string[]): WorkCommand | undefined {
-  const planned = planWorkCommand(argv, raw, "powershell", false);
-  if (planned) return planned;
+export function planShownCommand(argv: readonly string[], sends = false): WorkCommand | undefined {
   const [head = ""] = argv;
-  const command: WorkCommand = { kind: "command", argv, unknown: false, targets: [], values: [] };
-  if (!/[\\/]/u.test(head) && canonicalPowerShellName(head) !== head.toLowerCase() || !namesProgram(argv, "powershell")) return undefined;
+  const policy = POWERSHELL_COMMAND_POLICIES[canonicalPowerShellName(head)];
+  if (SHELLS.includes(plainName(head)) || !/[\\/]/u.test(head) && policy !== undefined && policy.native === undefined) return undefined;
   const read = codeRead(argv, false);
-  const shell = read.shell.map(planShellText);
-  if (!shell.every((plan): plan is WorkPlan => plan !== undefined)) return undefined;
-  return { ...command, unknown: true, shell, operands: argv.filter((_word, index) => index > 0 && !read.at.includes(index)),
-    code: argv.filter((_word, index) => shell.length === 0 && read.at.includes(index)) };
+  // Shell text that is not planned keeps the question and is read for the files it names.
+  const shell = read.shell.map(planShellText), planned = shell.every((plan): plan is WorkPlan => plan !== undefined);
+  if (planned && !sends && plainName(head) !== "git" && !losesWork(argv) && !startedCommands(argv).some(actsElsewhere) && !unknownProgramAsks(argv, false)) return undefined;
+  const command: WorkCommand = { kind: "command", argv, unknown: true, targets: [], values: [], asks: "person" };
+  return { ...command, shell: planned ? shell as WorkPlan[] : [], operands: argv.filter((word, index) => index > 0 && word !== "" && !read.at.includes(index)),
+    code: argv.filter((_word, index) => (shell.length === 0 || !planned) && read.at.includes(index)) };
 }
+
+/** Text that runs like the lines of a script file: only the files it names are read. */
+export function planCode(code: string): WorkCommand {
+  return { kind: "command", argv: [], unknown: false, targets: [], values: [], code: [code] };
+}
+
+export function holdsCode(plan: WorkPlan): boolean { return !every(plan, ({ argv, code }) => argv.length > 0 || code === undefined); }
+export function plansConnection(plan: WorkPlan): boolean { return !every(plan, ({ sends }) => !sends); }
+/** No command of the plan keeps its question; with `line`, none that a run from the command line may not answer. */
+export function planAnswers(plan: WorkPlan, line = false): boolean { return every(plan, ({ asks }) => asks === undefined || line && asks === "person"); }
 
 // Ave reads Bash text, which these run alike.
 const SCRIPT_SHELLS = new Set(["sh", "bash", "dash"]);
@@ -949,8 +1060,8 @@ function possiblePaths(word: string): string[] {
 }
 
 /** The words of code that read as a file name: with a folder, a leading dot or an opening quote. `item.key` is none. */
-function filesNamedIn(code: string): string[] {
-  return [...code.matchAll(/([)\]]?)(["'`]?)([\w.~/\\@+-]+)/gu)]
+export function filesNamedIn(code: string): string[] {
+  return [...code.matchAll(/([)\]]?)(["'`]?)((?:(?<!\w)[a-z]:(?=[\\/]))?[\w.~/\\@+-]+)/giu)]
     .filter(([, before, quote, word = ""]) => quote || /[\\/]/u.test(word) || /^[.~]/u.test(word) && !before)
     .flatMap(([, , , word = ""]) => expandShellTildePaths(word));
 }
@@ -970,19 +1081,19 @@ export function namesKeptFile(commands: readonly (readonly string[])[], folder: 
 }
 
 /**
- * Whether no operand of the plan can lead outside the project or to a protected or secret file. A `cd` that may have failed
- * leaves two folders to judge the later operands from.
+ * Whether nothing a program of the plan is given can lead outside the project or to a protected or secret file. A `cd` that may have failed
+ * leaves two folders to judge the later operands from. With `codeStays`, no file that code names may lie outside either.
  */
-export function workStaysInProject(plan: WorkPlan, start: string, project: string, dialect: WorkDialect): boolean {
+export function workStaysInProject(plan: WorkPlan, start: string, project: string, dialect: WorkDialect, codeStays = false): boolean {
   const contains = createProjectMembership(project);
   const evidenceFor = createPermissionPathEvidence(project);
-  const locate = (word: string, folder: string, effect: "read" | "write" = "read"): string | undefined => {
+  const locate = (word: string, folder: string, effect: "read" | "write" = "read", within = contains): string | undefined => {
     // `C:name` is relative to a folder of that drive nobody knows here.
     if (word.startsWith("~") || sep === "\\" && /^[a-z]:[^\\/]/iu.test(word)) return undefined;
     let canonical: string;
     try { canonical = resolveShellFilesystemPath(word, folder, { dialect }); } catch { return undefined; }
     const lexical = isAbsolute(word) ? word : `${folder}/${word}`;
-    return isPlainProjectPath(evidenceFor({ lexical, canonical, runtimePath: canonical, effect }), contains) ? canonical : undefined;
+    return isPlainProjectPath(evidenceFor({ lexical, canonical, runtimePath: canonical, effect }), within) ? canonical : undefined;
   };
   interface After { done: readonly string[]; any: readonly string[] }
   const union = (left: readonly string[], right: readonly string[]) => [...new Set([...left, ...right])];
@@ -991,11 +1102,14 @@ export function workStaysInProject(plan: WorkPlan, start: string, project: strin
   const command = ({ argv, unknown, operands = argv.slice(1), code = [], shell = [], enters, prints, targets, values }: WorkCommand, folders: readonly string[], text: boolean): After | undefined => {
     const [head = ""] = argv;
     // The command's own path reading judged a known command from one folder; judge it again where there may be another.
-    const own = unknown ? [...(/[\\/]/u.test(head) ? [head] : []), ...operands] : prints || enters !== undefined || folders.length === 1 && !text ? [] : operands;
+    const own = unknown ? operands : prints || enters !== undefined || folders.length === 1 && !text ? [] : operands;
     const words = text ? [...own, ...own.flatMap(joined)] : own;
-    const stays = folders.every(folder => [...words, ...values].every(word => possiblePaths(word).every(path => locate(path, folder) !== undefined))
+    // The file of the program itself is given to nobody, so it may lie anywhere; a protected or secret file it may not be.
+    const startsFile = unknown && /[\\/]/u.test(head);
+    const stays = folders.every(folder => (!startsFile || locate(head, folder, "read", isProgramFile(head) ? () => true : contains) !== undefined) && [...words, ...values].every(word => possiblePaths(word).every(path => locate(path, folder) !== undefined))
       && targets.every(target => target === "/dev/null" || locate(target, folder, "write") !== undefined));
-    if (!stays || code.some(text => filesNamedIn(text).some(word => folders.some(folder => isKept(evidenceFor, word, folder))))) return undefined;
+    if (!stays || code.some(text => filesNamedIn(text).some(word => folders.some(folder => isKept(evidenceFor, word, folder)
+      || codeStays && argv.length === 0 && locate(word, folder) === undefined)))) return undefined;
     if (!shell.every(part => visit(part, folders, true) !== undefined)) return undefined;
     if (enters === undefined) return { done: folders, any: folders };
     const entered = folders.map(folder => locate(enters, folder));

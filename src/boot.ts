@@ -352,11 +352,12 @@ export async function bootstrap(
   // Notification service and plugin authentication partitions.
   await setupNotifications(ctx);
   if (host.desktop) {
-    registerShutdownHook("storage-notices", observeStorageNotices(notice => {
+    registerShutdownHook("storage-notices", observeStorageNotices((notice, file) => {
       void postNotice(ctx.notificationService, {
         kind: "system",
         title: t(`storageRecovery.${notice}Title`, { file: storageNoticeFile(notice) }),
         body: t(`storageRecovery.${storageNoticeBody(notice)}`),
+        ...(file !== undefined ? { file } : {}),
       });
     }));
   }

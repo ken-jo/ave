@@ -309,21 +309,21 @@ exports[`registered risk floor decisions > preserves governed plugin decisions a
     },
   },
   {
-    "category": "shell",
+    "category": "write",
     "command": "git -C .. log",
     "decision": {
       "outcome": "ask",
-      "reason": "This shell action requires approval.",
-      "reasonCode": "shell-approval",
+      "reason": "This write requires approval.",
+      "reasonCode": "file-write",
     },
   },
   {
-    "category": "shell",
+    "category": "write",
     "command": "git -C . log",
     "decision": {
       "outcome": "ask",
-      "reason": "This shell action requires approval.",
-      "reasonCode": "shell-approval",
+      "reason": "This write requires approval.",
+      "reasonCode": "file-write",
     },
   },
   {

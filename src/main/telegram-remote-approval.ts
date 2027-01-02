@@ -118,7 +118,8 @@ function remoteApprovalOffer(view: PendingApprovalView): RemoteApprovalOffer | n
   ) {
     return null;
   }
-  const toolIdentifier = view.source === undefined
+  // The person reads this name; an own tool needs no word for where it comes from.
+  const toolIdentifier = view.source === undefined || view.source === "builtin"
     ? view.toolName
     : `${view.source}:${view.toolName}`;
   // Fail closed: a name outside the shared grammar never reaches the wire.

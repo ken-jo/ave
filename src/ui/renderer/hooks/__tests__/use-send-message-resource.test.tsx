@@ -243,13 +243,13 @@ describe("handleAsk — a turn carrying an attached resource", () => {
     expect(parts).toEqual([{ type: "text", text: FENCE }]);
   });
 
-  it("restores the draft AND its attachments when the send is refused", async () => {
+  it.each(["too-many-resource-attachments", "session-owner-unavailable", "turn-cancelled-before-start"])("restores the draft AND its attachments when the send is refused (%s)", async reason => {
     // The composer is cleared before the awaited send, which commits and lets the
     // marker-sync effect drop every attachment. Restoring only the text would leave
     // `[Resource #1]` in the draft with nothing behind it — a dangling reference that
     // resends as a marker the model cannot resolve.
     const chatSend = vi.fn(async () => {
-      throw new Error("Error invoking remote method 'ave:chat:send': Error: too-many-resource-attachments");
+      throw new Error(`Error invoking remote method 'ave:chat:send': Error: ${reason}`);
     });
     const { result, setQuestion, setAttachments, dropUserEntry } = setup({ chatSend });
 

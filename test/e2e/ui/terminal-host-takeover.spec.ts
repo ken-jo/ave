@@ -127,8 +127,8 @@ if (process.platform !== "win32") test("the user takes over an approved host com
       window.aveApi.terminal!.onData((event) => { if (event.tabId === id && event.lane === "manual") state.hostOutput += event.chunk; });
     }, tabId);
     const hostOutput = () => page!.evaluate(() => (window as unknown as { hostOutput: string }).hostOutput);
-    // The restored pane chat observes its own agent terminal activity: its live strip never shows a subscription error.
-    const observationFailed = page.getByTestId("terminal-observation-live-strip").filter({ hasText: "Agent terminal activity could not be displayed" });
+    // The restored pane chat observes its own agent terminal activity: its command box never shows a subscription error.
+    const observationFailed = page.getByTestId("terminal-observation-error").filter({ hasText: "Agent terminal activity could not be displayed" });
     await page.getByTestId(`sidebar-surface-${tabId}`).click();
     await page.getByTestId(`sidebar-session-${sideId}`).click();
     const pane = page.locator(`[data-testid="surface-pane"][data-tab-id="${tabId}"]`);

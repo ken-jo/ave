@@ -272,6 +272,21 @@ describe("ApprovalsBell", () => {
     expect(bell).toHaveFocus();
   });
 
+  it("shows title and full text, and a link only for a notice with a place of its own", async () => {
+    const history = createNotificationHistory();
+    const onOpen = vi.fn();
+    const full = "긴 문장 ".repeat(60).trim();
+    history.receive("notification:main:1", { createdAt: 1, severity: "info", message: "제목: 긴 문장…", title: "제목", detail: full, notification: { kind: "system" } });
+    history.receive("notification:main:2", { createdAt: 2, severity: "success", message: "루틴: 끝", notification: { kind: "routine" } });
+    render(<NotificationBell history={history} onOpenNotification={onOpen} />);
+    fireEvent.click(screen.getByTestId("notification-bell"));
+    const text = await screen.findByText(full);
+    // The box keeps its size: a long text scrolls inside.
+    expect(text).toHaveClass("max-h-40", "overflow-y-auto");
+    expect(screen.getByText("제목")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: /자세히 알아보기|Learn more/ }));
+    await waitFor(() => expect(onOpen).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: "notification:main:2" })));
+  });
 
   it("focuses the inbox and not its clear button when the keyboard opens it", async () => {
     const history = createNotificationHistory();

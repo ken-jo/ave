@@ -1,3 +1,4 @@
+import { isInterruptionSource } from "./host-exit-abort.js";
 import type { GenericMessage, MessageMeta } from "../engine/llm/types.js";
 import { userContentText } from "../engine/llm/types.js";
 import { normalizeSafetyFilterMark, type SafetyFilterMark } from "./safety-filter.js";
@@ -64,10 +65,10 @@ export type SerializedHistoryMessage = {
   subAgentReport?: SerializedSubAgentReportMeta;
   /** Host notification assistant rows render with destructive styling. */
   systemNotice?: NonNullable<MessageMeta["systemNotice"]>;
-  /** User aborted the turn mid-stream; rendered as a badge, never as prose. */
+  /** The turn stopped mid-stream; rendered as a badge, never as prose. */
   interrupted?: boolean;
-  /** The interruption was the app exiting mid-turn, not the user's Stop. */
-  interruptedBy?: "host-exit";
+  /** Known interruption causes. Never send an arbitrary error or abort reason. */
+  interruptedBy?: MessageMeta["interruptedBy"];
   /** The host's row that resumes an interrupted turn; not the user's own words. */
   resumesInterruptedTurn?: true;
   /** User guidance delivered within an existing host turn. */
@@ -141,8 +142,8 @@ export function serializeHistoryMessage(
     ...(meta?.resumesInterruptedTurn === true ? { resumesInterruptedTurn: true as const } : {}),
     ...(meta?.continuesGoal ? { hostInput: "agent-message" as const } : meta?.hostInputKind !== undefined ? { hostInput: meta.hostInputKind } : {}),
     ...(meta?.failedTurn === true ? { failedTurn: true as const } : {}),
-    ...(meta?.interrupted === true && meta.interruptedBy === "host-exit"
-      ? { interruptedBy: "host-exit" as const }
+    ...(meta?.interrupted === true && isInterruptionSource(meta.interruptedBy)
+      ? { interruptedBy: meta.interruptedBy }
       : {}),
   };
   const base = {

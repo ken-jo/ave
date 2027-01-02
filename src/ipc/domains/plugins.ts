@@ -14,7 +14,7 @@ import type { LocalContent } from "../../marketplace/content/local-content.js";
 import { getAveAppVersion } from "../../shared/app-version.js";
 import { localExtensionPrincipal } from "../../shared/local-extension-principal.js";
 import { PLUGIN_CONFIG_SOURCE_CHANGED, sanitizePluginConfigPluginId, type PluginConfigSourceToken } from "../../shared/plugin-config.js";
-import { ipcMain, type WebContents } from "electron";
+import { ipcMain, shell, type WebContents } from "electron";
 import { t } from "../../i18n/index.js";
 import { randomUUID } from "node:crypto";
 import { writeFile } from "node:fs/promises";
@@ -1463,6 +1463,16 @@ export function registerPluginsHandlers(deps: IpcDeps, revokeLocalComponent?: Lo
     }
     const accepted = deps.notificationService?.setHistorySubscriber(e.sender, payload.ready) ?? false;
     return accepted ? { ok: true } : { ok: false, error: "notification-unavailable" };
+  });
+
+  ipcMain.handle(CHANNELS.notification.revealFile, (e, id: unknown) => {
+    if (!admitHostRendererSender(e, CHANNELS.notification.revealFile)) return UNAUTHORIZED_FRAME;
+    // The page sends only the notice's number: main knows the file and looks at it again now.
+    const file = typeof id === "string" ? deps.notificationService?.noticeFile(id) : undefined;
+    if (file === undefined) return null;
+    if (file === null) return "gone";
+    shell.showItemInFolder(file);
+    return "shown";
   });
 
   ipcMain.handle(CHANNELS.notification.clicked, (e, payload: unknown) => {

@@ -1761,12 +1761,13 @@ function approvalReviewRows(
   return rows.map(row => ({ ...row, value: revealHiddenCharacters(row.value, { lineBreaks: false }) }));
 }
 
-/** Compact `source:tool` identity for the Tool/Source tile; `builtin:bash`, `mcp:<tool>`, or `<pluginId>:<tool>` for a plugin (agent-action) call. One short token
+/** Compact identity for the Tool/Source tile: the bare name of an own tool, `mcp:<tool>`, or `<pluginId>:<tool>` for a plugin (agent-action) call. One short token
  * instead of the old three-line source/plugin/scope stack, so the approval content fits without scrolling. The origin + risk are still shown in the review box's 출처/판단 rows. */
 function sourceToolToken(request: ApprovalRequest): string {
   const tool = request.toolName;
   if (request.kind === "agent-action" && request.sourcePluginId) {
     return `${request.sourcePluginId}:${tool}`;
   }
+  if (request.source === "builtin") return tool;
   return `${request.source ?? "unknown"}:${tool}`;
 }

@@ -1,4 +1,5 @@
 import { proxyDoorEnvironment } from "../main/proxy-door.js";
+import { programSearchPathPending } from "../main/program-search-path.js";
 import { assertOwnFolder, prepareMcpDataFolder } from "./package-folders.js";
 import type { McpStdioAccess } from "./stdio-access.js";
 import type { InstalledMcpFolders, VerifiedMcpPackage } from "../marketplace/app/mcp-installer.js";
@@ -520,6 +521,8 @@ export class McpClient {
   }
 
   async connect(signal?: AbortSignal, options?: { requireVerifiedCleanup?: boolean; requested?: boolean; hostChoice?: { owner: () => boolean; image: string } }): Promise<void> {
+    const searchPath = this.config.transport === "stdio" ? programSearchPathPending() : undefined;
+    if (searchPath) await searchPath;
     signal?.throwIfAborted();
     const verifyCleanup = signal !== undefined || options?.requireVerifiedCleanup === true;
 
@@ -2006,6 +2009,7 @@ class StdioTransport implements McpTransport {
       USERPROFILE: process.env.USERPROFILE,
       APPDATA: process.env.APPDATA,
       LANG: process.env.LANG,
+      LC_CTYPE: process.env.LC_CTYPE,
     }, holderEnv);
     const cwd = this.config.cwd ?? this.config.sandboxRoot;
     if (this.config.sandboxEnabled !== undefined) {

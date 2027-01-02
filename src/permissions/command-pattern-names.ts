@@ -1,6 +1,6 @@
 import { analyzeShell, type ShellCommand, type ShellWord, type ShellWordPart } from "../shared/shell-analysis.js";
 import { gitWordsWithoutTarget, wildcardFilePattern } from "../tools/shell-path-policy.js";
-import { parsePowerShellCommand, readPowerShellTextCommands } from "./rules/powershell-exfiltration.js";
+import { parsePowerShellCommand, powerShellStartedCommands } from "./rules/powershell-exfiltration.js";
 
 export interface CommandText { readonly command?: unknown; readonly powerShell?: boolean }
 
@@ -82,12 +82,13 @@ export function gitCommandWords({ command, powerShell }: CommandText): (string |
   };
   if (typeof command !== "string" || !/\bgit\b/iu.test(command)) return undefined;
   if (powerShell) {
-    const read = readPowerShellTextCommands(command);
-    if (!read) return [undefined];
+    const started = powerShellStartedCommands(parsePowerShellCommand(command));
+    if (!started) return [undefined];
     // `~` is the home folder only at the start of a word; the reader leaves every word with one open.
-    for (const words of read.commands) take(words.map(({ text, literal }) => ({
-      text, value: text.startsWith("~") ? undefined : literal ?? (/^[\w./\\~^-]+$/u.test(text) ? text : undefined),
-    })));
+    for (const { words, written } of started) take(words.map((literal, at) => {
+      const text = written?.[at] ?? literal ?? "";
+      return { text, value: text.startsWith("~") ? undefined : literal ?? (/^[\w./\\~^-]+$/u.test(text) ? text : undefined) };
+    }));
   } else readBash(command, false);
   return any ? found : undefined;
 }

@@ -80,6 +80,7 @@ export function tailnetObserverErrorText(code: string, t: (key: string) => strin
     case "tailnet-controller-command-port-unavailable":
       return t("tailnetObserver.errorControllerPort");
     case "tailnet-paired-sharing-runtime-unavailable":
+    case "tailnet-observer-start-failed":
       return t("tailnetObserver.errorPairedSharingRuntime");
     case "tailnet-observer-not-composed":
     case "tailnet-observer-stopped":
@@ -188,7 +189,9 @@ export function TailnetObserverSection({ api, onHostStateChanged }: TailnetObser
     const result = await api.tailnetObserver.snapshot();
     if (result.ok) {
       setSnapshot(result.snapshot);
-      setDraft(result.snapshot.saved);
+      // After a failed start nothing runs, so the switch says off. A blocked port keeps it: the next step there is another port.
+      const { saved: kept, listeningPort, lastStartError, portBlock } = result.snapshot;
+      setDraft({ ...kept, enabled: kept.enabled && (listeningPort !== null || lastStartError === null || portBlock !== null) });
       const saved = result.snapshot.saved.authorization;
       if (saved.kind === "app-capability") setCapabilityDraft(saved.capability);
       setFeedback(null);
@@ -225,6 +228,7 @@ export function TailnetObserverSection({ api, onHostStateChanged }: TailnetObser
       await refresh();
       onHostStateChanged?.();
     } else {
+      if (result.error === "tailnet-paired-sharing-runtime-unavailable") await refresh();
       setFeedback({ tone: "error", text: tailnetObserverErrorText(result.error, t) });
     }
     setBusy(false);
@@ -367,7 +371,7 @@ export function TailnetObserverSection({ api, onHostStateChanged }: TailnetObser
         </p>
       ) : null}
 
-      {snapshot.pairedSharingBootstrapFailed ? (
+      {snapshot.pairedSharingBootstrapFailed && startErrorText === null && feedback === null ? (
         <p className="mt-2 text-micro ave-mark-destructive" data-testid="tailnet-observer-pairing-failed">
           {t("tailnetObserver.pairedSharingBootstrapFailed")}
         </p>
@@ -453,7 +457,11 @@ export function TailnetObserverSection({ api, onHostStateChanged }: TailnetObser
           </span>
           <Switch
             checked={draft.pairedSharingEnabled}
-            onCheckedChange={(next: boolean) => patch({ pairedSharingEnabled: next })}
+            onCheckedChange={(next: boolean) => patch({
+              pairedSharingEnabled: next, controllerEnabled: next,
+              // The page for phones needs the pairing; left on, switching off would be refused.
+              ...(next ? {} : { webEnabled: false }),
+            })}
             disabled={busy}
             aria-label={t("tailnetObserver.pairedSharingLabel")}
             data-testid="tailnet-observer-paired-sharing"
@@ -461,25 +469,11 @@ export function TailnetObserverSection({ api, onHostStateChanged }: TailnetObser
         </div>
 
         <div className="flex items-center justify-between gap-4">
-          <span className="min-w-0 text-body-sm font-medium">
-            {t("tailnetObserver.controllerLabel")}
-          </span>
-          <Switch
-            checked={draft.controllerEnabled}
-            onCheckedChange={(next: boolean) => patch({ controllerEnabled: next })}
-            disabled={busy}
-            aria-label={t("tailnetObserver.controllerLabel")}
-            data-testid="tailnet-observer-controller"
-          />
-        </div>
-        <p className="text-micro text-muted-foreground">{t("tailnetObserver.controllerHint")}</p>
-
-        <div className="flex items-center justify-between gap-4">
           <span className="min-w-0 text-body-sm font-medium">{t("tailnetObserver.webLabel")}</span>
           <Switch
             checked={draft.webEnabled}
             onCheckedChange={(next: boolean) => patch({ webEnabled: next })}
-            disabled={busy || webOriginUnavailable}
+            disabled={busy || (webOriginUnavailable && !draft.webEnabled)}
             aria-label={t("tailnetObserver.webLabel")}
             data-testid="tailnet-observer-web"
           />

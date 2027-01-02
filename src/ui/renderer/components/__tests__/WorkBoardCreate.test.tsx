@@ -38,7 +38,7 @@ it("says in words that item numbers have run out, and stays open", async () => {
 it("says the number must be set back in both files, the work board file and the workflow run file, in each language", () => {
   // A new id is above the run file's floor and above every id the board file shows: a number left in either one keeps ids exhausted.
   expect(en["reasonCodes.work-item-ids-exhausted"]).toMatch(/until that number is set back in both files, the work board file and the workflow run file\.$/);
-  expect(ko["reasonCodes.work-item-ids-exhausted"]).toContain("작업 보드 파일과 워크플로 실행 파일 두 곳 모두에서 그 번호를 되돌리기 전까지는");
+  expect(ko["reasonCodes.work-item-ids-exhausted"]).toContain("업무 보드 파일과 워크플로 실행 파일 두 곳 모두에서 그 번호를 되돌리기 전까지는");
 });
 
 it("says in words that a damaged board file was left as it is, and stays open", async () => {

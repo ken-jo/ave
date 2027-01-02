@@ -3,11 +3,11 @@
 use super::{
     admission, checkpoint_retirement,
     handles::*,
-    recovery::unique_suffix,
     replace::{
         SessionDataOwner, home_and_user, open_directory, private_acl, regular, stamp,
         valid_session_id, verify_sessions,
     },
+    stage::StageKind,
 };
 use crate::{
     directory::{delete_on_close, discard_home_entry, link_home_entry, move_home_entry},
@@ -177,8 +177,7 @@ fn archive(
     };
     verify()?;
     if copy {
-        let tmp = ascii(&format!(".archive.{}.tmp", unique_suffix()?));
-        let stage = creation.private_stage(&folder, &tmp, false, REFUSED)?;
+        let stage = StageKind::Archive.create(&creation, &folder, false)?;
         let prepare = || -> Result<()> {
             require(delete_on_close(&stage, true))?;
             let mut buffer = vec![0; 1024 * 1024];

@@ -8,7 +8,9 @@ import fsPromises from "node:fs/promises";
 import { createHash } from "node:crypto";
 import * as windows from "../../main/windows-paths/query-core.js";
 import { setFixtureOwner } from "../../__tests__/support/fixture-owner.js";
-import { bindWindowsCheckpointRetirement, bindWindowsMetadataWrite, bindWindowsSessionWrite, setAveHomeConfigurationOwner } from "../../shared/ave-home-configuration-access.js";
+import { createCodeCheckpointEdit, createCodeCheckpointTurn } from "../../__tests__/support/code-checkpoint-turn.js";
+import * as undo from "../code-checkpoints.js";
+import { bindWindowsCheckpointRetirement, bindWindowsMetadataWrite, bindWindowsSessionDeletion, bindWindowsSessionWrite, restoreSessionInputOwner, sessionTurnOwnerPaused, setAveHomeConfigurationOwner } from "../../shared/ave-home-configuration-access.js";
 import { _resetAveHomePrivacyForTest, ensureAveHomePrivate, getWindowsConfigurationWriteSeal, requireAveHomeEffectSeal, setAveHomePrivacyAtBoot } from "../../shared/ave-home.js";
 import { sleep } from "../../shared/abortable-deadline.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -235,7 +237,7 @@ describe("SessionRepository", () => {
       expect(privacy.enforcement).toBe("win32-dacl");
       setAveHomePrivacyAtBoot(privacy);
       requireAveHomeEffectSeal();
-      setAveHomeConfigurationOwner({ hasSingleInstanceLock: () => true });
+      setAveHomeConfigurationOwner({ hasSingleInstanceLock: () => true, hasProfileReader: () => true });
       repository = new WindowsSessionRepository({ aveDir: dir });
       target = join(dir, "sessions", `${id}.jsonl`);
       core = new windows.WindowsQueryCore("unused", "", dir);
@@ -247,6 +249,62 @@ describe("SessionRepository", () => {
       setAveHomeConfigurationOwner(undefined);
       _resetAveHomePrivacyForTest();
       vi.unstubAllEnvs();
+    });
+
+    it.runIf(process.platform === "win32")("offers keyboard recovery only for a paused profile with a retained reader", () => {
+      vi.spyOn(core, "ownsProfile", "get").mockReturnValue(false);
+      const paused = vi.spyOn(core, "canResumeOnInput", "get").mockReturnValue(false);
+      expect(sessionTurnOwnerPaused()).toBe(false);
+      paused.mockReturnValue(true);
+      expect(sessionTurnOwnerPaused()).toBe(true);
+      setAveHomeConfigurationOwner({ hasSingleInstanceLock: () => false, hasProfileReader: () => false });
+      expect(sessionTurnOwnerPaused()).toBe(false);
+    });
+
+    it.runIf(process.platform === "win32")("binds a turn to the confirmed profile and the exact host that admitted it", () => {
+      const firstOwner = new AbortController();
+      const replacement = new AbortController();
+      const signal = vi.spyOn(core, "profileSignal", "get").mockReturnValue(firstOwner.signal);
+      const active = repository.turnOwnerSignal;
+      expect(active?.aborted).toBe(false);
+      firstOwner.abort();
+      expect(active?.aborted).toBe(true);
+      vi.spyOn(core, "ownsProfile", "get").mockReturnValue(false);
+      signal.mockReturnValue(replacement.signal);
+      expect(repository.turnOwnerSignal?.aborted).toBe(true);
+      vi.spyOn(core, "ownsProfile", "get").mockReturnValue(true);
+      const next = repository.turnOwnerSignal;
+      expect(next?.aborted).toBe(false);
+      setAveHomeConfigurationOwner(undefined);
+      expect(next?.aborted).toBe(true);
+      expect(repository.turnOwnerSignal?.aborted).toBe(true);
+      expect(replacement.signal.aborted).toBe(false);
+      setAveHomeConfigurationOwner({ hasSingleInstanceLock: () => true, hasProfileReader: () => false });
+      expect(repository.turnOwnerSignal?.aborted).toBe(true);
+    });
+
+    it.runIf(process.platform === "win32").each(["recovered", "replaced", "unchanged", "refused"])("binds unsent input only after the same host restores its profile (%s)", async outcome => {
+      const host = { hasSingleInstanceLock: () => true, hasProfileReader: () => true };
+      setAveHomeConfigurationOwner(host);
+      const held = vi.spyOn(core, "ownsProfile", "get").mockReturnValue(false);
+      const epoch = vi.spyOn(core, "profileEpoch", "get").mockReturnValue(1);
+      const next = new AbortController();
+      vi.spyOn(core, "profileSignal", "get").mockReturnValue(next.signal);
+      vi.spyOn(core, "recoverForInput").mockImplementation(async () => {
+        if (outcome === "refused") return false;
+        if (outcome === "replaced") setAveHomeConfigurationOwner({ ...host });
+        if (outcome !== "unchanged") epoch.mockReturnValue(2);
+        held.mockReturnValue(true);
+        return true;
+      });
+      if (outcome !== "recovered") {
+        await expect(restoreSessionInputOwner(() => {})).rejects.toThrow();
+        return;
+      }
+      const signal = await restoreSessionInputOwner(() => {});
+      expect(signal.aborted).toBe(false);
+      next.abort();
+      expect(signal.aborted).toBe(true);
     });
 
     it.runIf(process.platform === "win32")("checks the complete catalog and binds the shared ranking to its owner", async () => {
@@ -607,6 +665,155 @@ describe("SessionRepository", () => {
       await expect(repository.markMainActiveFresh()).rejects.toThrow("unconfirmed");
       expect(write).toHaveBeenCalledTimes(2);
       expect(repository.loadMainActiveSessionState()).toEqual(state);
+    });
+
+    it.runIf(process.platform === "win32").each(["session", "metadata"])(
+      "preserves damaged %s bytes through the bound folder with no in-band file payload", async kind => {
+        const session = "aaaaaaaa-1111-2222-3333-444444444444";
+        const path = join(dir, "sessions", session + (kind === "session" ? ".jsonl" : ".meta.json"));
+        const folder = join(dir, "sessions", session);
+        const firstCopy = join(folder, kind === "session" ? "original.damaged-jsonl" : "record.damaged.bak");
+        const damaged = Buffer.from(`{"content":"${"x".repeat(128 * 1024)}`);
+        const existing = Buffer.from(damaged);
+        existing[existing.length - 1] = 0;
+        writeFileSync(path, damaged);
+        mkdirSync(folder, { recursive: true });
+        writeFileSync(firstCopy, existing);
+        let source: string | undefined;
+        const write = mockSessionWrites().mockImplementation(async (message, grant, _signal, _deadline, check) => {
+          check?.();
+          const [name, , , directory, id, ...fields] = message.split("\n");
+          expect(directory).toBeTruthy();
+          expect(id).toBe(session);
+          if (name === `${kind}-copy-v1`) {
+            const [child, slot, original, target, size, hash] = fields;
+            expect(fields).toHaveLength(6);
+            expect(child).toBeTruthy();
+            expect(original).toBeTruthy();
+            expect([slot, target, size, hash]).toEqual(["2", "", String(damaged.length), createHash("sha256").update(damaged).digest("base64")]);
+            expect(existsSync(`${firstCopy}.2`)).toBe(false);
+            source = original;
+            grant();
+            writeFileSync(`${firstCopy}.2`, readFileSync(path), { flag: "wx" });
+          } else {
+            expect(name).toBe(`${kind}-v1`);
+            expect(fields[0]).toBe(source);
+            expect(readFileSync(`${firstCopy}.2`).equals(damaged)).toBe(true);
+            grant();
+            writeFileSync(path, fields.slice(3).join("\n"));
+          }
+          return "C";
+        });
+        if (kind === "session") await repository.saveSession(session, [first]);
+        else await repository.replaceDamagedMetadata(session);
+        expect(write).toHaveBeenCalledTimes(2);
+        expect(readFileSync(firstCopy).equals(existing)).toBe(true);
+        expect(readFileSync(path).equals(damaged)).toBe(false);
+      });
+
+    it.runIf(process.platform === "win32").each(["session", "metadata"])(
+      "does not overwrite the damaged %s if its recovery grant is lost", async kind => {
+        const session = "aaaaaaaa-1111-2222-3333-444444444444";
+        const path = join(dir, "sessions", session + (kind === "session" ? ".jsonl" : ".meta.json"));
+        const backup = join(dir, "sessions", session, kind === "session" ? "original.damaged-jsonl" : "record.damaged.bak");
+        writeFileSync(path, "{broken");
+        const write = mockSessionWrites().mockImplementation(async (_message, grant) => {
+          grant();
+          throw new Error("lost");
+        });
+        const save = kind === "session" ? repository.saveSession(session, [first]) : repository.replaceDamagedMetadata(session);
+        await expect(save).rejects.toThrow();
+        expect(write).toHaveBeenCalledTimes(1);
+        expect(write.mock.calls[0][0].split("\n")[0]).toBe(`${kind}-copy-v1`);
+        expect(readFileSync(path, "utf8")).toBe("{broken");
+        expect(existsSync(backup)).toBe(false);
+      });
+
+    it.runIf(process.platform === "win32")("rejects an identical recovery copy behind a replaced session folder", async () => {
+      const session = "aaaaaaaa-1111-2222-3333-444444444444";
+      const path = join(dir, "sessions", `${session}.meta.json`);
+      const folder = join(dir, "sessions", session);
+      const other = join(temp, "other");
+      mkdirSync(other);
+      writeFileSync(path, "{broken");
+      writeFileSync(join(other, "record.damaged.bak"), "{broken");
+      const write = mockSessionWrites();
+      await fsPromises.symlink(other, folder, "junction");
+      try {
+        await expect(repository.replaceDamagedMetadata(session)).rejects.toThrow();
+        expect(write).not.toHaveBeenCalled();
+        expect(readFileSync(path, "utf8")).toBe("{broken");
+        expect(readFileSync(join(other, "record.damaged.bak"), "utf8")).toBe("{broken");
+      } finally {
+        await fsPromises.unlink(folder);
+      }
+    });
+
+    it.runIf(process.platform === "win32")("backs up damaged active state through the owner before replacing the same source", async () => {
+      const path = join(dir, "sessions", ".active-session.json");
+      const first = `${path}.damaged.bak`;
+      const second = `${first}.2`;
+      const damaged = Buffer.from([0xff, 0, 0x7b]);
+      writeFileSync(path, damaged);
+      writeFileSync(first, "keep");
+      let source: string | undefined;
+      const write = mockSessionWrites().mockImplementation(async (message, grant, _signal, _deadline, check) => {
+        check?.();
+        const [kind, , , parent, ...fields] = message.split("\n");
+        expect(parent).toBeTruthy();
+        if (kind === "active-copy-v1") {
+          const [slot, prior, target, size, hash] = fields;
+          expect(fields).toHaveLength(5);
+          expect([slot, target, size, hash]).toEqual(["2", "", "3", createHash("sha256").update(damaged).digest("base64")]);
+          expect(prior).toBeTruthy();
+          source = prior;
+          expect(existsSync(second)).toBe(false);
+          grant();
+          writeFileSync(second, readFileSync(path), { flag: "wx" });
+        } else {
+          expect(kind).toBe("active-v1");
+          expect(fields[0]).toBe(source);
+          expect(readFileSync(second)).toEqual(damaged);
+          grant();
+          writeFileSync(path, fields.slice(3).join("\n"));
+        }
+        return "C";
+      });
+      await repository.markMainActiveFresh();
+      expect(write).toHaveBeenCalledTimes(2);
+      expect(readFileSync(first, "utf8")).toBe("keep");
+      expect(repository.loadMainActiveSessionState()?.mainActiveMode).toBe("fresh");
+    });
+
+    it.runIf(process.platform === "win32")("reuses an identical active recovery copy without asking for a second publication", async () => {
+      const path = join(dir, "sessions", ".active-session.json");
+      const backup = `${path}.damaged.bak`;
+      writeFileSync(path, "{broken");
+      writeFileSync(backup, "{broken");
+      const write = mockSessionWrites().mockImplementation(async (message, grant) => {
+        expect(message.startsWith("active-v1\n")).toBe(true);
+        grant();
+        writeFileSync(path, message.split("\n").slice(7).join("\n"));
+        return "C";
+      });
+      await repository.markMainActiveFresh();
+      expect(write).toHaveBeenCalledTimes(1);
+      expect(readFileSync(backup, "utf8")).toBe("{broken");
+      expect(existsSync(`${backup}.2`)).toBe(false);
+    });
+
+    it.runIf(process.platform === "win32")("keeps the original after an uncertain active recovery grant without a local retry", async () => {
+      const path = join(dir, "sessions", ".active-session.json");
+      writeFileSync(path, "{broken");
+      const write = mockSessionWrites().mockImplementation(async (message, grant) => {
+        expect(message.startsWith("active-copy-v1\n")).toBe(true);
+        grant();
+        throw new Error("lost");
+      });
+      await expect(repository.markMainActiveFresh()).rejects.toThrow("unconfirmed");
+      expect(write).toHaveBeenCalledTimes(1);
+      expect(readFileSync(path, "utf8")).toBe("{broken");
+      expect(existsSync(`${path}.damaged.bak`)).toBe(false);
     });
 
     it.runIf(process.platform === "win32")("serializes native touch and never bumps a transcript after grant refusal", async () => {
@@ -1441,9 +1648,32 @@ describe("SessionRepository", () => {
       expect(readFileSync(target, "utf8")).toContain("summary");
     });
 
-    it.runIf(process.platform === "win32").each(["commit", "refuse", "lost receipt"])("delegates deletion once with the transcript last on %s", async phase => {
+    it.runIf(process.platform === "win32").each(["commit", "refuse", "lost receipt", "ledger failure"])("delegates deletion once with the transcript last on %s", async phase => {
+      const projectFile = join(temp, "before.txt");
+      writeFileSync(projectFile, "undo contents");
+      await createCodeCheckpointTurn(() => id)("turn", createCodeCheckpointEdit(() => projectFile));
+      const ledger = join(dir, "code-checkpoints", "turns.json");
+      const originalLedger = readFileSync(ledger, "utf8");
+      const image = join(dir, "code-checkpoints", JSON.parse(originalLedger).turns[0].changes[0].before);
+      const originalImage = readFileSync(image, "utf8");
+      const expectUndo = () => {
+        expect(readFileSync(ledger, "utf8")).toBe(originalLedger);
+        expect(readFileSync(image, "utf8")).toBe(originalImage);
+      };
       const checkpoints = join(dir, "sessions", ".checkpoints");
-      mkdirSync(checkpoints, { recursive: true });
+      const folder = join(checkpoints, id);
+      const snapshot = join(folder, "1.jsonl");
+      mkdirSync(folder, { recursive: true });
+      writeFileSync(snapshot, "original");
+      const artifacts = join(dir, "sessions", id);
+      const diffs = join(dir, "diff-cache", id);
+      const held = join(dir, "safety-filter", createHash("sha256").update(id).digest("hex").slice(0, 32));
+      for (const path of [artifacts, diffs, held]) mkdirSync(path, { recursive: true });
+      const journal = join(artifacts, "turn-inflight.json");
+      const diff = join(diffs, "tool.json");
+      const record = join(held, "12345678-1234-1234-1234-123456789abc.json");
+      for (const path of [journal, diff, record]) writeFileSync(path, "retained");
+      if (phase === "refuse") writeFileSync(join(artifacts, "unexpected"), "unrelated");
       const transfer = join(checkpoints, `${id}.transfer`);
       const metadata = join(dir, "sessions", `${id}.meta.json`);
       const marker = join(dir, "sessions", `.${id}.deleted`);
@@ -1467,26 +1697,216 @@ describe("SessionRepository", () => {
           }
           return "C";
         }
-        expect([fields[0], fields[4], fields.length]).toEqual(["session-delete-v1", id, 10]);
-        for (const index of [5, 7, 8, 9]) expect(fields[index]).toMatch(/^0x[\da-f]{16}:0x[\da-f]{32}:0x[\da-f]{16}$/u);
+        expect([fields[0], fields[4], fields.length]).toEqual(["session-delete-v2", id, 17]);
+        for (const index of [5, 7, 8, 9, 10, 11, 12, 14, 16]) expect(fields[index]).toMatch(/^0x[\da-f]{16}:0x[\da-f]{32}:0x[\da-f]{16}$/u);
+        for (const index of [6, 13, 15]) expect(fields[index]).toMatch(/^0x[\da-f]{16}:0x[\da-f]{32}$/u);
+        for (const path of [journal, diff, record]) expect(readFileSync(path, "utf8")).toBe("retained");
+        expect(readFileSync(snapshot, "utf8")).toBe("original");
         expect(readFileSync(marker, "utf8")).toBe("true\n");
-        if (phase === "refuse") throw new Error("refused");
+        expectUndo();
+        if (phase === "refuse") {
+          expect(readFileSync(join(artifacts, "unexpected"), "utf8")).toBe("unrelated");
+          throw new Error("refused");
+        }
         grant();
-        for (const path of [transfer, metadata, target]) renameSync(path, `${path}.removed`);
+        for (const path of [diffs, held, folder, artifacts, transfer, metadata, target]) renameSync(path, `${path}.removed`);
         if (phase === "lost receipt") throw new Error("lost");
         return "C";
       });
+      if (phase === "ledger failure") vi.spyOn(undo, "deleteCodeCheckpoints").mockRejectedValueOnce(new Error("ledger locked"));
       const deletion = repository.deleteSession(id);
       if (phase === "commit") await deletion;
       else if (phase === "refuse") await expect(deletion).rejects.toThrow("refused");
+      else if (phase === "ledger failure") await expect(deletion).rejects.toThrow("ledger locked");
       else await expect(deletion).rejects.toMatchObject({ code: "AVE_RENAME_UNCONFIRMED" });
       const requests = replace.mock.calls.map(([message]) => message.split("\n"));
       expect(requests.map(([kind]) => kind)).toEqual(phase === "refuse"
-        ? ["session-marker-v1", "session-delete-v1", "session-marker-v1"]
-        : ["session-marker-v1", "session-delete-v1"]);
+        ? ["session-marker-v1", "session-delete-v2", "session-marker-v1"]
+        : ["session-marker-v1", "session-delete-v2"]);
       if (phase === "refuse") expect(requests[2][6]).toBe(requests[1][5]);
       expect(existsSync(marker)).toBe(phase !== "refuse");
-      for (const path of [transfer, metadata, target]) expect(existsSync(path)).toBe(phase === "refuse");
+      for (const path of [journal, diff, record, snapshot, transfer, metadata, target]) expect(existsSync(path)).toBe(phase === "refuse");
+      if (phase !== "commit") expectUndo();
+      if (phase === "refuse") {
+        expect(readFileSync(target, "utf8")).toBe(`${JSON.stringify(first)}\n`);
+        return;
+      }
+      if (phase !== "commit") {
+        expect(repository.wasSessionDeleted(id)).toBe(true);
+        replace.mockImplementation(async (message, grant) => {
+          const fields = message.split("\n");
+          expect(fields[4]).toBe(id);
+          if (fields[0] === "session-marker-v1") {
+            if (fields[5] === "clear") {
+              expect(existsSync(image)).toBe(false);
+              grant();
+              renameSync(marker, `${marker}.cleared`);
+              return "C";
+            }
+            expect(fields[5]).toBe("mark");
+            expect(fields[6]).not.toBe("");
+            expect(fields[7]).toBe("");
+          } else {
+            expect(fields[0]).toBe("session-delete-v2");
+            expect(fields[9]).toBe("");
+          }
+          expectUndo();
+          grant();
+          return "C";
+        });
+        const restarted = new WindowsSessionRepository({ aveDir: dir });
+        try {
+          await expect(restarted.recoverSessionDeletion(id)).resolves.toBe(true);
+          expect(existsSync(marker)).toBe(true);
+          await restarted.pruneSessionDeletionMarkers(new Set(), id);
+          expect(existsSync(marker)).toBe(false);
+        } finally { restarted.closeSearchIndex(); }
+      }
+      expect(JSON.parse(readFileSync(ledger, "utf8")).turns).toEqual([]);
+      expect(existsSync(image)).toBe(false);
+    });
+
+    it.runIf(process.platform === "win32")("keeps the deletion intent when undo cleanup fails before the first transcript", async () => {
+      const marker = join(dir, "sessions", `.${id}.deleted`);
+      const replace = mockSessionWrites().mockImplementation(async (message, grant) => {
+        const fields = message.split("\n");
+        if (fields[0] === "session-marker-v1") {
+          expect(fields[5]).toBe("mark");
+          expect(fields[7]).toBe("");
+          grant();
+          writeFileSync(marker, "true\n", { flag: "wx" });
+        } else {
+          expect(fields[0]).toBe("session-delete-v2");
+          expect(fields[9]).toBe("");
+          grant();
+        }
+        return "C";
+      });
+      vi.spyOn(undo, "deleteCodeCheckpoints").mockRejectedValueOnce(new Error("ledger locked"));
+      await expect(repository.deleteSession(id)).rejects.toThrow("ledger locked");
+      expect(replace).toHaveBeenCalledTimes(2);
+      expect(repository.wasSessionDeleted(id)).toBe(true);
+      expect(readFileSync(marker, "utf8")).toBe("true\n");
+    });
+
+    function checkpointDeletion() {
+      const remove = bindWindowsSessionDeletion(dir, id);
+      if (!remove) throw new Error("Missing session deletion authority");
+      return remove;
+    }
+
+    it.runIf(process.platform === "win32")("reclaims expired checkpoint leases without creating missing snapshots before deletion", async () => {
+      const folder = join(dir, "sessions", ".checkpoints", id);
+      const snapshot = join(folder, "1.jsonl");
+      const missing = join(folder, "2.jsonl");
+      mkdirSync(folder, { recursive: true });
+      writeFileSync(snapshot, "history");
+      const staged = [join(folder, ".session.0123456789ab4def8123456789abcdef.tmp"),
+        join(folder, ".archive.123456789abc4defa123456789abcdef.tmp")];
+      for (const file of staged) writeFileSync(file, "partial");
+      for (const lock of [`${snapshot}.lock`, `${missing}.lock`]) {
+        mkdirSync(lock);
+        utimesSync(lock, 946684800, 946684800);
+      }
+      const write = mockSessionWrites().mockImplementation(async (message, grant, _signal, _deadline, check) => {
+        check?.();
+        const fields = message.split("\n");
+        expect(fields[0]).toBe("session-delete-v2");
+        const info = windowsHandleMetadata(folder, true);
+        if (!info) throw new Error("Missing checkpoint directory evidence");
+        expect(fields[10]).toBe([info.volumeSerial, info.fileId, info.changeTime].join(":"));
+        expect(existsSync(`${snapshot}.lock`)).toBe(false);
+        expect(existsSync(`${missing}.lock`)).toBe(false);
+        expect(existsSync(missing)).toBe(false);
+        expect(readFileSync(snapshot, "utf8")).toBe("history");
+        for (const file of staged) expect(readFileSync(file, "utf8")).toBe("partial");
+        grant();
+        return "C";
+      });
+      await checkpointDeletion()();
+      expect(write).toHaveBeenCalledOnce();
+    });
+
+    it.runIf(process.platform === "win32")("leaves unknown files for owner validation after checkpoint lease recovery", async () => {
+      const folder = join(dir, "sessions", ".checkpoints", id);
+      const lease = join(folder, "1.jsonl.lock");
+      const unrelated = join(folder, "unknown.txt");
+      mkdirSync(lease, { recursive: true });
+      utimesSync(lease, 946684800, 946684800);
+      writeFileSync(unrelated, "mine");
+      const write = mockSessionWrites().mockRejectedValue(new Error("Unrecognized checkpoint file"));
+      await expect(checkpointDeletion()()).rejects.toThrow();
+      expect(write).toHaveBeenCalledOnce();
+      expect(existsSync(lease)).toBe(false);
+      expect(readFileSync(unrelated, "utf8")).toBe("mine");
+    });
+
+    it.runIf(process.platform === "win32").each(["fresh", "renewed", "unknown", "nonempty", "junction", "new snapshot", "replaced snapshot", "owner lost"])(
+      "does not approve deletion after an unsafe checkpoint lease (%s)", async mode => {
+        const folder = join(dir, "sessions", ".checkpoints", id);
+        const snapshot = join(folder, "1.jsonl");
+        const lease = join(folder, mode === "unknown" ? "01.jsonl.lock" : "2.jsonl.lock");
+        const unrelated = join(temp, "unrelated");
+        mkdirSync(folder, { recursive: true });
+        writeFileSync(snapshot, "history");
+        if (mode === "junction") {
+          mkdirSync(unrelated);
+          utimesSync(unrelated, 946684800, 946684800);
+          await fsPromises.symlink(unrelated, lease, "junction");
+        } else {
+          mkdirSync(lease);
+          if (mode === "nonempty") writeFileSync(join(lease, "keep"), "mine");
+          if (mode !== "fresh") utimesSync(lease, 946684800, 946684800);
+        }
+        const write = mockSessionWrites();
+        try {
+          const remove = checkpointDeletion()();
+          if (mode === "renewed") utimesSync(lease, new Date(), new Date());
+          if (mode === "new snapshot") writeFileSync(join(folder, "3.jsonl"), "late");
+          if (mode === "replaced snapshot") {
+            renameSync(snapshot, join(temp, "prior.jsonl"));
+            writeFileSync(snapshot, "later");
+          }
+          if (mode === "owner lost") vi.spyOn(core, "ownsProfile", "get").mockReturnValue(false);
+          await expect(remove).rejects.toThrow();
+          expect(write).not.toHaveBeenCalled();
+          expect(existsSync(join(folder, "2.jsonl"))).toBe(false);
+          expect(readFileSync(snapshot, "utf8")).toBe(mode === "replaced snapshot" ? "later" : "history");
+          if (mode !== "new snapshot" && mode !== "replaced snapshot") expect(existsSync(lease)).toBe(true);
+          if (mode === "nonempty") expect(readFileSync(join(lease, "keep"), "utf8")).toBe("mine");
+          if (mode === "new snapshot") expect(readFileSync(join(folder, "3.jsonl"), "utf8")).toBe("late");
+        } finally {
+          if (mode === "junction") await fsPromises.unlink(lease);
+        }
+      });
+
+    it.runIf(process.platform === "win32")("rejects a checkpoint junction before deleting any artifacts", async () => {
+      const sessions = join(dir, "sessions");
+      const marker = join(sessions, `.${id}.deleted`);
+      const checkpoints = join(sessions, ".checkpoints");
+      const folder = join(checkpoints, id);
+      const unrelated = join(temp, "unrelated");
+      mkdirSync(unrelated);
+      mkdirSync(checkpoints, { recursive: true });
+      writeFileSync(join(unrelated, "1.jsonl"), "history");
+      writeFileSync(target, "original");
+      await fsPromises.symlink(unrelated, folder, "junction");
+      try {
+        const replace = mockSessionWrites().mockImplementation(async (message, grant) => {
+          const fields = message.split("\n");
+          expect(fields[0]).toBe("session-marker-v1");
+          grant();
+          if (fields[5] === "mark") writeFileSync(marker, "true\n", { flag: "wx" });
+          else renameSync(marker, `${marker}.cleared`);
+          return "C";
+        });
+        await expect(repository.deleteSession(id)).rejects.toThrow("Unverified journal directory");
+        expect(replace.mock.calls.map(([message]) => message.split("\n")[5])).toEqual(["mark", "clear"]);
+        expect(readFileSync(target, "utf8")).toBe("original");
+        expect(readFileSync(join(folder, "1.jsonl"), "utf8")).toBe("history");
+      } finally {
+        await fsPromises.unlink(folder);
+      }
     });
 
     it.runIf(process.platform === "win32")("blocks deletion when permission to publish the marker is withdrawn", async () => {
@@ -1530,6 +1950,58 @@ describe("SessionRepository", () => {
       expect(existsSync(marker)).toBe(false);
       if (phase === "recover") expect(readFileSync(target, "utf8")).toBe("interrupted");
     });
+
+    it.runIf(process.platform === "win32").each(["replacement", "owner loss", "refused", "inline", "stream"])(
+      "publishes a compact snapshot only through the original writer (%s)", async phase => {
+        const folder = join(dir, "sessions", ".checkpoints", id);
+        mkdirSync(folder, { recursive: true });
+        const path = join(folder, "3.jsonl");
+        const prior = '{"before":true}\n';
+        if (phase !== "stream") writeFileSync(path, prior);
+        const epoch = vi.spyOn(core, "profileEpoch", "get").mockReturnValue(1);
+        const row = phase === "stream" ? { ...first, content: "a".repeat(1024 * 1024) } : first;
+        class Store extends WindowsSessionRepository {
+          protected override async prepareSessionMessagesForDisk(session: string, messages: unknown[]) {
+            const result = await super.prepareSessionMessagesForDisk(session, messages);
+            if (phase === "replacement") {
+              renameSync(path, join(folder, "before.jsonl"));
+              writeFileSync(path, "other");
+            }
+            if (phase === "owner loss") epoch.mockReturnValue(2);
+            return result;
+          }
+        }
+        const store = new Store({ aveDir: dir });
+        const replace = mockSessionWrites().mockImplementation(async (message, grant, _signal, _limit, before, upload) => {
+          before?.();
+          const [kind, sid, root, sessions, session, checkpoints, child, num, old, size, hash, ...body] = message.split("\n");
+          expect(kind).toBe(phase === "stream" ? "snapshot-stream-v1" : "snapshot-v1");
+          expect([sid, root, sessions, checkpoints, child].every(Boolean)).toBe(true);
+          expect([session, num, !!old]).toEqual([id, "3", phase !== "stream"]);
+          const lines = upload ?? body.join("\n");
+          expect(JSON.parse(lines)).toMatchObject(row);
+          expect(size).toBe(String(Buffer.byteLength(lines)));
+          expect(hash).toBe(createHash("sha256").update(lines).digest("base64"));
+          if (phase === "refused") throw new Error("refused");
+          grant();
+          writeFileSync(path, lines);
+          return "C";
+        });
+        try {
+          const result = store.saveCheckpointSnapshot(id, 3, [row]);
+          if (phase === "inline" || phase === "stream") {
+            await result;
+            expect(JSON.parse(readFileSync(path, "utf8"))).toMatchObject(row);
+          } else {
+            await expect(result).rejects.toThrow();
+            expect(readFileSync(path, "utf8")).toBe(phase === "replacement" ? "other" : prior);
+          }
+          expect(replace).toHaveBeenCalledTimes(phase === "replacement" || phase === "owner loss" ? 0 : 1);
+        } finally {
+          store.closeSearchIndex();
+        }
+      },
+    );
 
     it.runIf(process.platform === "win32")("preserves the bound snapshot when the core refuses retirement", async () => {
       const folder = join(dir, "sessions", ".checkpoints", id);
@@ -1923,7 +2395,10 @@ describe("SessionRepository", () => {
     expect(metadataIfReadable(reopened.readSessionMetadataStrict(sessionId))).toMatchObject({ sessionKind: "main", title: "Saved conversation" });
     expect(reopened.listSessions()).toMatchObject([{ id: sessionId, title: "Saved conversation" }]);
 
+    await reopened.saveCheckpointSnapshot(sessionId, 1, [first]);
+    expect(reopened.loadCheckpointSnapshot(sessionId, 1)).toEqual([first]);
     await reopened.deleteSession(sessionId);
+    expect(reopened.loadCheckpointSnapshot(sessionId, 1)).toBeNull();
     expect(repository.loadSession(sessionId)).toBeNull();
     expect(metadataIfReadable(repository.readSessionMetadataStrict(sessionId))).toBeNull();
     expect(repository.listSessions()).toEqual([]);

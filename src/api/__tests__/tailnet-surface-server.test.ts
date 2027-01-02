@@ -1,6 +1,7 @@
 import { testSurface } from "../../__tests__/support/approval-surface.js";
 import { AskUserQuestionGate } from "../../main/ask-user-question-gate.js";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import * as owners from "../../shared/ave-home-configuration-access.js";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { Agent as HttpAgent, request as httpRequest } from "node:http";
 import { reserveTailnetFixturePort } from "../../__tests__/support/tailnet-fixture-port.js";
 import { createRequire } from "node:module";
@@ -22,7 +23,9 @@ import {
 import { TailnetControllerReceiptStore } from "../tailnet-controller-receipt-store.js";
 import { createPlatformConversationTimeline } from "../../engine/conversation-platform-protocol.js";
 import { createSharedConversationProjectionStore } from "../../engine/shared-conversation-projection.js";
-import type { ConversationCommandPort } from "../../main/conversation-command-port.js";
+import { createConversationCommandPort, type ConversationCommandPort } from "../../main/conversation-command-port.js";
+import { createConversationSurfaceRuntime } from "../../engine/conversation-surface-runtime.js";
+import type { IpcDeps } from "../../ipc/types.js";
 import type { TailnetPairedShareAuthorizer } from "../../main/tailnet-paired-share-authorizer.js";
 import type { TailnetAuthorization } from "../../shared/tailnet-observer-config.js";
 import { unavailableSecretEncryption } from "../../__tests__/support/host-runtime.js";
@@ -1263,6 +1266,147 @@ describe("Tailnet observer HTTP boundary", () => {
     expect(response.status).toBe(503);
     expect(await response.json()).toMatchObject({ error: "receipt-unavailable" });
     expect(submit).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["native", false], ["web", false], ["native", true], ["web", true],
+  ] as const)("keeps the %s image and receipt retryable until turn admission (paused=%s)", async (transport, paused) => {
+    const state = vi.spyOn(owners, "sessionTurnOwnerPaused").mockReturnValue(paused);
+    onTestFinished(() => { state.mockRestore(); });
+    const registration = deferred<boolean>();
+    const started = deferred<void>();
+    const duplicate = deferred<void>();
+    const completion = deferred<void>();
+    const receipts = createReceiptStore();
+    const reserve = receipts.reserve.bind(receipts);
+    vi.spyOn(receipts, "reserve").mockImplementation(async (...args) => {
+      const receipt = await reserve(...args);
+      if (receipt.kind === "duplicate") duplicate.resolve();
+      return receipt;
+    });
+    const submit = vi.fn()
+      // A disabled core can still refuse an image synchronously.
+      .mockReturnValueOnce({ refused: "attachment-while-running", completion: Promise.resolve() })
+      .mockImplementationOnce(() => {
+        started.resolve();
+        return { admitted: registration.promise, completion: Promise.resolve({ ok: false }) };
+      })
+      .mockReturnValueOnce({ admitted: Promise.resolve(true), completion: completion.promise });
+    const { server } = await fixture({
+      pairedSharing: pairedSharing({ observe: true, control: true }).authorizer,
+      controllerCommandPort: { execute: vi.fn(), submit } as unknown as ConversationCommandPort,
+      controllerReceiptStore: receipts,
+      ...(transport === "web" ? { web: { origin: WEB_ORIGIN } } : {}),
+    });
+    const session = transport === "web" ? await openWebSession(server, tailnetRoleHeaders(["observer", "controller"])) : undefined;
+    const snapshot = await fetch(url(server, "/tailnet/v1/status"), { headers: observerHeaders() });
+    const scope = (await snapshot.json() as { conversation: { scope: string } }).conversation.scope;
+    const headers = session ? webSessionHeaders(session.cookieToken, session.csrfToken, ["controller"]) : controllerHeaders();
+    const upload = await fetch(url(server, session ? "/tailnet/v3/web/attachments" : "/tailnet/v3/attachments"), {
+      method: "POST", headers: { ...headers, "content-type": "image/png", "x-ave-tailnet-scope": scope }, body: PNG,
+    });
+    const attachment = (await upload.json() as { attachment: { id: string } }).attachment;
+    const send = () => fetch(url(server, session ? "/tailnet/v2/web/commands" : "/tailnet/v1/commands"), {
+      method: "POST", headers: { ...headers, "content-type": "application/json" },
+      body: JSON.stringify({ id: "retry-pending-image-0001", type: "conversation.send", input: "read image", attachmentIds: [attachment.id], scope }),
+    });
+    expect(await (await send()).json()).toMatchObject({ error: "attachment-while-running" });
+    const first = send();
+    await started.promise;
+    const retry = send();
+    await duplicate.promise;
+    registration.resolve(false);
+    for (const reply of await Promise.all([first, retry])) {
+      expect(reply.status).toBe(503);
+      expect(await reply.json()).toEqual({ ok: false, error: paused ? "session-owner-paused" : "receipt-unavailable" });
+    }
+    // A successful registration, not the end of the answer, releases the response.
+    const accepted = await send();
+    expect(accepted.status).toBe(202);
+    expect(await accepted.json()).toMatchObject({ accepted: true });
+    expect(submit).toHaveBeenCalledTimes(3);
+    completion.resolve();
+  });
+
+  it("preserves uncertain reservations and acknowledges queued messages without waiting for execution", async () => {
+    const pending = deferred<void>();
+    const submit = vi.fn()
+      .mockImplementationOnce(() => ({ admitted: Promise.reject(new Error("lost reply")), completion: Promise.reject(new Error("lost turn")) }))
+      .mockReturnValueOnce({ waiting: true, completion: pending.promise });
+    const { server } = await fixture({ controllerCommandPort: { submit, execute: vi.fn() } as unknown as ConversationCommandPort });
+    const snapshot = await fetch(url(server, "/tailnet/v1/status"), { headers: observerHeaders() });
+    const scope = (await snapshot.json() as { conversation: { scope: string } }).conversation.scope;
+    const send = (id: string) => fetch(url(server, "/tailnet/v1/commands"), {
+      method: "POST", headers: { ...controllerHeaders(), "content-type": "application/json" },
+      body: JSON.stringify({ id, type: "conversation.send", input: "hello", scope }),
+    });
+    for (let i = 0; i < 2; i++) {
+      const reply = await send("uncertain-command-0001");
+      expect(reply.status).toBe(409);
+      expect(await reply.json()).toEqual({ ok: false, error: "command-outcome-unknown" });
+    }
+    const queued = await send("queued-command-0002");
+    expect(await queued.json()).toMatchObject({ accepted: true, waiting: true });
+    expect(submit).toHaveBeenCalledTimes(2);
+    pending.resolve();
+  });
+
+  it.each(["revoked", "deleted", "stopped"] as const)("does not acknowledge an image when the reserved turn is %s before entry", async (reason) => {
+    const sharing = pairedSharing({ observe: true, control: true });
+    const runtime = createConversationSurfaceRuntime();
+    const finish = deferred<void>();
+    const runTurn = vi.fn(async () => {
+      await finish.promise;
+      return { text: "done", toolCalls: [], route: "default", stopReason: "end_turn" };
+    });
+    let deleted = false;
+    const commandPort = createConversationCommandPort({
+      conversationLoop: {
+        getSessionId: () => CONVERSATION_ID,
+        getSessionKind: () => "main",
+        holdsDeletedSession: () => deleted,
+        getHistory: () => [],
+        runTurn,
+      },
+      settingsService: { get: () => ({ piiRedactEnabled: false }) },
+      memoryManager: { sessions: { markMainActiveResume: vi.fn() } },
+    } as unknown as IpcDeps, runtime);
+    const release = runtime.activity.onTurnAcquired(() => {
+      if (reason === "revoked") sharing.revoke();
+      if (reason === "deleted") deleted = true;
+      if (reason === "stopped") runtime.activity.abortActiveTurn();
+    });
+    const { server } = await fixture({ pairedSharing: sharing.authorizer, controllerCommandPort: commandPort });
+    const snapshot = await fetch(url(server, "/tailnet/v1/status"), { headers: observerHeaders() });
+    const scope = (await snapshot.json() as { conversation: { scope: string } }).conversation.scope;
+    const upload = await fetch(url(server, "/tailnet/v3/attachments"), {
+      method: "POST", headers: { ...controllerHeaders(), "content-type": "image/png", "x-ave-tailnet-scope": scope }, body: PNG,
+    });
+    const { attachment } = await upload.json() as { attachment: { id: string } };
+    const send = () => fetch(url(server, "/tailnet/v1/commands"), {
+      method: "POST", headers: { ...controllerHeaders(), "content-type": "application/json" },
+      body: JSON.stringify({ id: "early-refusal-image-0001", type: "conversation.send", input: "read image", attachmentIds: [attachment.id], scope }),
+    });
+    const refused = await send();
+    expect(runTurn).not.toHaveBeenCalled();
+    release();
+    if (reason === "revoked") {
+      expect(refused.status).toBe(403);
+      return;
+    }
+    deleted = false;
+    try {
+      const retried = await within(send(), "acknowledge before the model finishes");
+      expect(refused.status).toBe(503);
+      expect(retried.status).toBe(202);
+      expect(runTurn).toHaveBeenCalledOnce();
+      expect(await retried.json()).not.toHaveProperty("duplicate");
+      expect(await (await send()).json()).toMatchObject({ accepted: true, duplicate: true });
+      expect(runTurn).toHaveBeenCalledOnce();
+    } finally {
+      finish.resolve();
+      await runtime.activity.activeTurn();
+    }
   });
 
   it("stages a paired native image outside the command receipt and consumes it exactly once", async () => {
@@ -2967,7 +3111,7 @@ it("reports the port as applied when manual enable binds a fileless observer", a
   const service = createTailnetObserverConfigService({
     env, readConfigFile,
     writeConfigFile: async saved => { file = saved; },
-    pairedSharingBootstrapFailed: () => false,
+    sharing: { start: async () => false, end: async () => undefined, failed: () => false },
     readOwnDeviceAdmission: async () => false,
     probeEnvironment: async () => ({
       state: "ready", cliPath: null, login: null, dnsName: null,
@@ -3021,7 +3165,7 @@ it.each([
   const settings = createTailnetObserverConfigService({
     env, readConfigFile,
     writeConfigFile: async saved => { file = saved; },
-    pairedSharingBootstrapFailed: () => false,
+    sharing: { start: async () => false, end: async () => undefined, failed: () => false },
     readOwnDeviceAdmission: async () => false,
     probeEnvironment: async () => ({
       state: "ready", cliPath: null, login: null, dnsName: null,
@@ -3086,7 +3230,7 @@ it.each([
   const settings = createTailnetObserverConfigService({
     env, readConfigFile,
     writeConfigFile: async saved => { file = saved; },
-    pairedSharingBootstrapFailed: () => false,
+    sharing: { start: async () => false, end: async () => undefined, failed: () => false },
     readOwnDeviceAdmission: async () => false,
     probeEnvironment: async () => ({
       state: "ready", cliPath: null, login: null, dnsName: null,
@@ -3181,7 +3325,7 @@ it.each(["controller", "pairing", "web"] as const)("applies a saved %s reduction
     const service = createTailnetObserverConfigService({
       env, readConfigFile,
       writeConfigFile: async file => { saved = file; },
-      pairedSharingBootstrapFailed: () => false,
+      sharing: { start: async () => false, end: async () => undefined, failed: () => false },
       readOwnDeviceAdmission: async () => false,
       probeEnvironment: async () => ({
         state: "ready", cliPath: null, login: "owner@example.com", dnsName: new URL(WEB_ORIGIN).hostname,

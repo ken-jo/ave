@@ -244,7 +244,7 @@ describe("PluginConfigTab", () => {
 
     render(<PluginConfigTab />);
     const trust = await screen.findByTestId("plugin-config:contribution-trust:meeting");
-    fireEvent.click(within(trust).getByRole("button", { name: "승인" }));
+    fireEvent.click(within(trust).getByRole("button", { name: "사용" }));
 
     await waitFor(() => expect(setPluginContributionTrust).toHaveBeenCalledWith({
       pluginId: "meeting", localId: "notes", kind: "mcpServer", approved: true,
@@ -254,6 +254,40 @@ describe("PluginConfigTab", () => {
     expect(await screen.findByText("검토한 뒤 이 패키지가 바뀌었습니다. 다시 검토하세요.")).toBeInTheDocument();
     expect(screen.queryByText("meeting:notes changed since it was reviewed")).toBeNull();
     await waitFor(() => expect(listPluginContributionTrust).toHaveBeenCalledTimes(2));
+  });
+
+  it("says on the row of a hook in use that its program is missing and what it refuses", async () => {
+    const row = {
+      kind: "hook" as const, pluginId: "meeting", pluginVersion: "2.0.0", generationId: "a".repeat(64),
+      localId: "check-commands", fingerprint: "b".repeat(64), approvalDigest: "c".repeat(64), status: "approved" as const,
+      runs: [{ event: "pre", runs: "node hooks/check.mjs", missing: { program: "node", guard: true } }],
+    };
+    setRendererApi({ listPluginContributionTrust: vi.fn(async () => ({ ok: true as const, rows: [row] })) });
+    render(<PluginConfigTab />);
+    expect(await screen.findByTestId("hook-program-missing")).toHaveTextContent("node 실행 파일을 사용할 수 없어 이 훅이 검사하는 요청을 막습니다.");
+  });
+
+  it("names a changed hook, says which version changed it and what it runs, and lets the person use it or not", async () => {
+    const row = {
+      kind: "hook" as const, pluginId: "meeting", pluginVersion: "2.0.0", generationId: "a".repeat(64),
+      localId: "check-commands", fingerprint: "b".repeat(64), approvalDigest: "c".repeat(64), status: "approval_required" as const,
+      changedSince: "1.0.0", runs: [{ event: "pre", matcher: "bash", runs: "node hooks/check.mjs" }],
+    };
+    const setPluginContributionTrust = vi.fn(async () => ({ ok: true as const }));
+    setRendererApi({ listPluginContributionTrust: vi.fn(async () => ({ ok: true as const, rows: [row] })), setPluginContributionTrust });
+
+    render(<PluginConfigTab />);
+    const shown = await screen.findByTestId("contribution-row");
+    expect(shown).toHaveTextContent("훅 · check-commands");
+    expect(within(shown).getByTestId("contribution-changed")).toHaveTextContent("버전 1.0.0에서 확인한 내용이 버전 2.0.0에서 바뀌었습니다.");
+    expect(shown).toHaveTextContent("도구 실행 전 (bash)");
+    expect(shown).toHaveTextContent("node hooks/check.mjs");
+    expect(shown.textContent).not.toMatch(/[a-f0-9]{12}/u);
+    expect(within(shown).getByRole("button", { name: "사용" })).toBeEnabled();
+    fireEvent.click(within(shown).getByRole("button", { name: "사용 안 함" }));
+    await waitFor(() => expect(setPluginContributionTrust).toHaveBeenCalledWith({
+      pluginId: "meeting", localId: "check-commands", kind: "hook", approved: false,
+    }));
   });
 
   it("lists the components that wait for approval as soon as the extension is switched on", async () => {
@@ -273,7 +307,7 @@ describe("PluginConfigTab", () => {
     fireEvent.click(await screen.findByTestId("plugin-config:enabled-toggle:meeting"));
 
     const trust = await screen.findByTestId("plugin-config:contribution-trust:meeting");
-    expect(within(trust).getByRole("button", { name: "승인" })).toBeInTheDocument();
+    expect(within(trust).getByRole("button", { name: "사용" })).toBeInTheDocument();
   });
 
   it("surfaces thrown contribution trust IPC failures", async () => {
