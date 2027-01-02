@@ -952,15 +952,15 @@ describe("work after reading a file", () => {
 
     // Owner decision 2026-12-31: "허용 모드에서도 웹이나 확장, 다른 에이전트의 내용을 읽은 뒤 격리된 프로젝트 작업은 기본 모드와 같게 묻지 않는다."
     describe("in Allow mode after content from outside", () => {
-      const cards = async (mode: "strict" | "auto" | "allow", before: readonly StreamEvent[][], command: string, { options = userKeyboardTurn(), rule, background, overrides }: {
-        options?: RunTurnOptions; rule?: "deny" | "ask"; background?: true; overrides?: Record<string, unknown> } = {}) => {
+      const cards = async (mode: "strict" | "auto" | "allow", before: readonly StreamEvent[][], command: string, { options = userKeyboardTurn(), rule, pattern = `${shell === "bash" ? "Bash" : "PowerShell"}(npm test)`, background, overrides }: {
+        options?: RunTurnOptions | ((sessionId: string) => RunTurnOptions); rule?: "deny" | "ask"; pattern?: string; background?: true; overrides?: Record<string, unknown> } = {}) => {
         requestAndWait.mockClear();
         floors.length = 0;
         const loop = makeLoop([...before, call(shell, { command, ...(background ? { run_in_background: true } : {}) }), END], overrides);
         loop.deps.permissionManager?.setMode(mode);
-        if (rule) loop.deps.permissionManager?.setRules([withCurrentShellRuleVersion({ pattern: `${shell === "bash" ? "Bash" : "PowerShell"}(npm test)`, action: rule })]);
+        if (rule) loop.deps.permissionManager?.setRules([withCurrentShellRuleVersion({ pattern, action: rule })]);
         loop.deps.toolRegistry.register(shell === "bash" ? new BashTool() : new PowerShellTool());
-        await turn(loop, "run it", options);
+        await turn(loop, "run it", typeof options === "function" ? options(loop.sessionId) : options);
         return requestAndWait.mock.calls.length > 0 ? "card" : floors.length > 0 ? "runs" : "refused";
       };
       const fileCards = async (mode: "strict" | "auto" | "allow", before: readonly StreamEvent[][], path: string, overrides: Record<string, unknown>) => {
@@ -985,12 +985,31 @@ describe("work after reading a file", () => {
         });
       });
 
-      // Owner answer 2027-01-01: a command that reads a secret file counts like the file tool on it; any other command still does not count.
+      describe.runIf(shell === "powershell" && process.platform === "win32").each<[string, readonly StreamEvent[][], Parameters<typeof cards>[3]]>([
+        ["a person", [], {}],
+        ["a person, after a page", [call("web_fetch")], {}],
+        ["nobody", [], { overrides: { approvalSurface: "unavailable" } }],
+        ["the command line with Allow", [], { options: () => ({ inputOrigin: "user-keyboard", unattendedAuthority: issueUnattendedTurnAuthority({ commandLineAllow: true }) }) }],
+        ["an own computer", [], { options: (id) => ({ inputOrigin: "tailnet-surface", remoteControllerAuthority: remoteConnectionFixture().in(id) }) }],
+      ])("with %s", (place, before, at) => {
+        it.each(["strict", "auto", "allow"] as const)("answers what a line leaves open like a script file in %s", async (mode) => {
+          const answer = (line: string, rule: { rule?: "deny"; pattern?: string }) => cards(mode, before, line, { ...at, ...rule })
+            .catch((error: Error) => { if (error.message !== "Permission judge is not wired") throw error; return "reviewer"; });
+          for (const rule of [{}, { rule: "deny", pattern: "Edit(notes.md)" }, { rule: "deny" }] as const) {
+            const file = await answer("node build.js", rule);
+            expect(await answer("$m = Get-Date; $m.$name()", rule)).toBe(file);
+            // A deny rule for a command cannot be decided for a program without a name.
+            for (const line of ["Get-ChildItem | ForEach-Object { & $_.FullName }", "& $tool x"]) expect(await answer(line, rule), line).toBe("rule" in rule && !("pattern" in rule) ? "refused" : file);
+          }
+        });
+      });
+
       it.runIf(shell === "powershell" && process.platform === "win32")("takes an escape in piped code for no other computer", async () => {
         for (const line of ["'print(\"\\\\n\")' | python -", "$code = 'x.split(/\\s/)'; $code | node -"]) expect(await cards("allow", [], line), line).toBe("runs");
         expect(await cards("allow", [], "'open(r\"\\\\host\\share\\a.txt\")' | python -")).toBe("card");
       });
 
+      // Owner answer 2027-01-01: a command that reads a secret file counts like the file tool on it; any other command still does not count.
       it("asks for the next web request once a command read a secret file after a page", async () => {
         const show = (path: string) => `${shell === "bash" ? "cat" : "Get-Content"} ${path}`;
         const webCards = async (steps: readonly StreamEvent[][]) => {
