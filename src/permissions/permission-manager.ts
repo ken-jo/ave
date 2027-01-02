@@ -2393,7 +2393,7 @@ export class PermissionManager {
       || source === "builtin" && (category === "read" || category === "write" && context.fileWritePolicy !== undefined))) {
       context = { ...context, floor: undefined };
     }
-    // All rules of one evaluation judge one reading of each path. The check before the run is an evaluation of its own and reads again.
+    // All rules of one evaluation judge one reading of each path. The next evaluation reads again; `recheckPermission`, the last gate before a run, judges these facts and reads no path.
     return withLookupsSharedOnce(() => {
       if (context.floor?.code === "other-principal" && source === "builtin") {
         const rows = this.rowsAfterContent(category, context).filter(([turn]) => turn);
