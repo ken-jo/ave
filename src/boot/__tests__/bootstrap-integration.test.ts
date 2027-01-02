@@ -112,6 +112,7 @@ vi.mock("../conversation.js", () => ({
   createPermissionManager: vi.fn(async () => {
     h.rec("permissionManager");
     return {
+      getRulesLoadError: () => undefined,
       getVisibilityDenyRules: vi.fn(() => []),
       setUnattendedToolEffectResolver: vi.fn(),
       setBroadcastUserApprovalHit: vi.fn(),
