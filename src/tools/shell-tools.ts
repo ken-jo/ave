@@ -1,4 +1,4 @@
-import { closedFileNotices } from "../permissions/windows-closed-files.js";
+import { closedFileNotices, WindowsClosedFilesRefusal } from "../permissions/windows-closed-files.js";
 import { closedSecretNotices } from "../permissions/unattended-secret-files.js";
 import { nobodyToAsk, startedOnCommandLine } from "../shared/turn-start.js";
 import { isPathAllowed } from "../permissions/allowed-directories.js";
@@ -6773,6 +6773,7 @@ async function spawnPowerShellInMxc(
     if (protectedRead !== undefined && error instanceof MxcProtectedReadCoverageError) {
       return withContainedReleaseFailures({ output: protectedRead.refusal, isError: true }, released);
     }
+    if (error instanceof WindowsClosedFilesRefusal) return withContainedReleaseFailures({ output: error.message, isError: true, metadata: {} }, released);
     if (nativeImagesChanged) return withContainedReleaseFailures(mxcSpawnFailure(nativeImageRefusal), released);
     if (error instanceof HostShellDirectoryHoldError) return withContainedReleaseFailures(mxcSpawnFailure(`${failurePrefix}${error.message}`), released);
     // Pre-spawn steps run host helpers (path facts, the policy pipe) whose system errors name their install paths.

@@ -6262,6 +6262,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "sandboxPolicy.lookUpUnfinished": "저장된 규칙 {rule}에 맞는 파일을 찾느라 {path}을(를) 10초 안에 다 살펴보지 못했습니다. 다 살펴볼 때까지 그 안의 폴더는 옮길 수 없습니다. 다음 명령이 이어서 살펴봅니다.",
   "sandboxPolicy.savedRuleClosesFolder": "실행하지 않았습니다. 저장된 규칙 {rule}이(가) 이 명령을 실행할 폴더를 닫아 두었습니다. 설정 > 권한에서 규칙을 바꾸거나 다른 폴더에서 실행하세요.",
   "sandboxPolicy.closedFileNamed": "이 명령에 나온 {path}은(는) 저장된 규칙 {rule}에 따라 닫혀 있습니다.",
+  "sandboxPolicy.savedRuleNotClosed": "실행하지 않았습니다. 저장된 규칙 {rule}에 적힌 곳을 격리에서 닫을 수 없습니다. 설정 > 권한에서 규칙을 바꾸세요.",
   "sandboxPolicy.savedRuleNotHeld": "실행하지 않았습니다. 저장된 규칙 {rule}의 패턴에 맞는 곳이 너무 많아 격리에서 지킬 수 없습니다. Read(private/**)처럼 폴더 자체를 닫거나 더 아래 폴더에서 시작하는 패턴으로 바꾸세요.",
   "sandboxPolicy.savedRuleStopsExtension": "시작하지 않았습니다. 저장된 규칙 {rule} 때문에 꼭 필요한 {path}을(를) 읽을 수 없습니다.",
   "sandboxPolicy.tooManySecretFiles": "답할 사람이 없을 때 닫아 둘 비밀 파일이 이 프로젝트에 너무 많습니다. 더 안쪽 폴더에서 실행하거나 사람이 있는 대화에서 실행하세요.",

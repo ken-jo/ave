@@ -46,9 +46,9 @@ import { claimMxcWatchedRows, hasWatchedWork, sweepWatchedRows, WatchedQuarantin
 import type { ContainedShellLifecycle } from "./contained-shell-lifecycle.js";
 import { openShellEgressAdmission } from "./shell-egress-admission.js";
 import type { HeldBy } from "../permissions/closed-file-folders.js";
-import { isolatedFileDenies, savedRulesNotHeldReason, type SavedFileDenies } from "../permissions/rules/scoped-rule-matcher.js";
+import { isolatedFileDenies, type SavedFileDenies } from "../permissions/rules/scoped-rule-matcher.js";
 import { MAX_WINDOWS_CLOSED_FILES } from "../shared/windows-closed-files-limit.js";
-import { closeWindowsFiles, type WindowsClosedFiles } from "../permissions/windows-closed-files.js";
+import { closeWindowsFiles, WindowsClosedFilesRefusal, type WindowsClosedFiles } from "../permissions/windows-closed-files.js";
 import { currentAveHomeBoundarySnapshot } from "../permissions/ave-home-boundary-snapshot.js";
 import { unattendedShellProfileOf } from "../permissions/unattended-lane-registry.js";
 
@@ -432,7 +432,7 @@ function observeWithClosedFiles(...[input, ...rest]: Parameters<typeof observeMx
           return [];
         } catch { return [rule]; }
       });
-      throw unheld.length === 0 ? error : new Error(savedRulesNotHeldReason(unheld), { cause: error });
+      throw unheld.length === 0 ? error : WindowsClosedFilesRefusal.ofRules(unheld, error);
     }
   });
 }

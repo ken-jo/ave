@@ -7,7 +7,7 @@ import { atOrUnder, closedPathsBelow, closedPathsListed, type HeldBy } from "./c
 import { LOOK_UP_MS, newLookUpRound, withSlashes } from "./kept-pattern-look-up.js";
 import { finishInTurns } from "./linux-read-deny-glob.js";
 import { policyFloorRow, type PolicyFloorRow } from "./policy-model.js";
-import { closedPathKey, denyCovers, denyReaches, savedRulesNotHeldReason, type IsolatedFileDeny } from "./rules/scoped-rule-matcher.js";
+import { closedPathKey, denyCovers, denyReaches, type IsolatedFileDeny } from "./rules/scoped-rule-matcher.js";
 import { resolvePathForPolicy } from "./sensitive-paths.js";
 import { closedSecretFiles, closedSecretNotices } from "./unattended-secret-files.js";
 
@@ -21,6 +21,16 @@ export interface WindowsClosedFiles {
   readonly closed: readonly HeldBy[];
   /** Every place that patterns named, also those that are not held. Set only when some are not, or not all could be looked at. */
   readonly foundBeyondLimit: number | undefined;
+}
+
+/** The last folder that a pattern spells out. */
+const fixedFolder = ({ path }: IsolatedFileDeny): string => path.slice(0, path.slice(0, path.search(/[*?]/u)).lastIndexOf("/"));
+
+/** The command is refused since its files cannot be closed. It says why to the person, and is no failure of the container. */
+export class WindowsClosedFilesRefusal extends Error {
+  static ofRules(rules: readonly string[], cause?: unknown): WindowsClosedFilesRefusal {
+    return new WindowsClosedFilesRefusal([...new Set(rules)].map(rule => t("sandboxPolicy.savedRuleNotClosed", { rule })).join("\n"), { cause });
+  }
 }
 
 /** `C:` alone is the folder a program is in on that drive, not the drive. */
@@ -44,13 +54,19 @@ export async function closeWindowsFiles(input: {
   readonly around?: { readonly reads: readonly string[]; readonly writes: readonly string[] };
   readonly signal: AbortSignal;
 }): Promise<WindowsClosedFiles> {
-  const { denies, signal } = input;
+  const { signal } = input;
   const known = new Map<string, string>();
   const resolved = (path: string): string => {
     const at = known.get(path) ?? withSlashes(resolvePathForPolicy(path));
     known.set(path, at);
     return at;
   };
+  // A look-up goes by real folders, so a pattern is also taken from where its spelled-out beginning leads.
+  const denies = input.denies.flatMap(deny => {
+    if (!deny.pattern) return [deny];
+    const fixed = fixedFolder(deny), at = resolved(native(fixed)).replace(/\/$/u, "");
+    return closedPathKey(at) === closedPathKey(fixed) ? [deny] : [deny, { ...deny, path: `${at}${deny.path.slice(fixed.length)}` }];
+  });
   const own = input.own.map(resolved);
   const isOwn = (path: string) => own.some(root => atOrUnder(path, root));
   const closes = (access: IsolatedFileDeny["access"], path: string) => !isOwn(resolved(path))
@@ -85,20 +101,22 @@ export async function closeWindowsFiles(input: {
 
   const named = denies.filter(deny => !deny.pattern);
   const unheld = named.filter(deny => !win32.isAbsolute(native(deny.path)) || win32.parse(native(deny.path)).root === "\\").map(deny => deny.rule);
-  if (unheld.length > 0) throw new Error(savedRulesNotHeldReason(unheld));
+  if (unheld.length > 0) throw WindowsClosedFilesRefusal.ofRules(unheld);
   for (const { access, rule, path } of named) if (matters(access, path) && !isHeld(access, path)) close(access, { rule, path });
 
   if (input.secretsClosedIn !== undefined) {
-    const { files } = await closedSecretFiles(resolved(input.secretsClosedIn), writable, signal);
+    const { files } = await closedSecretFiles(resolved(input.secretsClosedIn), writable, signal).catch((error: unknown) => {
+      signal.throwIfAborted();
+      throw new WindowsClosedFilesRefusal(error instanceof Error ? error.message : t("sandboxPolicy.tooManySecretFiles"), { cause: error });
+    });
     for (const path of files) if (!isHeld("read", path)) close("read", { path });
-    if (files.length > 0 && closed.length > MAX_WINDOWS_CLOSED_FILES) throw new Error(t("sandboxPolicy.tooManySecretFiles"));
+    if (files.length > 0 && closed.length > MAX_WINDOWS_CLOSED_FILES) throw new WindowsClosedFilesRefusal(t("sandboxPolicy.tooManySecretFiles"));
   }
 
   // Where to look: from the last folder that a pattern spells out, so that a rule on a project does not walk what else is granted.
   const starts = new Map<string, { readonly root: string; readonly denies: IsolatedFileDeny[] }>();
   for (const deny of denies.filter(each => each.pattern)) {
-    const fixed = deny.path.slice(0, deny.path.slice(0, deny.path.search(/[*?]/u)).lastIndexOf("/"));
-    // The same rule is listed a second time with its beginning resolved.
+    const fixed = fixedFolder(deny);
     if (closedPathKey(resolved(native(fixed))).replace(/\/$/u, "") !== closedPathKey(fixed)) continue;
     const roots = (deny.access === "edit" ? writable : granted).filter(root => denyReaches(deny, root) && !denyCovers(deny, root))
       .map(root => atOrUnder(fixed, root) ? fixed : root);

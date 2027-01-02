@@ -128,6 +128,7 @@ import { runWithAgentObservationInvocation, runWithAgentObservationTurn } from "
 import { setAgentTerminalObservationSink, type AgentTerminalObservationSink } from "../agent-terminal-observation.js";
 import { MAX_POWERSHELL_PARSER_RESPONSE_BYTES } from "../powershell-parser-response.js";
 import { normalizePowerShellAstSummary } from "../powershell-ast.js";
+import { WindowsClosedFilesRefusal } from "../../permissions/windows-closed-files.js";
 import type { ToolExecutionContext } from "../types.js";
 import { MXC_BASH_UNAVAILABLE_MESSAGE } from "../../permissions/mxc-windows.js";
 import { rankAdmittedMxcLists } from "../../__tests__/support/mxc-policy-rows.js";
@@ -522,6 +523,20 @@ describe("builtin shell — Windows MXC containers", () => {
     expect(inputs.filter(isParserLaunch).every(({ savedFileDenies, secretsClosedIn }) => savedFileDenies === undefined && secretsClosedIn === undefined)).toBe(true);
     expect(inputs.at(-1)).toMatchObject({ savedFileDenies: saved, secretsClosedIn: process.cwd() });
   });
+  it("refuses in its own words when a rule closes the working folder or cannot be held", async () => {
+    bootMxcShells();
+    childProcessMock.spawn.mockImplementation((_file, argv: readonly string[]) => argv.includes(PARSER_REQUEST) ? fakeChild(PARSED, 0) : fakeChild("ran", 0));
+    const closing = { root: process.cwd(), read: ["Read(**)"], edit: [] } as unknown as NonNullable<ToolExecutionContext["savedFileDenies"]>;
+    expect(await executePowerShell({ ...context("closed-cwd"), savedFileDenies: closing }, "Get-Date"))
+      .toEqual({ output: t("sandboxPolicy.savedRuleClosesFolder", { rule: "Read(**)" }), isError: true, metadata: {} });
+    const base = mxcLaunchMock.prepare.getMockImplementation();
+    mxcLaunchMock.prepare.mockImplementation(async (input: PrepareMxcShellLaunchInput, lifecycle: ContainedShellLifecycle) => {
+      if (!isParserLaunch(input)) throw new WindowsClosedFilesRefusal("made-up reason");
+      return base?.(input, lifecycle);
+    });
+    expect(await executePowerShell(context("unheld-rule"), "Get-Date")).toEqual({ output: "made-up reason", isError: true, metadata: {} });
+  });
+
 
   it.runIf(ORIGINAL_PLATFORM === "win32").each([true, false])(
     "shows the saved-session read notice only for a read operand (read=%s)",

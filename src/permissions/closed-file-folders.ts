@@ -114,7 +114,8 @@ export async function closedPathsBelow(root: string, denies: readonly IsolatedFi
 
 /** The same of what the round has listed until now, after its time ran out. */
 export async function closedPathsListed(root: string, denies: readonly IsolatedFileDeny[], signal: AbortSignal, round: LookUpRound): Promise<readonly ClosedPath[]> {
-  return finishInTurns(closedIn([...listedSoFar(round)].filter(([folder]) => atOrUnder(folder, root)), denies, root), signal);
+  const top = withSlashes(root);
+  return finishInTurns(closedIn([...listedSoFar(round)].filter(([folder]) => atOrUnder(folder, top)), denies, top), signal);
 }
 
 /**

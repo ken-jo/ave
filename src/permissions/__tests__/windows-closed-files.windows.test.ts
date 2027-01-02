@@ -1,8 +1,11 @@
+import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { t } from "../../i18n/index.js";
+import { closedPathsBelow, closedPathsListed } from "../closed-file-folders.js";
+import { newLookUpRound } from "../kept-pattern-look-up.js";
 import { placesBeyondWindowsLimit, closedFileNotices, closeWindowsFiles } from "../windows-closed-files.js";
 import { closedFilesNamedByCommand, heldFolderNotices, isolatedFileDenies, savedFileDenies } from "../rules/scoped-rule-matcher.js";
 
@@ -25,6 +28,20 @@ describe.runIf(process.platform === "win32")("closed files of an isolated comman
     const result = await close(["Read(**/key.txt)", "Edit(keep/**)", "Read(later/none.txt)"]);
     expect(rowsOf(result)).toEqual(["denied user-deny a\\key.txt", "denied user-deny app\\[id]\\Key.TXT", "denied user-deny later\\none.txt", "ro protected-name keep"]);
     expect(result.foundBeyondLimit).toBeUndefined();
+  });
+
+  it("finds what a pattern names in a project reached by a link or a short name", async () => {
+    write("a long folder name/a/key.txt");
+    const real = join(project, "a long folder name"), link = join(project, "by-link");
+    symlinkSync(real, link, "junction");
+    const short = spawnSync("cmd.exe", ["/d", "/c", `for %I in ("${real}") do @echo %~sI`], { encoding: "utf8", windowsVerbatimArguments: true }).stdout.trim();
+    for (const root of [link, short, real.toUpperCase()]) {
+      const denies = isolatedFileDenies(savedFileDenies(root, [{ pattern: "Read(a/*.txt)", action: "deny" }, { pattern: "Read(**/key.txt)", action: "deny" }]));
+      for (const deny of [denies.filter(({ rule }) => rule === "Read(a/*.txt)"), denies.filter(({ rule }) => rule !== "Read(a/*.txt)")]) {
+        expect(rowsOf(await close([], { denies: deny, allowWrite: [root] })).map(row => row.toLowerCase()), `${root} ${deny[0]?.rule}`)
+          .toEqual(["denied user-deny a long folder name\\a\\key.txt"]);
+      }
+    }
   });
 
   it("looks in folders that may only be read, for what is closed for reading alone", async () => {
@@ -66,6 +83,10 @@ describe.runIf(process.platform === "win32")("closed files of an isolated comman
     expect((await close(["Read(**/key.txt)", "Read(named.txt)"])).foundBeyondLimit).toBeDefined();
     expect(rowsOf(await close(["Read(**/key.txt)", "Read(named.txt)"]))).toContain("denied user-deny named.txt");
     timeout.mockRestore();
+    const top = project.replaceAll("\\", "/"), round = newLookUpRound(), signal = new AbortController().signal, denies = deniesOf("Read(**/key.txt)");
+    const found = await closedPathsBelow(top, denies, signal, round);
+    expect(found).toHaveLength(2);
+    expect(await closedPathsListed(top, denies, signal, round)).toEqual(found);
     await expect(close(["Read(**/key.txt)"], { signal: AbortSignal.abort(new Error("stopped")) })).rejects.toThrow("stopped");
   });
 
