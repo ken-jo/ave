@@ -614,18 +614,18 @@ function judgeReadFailure(error: unknown, catalog?: JudgeModelCatalog): JudgeSet
 
 // One verified document per reconfiguration. Never combine a fence from a previous
 // revision with a new reviewer, or parse unrelated directory grants on this path.
+// `blockReads` is undefined when the file could not be read: the caller keeps what it knew.
 export async function inspectReviewerSettings(pathOverride?: string, catalog?: JudgeModelCatalog) {
   const path = resolveConfigurationFile(pathOverride ?? permissionSettingsPath());
-  let blockReads = false;
   try {
     const document = await inspectSettingsDocument(path, false);
-    blockReads = (document.permissions as Record<string, unknown> | undefined)?.blockReadsOutsideWorkingDirectories === true;
+    const blockReads = (document.permissions as Record<string, unknown> | undefined)?.blockReadsOutsideWorkingDirectories === true;
     return { ...judgeFromDocument(document, catalog), blockReads };
   } catch (error) {
     const judge = judgeReadFailure(error, catalog);
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
-      blockReads = withRestrictionOverlay(structuredClone(DEFAULT_FILE), path).permissions.blockReadsOutsideWorkingDirectories;
-    }
+    const blockReads = judge.unreadable
+      ? undefined
+      : withRestrictionOverlay(structuredClone(DEFAULT_FILE), path).permissions.blockReadsOutsideWorkingDirectories;
     return { ...judge, blockReads };
   }
 }
