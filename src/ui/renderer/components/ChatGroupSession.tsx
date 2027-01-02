@@ -868,7 +868,8 @@ export function ChatGroupSession({
         verifiedSession = sessionId;
         options?.onBindingRead?.(sessionId);
         if (carryDraft) draftCarryFromRef.current = previous;
-        if (!isCurrent()) return;
+        // The conversation on screen is replaced from here on, so its opening goes with it also when the person's focus has moved on.
+        if (!mountedRef.current) return;
         if (opening && "insertion" in opening) {
           setNewChatInsertion({ sessionId, insertion: opening.insertion });
         } else if (opening) {

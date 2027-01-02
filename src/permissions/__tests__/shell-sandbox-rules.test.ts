@@ -835,7 +835,7 @@ describe("contained project work", () => {
     });
     it("answers a git read outside the project like cat of the same place, or stricter in PowerShell", () => {
       const allowed: PermissionCheckContext = { start: COMMAND_LINE_ALLOW, headless: true };
-      const outside: PermissionCheckContext = { trustOrigin: "file-content", content: readFiles({ external: true }), additionalDirectories: [] };
+      const outside: PermissionCheckContext = { trustOrigin: "file-content", content: readFiles({ external: true }) };
       const cells = [["allow", allowed], ["allow", { ...allowed, ...outside }], ["strict", { headless: true }], ["allow", { headless: true }]] as const;
       const answers = (command: string, dialect: "bash" | "powershell") => cells.map(([mode, place]) => {
         manager.setMode(mode);

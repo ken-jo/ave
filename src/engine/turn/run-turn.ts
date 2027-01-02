@@ -721,9 +721,9 @@ async function runTurnInSpan(
     userTurnAppended = true;
     const influence = hookInfluenceContext.getStore();
     if (influence) {
-      influence.onContext = ({ text }) => {
-        memoryCaptureTaint.add("staged-guidance");
-        const row = self.history.append({ role: "user", content: text, meta: { hostInjectionId: randomUUID(), withinTurn: true, hostInputKind: "guidance" } });
+      influence.onContext = ({ text, ownHook }) => {
+        memoryCaptureTaint.add(ownHook ? "own-hook" : "staged-guidance");
+        const row = self.history.append({ role: "user", content: text, meta: { hostInjectionId: randomUUID(), withinTurn: true, hostInputKind: "guidance", ...(ownHook ? { ownHook } : {}) } });
         callbacks?.onGuidanceInjected?.(text, { messageId: row.meta.messageId });
       };
       for (const added of influence.context) influence.onContext(added);
@@ -927,6 +927,12 @@ async function runTurnInSpan(
         && (committedHostInput || self.history.getMessages().some((message) => message.meta?.messageId === turnUserMessage.meta.messageId))
         ? turnUserMessage
         : undefined;
+    // Only a sent guidance row survives retirement. Persist its receipts with
+    // the row so a failed save cannot consume mail the next attempt still needs.
+    if (result.initialProviderUnavailable && options.resumeGuidanceReceipts && reportRow?.meta?.failedTurn
+      && reportRow.meta.hostInputKind === "guidance") {
+      self.history.updateRowMeta(reportRow, { resumeGuidanceReceipts: options.resumeGuidanceReceipts });
+    }
     if (!committedHostInput) {
       initialGuidanceId = null;
       agentMessageInputId = null;
