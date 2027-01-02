@@ -8,7 +8,7 @@ import { holdMainWindowForExplicitShow, showMainWindow, showMainWindowAfterLoad 
 import { zoomLevelToZoomFactor } from "../shared/app-zoom.js";
 import { isBackgroundWindowRuntime } from "./e2e-window-presentation.js";
 import { bindAppWindowZoom } from "./app-zoom.js";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 import { release } from "node:os";
 import { pathToFileURL } from "node:url";
@@ -24,8 +24,7 @@ import { CHANNELS } from "../contract/app-contract.js";
 import { presentDeferredMarketplaceLink } from "./ave-deep-link.js";
 import { normalizeAppearance } from "../shared/appearance-settings.js";
 import { normalizeLocale } from "../i18n/index.js";
-import { settingsFilePath } from "../data/settings-file-path.js";
-import { isRecord } from "../shared/is-record.js";
+import { readPersistedSettingsSync } from "./persisted-settings-sync.js";
 import { resolveAppIconPath } from "./app-icon.js";
 import { computeInitialMainWindowBounds } from "./main-window-bounds.js";
 import { MAIN_WINDOW_MIN_HEIGHT, MAIN_WINDOW_MIN_WIDTH } from "../shared/shell-geometry.js";
@@ -80,18 +79,7 @@ function initialMainWindowBounds(): { x: number; y: number; width: number; heigh
 function readCurrentAppearance() {
   const live = getServices();
   if (live) return live.settingsService.getAll().appearance;
-  let stored: unknown;
-  const path = settingsFilePath();
-  if (existsSync(path)) {
-    try {
-      const settings: unknown = JSON.parse(readFileSync(path, "utf8"));
-      if (!isRecord(settings)) throw new TypeError("Invalid settings document");
-      stored = settings.appearance;
-    } catch (error) {
-      log.warn({ err: error }, "Could not read initial appearance");
-    }
-  }
-  return normalizeAppearance(stored, undefined, app.getPreferredSystemLanguages()[0]);
+  return normalizeAppearance(readPersistedSettingsSync()?.appearance, undefined, app.getPreferredSystemLanguages()[0]);
 }
 
 // Initial glass availability is stable for each document. The native ground also follows live reduced-transparency changes;

@@ -1,4 +1,5 @@
 // Main owns credential presence; renderer and send path must share its active-model answer.
+import { unreadSettingsPath } from "../../data/settings-read-state.js";
 import type { SettingsService } from "../../data/settings-store.js";
 import {
   resolveActiveChatModel,
@@ -89,6 +90,8 @@ export async function resolveMainActiveChatModel(
   env: NodeJS.ProcessEnv = process.env,
   isSubscriptionConnected?: SubscriptionConnectionReader,
 ): Promise<ActiveChatModel> {
+  const unread = unreadSettingsPath();
+  if (unread !== undefined) return { kind: "none", reason: "settings-not-read", path: unread };
   const llm = settingsService.get("llm");
   const subscription = llm.activeChatRuntime.kind === "subscription" ? llm.activeChatRuntime.provider : undefined;
   if (!subscription && llm.retiredProvider) return resolveActiveChatModel(llm, false);

@@ -13,7 +13,7 @@ import { TranscriptRenderer } from "./TranscriptRenderer.js";
 import { Composer, ComposerFrame, captureComposerKeyboardIntent, composerDropZoneProps, type ComposerHandle } from "./Composer.js";
 import { BoundSurfaceChip, type BoundSurface } from "./BoundSurfaceChip.js";
 import { registerComposerTarget } from "../preview/composer-targets.js";
-import { ComposerApiKeyChip, ComposerVisionUnsupportedHint, resolveComposerRuntimeGates } from "./ChatComposerDock.js";
+import { ComposerApiKeyChip, ComposerVisionUnsupportedHint, SettingsNotReadNotice, resolveComposerRuntimeGates } from "./ChatComposerDock.js";
 import { AttachButton, AttachLimitHint, ComposerShellTasksHelp, TurnControlButton } from "./InputActionBar.js";
 import { MessageQueuePanel } from "./MessageQueuePanel.js";
 import { GuideReplyShownContext } from "../onboarding/GuideShownMark.js";
@@ -27,7 +27,7 @@ import type { ComposerSendOptions } from "../hooks/use-send-message.js";
 import { useAttachmentPicker } from "../hooks/use-attachment-picker.js";
 import { useAttachmentReclaim } from "../hooks/use-attachment-reclaim.js";
 import { useSessionComposerDraft } from "../hooks/use-composer-draft.js";
-import { chatSetup, enterOpensSetup, openChatSetup } from "../utils/chat-setup.js";
+import { chatSetup, enterOpensSetup, openChatSetup, settingsNotRead } from "../utils/chat-setup.js";
 import { computeComposerPlaceholder } from "../utils/composer-placeholder.js";
 import { composeOutgoing } from "../utils/compose.js";
 import { attachmentSlotsFull } from "../types/attachments.js";
@@ -365,6 +365,7 @@ function SideChatSession({
   // cannot bypass a selected subscription login that is still checking, signed out, or unsupported.
   const hasApiKey = runtime?.hasApiKey ?? null;
   const setup = chatSetup(runtime?.activeChatModel, hasApiKey);
+  const unreadSettings = settingsNotRead(setup);
   const subscriptionRuntimePolicy = runtime?.subscriptionRuntimePolicy;
   const llmModel = runtime?.llmModel;
   const {
@@ -691,7 +692,7 @@ function SideChatSession({
           onRestoreDraft={restoreRefusedDraft}
         />
         {/* The same chip the main dock shows, in the strip above the input box. */}
-        {setup !== null && runtime ? (
+        {unreadSettings ? <SettingsNotReadNotice path={unreadSettings.path} /> : setup !== null && typeof setup !== "object" && runtime ? (
           <div className="mb-1.5 flex justify-end" data-testid="side-chat-api-key-chip-slot">
             <ComposerApiKeyChip
               setup={setup}

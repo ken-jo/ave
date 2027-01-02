@@ -223,15 +223,6 @@ export function App() {
     upsertToast: statusUpsertToast,
   } = useWindowNotices(api);
   useSettingsResetNotice(api, statusPushToast);
-  const marketplaceRecovery = useMarketplaceContentRecovery();
-  useEffect(() => {
-    if (marketplaceRecovery) {
-      statusUpsertToast("marketplace-content-recovery", {
-        severity: "warning",
-        message: t(marketplaceRecovery === "restart" ? "gitMarketplace.contentRestart" : marketplaceRecovery === "packages" ? "gitMarketplace.contentRecovery" : "gitMarketplace.contentInventoryHeld"),
-      });
-    } else notificationHistory.clear("marketplace-content-recovery");
-  }, [marketplaceRecovery, notificationHistory, statusUpsertToast, t]);
 
   // Notification clicks restore and focus the window through notifyClick; other toasts carry no notification.
   const handleStatusToastClick = useCallback(
@@ -1545,6 +1536,17 @@ export function App() {
     toggleThinking,
     activeChatModel,
   } = settings;
+  const marketplaceRecovery = useMarketplaceContentRecovery();
+  const settingsUnread = activeChatModel?.kind === "none" && activeChatModel.reason === "settings-not-read";
+  useEffect(() => {
+    // Without the settings the install list cannot be judged either; the composer names that one cause.
+    if (marketplaceRecovery && !settingsUnread) {
+      statusUpsertToast("marketplace-content-recovery", {
+        severity: "warning",
+        message: t(marketplaceRecovery === "restart" ? "gitMarketplace.contentRestart" : marketplaceRecovery === "packages" ? "gitMarketplace.contentRecovery" : "gitMarketplace.contentInventoryHeld"),
+      });
+    } else notificationHistory.clear("marketplace-content-recovery");
+  }, [marketplaceRecovery, settingsUnread, notificationHistory, statusUpsertToast, t]);
   const {
     activeSubscriptionRuntime,
     subscriptionSelected: subscriptionRuntimeSelected,

@@ -13,7 +13,7 @@ import {
 import { lstatSync, readdirSync, readFileSync, type BigIntStats } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { basename, dirname, join, resolve } from "node:path";
-import { readFile } from "node:fs/promises";
+import { lstat, readFile } from "node:fs/promises";
 import { isDeepStrictEqual } from "node:util";
 import { UUID_PATTERN } from "../shared/uuid.js";
 import { aveHome } from "../shared/ave-home.js";
@@ -114,7 +114,7 @@ import { createLogger } from "../lib/logger.js";
 import type { MainLayoutSnapshot } from "../shared/main-layout.js";
 import { SecretDocumentStore, type SecretDocumentIdentity, type SecretEncryption, type SecretPolicy } from "./secret-document-store.js";
 import { DEFAULT_UNANSWERED_CARD_CLOSE_MINUTES, isUnansweredCardCloseMinutes, unansweredCardCloseCarriedOver, type UnansweredCardCloseMinutes } from "../shared/unanswered-card-close.js";
-import { secretsFilePath, settingsFilePath } from "./settings-file-path.js";
+import { readSettingsFileSync, secretsFilePath, settingsFilePath } from "./settings-file-path.js";
 import { DEFAULT_SETTINGS } from "./settings-defaults.js";
 import { isAddressSearchEngine, type AddressSearchEngine } from "../shared/browser-address.js";
 import { ACCESSIBILITY_SIGNAL_SETTING_KEYS, isAccessibilitySignalMode, type AccessibilitySignalMode } from "../shared/accessibility-signals.js";
@@ -1179,7 +1179,10 @@ export class SettingsService {
     if (this.readFailure === undefined) return true;
     this.startUnread = true;
     // Asks without blocking; the load itself runs once.
-    try { await readFile(this.settingsPath); } catch { return false; }
+    try {
+      if (!(await lstat(this.settingsPath)).isFile()) return false;
+      await readFile(this.settingsPath);
+    } catch { return false; }
     if (stopped()) return false;
     const { readFailure, settings: before } = this;
     this.readFailure = undefined;
@@ -2157,6 +2160,8 @@ export class SettingsService {
   }
 
   async deletePluginConfig(pluginId: string): Promise<void> {
+    // Defaults hold no options of any extension: "nothing to delete" would leave the saved ones for good.
+    this.assertRead();
     const safePluginId = sanitizePluginConfigPluginId(pluginId);
     if (!(safePluginId in this.settings.pluginConfigs)) return;
     const next = { ...this.settings.pluginConfigs };
@@ -2391,7 +2396,8 @@ export class SettingsService {
     };
     try {
       if (managed) recoveryDirectory = lstatSync(dirname(this.settingsPath), { bigint: true, throwIfNoEntry: false });
-      raw = managed ? readFileSync(this.settingsPath) : readFileSync(this.settingsPath, "utf-8");
+      const bytes = readSettingsFileSync(this.settingsPath);
+      raw = managed ? bytes : bytes.toString("utf8");
       let rawParsed: unknown;
       try {
         rawParsed = JSON.parse(raw.toString()) as unknown;

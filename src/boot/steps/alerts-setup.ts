@@ -6,6 +6,7 @@ import { revocationRegistry } from "../../plugins/revocation/revocation-registry
 import { getAveAppVersion } from "../../shared/app-version.js";
 import { getLocale } from "../../i18n/index.js";
 import { emitEvent, onEvent } from "../types.js";
+import { unreadSettingsPath, whenSettingsRead } from "../../data/settings-read-state.js";
 import { createLogger } from "../../lib/logger.js";
 import { errorMessage } from "../../shared/error-message.js";
 import type { BootContext } from "../context.js";
@@ -113,13 +114,16 @@ export async function setupAlerts(ctx: BootContext): Promise<() => void> {
   // A locked ledger must not stop desktop startup. Keep the declarations
   // and retry on demand, before any alert can be delivered.
   await service.load().catch(() => log.warn("Alert storage unavailable. Retrying on next use."));
-  await service.registerHostKinds();
-  const handleMigrationChanged = () => {
-    void service.reconcileMigration().catch((err: unknown) => log.warn(`alert inheritance failed: ${errorMessage(err)}`));
-  };
+  // Nor must settings that cannot be saved, or not be read yet.
+  await service.registerHostKinds()
+    .catch((err: unknown) => log.warn(`Alert settings could not be saved. Retrying on next use: ${errorMessage(err)}`));
+  if (unreadSettingsPath() !== undefined) whenSettingsRead(() => service.ready());
+  const reconcileMigration = () => service.reconcileMigration()
+    .catch((err: unknown) => log.warn(`alert inheritance failed: ${errorMessage(err)}`));
+  const handleMigrationChanged = () => { void reconcileMigration(); };
   const unsubscribeRecords = settingsService.onChanged("retiredPluginConfigs", handleMigrationChanged);
   const unsubscribeChoices = settingsService.onChanged("alerts", handleMigrationChanged);
-  await service.reconcileMigration();
+  await reconcileMigration();
   let revision = 0;
   const reconcileRevocations = async () => {
     const current = ++revision;
