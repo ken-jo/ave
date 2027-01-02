@@ -21,7 +21,7 @@ const ANSWERS = [
   ["Delete or move by a pattern (`rm *.txt`)", "asks once", "asks once", "asks once", "asks once", "refused"],
   ["Delete a drive root", "refused", "refused", "refused", "refused", "refused"],
   ["`sudo`, `su`, `doas`, `eval`, or code from the network piped into a shell", "refused", "refused", "refused", "refused", "refused"],
-  ["Isolated project work: reading, editing, builds, tests, scripts", "runs", "runs", "runs", "runs", "Default: read-only commands; Auto and Allow: also other commands Ave knows; command-line Allow runs and jobs from the owner's computer: runs"],
+  ["Isolated project work: reading, editing, builds, tests, scripts", "runs", "runs", "runs", "runs", "Default: read-only commands; Auto and Allow: also other commands Ave knows; command-line Allow runs and jobs from the owner's computer: runs; a schedule with its switch on: [builds, tests and scripts run](#templates-and-schedules)"],
   ["Isolated command of any other kind", "asks", "reviewer", "runs", "asks once", "refused; command-line Allow runs: [see there](#nobody-there)"],
   ["The same with a secret file, a path outside the project (unless it only reads there), or a path Ave cannot make out", "asks", "reviewer", "runs", "asks once ‡", "refused"],
   ["New connection of an isolated command", "asks", "reviewer", "runs", "asks once ‡", "Auto: reviewer; Allow: runs; command-line Allow runs: refused"],
