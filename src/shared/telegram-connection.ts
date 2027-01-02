@@ -1,4 +1,5 @@
 /** Pairing grants no access without a separate owner share. Snapshots and events expose only coarse state and opaque fingerprints, never secrets, remote chat IDs, message text, or pairing codes. The local owner may read their explicitly registered numeric user ID. */
+import { ENDED_NOT_SAVED } from "./ended-not-saved.js";
 import { hasUserKeyboardIntent, type UserKeyboardIntent } from "./chat-origin.js";
 import { UUID_PATTERN } from "./uuid.js";
 import { hasExactKeys, isRecord } from "./is-record.js";
@@ -49,6 +50,7 @@ const TELEGRAM_CONNECTION_ERROR_CODES = [
   "telegram-provider-unreachable",
   "telegram-webhook-conflict",
   "telegram-poll-conflict",
+  ENDED_NOT_SAVED,
 ] as const;
 export type TelegramConnectionErrorCode = (typeof TELEGRAM_CONNECTION_ERROR_CODES)[number];
 

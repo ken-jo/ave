@@ -1,3 +1,4 @@
+import { ENDED_NOT_SAVED, EndedNotSavedError } from "../../shared/ended-not-saved.js";
 import { TailnetOwnerIdentityError } from "../../main/tailnet-owner-identity.js";
 // Pairing and sharing mutations require live local keyboard intent and the active conversation as the core knows it.
 import { CHANNELS } from "../../contract/app-contract.js";
@@ -51,6 +52,7 @@ export function registerTailnetSharingHandlers(deps: IpcDeps): void {
         return await run(owner, body as A) ?? OPERATION_REJECTED;
       } catch (error) {
         if (error instanceof TailnetOwnerIdentityError) return { ok: false as const, error: error.code };
+        if (error instanceof EndedNotSavedError) return { ok: false as const, error: ENDED_NOT_SAVED };
         return OPERATION_REJECTED;
       }
     }, undefined, payload => {

@@ -1,5 +1,6 @@
 // Renderers receive connection summaries and the locally registered owner ID, never tokens or conversation IDs. Only stable error codes leave this module because fetch
 // errors can embed tokens in URLs.
+import { ENDED_NOT_SAVED, EndedNotSavedError } from "../shared/ended-not-saved.js";
 import { createHash } from "node:crypto";
 import { SecretEncryptionUnavailableError } from "../data/secret-document-store.js";
 import { AveHomeConfigurationUntrustedError, WindowsAveHomeDaclRefusedError } from "../shared/ave-home.js";
@@ -180,6 +181,7 @@ function failure(error: TelegramConnectionErrorCode): TelegramConnectionFailure 
 }
 
 const UNAVAILABLE = failure("telegram-connection-unavailable");
+const NOT_SAVED = failure(ENDED_NOT_SAVED);
 const ENCRYPTION_UNAVAILABLE = failure("telegram-encryption-unavailable");
 const INPUT_INVALID = failure("telegram-connection-input-invalid");
 const REJECTED = failure("telegram-connection-operation-rejected");
@@ -673,6 +675,18 @@ export function createTelegramConnectionService(
     });
   };
 
+  /** The bridge is stopped whatever could not be saved before it. */
+  const stopBridge = async (): Promise<boolean> => {
+    // Nothing reaches Telegram from here on, including an automatic retry.
+    cancelResumeRetry();
+    try {
+      await bridgeControl.stop("user");
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
   const disconnect = async (): Promise<TelegramConnectionMutationResult> => {
     return await runExclusive(async () => {
       let secretFailure: TelegramConnectionMutationResult | null = null;
@@ -684,41 +698,25 @@ export function createTelegramConnectionService(
           ? ENCRYPTION_UNAVAILABLE
           : UNAVAILABLE;
       }
-      try {
-        await store.setDisconnected();
-      } catch {
-        return UNAVAILABLE;
-      }
-      botUsername = null;
-      cancelResumeRetry();
-      try {
-        await bridgeControl.stop("user");
-      } catch {
-        return UNAVAILABLE;
-      }
+      const saved = await store.setDisconnected().then(() => true, () => false);
+      const stopped = await stopBridge();
+      if (stopped) botUsername = null;
       emitChange();
-      return secretFailure ?? OK;
+      return !stopped ? UNAVAILABLE : saved ? secretFailure ?? OK : NOT_SAVED;
     });
   };
 
   const pause = async (): Promise<TelegramConnectionMutationResult> => {
     return await runExclusive(async () => {
-      let paused: boolean;
+      let saved = true;
       try {
-        paused = await store.setPaused();
+        if (!await store.setPaused()) return REJECTED;
       } catch {
-        return UNAVAILABLE;
+        saved = false;
       }
-      if (!paused) return REJECTED;
-      // Paused means nothing reaches Telegram, including an automatic retry.
-      cancelResumeRetry();
-      try {
-        await bridgeControl.stop("user");
-      } catch {
-        return UNAVAILABLE;
-      }
+      const stopped = await stopBridge();
       emitChange();
-      return OK;
+      return !stopped ? UNAVAILABLE : saved ? OK : NOT_SAVED;
     });
   };
 
@@ -846,8 +844,8 @@ export function createTelegramConnectionService(
     return await runExclusive(async () => {
       try {
         return await store.revokePairing(id) ? OK : REJECTED;
-      } catch {
-        return UNAVAILABLE;
+      } catch (error) {
+        return error instanceof EndedNotSavedError ? NOT_SAVED : UNAVAILABLE;
       }
     });
   };
@@ -878,8 +876,8 @@ export function createTelegramConnectionService(
     return await runExclusive(async () => {
       try {
         return await store.revokeApproval(id) ? OK : REJECTED;
-      } catch {
-        return UNAVAILABLE;
+      } catch (error) {
+        return error instanceof EndedNotSavedError ? NOT_SAVED : UNAVAILABLE;
       }
     });
   };

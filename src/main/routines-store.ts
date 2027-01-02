@@ -7,7 +7,7 @@ import { SHA256_HEX, sha256Hex } from "../lib/hex-digest-equal.js";
 import { ownAddressesIn } from "../shared/typed-own-address.js";
 import { isValidStoredRun, validTemplateSkip } from "../routines/run-shape.js";
 import { isValidCronExpression } from "../routines/cron-evaluator.js";
-import { readStoredJson, reportRoutineReadFailure, writeAuthorityFileAtomicAtPath } from "./storage/feature-namespace.js";
+import { DamagedStoreError, readStoredJson, reportRoutineReadFailure, writeAuthorityFileAtomicAtPath } from "./storage/feature-namespace.js";
 import { createLogger } from "../lib/logger.js";
 import { canonicalizePathForMatch, caseFoldForMatch } from "../permissions/sensitive-paths.js";
 import { errorMessage } from "../shared/error-message.js";
@@ -647,7 +647,7 @@ export class RoutinesStore {
     } catch (error) {
       // Keep the last display and deletion guards, never dispatch or grant from them.
       this.loaded = false;
-      reportRoutineReadFailure();
+      if (!(error instanceof DamagedStoreError)) reportRoutineReadFailure();
       throw error;
     }
   }
