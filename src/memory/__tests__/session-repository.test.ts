@@ -10,6 +10,7 @@ import { normalizeSessionMetadata, SessionRepository } from "../session-reposito
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { syncExistingFile, writeFileAtomic, type syncExistingFileSync, writeUtf8FileAtomic, writeUtf8FileAtomicSync } from "../../lib/atomic-file.js";
 import { turnInflightPath, writeTurnInflightRecord } from "../session-turn-journal.js";
+import { metadataIfReadable } from "../session-metadata-read.js";
 
 const appendFault = vi.hoisted(() => ({ datasync: false }));
 vi.mock("node:fs/promises", async (importOriginal) => {
@@ -284,7 +285,7 @@ describe("SessionRepository", () => {
       repository.saveSessionTasks(id, tasks),
     ]);
     await repository.keepTranscriptTitle(id, [{ role: "user", content: "Later request" }]);
-    expect(repository.loadSessionMetadata(id)).toMatchObject({ title: "First request", tasks });
+    expect(metadataIfReadable(repository.readSessionMetadataStrict(id))).toMatchObject({ title: "First request", tasks });
   });
 
   it("validates the final tool choice and session kind when metadata keys repeat", () => {
@@ -292,10 +293,10 @@ describe("SessionRepository", () => {
     const file = join(dir, "sessions", `${id}.meta.json`);
     const prefix = '{"sessionKind":"main","toolHelp":"compact-reference-catalog",';
     writeFileSync(file, `${prefix}"toolHelp":"compact-result-read"}`);
-    expect(repository.loadSessionMetadata(id)?.toolHelp).toBe("compact-result-read");
+    expect(metadataIfReadable(repository.readSessionMetadataStrict(id))?.toolHelp).toBe("compact-result-read");
     writeFileSync(file, `${prefix}"sessionKind":"routine"}`);
-    expect(repository.loadSessionMetadata(id)).toMatchObject({ sessionKind: "routine" });
-    expect(repository.loadSessionMetadata(id)).not.toHaveProperty("toolHelp");
+    expect(metadataIfReadable(repository.readSessionMetadataStrict(id))).toMatchObject({ sessionKind: "routine" });
+    expect(metadataIfReadable(repository.readSessionMetadataStrict(id))).not.toHaveProperty("toolHelp");
   });
 
   it("discards unrecognized tool help when loading a main conversation", () => {
@@ -305,14 +306,14 @@ describe("SessionRepository", () => {
   it.each(["compact", "standard"] as const)("keeps the implicit main kind when saving %s help", async (toolHelp) => {
     const id = "aaaaaaaa-1111-2222-3333-444444444444";
     await repository.saveSessionMetadata(id, { toolHelp });
-    expect(repository.loadSessionMetadata(id)).toMatchObject({ sessionKind: "main", toolHelp });
+    expect(metadataIfReadable(repository.readSessionMetadataStrict(id))).toMatchObject({ sessionKind: "main", toolHelp });
   });
 
   it("verifies read access before resolving metadata for a ranked candidate", () => {
     for (const prefix of ["aaaaaaaa", "bbbbbbbb", "cccccccc"]) {
       writeFileSync(join(dir, "sessions", `${prefix}-1111-4222-8333-444444444444.jsonl`), "");
     }
-    const load = vi.spyOn(repository, "loadSessionMetadata");
+    const load = vi.spyOn(repository, "readSessionMetadataStrict");
     const denied = Object.assign(new Error("access denied"), { code: "EACCES" });
     recoveryProbe.beforeOpen = path => {
       if (typeof path === "string" && path.endsWith(".jsonl")) throw denied;
@@ -768,12 +769,12 @@ describe("SessionRepository", () => {
       .toBe(`${JSON.stringify(first)}\n${JSON.stringify(second)}\n`);
     const reopened = new SessionRepository({ aveDir: dir });
     expect(reopened.loadSession(sessionId)).toEqual([first, second]);
-    expect(reopened.loadSessionMetadata(sessionId)).toMatchObject({ sessionKind: "main", title: "Saved conversation" });
+    expect(metadataIfReadable(reopened.readSessionMetadataStrict(sessionId))).toMatchObject({ sessionKind: "main", title: "Saved conversation" });
     expect(reopened.listSessions()).toMatchObject([{ id: sessionId, title: "Saved conversation" }]);
 
     await reopened.deleteSession(sessionId);
     expect(repository.loadSession(sessionId)).toBeNull();
-    expect(repository.loadSessionMetadata(sessionId)).toBeNull();
+    expect(metadataIfReadable(repository.readSessionMetadataStrict(sessionId))).toBeNull();
     expect(repository.listSessions()).toEqual([]);
     reopened.closeSearchIndex();
   });

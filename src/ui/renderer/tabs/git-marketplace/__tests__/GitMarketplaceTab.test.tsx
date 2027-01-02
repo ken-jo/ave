@@ -695,7 +695,12 @@ describe("GitMarketplaceTab package sheet", () => {
     fireEvent.click(await within(sheet).findByTestId("git-marketplace:plan"));
     const review = await within(sheet).findByTestId("git-marketplace:review");
     expect(review).toHaveTextContent("컨테이너 없이 사용자 권한으로 실행됩니다");
-    expect(review).toHaveTextContent("${PLUGIN_ROOT}/server/hook.js");
+    // The hook is named by when it runs, and its path reads as a path inside the package.
+    expect(within(review).getByTestId("git-marketplace:hook-consent:0").textContent).toBe("도구 실행 전 훅 실행 승인node server/hook.js제한 시간: 1.2초");
+    // Version, source and date; the commit is under "Details" and nowhere else in the review.
+    expect(within(review).getByTestId("git-marketplace:review:origin").textContent).toBe("team에서 받음 · 2026. 9. 20. 게시10분 안에 진행하지 않으면 다시 확인합니다자세히커밋 aaaaaaa에 고정");
+    expect(within(review).getByTestId("git-marketplace:review:more")).not.toHaveAttribute("open");
+    expect(review.textContent?.replace(within(review).getByTestId("git-marketplace:review:more").textContent ?? "", "")).not.toMatch(/aaaaaaa|커밋/u);
     fireEvent.click(within(review).getByTestId("git-marketplace:hook-consent:0").querySelector('[role="checkbox"]')!);
     fireEvent.click(within(sheet).getByTestId("git-marketplace:confirm"));
     await waitFor(() => expect(fake.market.executeInstall).toHaveBeenCalledWith("plan-1", [{ kind: "hook", index: 0, digest: "a".repeat(64) }]));
@@ -1217,13 +1222,13 @@ describe("GitMarketplaceTab target classes (§18.3, §18.5)", () => {
     expect(badge.getAttribute("title")).toContain("업데이트는 자동으로 설치되지 않습니다");
   });
 
-  it("says a plain http download is verified by its pinned sha256", async () => {
+  it("says a plain http download is checked against the published release", async () => {
     const calendar = entry("team", "plugin", "calendar");
     const fake = fakeMarketplace({ sources: [team], entries: [calendar] });
     fake.market.packageDetail.mockResolvedValue({ ok: true, value: detail(calendar, { rungs: [{ rung: "archive", declared: true, pinned: true, detail: "downloads.example.com", unencrypted: true }] }) });
     renderTab(fake);
     fireEvent.click(within(await screen.findByTestId("git-marketplace:card:team:plugin:calendar")).getByTestId("git-marketplace:card:state"));
-    expect(await screen.findByTestId("git-marketplace:rung:archive:unencrypted")).toHaveTextContent("암호화되지 않은 다운로드 — 고정된 sha256으로 검증");
+    expect(await screen.findByTestId("git-marketplace:rung:archive:unencrypted")).toHaveTextContent("암호화되지 않은 다운로드 — 받은 파일이 게시된 것과 같은지 확인함");
   });
 
   it("labels the rung that delivered when its bytes arrived over plain http, though the declared URL was https", async () => {
@@ -1240,7 +1245,7 @@ describe("GitMarketplaceTab target classes (§18.3, §18.5)", () => {
     expect(within(sheet).queryByTestId("git-marketplace:rung:archive:unencrypted")).toBeNull();
     fireEvent.click(within(sheet).getByTestId("git-marketplace:confirm"));
     const done = await within(sheet).findByTestId("git-marketplace:done");
-    expect(within(done).getByTestId("git-marketplace:done:rung:archive:unencrypted")).toHaveTextContent("암호화되지 않은 다운로드 — 고정된 sha256으로 검증");
+    expect(within(done).getByTestId("git-marketplace:done:rung:archive:unencrypted")).toHaveTextContent("암호화되지 않은 다운로드 — 받은 파일이 게시된 것과 같은지 확인함");
     expect(within(done).queryByTestId("git-marketplace:done:rung:release:unencrypted")).toBeNull();
   });
 
@@ -1467,6 +1472,9 @@ describe("GitMarketplaceTab Updates card (design §18.9)", () => {
     expect(screen.getByTestId("git-marketplace:updates:history-reset")).toHaveTextContent("marketplaces/updates.json");
     expect(screen.getByTestId("git-marketplace:updates:cadence")).toHaveTextContent("아직 확인하지 않음");
 
+    act(() => fake.emitUpdateStatus(updateStatus({ historyUnreadable: true })));
+    expect(await screen.findByTestId("git-marketplace:updates:history-unreadable")).toHaveTextContent("자동 업데이트를 멈춥니다");
+
     act(() => fake.emitUpdateStatus(updateStatus({ discovery: { lastAttemptAt: checked, lastSuccessAt: checked, result: "partial", nextAt: next } })));
     const partial = await screen.findByTestId("git-marketplace:updates:partial");
     expect(partial).toHaveTextContent("일부 소스에 연결하지 못해");
@@ -1596,7 +1604,7 @@ describe("a package from a folder (§18.4.8)", () => {
 
     fireEvent.click(await within(sheet).findByTestId("git-marketplace:plan"));
     expect(await within(sheet).findByTestId("git-marketplace:review:not-installed")).toHaveTextContent("node_modules/, package.json, src/");
-    expect(within(sheet).getByTestId("git-marketplace:review")).toHaveTextContent("폴더 내용 ccccccc에 고정");
+    expect(within(sheet).getByTestId("git-marketplace:review:origin").textContent).toBe("My folder에서 받음폴더가 바뀌어도 여기서 검토한 내용이 설치됩니다10분 안에 진행하지 않으면 다시 확인합니다자세히폴더 내용 ccccccc");
   });
 });
 

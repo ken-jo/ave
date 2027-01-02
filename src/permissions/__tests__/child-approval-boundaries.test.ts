@@ -16,11 +16,11 @@ describe("child human approval boundaries", () => {
     await expect(pending).resolves.toMatchObject({ choice: "deny-once", rememberPattern: "approval choice not allowed" });
   });
 
-  it("keeps background child approval pending when the owner is away", async () => {
+  it("keeps background child approval pending when the owner is away and no card closes by itself", async () => {
     vi.useFakeTimers();
     try {
       const wc = makeMockWebContents();
-      const gate = new ApprovalGate(testSurface(wc), undefined, 100);
+      const gate = new ApprovalGate(testSurface(wc));
       const pending = gate.requestAndWait({
         id: "background-child", category: "tool", toolName: "write_file", source: "builtin", args: {}, createdAt: Date.now(), reason: "Child request", ownerUnattended: true,
         childProvenance: { childSessionId: "child", childTitle: "Child", originSessionId: "owner", spawnTaskSummary: "Write file", background: true },

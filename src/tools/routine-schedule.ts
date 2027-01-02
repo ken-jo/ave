@@ -16,6 +16,7 @@ import {
 } from "../main/routines-store.js";
 import { isValidPluginId } from "../plugins/public-contract.js";
 import { isValidCronExpression } from "../routines/cron-evaluator.js";
+import { SessionMetadataUnreadableError } from "../memory/session-metadata-read.js";
 
 const DATE_ONLY_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
 const DATE_ONLY_DEFAULT_HOUR = 9;
@@ -135,7 +136,28 @@ function errorResult(message: string): { output: string; isError: true } {
   return { output: JSON.stringify({ error: message }), isError: true };
 }
 
+/** A chat whose record cannot be read now is neither "not connected" nor one of another project: nothing is written. */
+function refusingUnreadableChat(execute: Tool["execute"]): Tool["execute"] {
+  return async (rawInput, ctx) => {
+    try {
+      return await execute(rawInput, ctx);
+    } catch (error) {
+      if (error instanceof SessionMetadataUnreadableError) return errorResult(error.message);
+      throw error;
+    }
+  };
+}
+
 export function createRoutineScheduleTool(store: RoutinesStore, deps: RoutineScheduleToolDeps): Tool {
+  // The card says nothing of a project it cannot tell; the call itself is refused then.
+  const cardProject = (sessionId: string): string | undefined => {
+    try {
+      return deps.projectRootForSession(sessionId);
+    } catch (error) {
+      if (error instanceof SessionMetadataUnreadableError) return undefined;
+      throw error;
+    }
+  };
   return createDynamicTool({
     name: "routine_schedule",
     onDemand: onDemandBuiltins.routine_schedule(),
@@ -146,7 +168,7 @@ export function createRoutineScheduleTool(store: RoutinesStore, deps: RoutineSch
     approvalCacheKey: routineScheduleApprovalCacheKey,
     scheduleFilesProject: (rawInput, ctx) => {
       const input = (rawInput ?? {}) as Record<string, unknown>;
-      const project = parseAction(input.action) === "add" && input.execution === "llm-session" && ctx.sessionId ? deps.projectRootForSession(ctx.sessionId)?.trim() : undefined;
+      const project = parseAction(input.action) === "add" && input.execution === "llm-session" && ctx.sessionId ? cardProject(ctx.sessionId)?.trim() : undefined;
       if (!project) return undefined;
       return resolveAuthorizedWorkspaceProject(project).project?.isDefault ? t("be_routineSchedule.defaultProject") : basename(project);
     },
@@ -208,7 +230,7 @@ export function createRoutineScheduleTool(store: RoutinesStore, deps: RoutineSch
         },
       },
     },
-    execute: async (rawInput, ctx) => {
+    execute: refusingUnreadableChat(async (rawInput, ctx) => {
       const a = (rawInput ?? {}) as Record<string, unknown>;
       const action = parseAction(a.action);
       if (!action) return errorResult("action must be 'add', 'update' or 'remove'");
@@ -388,6 +410,6 @@ export function createRoutineScheduleTool(store: RoutinesStore, deps: RoutineSch
           isError: true,
         };
       }
-    },
+    }),
   });
 }

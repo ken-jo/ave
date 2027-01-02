@@ -1,3 +1,4 @@
+import { assertExtensionFoldersOpen, extensionFileDenies } from "../permissions/rules/scoped-rule-matcher.js";
 import type { WindowsExtensionInvocation } from "../permissions/windows-extension-launch.js";
 import { mxcHolderWorkloadCommand } from "../permissions/mxc-holder-host.js";
 import type { WindowsExtensionAttempt } from "../permissions/windows-extension-lifecycle.js";
@@ -955,8 +956,10 @@ export async function spawnSeatbeltOfflineHolder(input: OfflineHolderInput): Pro
   const staging = createHolderStaging();
   return startOfflineHolder(input.label, async () => {
     const writeRoots = [staging.root];
+    const closed = await extensionFileDenies();
+    assertExtensionFoldersOpen(closed, [input.command]);
     const boundary = createAveHomeBoundarySnapshot();
-    const floors = await boundary.run(() => captureSeatbeltHolderFloors({ cwd: staging.home, writeRoots }));
+    const floors = await boundary.run(() => captureSeatbeltHolderFloors({ cwd: staging.home, writeRoots }, { rules: closed, own: writeRoots }));
     const launchInput: SeatbeltHolderLaunchInput = {
       command: input.command, args: [...input.args], cwd: staging.home,
       env: seatbeltHolderEnvironment({ baseEnv: input.baseEnv, holderEnv: input.holderEnv, home: staging.home, temp: staging.temp, cwd: staging.home }),
@@ -1005,9 +1008,11 @@ export async function spawnLinuxOfflineHolder(input: OfflineHolderInput & { read
   const staging = createMxcRunStaging();
   return startOfflineHolder(input.label, async () => {
     const writeRoots = [staging.home, staging.temp];
+    const closed = await extensionFileDenies();
+    assertExtensionFoldersOpen(closed, [input.command]);
     const boundary = createAveHomeBoundarySnapshot();
     const rows = await boundary.run(() => captureLinuxHolderRows({
-      readRoots: [...(input.readRoots ?? [])], writeRoots, floorPierces: [], longLived: true, route, runtimeRoot, signal: input.signal,
+      readRoots: [...(input.readRoots ?? [])], writeRoots, floorPierces: [], longLived: true, route, runtimeRoot, signal: input.signal, fileDenies: { rules: closed, own: writeRoots },
     }));
     const identity = withLocalityDecision(() => measurePosixExecutableIdentity(input.command));
     const holder = await startLinuxContainerHolder({

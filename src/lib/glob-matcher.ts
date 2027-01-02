@@ -46,12 +46,13 @@ function globToRegExpSource(pattern: string): string {
     const ch = pattern[i];
     const next = pattern[i + 1];
     if (ch === "*" && next === "*") {
+      // Repeating `**/` or `**` finds nothing more, but each repetition multiplies the ways to try a path that does not match.
       if (pattern[i + 2] === "/") {
         out += "(?:.*/)?";
-        i += 3;
+        while (pattern.startsWith("**/", i)) i += 3;
       } else {
         out += ".*";
-        i += 2;
+        while (pattern.startsWith("**", i)) i += pattern[i + 2] === "/" ? 3 : 2;
       }
       continue;
     }

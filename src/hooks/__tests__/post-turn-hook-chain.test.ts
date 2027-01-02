@@ -8,6 +8,7 @@ import type { SettingsService } from "../../data/settings-store.js";
 import { fakeLlmSettings } from "../../shared/__tests__/fake-llm-settings.js";
 import { EMPTY_ASSISTANT_RESPONSE_TEXT } from "../../lib/chat-stream-state.js";
 import { activeModelCatalog, installModelCatalog } from "../../shared/model-catalog/active.js";
+import { storedMetadata } from "../../__tests__/support/stored-metadata.js";
 
 function createMessages(): GenericMessage[] {
   // Use more than preserveRecentMessages=12 messages so compaction actually runs.
@@ -58,7 +59,7 @@ describe("PostTurnHookChain", () => {
       sessions: {
         saveSession,
         listSessions: vi.fn().mockReturnValue([]),
-        loadSessionMetadata: vi.fn().mockReturnValue(null),
+        readSessionMetadataStrict: vi.fn().mockReturnValue(storedMetadata(null)),
       },
     } as unknown as MemoryManager;
     const settingsService = {
@@ -230,7 +231,7 @@ describe("PostTurnHookChain", () => {
     const memoryManager = {
       sessions: {
         saveSession,
-        loadSessionMetadata: vi.fn().mockReturnValue(null),
+        readSessionMetadataStrict: vi.fn().mockReturnValue(storedMetadata(null)),
       },
     } as unknown as MemoryManager;
     const settingsService = {

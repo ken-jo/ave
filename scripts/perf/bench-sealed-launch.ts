@@ -87,7 +87,7 @@ async function benchmark() {
       const binding = await resolveDependencyCommand(archive, manifest, { dependency: "tool", executable: "probe" });
       assert("verifyBeforeLaunch" in binding);
       const launch = await buildSeatbeltHolderLaunch({ command: binding.pin.image, args: [], cwd: base, env: { HOME: base, PATH: "/usr/bin:/bin" },
-        readRoots: [binding.pin.root], writeRoots: [], network: "offline", labels: newHolderLabels() });
+        readRoots: [binding.pin.root], writeRoots: [], network: "offline", labels: newHolderLabels() }, { rules: [], own: [] });
       const beforeGate = walks.length;
       let closed!: Promise<unknown[]>;
       await spawnGatedManagedProcess(SANDBOX_EXEC, launch.argv, { cwd: base, env: launch.env, stdio: ["ignore", "ignore", "inherit", "ignore", "pipe"] }, {

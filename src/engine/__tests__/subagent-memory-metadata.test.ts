@@ -21,9 +21,9 @@ describe("persisted child memory titles", () => {
     const hydrate = vi.spyOn(memory.sessions, "rehydrateToolResultArtifacts");
     const registry = new ToolRegistry();
     const runner = new SubAgentRunner({ parentDeps: makeSubagentLoopDeps(registry), toolRegistry: registry, subAgentMemoryManager: memory });
-    expect(runner.getPersistedSessionMetadata(id)).toEqual({ title: "Review payment timeout" });
+    expect(runner.readPersistedSessionTitle(id)).toEqual({ metadata: { title: "Review payment timeout" } });
     expect(load).not.toHaveBeenCalled();
     expect(hydrate).not.toHaveBeenCalled();
-    expect(runner.getPersistedSessionMetadata("../invalid")).toBeNull();
+    expect(runner.readPersistedSessionTitle("../invalid")).toEqual({ failure: "missing" });
   });
 });

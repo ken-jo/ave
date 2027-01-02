@@ -9,6 +9,8 @@ import { readMemoryDetail, readMemorySummaries } from "../memory-detail.js";
 import type { GenericMessage } from "../../engine/llm/types.js";
 import { serializeHistoryMessage } from "../../shared/chat-history.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
+import { metadataIfReadable } from "../session-metadata-read.js";
+import { storedMetadata } from "../../__tests__/support/stored-metadata.js";
 
 vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs/promises")>();
@@ -58,7 +60,7 @@ describe("memory detail", () => {
     if (state === "deleted") await manager.sessions.deleteSession(sessionId);
     else if (state === "missing-metadata") unlinkSync(join(dir, "sessions", `${sessionId}.meta.json`));
     else writeFileSync(join(dir, "sessions", `${sessionId}.meta.json`), "{invalid metadata}");
-    expect(manager.sessions.loadSessionMetadata(sessionId)).toBeNull();
+    expect(metadataIfReadable(manager.sessions.readSessionMetadataStrict(sessionId))).toBeNull();
     const transcript = vi.spyOn(manager.sessions, "loadSession");
     const result = await readMemorySummaries(manager, {}, { main: manager.sessions }, "/workspace/default");
     expect(result).toMatchObject({ ok: true, entries: [{ id: entry.id, origin: { status: "unavailable", sessionId, messageId: "source" } }] });
@@ -123,7 +125,7 @@ describe("memory detail", () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     const source = {
       loadSession: () => { throw failure; },
-      loadSessionMetadata: () => null,
+      readSessionMetadataStrict: () => storedMetadata(null),
     };
     expect(await readMemoryDetail(manager, entry.id!, {}, { main: source })).toMatchObject({ ok: true, origin: { status: "unavailable" } });
     expect(warn).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ err: failure }));
@@ -138,7 +140,7 @@ describe("memory detail", () => {
     const sourceFailure = new TypeError("Reader violated its contract");
     const source = {
       loadSession: () => { throw sourceFailure; },
-      loadSessionMetadata: () => null,
+      readSessionMetadataStrict: () => storedMetadata(null),
     };
     await expect(readMemoryDetail(manager, entry.id!, {}, { main: source })).rejects.toBe(sourceFailure);
   });
@@ -159,12 +161,12 @@ describe("memory detail", () => {
     const parseFailure = new SyntaxError("Malformed session metadata");
     const source = {
       loadSession: () => null,
-      loadSessionMetadata: () => { throw parseFailure; },
+      readSessionMetadataStrict: () => { throw parseFailure; },
     };
     expect(await readMemoryDetail(manager, entry.id!, {}, { main: source })).toMatchObject({ ok: true, usage: { entries: [{ via: "read" }] } });
     expect(warn).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ err: parseFailure, operation: "conversation-metadata" }));
     const failure = new TypeError("Invalid metadata reader result");
-    source.loadSessionMetadata = () => { throw failure; };
+    source.readSessionMetadataStrict = () => { throw failure; };
     await expect(readMemoryDetail(manager, entry.id!, {}, { main: source })).rejects.toBe(failure);
   });
 
@@ -181,7 +183,7 @@ describe("memory detail", () => {
     const catalog = vi.spyOn(manager, "readMemoryPanelCatalog");
     const history = vi.spyOn(manager, "getMemoryHistory");
     const transcript = vi.spyOn(manager.sessions, "loadSession");
-    const metadata = vi.spyOn(manager.sessions, "loadSessionMetadata");
+    const metadata = vi.spyOn(manager.sessions, "readSessionMetadataStrict");
     vi.mocked(open).mockClear();
     const result = await readMemorySummaries(manager, {}, { main: manager.sessions }, "/workspace/default");
     expect(catalog).toHaveBeenCalledTimes(1);
@@ -227,7 +229,7 @@ describe("memory detail", () => {
     const result = await readMemorySummaries(manager, {}, {
       main: {
         loadSession: () => null,
-        loadSessionMetadata: metadata,
+        readSessionMetadataStrict: metadata,
       },
     }, "/workspace/default");
     expect(metadata).toHaveBeenCalledTimes(1);

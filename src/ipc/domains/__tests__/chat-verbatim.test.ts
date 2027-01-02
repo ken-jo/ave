@@ -28,6 +28,8 @@ import {
   MCP_RESOURCE_ATTACHMENTS_PER_TURN,
   MCP_RESOURCE_FENCE_OPEN,
 } from "../../../shared/mcp-resource-bounds.js";
+import { metadataIfReadable } from "../../../memory/session-metadata-read.js";
+import { storedMetadata } from "../../../__tests__/support/stored-metadata.js";
 
 // What preload sends once it consumed the click's gesture token: main runs a replay as the user's turn only with it.
 const KEYBOARD_GESTURE = { inputOrigin: "user-keyboard", userActivation: true } as const;
@@ -184,7 +186,7 @@ function makeMinimalDeps(
         listSessions: vi.fn(() => []),
         loadSession: vi.fn(),
         loadToolResultArtifact: vi.fn(() => null),
-        loadSessionMetadata: vi.fn(() => null),
+        readSessionMetadataStrict: vi.fn(() => storedMetadata(null)),
         listSubAgentSessionsForOrigin: vi.fn(() => []),
         saveSessionMetadata: vi.fn(),
         rehydrateToolResultArtifacts: vi.fn((_sessionId: string, messages: unknown[]) => messages),
@@ -769,7 +771,7 @@ describe("ave:chat active main state", () => {
 
   it("marks explicit main session resume but ignores routine session resume", async () => {
     const mainLoop = makeConversationLoop("8ce2040c-ee54-4799-8044-8683bfd037ae", []);
-    mainLoop.resetAndResume.mockReturnValue({ ok: true });
+    mainLoop.resetAndResume.mockResolvedValue({ ok: true });
     const mainDeps = await setupHandlers(mainLoop);
 
     await invokeRegisteredHandler(handlers, "ave:chat:session-resume", "8ce2040c-ee54-4799-8044-8683bfd037ae", "main");
@@ -778,7 +780,7 @@ describe("ave:chat active main state", () => {
 
     const routineLoop = makeConversationLoop("5b31b09a-de06-4171-8492-94fbff746a81", []);
     routineLoop.getSessionKind.mockReturnValue("routine");
-    routineLoop.resetAndResume.mockReturnValue({ ok: true });
+    routineLoop.resetAndResume.mockResolvedValue({ ok: true });
     const routineDeps = await setupHandlers(routineLoop);
 
     await invokeRegisteredHandler(handlers, "ave:chat:session-resume", "5b31b09a-de06-4171-8492-94fbff746a81", "main");
@@ -839,11 +841,11 @@ describe("ave:chat:session-history parent provenance", () => {
       }
       return [];
     });
-    deps.memoryManager.sessions.loadSessionMetadata.mockReturnValue({
+    deps.memoryManager.sessions.readSessionMetadataStrict.mockReturnValue(storedMetadata({
       parentSessionId: "a1bdc27a-c758-4a74-8955-5e9188412366",
       summaryPreamble: "요약된 부모 맥락",
       title: "Child",
-    });
+    }));
 
     const result = await invokeRegisteredHandler(handlers, "ave:chat:session-history", "sub-8410443e-3e323a73-28d0-4dce-8229-3b0eca68d32a") as {
       ok: boolean;
@@ -861,6 +863,15 @@ describe("ave:chat:session-history parent provenance", () => {
 });
 
 describe("ave:chat:fork", () => {
+  it("leaves no branch behind while the source's record cannot be read", async () => {
+    const saveSession = vi.fn(async () => {});
+    const source = "02bde5ab-2204-4072-8851-84a51c4ff368";
+    const loop = makeConversationLoop(source, [{ role: "user", content: "q" }]);
+    await setupHandlers(loop, {}, { memoryManager: { sessions: { saveSession, readSessionMetadataStrict: () => ({ failure: "locked" }) } } } as never);
+    expect(await invokeRegisteredHandler(handlers, CHANNELS.chat.fork, undefined, "main")).toMatchObject({ ok: false, error: "session-unreadable" });
+    expect(saveSession).not.toHaveBeenCalled();
+  });
+
   it.each(["compact-file-batches", "compact-reference-catalog", "compact-result-read", "compact", "standard", undefined, "fresh"] as const)("keeps the source tool help (%s) when forking", async (sourceMode) => {
     const toolHelp = sourceMode === "fresh" ? "compact-file-batches" : sourceMode;
     const aveDir = mkdtempSync(path.join(os.tmpdir(), "chat-fork-help-"));
@@ -891,7 +902,7 @@ describe("ave:chat:fork", () => {
     expect(result.ok).toBe(true);
     expect(result.sessionId).not.toBe(source);
     expect(loop.getSessionId()).toBe(result.sessionId);
-    const saved = sessions.loadSessionMetadata(result.sessionId);
+    const saved = metadataIfReadable(sessions.readSessionMetadataStrict(result.sessionId));
     expect(saved?.sessionKind).toBe("main");
     expect(saved?.toolHelp).toBe(toolHelp);
     const scope = loop.resolveToolScope("");
@@ -910,10 +921,10 @@ describe("ave:chat:fork", () => {
     ]);
     loop.loadSession.mockReturnValue(true);
     const deps = await setupHandlers(loop);
-    deps.memoryManager.sessions.loadSessionMetadata.mockReturnValue({
+    deps.memoryManager.sessions.readSessionMetadataStrict.mockReturnValue(storedMetadata({
       sessionKind: "main",
       summaryPreamble: "요약된 이전 맥락",
-    });
+    }));
 
     const result = await invokeRegisteredHandler(handlers, "ave:chat:fork", undefined, "main") as { ok: boolean; sessionId: string | null };
 
@@ -1055,7 +1066,7 @@ describe("branch auto-continue grant", () => {
       }),
     });
     const deps = await setupHandlers(loop, options.contents && { getMainWindow: () => ({ webContents: options.contents }) });
-    deps.memoryManager.sessions.loadSessionMetadata.mockImplementation((id: string) => (id === TARGET ? { parentSessionId: SOURCE } : null));
+    deps.memoryManager.sessions.readSessionMetadataStrict.mockImplementation((id: string) => storedMetadata((id === TARGET ? { parentSessionId: SOURCE } : null)));
     const branched = await invokeRegisteredHandler(handlers, BRANCH, {
       sessionId: SOURCE, compactNum: 1, intent: options.gesture === false ? { inputOrigin: "user-keyboard", userActivation: false } : KEYBOARD_GESTURE,
     }, "main") as { branchContinuation?: string; newSessionId?: string };
@@ -2668,7 +2679,7 @@ describe("keyboard attestation at chat IPC", () => {
       const sessions = {
         listSessions: () => [{ id: target, modifiedAt: new Date() }],
         loadSession: () => [{ role: "user", content: "incoming" }],
-        loadSessionMetadata: () => null,
+        readSessionMetadataStrict: () => storedMetadata(null),
         saveSession: vi.fn(async () => {}),
       };
       const real = new ConversationLoop(makeBasicConversationLoopDeps({

@@ -108,6 +108,18 @@ struct Attributes {
 #[repr(C)]
 struct IoStatus(usize, usize);
 
+#[repr(C)]
+#[derive(Default)]
+pub(crate) struct NetworkOpen {
+    creation: i64,
+    access: i64,
+    pub write: i64,
+    change: i64,
+    allocation: i64,
+    pub end_of_file: i64,
+    pub attributes: u32,
+}
+
 #[link(name = "kernel32")]
 unsafe extern "system" {
     pub fn GetStdHandle(index: u32) -> Raw;
@@ -208,6 +220,7 @@ unsafe extern "system" {
 
 #[link(name = "ntdll")]
 unsafe extern "system" {
+    fn NtQueryFullAttributesFile(attributes: *const Attributes, info: *mut NetworkOpen) -> i32;
     fn NtCreateFile(
         file: *mut Raw,
         access: u32,
@@ -515,6 +528,37 @@ pub(crate) fn open_extended(
     }
 }
 
+fn valid_leaf(leaf: &[u16]) -> bool {
+    !leaf.is_empty()
+        && !matches!(leaf, [46] | [46, 46])
+        && !leaf.iter().any(|unit| matches!(unit, 0 | 47 | 58 | 92))
+}
+
+// Query a single leaf without creating a user handle or following a reparse.
+pub(crate) fn child_attributes(parent: &Handle, leaf: &[u16]) -> Option<NetworkOpen> {
+    if !valid_leaf(leaf) {
+        return None;
+    }
+    let len = u16::try_from(size_of_val(leaf)).ok()?;
+    let name = Unicode {
+        len,
+        capacity: len,
+        text: leaf.as_ptr(),
+    };
+    let attrs = Attributes {
+        len: size_of::<Attributes>() as u32,
+        root: parent.raw(),
+        name: &name,
+        flags: 0x1040, // OBJ_DONT_REPARSE | OBJ_CASE_INSENSITIVE
+        security: null_mut(),
+        quality: null_mut(),
+    };
+    let mut info = NetworkOpen::default();
+    // The counted string and parent stay live until this synchronous query returns.
+    let status = unsafe { NtQueryFullAttributesFile(&attrs, &mut info) };
+    (status == 0).then_some(info)
+}
+
 pub(crate) struct HomeOpen {
     pub access: u32,
     pub share: u32,
@@ -533,10 +577,7 @@ impl HomeOpen {
         write_through: bool,
     ) -> Result<Option<Handle>, i32> {
         const INVALID_NAME: i32 = 0xc0000033_u32 as i32;
-        if leaf.is_empty()
-            || matches!(leaf, [46] | [46, 46])
-            || leaf.iter().any(|unit| matches!(unit, 0 | 47 | 58 | 92))
-        {
+        if !valid_leaf(leaf) {
             return Err(INVALID_NAME);
         }
         let capacity = leaf

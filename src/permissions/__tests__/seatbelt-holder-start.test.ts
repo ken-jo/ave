@@ -1,5 +1,6 @@
 // A macOS holder through the real chain: launch gate, /usr/bin/sandbox-exec, ready shim. The stop is the group stop,
 // then the label sweep, here with the real helper (built by test:prepare) or a scripted stand-in for its exit codes.
+import { foldersAbove } from "../closed-file-folders.js";
 import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -34,7 +35,7 @@ function launchOf(script: string, over: { network?: "offline" } = {}): SeatbeltH
   return composeSeatbeltHolderLaunch({
     command: "/bin/sh", args: ["-c", script], cwd: root, env: { PATH: "/usr/bin:/bin", HOME: root },
     readRoots: [], writeRoots: [root], network: over.network ?? "offline", labels: newHolderLabels(home),
-  }, { floors: [], allowWrite: [root], lookups });
+  }, { fileDenies: { rules: [], own: [], locked: foldersAbove([], []) }, floors: [], allowWrite: [root], lookups });
 }
 
 function scriptedHelper(body: string): HolderSweepHelper {

@@ -13,6 +13,7 @@ import { deferred } from "../../__tests__/support/deferred.js";
 import { runStreamedTurn } from "../../ipc/handlers/chat-stream.js";
 import { deferStopHookRevision } from "../../__tests__/support/stop-hook-revision.js";
 import type { PlatformConversationEvent } from "../conversation-platform-protocol.js";
+import { storedMetadata } from "../../__tests__/support/stored-metadata.js";
 
 function completeTurn(): StreamEvent[] {
   return [
@@ -74,7 +75,7 @@ function buildLoop(
       sessions: {
         saveSession: () => Promise.resolve(),
         listSessions: () => [],
-        loadSessionMetadata: () => null,
+        readSessionMetadataStrict: () => storedMetadata(null),
       },
     },
     disableSessionPersistence: true,

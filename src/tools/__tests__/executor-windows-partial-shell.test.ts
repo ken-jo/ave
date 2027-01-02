@@ -31,7 +31,7 @@ import { saveApprovalCardRule } from "../../permissions/approval-rule-save.js";
 import { RULE_PROVENANCE } from "../../permissions/decision-provenance.js";
 import { HEADLESS_HOST_RULE_REQUIRED_CODE, HEADLESS_HOST_RULE_REQUIRED_MESSAGE, NO_APPROVER_MESSAGE } from "../../permissions/decision-pipeline.js";
 import { SHELL_RULE_CANONICAL_VERSION } from "../../shared/shell-rule-version.js";
-import { reviewerJudgeOutcomeForTest, setReviewerForTest } from "../../__tests__/support/reviewer-judge.js";
+import { reviewerJudgeOutcomeForTest, setReviewerForTest, wireJudgeForTest } from "../../__tests__/support/reviewer-judge.js";
 import { afterEach, beforeEach, describe, expect, it, vi, onTestFinished } from "vitest";
 import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
@@ -640,6 +640,9 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
             for (const [length, runs] of [[limit, true], [limit + 1, false]] as const) {
               const manager = new PermissionManager(join(testRoot, "permissions.json"));
               manager.setMode(mode);
+              // The longest that fits is read and judged like any other command.
+              wireJudgeForTest(manager);
+              parse.mockClear();
               const tool = new PowerShellTool();
               const execute = vi.spyOn(tool, "execute").mockResolvedValue({ output: "executed", isError: false });
               const registry = new ToolRegistry();

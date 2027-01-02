@@ -1,3 +1,4 @@
+import { EndedNotSavedError } from "../shared/ended-not-saved.js";
 import { isTailnetWebOrigin } from "../shared/tailnet-web-origin.js";
 import { getTailnetPairingDisplayStore } from "./tailnet-pairing-display-store.js";
 import { createLogger } from "../lib/logger.js";
@@ -160,6 +161,7 @@ export interface StartTailnetObserverServerOptions {
   readonly getCurrentConversationId: () => string;
   readonly workDecisions?: Pick<TailnetWorkDecisions, "decide" | "list">;
   readonly isConversationBusy: () => boolean;
+  readonly waitingMessages?: Parameters<typeof startTailnetSurfaceServer>[0]["waitingMessages"];
   // Present only in main-process composition; controller stays OFF without it.
   readonly conversationCommandPort?: ConversationCommandPort;
   // Host-owned durable controller receipt store; injectable only for lifecycle tests.
@@ -515,6 +517,8 @@ async function applyOwnDeviceAdmission(input: {
     }
   }
   if (changed) {
+    // The record moves only after the revocation is on disk, so a failure leaves something to try again.
+    await input.store.saveEndings();
     input.assertIdentity?.();
     await writeOwnDeviceAdmission(input.namespace, input.nextActorId);
     try { input.assertIdentity?.(); } catch (error) {
@@ -559,7 +563,7 @@ async function resolveTailnetDeviceStatus(input: {
   }
   const admitted = await readOwnDeviceAdmission(input.namespace);
   // If the desktop account changed, revoke the old automatic grant before moving admission; disabled admission leaves pairing pending.
-  if (admitted !== null && admitted !== undefined) {
+  if (admitted !== null && admitted !== undefined && !endedOwnDeviceAdmission.has(input.store)) {
     await applyOwnDeviceAdmission({
       store: input.store,
       namespace: input.namespace,
@@ -583,6 +587,9 @@ function pairingDeviceStatus(
   });
 }
 
+// Switched off in this run, whatever the saved record says.
+const endedOwnDeviceAdmission = new WeakSet<TailnetPairingShareStore>();
+
 // Enabling requires a readable current login and approves its pending device; disabling revokes both pairing and all dependent shares.
 export async function setTailnetOwnDeviceAdmission(
   enabled: boolean,
@@ -594,6 +601,7 @@ export async function setTailnetOwnDeviceAdmission(
   const runtime = overrides.runtime === undefined ? activePairedSharingRuntime : overrides.runtime;
   if (runtime === null) throw new Error("tailnet-own-device-admission-unavailable");
   const namespace = overrides.namespace ?? openFeatureNamespace(TAILNET_FEATURE_NAMESPACE, undefined, { role: "authority" });
+  if (!enabled) endedOwnDeviceAdmission.add(runtime.store);
   const previousActorId = await readOwnDeviceAdmission(namespace);
   if (previousActorId === undefined) throw new Error("tailnet-own-device-admission-unavailable");
   let nextActorId: TailnetShareActorId | null = null;
@@ -610,7 +618,9 @@ export async function setTailnetOwnDeviceAdmission(
     previousActorId,
     nextActorId,
   });
-  if (proof) { await runtime.store.withOwnerIdentityGuard(proof.assertCurrent, apply); proof.assertCurrent(); } else await apply();
+  if (proof) { await runtime.store.withOwnerIdentityGuard(proof.assertCurrent, apply); proof.assertCurrent(); }
+  else await apply().catch((error: unknown) => { throw new EndedNotSavedError(error); });
+  if (enabled) endedOwnDeviceAdmission.delete(runtime.store);
 }
 
 // A missing record confirms the default off state. An unreadable record cannot confirm a revocation.
@@ -688,6 +698,7 @@ async function startForBoot(
     projectionStore: options.conversationSurfaceRuntime.sharedProjection,
     getCurrentConversationId: options.getCurrentConversationId,
     isConversationBusy: options.isConversationBusy,
+    ...(options.waitingMessages && { waitingMessages: options.waitingMessages }),
     ...(pairedSharingRuntime === undefined ? {} : { pairedSharing: {
       ...pairedSharingRuntime.authorizer,
       authorize: (...args) => {
@@ -860,6 +871,20 @@ export function reduceTailnetObserverCapabilities(config: TailnetObserverConfig)
     if (!pairedSharingEnabled) activePairedSharingRuntime = null;
   };
   const next = lifecycleChain.then(reduce, reduce);
+  lifecycleChain = next.then(() => undefined, () => undefined);
+  return next;
+}
+
+/** Close the listener for this run without reading the saved configuration, which may still say that it is on. */
+export function closeTailnetObserverListener(): Promise<void> {
+  const close = async (): Promise<void> => {
+    if (startPromise) await startPromise.catch(() => undefined);
+    lifecycleGeneration += 1;
+    activeConfig = null;
+    activePairedSharingRuntime = null;
+    await takeActiveServer()?.close();
+  };
+  const next = lifecycleChain.then(close, close);
   lifecycleChain = next.then(() => undefined, () => undefined);
   return next;
 }

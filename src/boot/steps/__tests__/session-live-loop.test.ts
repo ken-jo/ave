@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { createRoutineChatResolver, createRoutineProjectRootResolver, type SessionLiveLoop } from "../session-live-loop.js";
+import { SessionMetadataUnreadableError } from "../../../memory/session-metadata-read.js";
 
 const loop = (sessionId: string, projectRoot: string | null): SessionLiveLoop => ({
   getSessionId: () => sessionId,
@@ -18,7 +19,7 @@ function resolver(options: {
     findLoopBySessionId: (sessionId) => options.tiles?.find((l) => l.getSessionId() === sessionId),
     sideChatConversationLoop: options.side,
     paneChatLoops: { all: () => options.panes ?? [] },
-    loadSessionMetadata: (sessionId) => options.metadata?.[sessionId] ?? null,
+    loadKnownMetadata: (sessionId) => options.metadata?.[sessionId] ?? null,
     defaultProjectRoot: () => "/default-workspace",
   });
 }
@@ -33,6 +34,16 @@ describe("routine project root resolver", () => {
     expect(resolve("tile")).toBe("/p/tile");
     expect(resolve("side")).toBe("/p/side");
     expect(resolve("pane")).toBe("/p/pane");
+  });
+
+  it("does not give the default workspace for a chat whose record cannot be read", () => {
+    const loadKnownMetadata = (): never => { throw new SessionMetadataUnreadableError(); };
+    const deps = { resolveRootSessionId: (id: string) => id, loadKnownMetadata, defaultProjectRoot: () => "/default-workspace" };
+    expect(() => createRoutineProjectRootResolver(deps)("saved")).toThrow(SessionMetadataUnreadableError);
+    const open = { ...deps, findLoopBySessionId: () => loop("saved", null) };
+    expect(() => createRoutineProjectRootResolver(open)("saved")).toThrow(SessionMetadataUnreadableError);
+    // The open chat knows its project without the record.
+    expect(createRoutineProjectRootResolver({ ...deps, findLoopBySessionId: () => loop("saved", "/p/a") })("saved")).toBe("/p/a");
   });
 
   it("resolves a subagent to its root conversation", () => {

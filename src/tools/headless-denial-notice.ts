@@ -27,6 +27,13 @@ function unansweredQuestion(refused: Refused | undefined): { code: string; reaso
 /** For the model: the refusal with its cause. The turn goes on, so it can take another way. */
 export function unansweredRefusal(message: string, refused: Refused | undefined): string {
   if (refused?.pipelineRequest?.sendAlone) return `${message} Send the file in a command of its own, for example: curl -T notes.md https://example.com/`;
+  const build = refused?.pipelineRequest?.shell?.buildRefused;
+  if (build?.writePaths) {
+    return `${message} Cause: this stage may write only to ${build.writePaths.join(", ") || "no file"}, and a build, test or script can write anywhere in the project. Change files there with the file tools, and report that the build needs a stage that may write in the whole project.`;
+  }
+  if (build) {
+    return `${message} Cause: this schedule runs a build, test or script only as a command of its own. Run it without copying or moving files in the same command and without writing its output to a file; its output comes back to you. Change files with the file tools.`;
+  }
   const question = unansweredQuestion(refused);
   if (question?.code === "unproven-shell") {
     return `${message} ${question.reason} Use authorized file tools if they can complete and verify the task. If it requires running code, report the blocked step. Switching shells or delegating cannot grant approval.`;

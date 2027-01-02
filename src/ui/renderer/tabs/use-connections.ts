@@ -1,4 +1,5 @@
 /** What this computer is connected to, read from the places that own it. */
+import { ENDED_NOT_SAVED } from "../../../shared/ended-not-saved.js";
 import { useCallback, useEffect, useState } from "react";
 import type { OwnComputersSnapshot, OwnComputerWay } from "../../../shared/own-computers.js";
 import type { TailnetSharingSnapshot } from "../../../shared/tailnet-sharing.js";
@@ -15,14 +16,14 @@ export interface Connections {
   readonly localApi: "on" | "until-restart" | "after-restart" | null;
 }
 
-/** Any owner's answer to a change; what it says beyond yes or no is not shown. */
-export type Change = (run: () => Promise<{ readonly ok: boolean }>) => Promise<boolean>;
+/** Any owner's answer to a change; of its refusals only an ending that was not saved has words of its own. */
+export type Change = (run: () => Promise<{ readonly ok: boolean; readonly error?: string }>) => Promise<boolean>;
 
 const READ_AGAIN_MS = 15_000;
 
 export function useConnections(api: AveApi) {
   const [connections, setConnections] = useState<Connections | null>(null);
-  const [failed, setFailed] = useState(false);
+  const [problem, setProblem] = useState<"formatIpcError.endedNotSaved" | "ownComputers.changeFailed" | null>(null);
   const refresh = useCallback(async () => {
     const [computers, sharing, telegram, settings, app, forced] = await Promise.all([
       api.ownComputers.snapshot().catch(() => null),
@@ -59,10 +60,10 @@ export function useConnections(api: AveApi) {
 
   const change = useCallback<Change>(async (run) => {
     const result = await run().catch(() => null);
-    setFailed(result?.ok !== true);
+    setProblem(result?.ok === true ? null : result?.error === ENDED_NOT_SAVED ? "formatIpcError.endedNotSaved" : "ownComputers.changeFailed");
     return result?.ok === true;
   }, []);
-  return { connections, failed, refresh, change };
+  return { connections, problem, refresh, change };
 }
 
 export const activePhones = (sharing: TailnetSharingSnapshot | null) => sharing?.pairings.filter(({ state }) => state === "active") ?? [];

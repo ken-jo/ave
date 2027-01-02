@@ -2,8 +2,10 @@
 // the card of a schedule an agent proposes.
 import { useId } from "react";
 import { useTranslation } from "../../../../i18n/react.js";
+import { isolationClosesSecretFiles } from "../../../../shared/container-platform.js";
 import { projectRootEquals, type ProjectIdentity } from "../../../../shared/project-identity.js";
 import { Switch } from "../../../../components/ui/switch.js";
+import { hostPlatform } from "../../utils/host-platform.js";
 import { pathBasename } from "../../utils/insights-project-groups.js";
 import { projectLabel } from "../work-board/workflow-projects.js";
 
@@ -27,7 +29,7 @@ export function ScheduleFilesSwitch({ project, checked, onChange, disabled }: {
         aria-describedby={`${id}-hint`} data-testid="schedule-files-switch" />
       <div className="min-w-0 space-y-0.5">
         <label htmlFor={id} className="text-body-sm font-medium">{t("scheduleFiles.label")}</label>
-        <p id={`${id}-hint`} className="break-words text-dense text-muted-foreground">{t("scheduleFiles.hint", { project })}</p>
+        <p id={`${id}-hint`} className="break-words text-dense text-muted-foreground">{t(isolationClosesSecretFiles(hostPlatform()) ? "scheduleFiles.hintWithBuilds" : "scheduleFiles.hint", { project })}</p>
       </div>
     </div>
   );

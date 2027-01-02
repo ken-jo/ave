@@ -10,6 +10,7 @@ import {
 } from "../../main/routines-store.js";
 import { futureIso, tempRoutinesStore } from "../../main/__tests__/routines-fixture.js";
 import { toolExecutionContext as ctx } from "./tool-context-fixture.js";
+import { SessionMetadataUnreadableError } from "../../memory/session-metadata-read.js";
 
 // The name of the project comes from the saved settings of the real home; here it is handed in, so that the test reads no home.
 const workspaceProject = vi.hoisted(() => vi.fn(() => ({ project: null as { isDefault: boolean } | null, authorized: false })));
@@ -217,6 +218,29 @@ describe("routine_schedule tool — 대화에 연결 and this chat's items", () 
   });
   const from = (sessionId: string) => ({ ...ctx(), metadata: { sessionId } });
   const daily = { at: futureIso(), repeat: { kind: "daily" } };
+
+  it("changes nothing and says to try again while the chat's record cannot be read", async () => {
+    const { store, cleanup } = tempRoutinesStore();
+    try {
+      const unread = (): never => { throw new SessionMetadataUnreadableError(); };
+      const removeRoutine = vi.fn(async () => true);
+      const linked = await createRoutineScheduleTool(store, deps()).execute({ execution: "llm-session", schedule: daily, prePrompt: "p", connectToThisChat: true }, from(CHAT));
+      expect(linked.isError).toBe(false);
+      const before = structuredClone(store.list());
+      const input = { execution: "llm-session", schedule: daily, prePrompt: "p", connectToThisChat: true };
+      const noChat = createRoutineScheduleTool(store, { ...deps(removeRoutine), chatForSession: unread });
+      const noProject = createRoutineScheduleTool(store, { ...deps(removeRoutine), projectRootForSession: unread });
+      const refused = { output: JSON.stringify({ error: t("be_memoryManager.sessionUnreadable") }), isError: true };
+      for (const action of ["update", "remove"]) {
+        expect(await noChat.execute({ action, routineId: before[0]?.id, ...(action === "update" ? { title: "t" } : {}) }, from(CHAT))).toMatchObject(refused);
+      }
+      expect(await noChat.execute(input, from(CHAT))).toMatchObject(refused);
+      expect(await noProject.execute(input, from(CHAT))).toMatchObject(refused);
+      expect(noProject.scheduleFilesProject?.(input, { sessionId: CHAT })).toBeUndefined();
+      expect(store.list()).toEqual(before);
+      expect(removeRoutine).not.toHaveBeenCalled();
+    } finally { await cleanup(); }
+  });
 
   it("connects to the calling chat only, never to a session the model names", async () => {
     const { store, cleanup } = tempRoutinesStore();

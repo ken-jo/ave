@@ -13,7 +13,7 @@ it("gives an opened screen its look and its models, and nothing that was put any
     appearance: { ...DEFAULT_SETTINGS.appearance, language: "ko" as const },
     workBoard: DEFAULT_SETTINGS.workBoard,
     activeChatModel: { kind: "api" as const, vendor: "openai" as const, model: "chosen-model" },
-    permissions: { ownerAwayAutoSkipMinutes: 3 },
+    permissions: { unansweredCardCloseMinutes: 5 as const },
     llm: {
       ...marked(DEFAULT_SETTINGS.llm) as typeof DEFAULT_SETTINGS.llm,
       activeChatRuntime: DEFAULT_SETTINGS.llm.activeChatRuntime, provider: "openai" as const, streamSmoothing: "none" as const, pinnedModels: ["chosen-model"],

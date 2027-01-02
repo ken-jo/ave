@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { runWithEffectGateContext } from "../../permissions/effect-enforcement.js";
 import { withTz } from "../../__tests__/test-helpers.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
@@ -88,6 +89,21 @@ describe("ask_user_question tool", () => {
       ctx(),
     );
     expect(r.isError).toBe(true);
+  });
+
+  // A card may wait without end, so a call that has nobody to ask gets the command line's answer and raises no card.
+  it.each([
+    ["a run with nobody there", { headless: true }, false],
+    ["a call whose window cannot show a card", { headless: false, approvalSurface: "unavailable" as const }, false],
+    ["a call with a person there", { headless: false, approvalSurface: "interactive" as const }, true],
+  ] as const)("answers at once for %s, and asks only where a person is", async (_case, call, asks) => {
+    const ask = vi.fn(async () => ({ requestId: "question", dismissed: true }));
+    const tool = createAskUserQuestionTool({ getGate: () => ({ ask }) as never });
+    const result = await runWithEffectGateContext({ ...call, toolName: "ask_user_question", sessionId: "session-1" },
+      () => tool.execute({ questions: [{ question: "Which way?", choices: ["This", "That"] }] }, ctx()));
+    expect(ask).toHaveBeenCalledTimes(asks ? 1 : 0);
+    expect(result.isError).toBe(false);
+    if (!asks) expect(JSON.parse(result.output)).toMatchObject({ answers: [], dismissed: true, reason: "unattended run: no user is present to answer" });
   });
 
   it("rejects empty questions[]", async () => {

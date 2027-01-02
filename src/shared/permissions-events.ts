@@ -104,7 +104,7 @@ export interface ScopedPermissionRuleError {
 }
 
 /** Why a stored rule is listed but never matched (see `storedRuleInvalidReason`). */
-export type StoredRuleInvalidReason = "wildcard-not-allowlisted" | "retired-host-terminal";
+export type StoredRuleInvalidReason = "wildcard-not-allowlisted" | "retired-host-terminal" | "read-takes-deny";
 
 /** Rule-store row with its host-owned persistence scope. */
 export interface ScopedPermissionRule extends ShellRuleVersion {

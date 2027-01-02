@@ -9,7 +9,7 @@ import { physicalParentReading, resolvePhysicalFilesystemPath } from "../../shar
 import { aveHome } from "../../shared/ave-home.js";
 import { expandShellTildePaths } from "../../shared/home-tilde.js";
 import { analyzeShell, staticShellWord, type ShellCommand, type ShellRedirect, type ShellStatement, type ShellWord } from "../../shared/shell-analysis.js";
-import { MAX_SHELL_ANALYSIS_TOKENS } from "../../shared/shell-analysis-limits.js";
+import { MAX_SHELL_ANALYSIS_TOKENS, RECORD_WORK, spendAnalysisWork } from "../../shared/shell-analysis-limits.js";
 import { caseFoldForMatch, foldCanonicalPathSeparators, MAX_WALK_UP, SENSITIVE_PATH_ENTRIES, SENSITIVE_PATH_PATTERNS } from "../sensitive-paths.js";
 import { literalRuleWord } from "./rule-specifier.js";
 import { verifiedArgvProof } from "./verified-argv-authority.js";
@@ -61,13 +61,25 @@ export function literalShellArgv(words: readonly ShellWord[]): (string | undefin
 }
 // Dynamic programming keeps wildcard work proportional to token length times
 // the fixed sensitive-name catalogue; it never enumerates input expansions.
-function segmentCouldMatch(pattern: string, value: string, anchored = false): boolean {
-  if (/[*?[\]]/.test(pattern)) {
-    if (value.startsWith(".") && !pattern.startsWith(".")) return false;
-    const evidence = pattern.replace(/\\(.)/g, "$1").split(/[*?[\]]/, 1)[0]!.replace(/[^A-Za-z0-9._-]/g, "");
-    // A proven application anchor supplies evidence for its child wildcards.
-    if (evidence.length < 2 && !anchored) return false;
-  }
+const WILDCARD = /[*?[\]]/;
+/** A pattern says which name it means only when it begins with a part of it. */
+const beginsWithName = (pattern: string): boolean => pattern.replace(/\\(.)/g, "$1").split(WILDCARD, 1).join("").replace(/[^A-Za-z0-9._-]/g, "").length >= 2;
+type SegmentMatch = (value: string, anchored?: boolean) => boolean;
+/** One segment against many names: what depends only on the segment is read once. */
+function segmentMatcher(pattern: string, context: ShellFloorContext): SegmentMatch {
+  const wildcard = WILDCARD.test(pattern);
+  if (!wildcard && !pattern.includes("\\")) return (value) => value === pattern;
+  // A proven application anchor supplies evidence for its child wildcards.
+  const evident = !wildcard || beginsWithName(pattern);
+  const literalStart = /^[^*?[\\]/.test(pattern);
+  return (value, anchored = false) => {
+    if (wildcard && (value.startsWith(".") && !pattern.startsWith(".") || !evident && !anchored)) return false;
+    if (literalStart && pattern[0] !== value[0]) return false;
+    context.spend(pattern.length * (value.length + 1));
+    return segmentCouldMatch(pattern, value);
+  };
+}
+function segmentCouldMatch(pattern: string, value: string): boolean {
   let states = new Uint8Array(value.length + 1); states[0] = 1;
   for (let offset = 0; offset < pattern.length; offset += 1) {
     const char = pattern[offset]!;
@@ -164,7 +176,11 @@ function nativePathProbe(candidate: string, cwd: string | undefined, context: Sh
   return { hit: null, sessionRead };
 }
 // Literal prefixes anchor on their canonical identity; a win32 ".." prefix also anchors on its link-following reading.
+/** One segment of a pattern against the list of protected places, apart from the comparisons themselves. */
+const GLOB_SEGMENT_WORK = 300;
 function globPathFloor(segments: readonly string[], sessionRead: boolean, context: ShellFloorContext): string | null {
+  // `*.txt` and the `[` of a test: nothing before it in the path and no name to go by, so no entry can match.
+  if (segments.length === 1 && segments.every((segment) => WILDCARD.test(segment) && !beginsWithName(segment))) return null;
   const anchored: (readonly string[])[] = [];
   const firstGlob = segments.findIndex((segment) => /[*?[\]]/.test(segment));
   if (firstGlob > 0) {
@@ -181,6 +197,14 @@ function globPathFloor(segments: readonly string[], sessionRead: boolean, contex
     }
   }
   const views = [segments, ...anchored];
+  const matchers = new Map<string, SegmentMatch>();
+  const matches = (segment: string): SegmentMatch => {
+    const known = matchers.get(segment) ?? segmentMatcher(segment, context);
+    matchers.set(segment, known);
+    return known;
+  };
+  const homeRoot = context.inspectHostFiles ? caseFoldForMatch(context.canonicalize(aveHome())).split("/") : [];
+  context.spend(GLOB_SEGMENT_WORK * views.reduce((count, view) => count + view.length, 0));
   // Sensitive entries have fixed, short segment lists. Compare those lists
   // directly with each source segment instead of rebuilding every path
   // suffix for every possible match.
@@ -191,17 +215,16 @@ function globPathFloor(segments: readonly string[], sessionRead: boolean, contex
       for (let start = 0; start + entry.segments.length <= sourceSegments.length; start += 1) {
         const prefix = sourceSegments.slice(0, start);
         const namespaceMatches = entry.anchor === "ave-home" && prefix.length > 0
-          && segmentCouldMatch(caseFoldForMatch(prefix.at(-1)!), ".ave");
-        const root = entry.anchor === "ave-home" && context.inspectHostFiles ? caseFoldForMatch(context.canonicalize(aveHome())).split("/") : [];
-        const rootMatches = context.inspectHostFiles && entry.anchor === "ave-home" && prefix.length === root.length
-          && prefix.every((segment, index) => segmentCouldMatch(caseFoldForMatch(segment), root[index]!));
+          && matches(caseFoldForMatch(prefix.at(-1)!))(".ave");
+        const rootMatches = context.inspectHostFiles && entry.anchor === "ave-home" && prefix.length === homeRoot.length
+          && prefix.every((segment, index) => matches(caseFoldForMatch(segment))(homeRoot[index]!));
         if (entry.anchor === "ave-home" && !namespaceMatches && !rootMatches) continue;
-        let matches = true;
+        let found = true;
         for (let offset = 0; offset < entry.segments.length; offset += 1) {
           const segment = entry.anchor === "ave-home" ? caseFoldForMatch(sourceSegments[start + offset]!) : sourceSegments[start + offset]!;
-          if (!segmentCouldMatch(segment, entry.segments[offset]!, namespaceMatches || rootMatches)) { matches = false; break; }
+          if (!matches(segment)(entry.segments[offset]!, namespaceMatches || rootMatches)) { found = false; break; }
         }
-        if (!matches) continue;
+        if (!found) continue;
         if (entry.anchor === "ave-home") {
           // Match the same namespace as the host-path projection, including a relocated home.
           return namespaceMatches ? `**/.ave/${entry.segments.join("/")}${entry.kind === "dir" ? "/**" : ""}`
@@ -212,7 +235,7 @@ function globPathFloor(segments: readonly string[], sessionRead: boolean, contex
     }
   }
   for (const view of views) for (const segment of view) for (const name of SENSITIVE_PATTERN_NAMES) {
-    if (segmentCouldMatch(segment, name)) return `**/${name}**`;
+    if (matches(segment)(name)) return `**/${name}**`;
   }
   return null;
 }
@@ -506,9 +529,9 @@ function inspectCommand(command: ShellCommand, cwd: string | undefined, context:
   const inputProgram = input?.data ? staticShellWord(input.data) : undefined;
   for (const body of literalShellBodies(bodyArgv, "bash", bodyRaw, inputProgram)) {
     const child = body.dialect === "powershell"
-      ? inspectPowerShellBody(body.text, cwd, { tokens: budget.tokens, depth: budget.depth + 1 }, undefined,
+      ? inspectPowerShellBody(body.text, cwd, { work: budget.work, depth: budget.depth + 1 }, undefined,
         context.createChild("powershell"))
-      : inspectPosixShellCommand(body.text, cwd, context, { tokens: budget.tokens, depth: budget.depth + 1 }, inspectPowerShellBody);
+      : inspectPosixShellCommand(body.text, cwd, context, { work: budget.work, depth: budget.depth + 1 }, inspectPowerShellBody);
     pass.sensitive ??= child.sensitive;
     pass.exfiltration ??= child.exfiltration;
     const flow = literalShellFlow(child);
@@ -601,8 +624,8 @@ export function inspectPosixShellCommand(input: ShellCommandInput, cwd: string |
     try {
       if (budget.depth >= 16) return shellFloorBudgetSignals();
       const parsed = parsedWithContext(input, context);
-      if (parsed.analysis.ok) budget.tokens.count += parsed.analysis.totalTokens ?? 0;
-      if (budget.tokens.count > MAX_SHELL_ANALYSIS_TOKENS) return shellFloorBudgetSignals();
+      if (!spendAnalysisWork(budget.work, parsed.analysis.ok ? RECORD_WORK * (parsed.analysis.totalTokens ?? 0) : 0)) return shellFloorBudgetSignals();
+      context.work = budget.work;
       const evaluate = (): ShellFloorSignals => withLocalityDecision(() => {
         if (!parsed.analysis.ok) {
           const limited = shellFloorParserBudgetExceeded(parsed.analysis.reason);

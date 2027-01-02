@@ -57,7 +57,9 @@ class FakeManager {
     this.disconnectedNextAdd = null;
     return warning ? { connected: false, warning } : { connected: true };
   }
-  async removeConfig(id: string): Promise<boolean | undefined> {
+  readonly ended: boolean[] = [];
+  async removeConfig(id: string, _recorded?: unknown, options?: { ended?: boolean }): Promise<boolean | undefined> {
+    this.ended.push(options?.ended === true);
     const isolation = this.configs.get(id)?.sandboxEnabled;
     this.configs.delete(id);
     return isolation;
@@ -400,6 +402,14 @@ describe("McpInstaller", () => {
       connectionWarning: null,
     });
     await expect(installer.installUnbound("notes", { transport: "http", url: "https://notes.example/mcp" })).rejects.toMatchObject({ code: "PACKAGE_ID_CONFLICT" });
+  });
+
+  it("ends a server only when the person uninstalls it, not while it is updated", async () => {
+    await installer.install(resolved("1.0.0"), { switchSource: false });
+    await installer.install(resolved("2.0.0"), { switchSource: false });
+    expect(manager.ended).not.toContain(true);
+    await installer.uninstall("notes", { removeData: false });
+    expect(manager.ended.at(-1)).toBe(true);
   });
 
   it("keeps the server's config when uninstall cannot rewrite the record", async () => {

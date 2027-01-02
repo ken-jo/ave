@@ -1,4 +1,5 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { applyUnansweredCardCloseMinutes, DEFAULT_UNANSWERED_CARD_CLOSE_MINUTES } from "../../shared/unanswered-card-close.js";
 import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -23,10 +24,12 @@ import { clearTurnDenials, deniedCallKey, runWithTurnDenials } from "../pipeline
 beforeAll(() => configureHostResources({ resourcePath: join(process.cwd(), "resources"), isPackaged: false }));
 
 describe("a write the user denied in this turn", () => {
+  // These rows were written for cards that close after five minutes; that is now one choice of the person's setting.
   let root: string, project: string, sessionId: string, executor: ToolExecutor, manager: PermissionManager;
   let useGate: (gate: ApprovalGate) => void;
   const requestAndWait = answeringRequestAndWait<{ id: string }>(() => ({ choice: "deny-once" as const }));
   beforeEach(async () => {
+    applyUnansweredCardCloseMinutes(5);
     root = await realpath(await mkdtemp(join(tmpdir(), "ave-turn-denial-")));
     project = join(root, "project");
     await mkdir(project);
@@ -46,7 +49,7 @@ describe("a write the user denied in this turn", () => {
     useGate = (gate) => { executor = new ToolExecutor(registry, undefined, manager, undefined, gate, undefined); };
     useGate({ requestAndWait } as never);
   });
-  afterEach(async () => { vi.unstubAllEnvs(); __resetSessionStoreForTest(); await rm(root, { recursive: true, force: true }); });
+  afterEach(async () => { applyUnansweredCardCloseMinutes(DEFAULT_UNANSWERED_CARD_CLOSE_MINUTES); vi.unstubAllEnvs(); __resetSessionStoreForTest(); await rm(root, { recursive: true, force: true }); });
   const call = async (name: string, input: Record<string, unknown>, context: { headless?: true } = {}) => (await executor.executeAll([{ id: randomUUID(), name, input }], {
     sessionId, executionCwd: project, permissionContext: { trustOrigin: "user-keyboard", additionalDirectories: [], ...context },
   }))[0];
