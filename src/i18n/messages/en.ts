@@ -2410,6 +2410,7 @@ export const en = {
   "connections.openNeedsConsent": "It has to be allowed on {name} first. Allow it there under Settings › Connections, then press Open again.",
   "connections.openNotPaired": "{name} ended the connection. Add it again.",
   "connections.openNotAvailable": "Ave on {name} could not be opened from here. Update Ave on both computers and try again.",
+  "connections.openKeysUnreadable": "The saved keys of your computers cannot be read now. The pairing stays; try again.",
   "connections.other": "Other",
   "connections.remote": "Remote",
   "connections.remoteDescription": "Open Ave on another computer of yours and use its conversations and terminals. A phone opens the conversations you share.",

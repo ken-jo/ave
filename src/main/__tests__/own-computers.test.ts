@@ -26,7 +26,7 @@ import { openOwnComputerRecords } from "../own-computer-records.js";
 import { createRemoteEnvironmentAdmission } from "../remote-environment-admission.js";
 import type { RemoteEnvironmentIngress } from "../../api/tailnet-remote-environment.js";
 import { createOwnComputerSender, type SendToOwnComputer } from "../own-computer-sender.js";
-import { openFeatureNamespace } from "../storage/feature-namespace.js";
+import { observeStorageNotices, openFeatureNamespace } from "../storage/feature-namespace.js";
 import { createTailnetPairedSharingRuntime } from "../tailnet-paired-sharing-runtime.js";
 
 const PROJECTS = ["/work/shop-api", "/work/reports"];
@@ -74,7 +74,11 @@ function tailnet() {
       const nodeId = `n${name}CNTRL`;
       nodes.set(nodeId, { ID: nodeId, UserID: 1, DNSName: `${name}.example.ts.net.`, OS: "macOS", Online: true });
       const saved = new Map<string, string>();
-      const secrets: SecretStore = { read: (key) => saved.get(key) ?? null, write: async (key, value) => { saved.set(key, value); } };
+      const unreadable = new Set<string>();
+      const secrets: SecretStore = { read: (key) => {
+        if (unreadable.has(key)) throw new Error("the keychain is locked");
+        return saved.get(key) ?? null;
+      }, write: async (key, value) => { saved.set(key, value); } };
       const namespace = openFeatureNamespace("tailnet-sharing", root, { role: "authority" });
       const account = { login: OWNER };
       const runtime = await createTailnetPairedSharingRuntime({
@@ -145,7 +149,7 @@ function tailnet() {
       ports.set(originOf(name), server.port);
       cleanups.push(async () => { sender.cancel(); await server.close(); timeline.stop(); await records.change({}).catch(() => undefined); });
       return {
-        runs, jobs, openJobs, work, openWork, sent, sentOver, nodeId, name, records, receiver, sender, saved, account, runtime, namespace, port: server.port, server, address,
+        runs, jobs, openJobs, work, openWork, sent, sentOver, nodeId, name, records, receiver, sender, saved, unreadable, account, runtime, namespace, port: server.port, server, address,
         reopen: () => openOwnComputerRecords(namespace),
         key: () => Object.values(JSON.parse(saved.get("own-computer-keys-v1") ?? "{}") as Record<string, string>)[0] ?? "",
       };
@@ -430,7 +434,52 @@ describe("ending a pairing", () => {
     await expect(office.receiver.allow(waiting.id)).resolves.toBe(false);
   });
 
-  it("can disconnect and pair again when the keys cannot be read", async () => {
+  it("leaves every saved key alone while the keys cannot be read", async () => {
+    const { net, laptop, office } = await paired();
+    const attic = await net.host("attic");
+    const before = laptop.saved.get("own-computer-keys-v1");
+    const [computer] = laptop.records.current().outgoing;
+    assert(computer);
+    laptop.unreadable.add("own-computer-keys-v1");
+
+    await laptop.sender.check();
+    expect(laptop.sender.state(computer.id)).toBe("connected");
+    await expect(laptop.sender.open(computer.id)).resolves.toEqual({ ok: false, error: "keys-unreadable" });
+    await expect(laptop.sender.cut(computer.id)).resolves.toBe(false);
+    for (const other of [attic, office]) {
+      const { done, waiting } = await bothScreens(laptop, other);
+      await other.receiver.allow(waiting.id);
+      await done;
+      expect(laptop.sender.pairing()?.failure).toBe("not-saved");
+    }
+    expect(laptop.saved.get("own-computer-keys-v1")).toBe(before);
+    expect(laptop.records.current().outgoing).toEqual([computer]);
+
+    laptop.unreadable.clear();
+    const { done, waiting } = await bothScreens(laptop, attic);
+    await attic.receiver.allow(waiting.id);
+    await done;
+    expect(Object.keys(JSON.parse(laptop.saved.get("own-computer-keys-v1") ?? "{}"))).toHaveLength(2);
+  });
+
+  it("keeps a copy of damaged keys before the next save, and tells it once", async () => {
+    const notices: string[] = [];
+    cleanups.push(observeStorageNotices((notice) => { notices.push(notice); }));
+    const { net, laptop } = await paired();
+    const attic = await net.host("attic");
+    laptop.saved.set("own-computer-keys-v1", "not json");
+    await laptop.sender.check();
+    expect([...laptop.saved.values()].filter((value) => value === "not json")).toHaveLength(1);
+    const { done, waiting } = await bothScreens(laptop, attic);
+    await attic.receiver.allow(waiting.id);
+    await done;
+    expect(laptop.sender.pairing()).toBeNull();
+    expect(laptop.saved.get("own-computer-keys-v1-damaged")).toBe("not json");
+    expect(Object.keys(JSON.parse(laptop.saved.get("own-computer-keys-v1") ?? "{}"))).toHaveLength(1);
+    expect(notices).toEqual(["saved"]);
+  });
+
+  it("can disconnect and pair again when the keys are damaged", async () => {
     const { laptop, office } = await paired();
     laptop.saved.set("own-computer-keys-v1", "not json");
     await laptop.sender.check();

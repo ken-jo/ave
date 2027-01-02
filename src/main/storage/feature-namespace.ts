@@ -120,6 +120,11 @@ export function reportTranscriptRecovery(path: string): void {
   onStorageNotice?.("transcript");
 }
 
+/** For a store that kept the copy itself, such as an encrypted one. */
+export function reportDamagedCopy(): void {
+  onStorageNotice?.("saved");
+}
+
 function isSavedFeature(notice: StorageNotice): notice is typeof savedFeatures[number] {
   return savedFeatures.some(name => name === notice);
 }

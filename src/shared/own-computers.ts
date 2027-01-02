@@ -105,6 +105,8 @@ export type OwnComputerPairingFailure = "offline" | "no-answer" | "not-ready" | 
 
 /** Why a paired computer could not be opened as a work environment. */
 export type OwnComputerOpenFailure = "offline" | "no-answer" | "not-paired" | "not-available"
+  /** The saved keys cannot be read now; the pairing stands. */
+  | "keys-unreadable"
   /** The person has to allow it on the other computer first, where it asks now. */
   | "needs-consent";
 export type OwnComputerOpened = { readonly ok: true } | { readonly ok: false; readonly error: OwnComputerOpenFailure };

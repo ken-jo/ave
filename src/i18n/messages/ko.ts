@@ -2412,6 +2412,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "connections.openNeedsConsent": "{name}에서 먼저 허용해야 합니다. 그 컴퓨터의 설정 › 연결에서 허용한 뒤 열기를 다시 누르세요.",
   "connections.openNotPaired": "{name}에서 연결이 끊겼습니다. 다시 추가하세요.",
   "connections.openNotAvailable": "{name}의 Ave가 이 컴퓨터에 열어 주지 못했습니다. 두 컴퓨터의 Ave를 업데이트하고 다시 시도하세요.",
+  "connections.openKeysUnreadable": "저장된 컴퓨터 키를 지금 읽을 수 없습니다. 연결은 그대로이니 다시 시도하세요.",
   "connections.other": "기타 연결",
   "connections.remote": "원격 연결",
   "connections.remoteDescription": "내 다른 컴퓨터의 Ave를 열어 대화와 터미널을 씁니다. 휴대폰에서는 공유한 대화를 엽니다.",
