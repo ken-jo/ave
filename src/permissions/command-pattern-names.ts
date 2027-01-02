@@ -1,6 +1,6 @@
-import { analyzeShell, type ShellWordPart } from "../shared/shell-analysis.js";
+import { analyzeShell, type ShellWord, type ShellWordPart } from "../shared/shell-analysis.js";
 import { wildcardFilePattern } from "../tools/shell-path-policy.js";
-import { parsePowerShellCommand } from "./rules/powershell-exfiltration.js";
+import { parsePowerShellCommand, readPowerShellTextCommands } from "./rules/powershell-exfiltration.js";
 
 export interface CommandText { readonly command?: unknown; readonly powerShell?: boolean }
 
@@ -41,4 +41,54 @@ export function patternNameTest({ command, powerShell }: CommandText): (path: st
     });
     return named && !written.some((word) => endsWith(parts, word) && !patterns.some((pattern) => pattern.length > word.length && endsWith(parts, pattern)));
   };
+}
+
+/** The words of every git command in the line as the parser reads them; undefined stands for one the shell fills in. Undefined as a whole when the line has no git command. */
+export function gitCommandWords({ command, powerShell }: CommandText): (string | undefined)[] | undefined {
+  const found: (string | undefined)[] = [];
+  let any = false;
+  const take = (words: readonly (string | undefined)[], others: readonly (string | undefined)[] = []): void => {
+    if (words.some((word) => word !== undefined && /(?:^|[\\/])git(?:\.exe)?$/iu.test(word))) {
+      any = true;
+      found.push(...words, ...others);
+      return;
+    }
+    // The command of another shell is one word here.
+    for (const word of words) if (word !== undefined && /\bgit\b/iu.test(word) && /\s/u.test(word)) readBash(word, true);
+  };
+  const readBash = (text: string, nested: boolean): void => {
+    const analysis = analyzeShell(text);
+    if (!analysis.ok) {
+      // A word that is no command is a text that mentions git.
+      if (!nested) { any = true; found.push(undefined); }
+      return;
+    }
+    const visit = (node: unknown): void => {
+      if (typeof node !== "object" || node === null) return;
+      if ("kind" in node && node.kind === "command" && "words" in node) {
+        const { words, ...rest } = node as { words: readonly ShellWord[] };
+        take(words.map(writtenWord), wordsIn(rest).map(writtenWord));
+      }
+      for (const value of Object.values(node)) visit(value);
+    };
+    visit(analysis.program);
+  };
+  if (typeof command !== "string" || !/\bgit\b/iu.test(command)) return undefined;
+  if (powerShell) {
+    const read = readPowerShellTextCommands(command);
+    if (!read) return [undefined];
+    for (const words of read.commands) take(words.map(({ text, literal }) =>
+      // `~` is the home folder only at the start of a word; the reader above leaves every word with one open.
+      text.startsWith("~") ? undefined : literal ?? (/^[\w./\\~^-]+$/u.test(text) ? text : undefined)));
+  } else readBash(command, false);
+  return any ? found : undefined;
+}
+
+const writtenWord = (word: ShellWord): string | undefined => word.parts.every((part) => part.kind === "literal")
+  ? word.parts.map((part) => part.value).join("") : undefined;
+
+/** The words beside the command's own: values of assignments and targets of redirections. */
+function wordsIn(node: unknown): ShellWord[] {
+  if (typeof node !== "object" || node === null) return [];
+  return "parts" in node && "source" in node ? [node as ShellWord] : Object.values(node).flatMap(wordsIn);
 }

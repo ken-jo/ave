@@ -208,6 +208,16 @@ describe("what a paired page may allow of a shell command", () => {
     ...bothOrders("git remote add o https://x.y/z", "cp a ~/.ave/settings.json"),
     ...bothOrders("git clone https://x.y/z", "cp a ~/.ave/settings.json"),
     ...bothOrders("rm .npmrc", 'cp a "$HOME/.ave/s.json"'),
+    "git checkout other -- ~/.ave/settings.json",
+    'git checkout other -- "$X"',
+    "git checkout other -- .m*.json",
+    "git mv a $(cat b)",
+    'git archive --output="$X" HEAD',
+    'git mv a "$X"',
+    'git archive -o "$X" HEAD',
+    `bash -c 'git checkout other -- "$X"'`,
+    'cd "$X" && git restore settings.json',
+    "cd ~/.ave && git restore settings.json",
   ])("leaves %s to the computer", (command) => {
     expect(onPage("bash", command)).toBe("open-target");
   });
@@ -216,6 +226,8 @@ describe("what a paired page may allow of a shell command", () => {
     "Copy-Item a $env:USERPROFILE\\.ave\\settings.json",
     "Remove-Item *.json",
     ...bothOrders("git config core.hooksPath x", "Copy-Item a $env:USERPROFILE\\.ave\\settings.json"),
+    "git mv a $x",
+    "git mv a ~/.ave/x",
   ])("leaves the PowerShell command %s to the computer", (command) => {
     expect(onPage("powershell", command)).toBe("open-target");
   });
@@ -227,10 +239,38 @@ describe("what a paired page may allow of a shell command", () => {
     }
   });
 
+  const namesSettings = [
+    "git checkout other -- .mcp.json",
+    "git restore --source=x .mcp.json",
+    "git mv a .mcp.json",
+    "git mv a x/.agents/skills/b",
+    "git archive -o .mcp.json HEAD",
+    "git archive -o.mcp.json HEAD",
+    "git archive --output=.mcp.json HEAD",
+    "git add .mcp.json",
+  ];
+  it.each([...namesSettings, "git mv a .{mcp,x}.json", `bash -c 'git mv a ".mcp".json'`])("leaves %s to the computer, as it names a settings place", (command) => {
+    expect(onPage("bash", command)).toBe("settings");
+  });
+  it.each(namesSettings)("leaves the PowerShell command %s to the computer, as it names a settings place", (command) => {
+    expect(onPage("powershell", command)).toBe("settings");
+  });
+
+  const harmlessGit = [
+    "git reset --hard HEAD~1",
+    "git rebase -i HEAD~3",
+    "git commit -m 'costs $5 [x]'",
+    "git config user.email a@b.c; git log --pretty=format:%h",
+    "git config core.hooksPath x",
+  ];
   it.each([
-    "rm *.txt", "rm build/*.js", "rm ./build/*.js", "rm .npmrc", "git config core.hooksPath x", "git clone https://x.y/z", "git config user.name 'A {b}?'",
+    "rm *.txt", "rm build/*.js", "rm ./build/*.js", "rm .npmrc", "git clone https://x.y/z", "git config user.name 'A {b}?'",
+    "git stash drop stash@{0}", "git config user.email a@b.c && git log --pretty=format:%h", "git worktree add x HEAD~1", `npm run note "don't use git"`, ...harmlessGit,
   ])("lets the page answer %s", (command) => {
     expect(onPage("bash", command)).toBeUndefined();
+  });
+  it.each(harmlessGit)("lets the page answer the PowerShell command %s", (command) => {
+    expect(onPage("powershell", command)).toBeUndefined();
   });
 
   it("knows of the write also when another reason asked first", () => {

@@ -212,7 +212,8 @@ extension or pairs a device is allowed at the computer only, also when a file
 tool, or a command that Ave can read, would do it by writing Ave's own folder,
 `.mcp.json` or `.agents`. So is a write whose target the command leaves open (a
 variable, the home sign, a brace, a substitution), except a plain file pattern in
-a folder written out.
+a folder written out. Every word of a git command counts as such a target,
+whatever the command does with it.
 The page can refuse it, so that the agent goes on another way. The same holds for what an MCP server asks for during a turn. A page that may only
 send messages is given no cards. On a host without a window the person who sent
 the turn is there while their page may answer: the turn asks at each call, and
