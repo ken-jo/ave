@@ -1,13 +1,16 @@
 import { appendFileSync, mkdtempSync, renameSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
+import * as fsPromises from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, assert, expect, it, vi } from "vitest";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { getLocale, loadLocaleMessages, setLocale } from "../../i18n/index.js";
 import { handleChatSessions } from "../../ipc/handlers/chat.js";
 import * as jsonl from "../../lib/jsonl-record-file.js";
 import { type Checkpoint, SessionRepository } from "../session-repository.js";
 import * as journal from "../session-turn-journal.js";
+
+vi.mock("node:fs/promises", async original => ({ ...await original<typeof import("node:fs/promises")>() }));
 
 const ID = "aaaaaaaa-1111-4222-8333-444444444444";
 const OTHER = "bbbbbbbb-1111-4222-8333-444444444444";
@@ -77,6 +80,79 @@ it("rechecks bounded page order when a candidate changes during metadata reads",
   const page = sessions.listSessionsPage({ limit: 2 });
   expect(page.map(row => row.id)).toEqual([OTHER, ID]);
   expect(sessions.listSessionsPage({ limit: 1, before: time, beforeId: ID })[0]?.id).toBe(ids[2]);
+});
+
+it("shares only in-flight file ranking and rechecks scope, ties and cursors per list", async () => {
+  const ids = [ID, OTHER, ...["c", "d", "e"].map(letter => ID.replace("aaaaaaaa", letter.repeat(8)))];
+  const stamp = new Date("2026-01-02T00:00:00Z");
+  for (const id of ids) {
+    writeFileSync(path(id), line(id));
+    utimesSync(path(id), stamp, stamp);
+  }
+  const alpha = join(home, "alpha");
+  const beta = join(home, "beta");
+  await sessions.saveSessionMetadata(ids[4], { projectRoot: alpha });
+  await sessions.saveSessionMetadata(ids[3], { projectRoot: beta });
+  const probes = vi.spyOn(fsPromises, "stat");
+  const [first, second] = await Promise.all([sessions.prepareSessionListPage(2), sessions.prepareSessionListPage(2)]);
+  expect(probes.mock.calls.filter(([name]) => String(name).endsWith(".jsonl"))).toHaveLength(ids.length);
+  assert(first);
+  expect(first({ projectRoot: alpha, limit: 2 }).map(row => row.id)).toEqual([ids[4]]);
+  assert(second);
+  expect(second({ projectRoot: beta, limit: 2 }).map(row => row.id)).toEqual([ids[3]]);
+  probes.mockClear();
+  const next = await sessions.prepareSessionListPage(2);
+  expect(probes.mock.calls.filter(([name]) => String(name).endsWith(".jsonl"))).toHaveLength(ids.length);
+  assert(next);
+  expect(next({ limit: 2, before: stamp, beforeId: ids[3] }).map(row => row.id)).toEqual([ids[2], OTHER]);
+});
+
+it("rechecks page order after ranking and never returns an entry from a replaced path", async () => {
+  for (const id of [OTHER, ID.replace("aaaaaaaa", "cccccccc")]) writeFileSync(path(id), line(id));
+  const latest = new Date("2030-01-01T00:00:00Z");
+  utimesSync(path(ID), latest, latest);
+  const read = await sessions.prepareSessionListPage(1);
+  expect(read).toBeTypeOf("function");
+  const older = new Date("2020-01-01T00:00:00Z");
+  utimesSync(path(ID), older, older);
+  assert(read);
+  expect(read({ limit: 1 })).toEqual(sessions.listSessionsPage({ limit: 1 }));
+  const another = await sessions.prepareSessionListPage(1);
+  const incoming = ID.replace("aaaaaaaa", "dddddddd");
+  renameSync(path(ID), path(incoming));
+  utimesSync(path(incoming), latest, latest);
+  assert(another);
+  expect(another({ limit: 1 }).map(row => row.id)).toEqual([incoming]);
+});
+
+it("reranks after a concurrent rename and reads the replacement's current metadata in IPC", async () => {
+  const incoming = ID.replace("aaaaaaaa", "dddddddd");
+  const older = ID.replace("aaaaaaaa", "cccccccc");
+  for (const id of [OTHER, older]) writeFileSync(path(id), line(id));
+  await sessions.saveSessionMetadata(incoming, { title: "Current" });
+  const stamp = new Date("2030-01-01T00:00:00Z");
+  utimesSync(path(older), stamp, stamp);
+  const probe = fsPromises.stat;
+  vi.spyOn(fsPromises, "stat").mockImplementationOnce(file => {
+    renameSync(path(older), path(incoming));
+    return probe(file);
+  });
+  const deps = {
+    memoryManager: { sessions },
+    conversationLoop: { getSessionId: () => ID },
+  } as unknown as Parameters<typeof handleChatSessions>[0];
+  const page = await handleChatSessions(deps, { limit: 1 });
+  expect(page.sessions).toMatchObject([{ id: incoming, title: "Current" }]);
+});
+
+it("does not accept an inventory failure as an empty list", async () => {
+  for (const id of [OTHER, ID.replace("aaaaaaaa", "cccccccc")]) writeFileSync(path(id), line(id));
+  const refused = Object.assign(new Error("denied"), { code: "EACCES" });
+  vi.spyOn(fsPromises, "stat").mockRejectedValueOnce(refused);
+  await expect(sessions.prepareSessionListPage(1)).rejects.toBe(refused);
+  const fresh = await sessions.prepareSessionListPage(1);
+  assert(fresh);
+  expect(fresh({ limit: 1 })).toEqual(sessions.listSessionsPage({ limit: 1 }));
 });
 
 it("shares only current summaries between single entries and list pages", async () => {
