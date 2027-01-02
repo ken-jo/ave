@@ -1,6 +1,6 @@
 import { ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, sep } from "node:path";
 import { PassThrough } from "node:stream";
@@ -748,6 +748,29 @@ describe("SubAgentRunner A2A wire security contract", () => {
       expect(runTurn).not.toHaveBeenCalled();
     },
   );
+
+  it("withholds a wire completion when the binding becomes unreadable during the run", async () => {
+    const binding = makeBinding();
+    const runner = makeRunner();
+    const broken = "private-wire-fragment {";
+    let file = "";
+    vi.spyOn(ConversationLoop.prototype, "runTurn").mockImplementationOnce(async (_prompt, _callbacks, _signal, options) => {
+      const id = options?.sessionIdOverride;
+      if (!id) throw new Error("missing child session");
+      file = join(tmpHome, "subagent", "sessions", `${id}.meta.json`);
+      writeFileSync(file, broken);
+      return COMPLETED_TURN;
+    });
+    const result = await runner.spawnFromA2AWire(
+      { messageText: "work" }, binding, { onDurablyLinked: async () => undefined },
+    );
+    expect(result).toMatchObject({
+      ok: false, summary: "sub-agent session metadata is damaged; the run state could not be saved",
+    });
+    expect(JSON.stringify(result)).not.toContain("private-wire-fragment");
+    expect(runner.getA2AWireRunSnapshot(result.childSessionId, { handlerId: binding.handlerId })).toBeNull();
+    expect(readFileSync(file, "utf8")).toBe(broken);
+  });
 
   it("preserves writes made during spawn and resume when committing the child state", async () => {
     const runner = makeRunner();

@@ -72,6 +72,8 @@ export interface ToolResult {
   refusedBeforeRun?: true;
   /** A helper's answer that holds nothing but what files gave, or nothing of the helper at all. Set for builtin tools only. */
   onlyFileReads?: true;
+  /** Something outside, such as the hook of an extension, added a text to this result, whatever the tool is. */
+  outsideText?: true;
   /** The command read a secret file, so its output counts like the content of a file (owner answer 2027-01-01). */
   readSecretFile?: true;
   /** How often this exact call was refused for want of an approver since something could last change in this turn. */
@@ -112,10 +114,6 @@ export interface ConversationAnswers {
   sessionIds(): readonly string[];
   folders(): readonly SessionFolderGrant[];
   directories(): readonly string[];
-  /** The turn holds nothing but the person's words and files it read itself; a helper it starts then works after reading as that turn does. */
-  readonly onlyFileReads: boolean;
-  /** Set when the turn's own calls carry the other-principal floor for file content, from its own reads alone or not; a helper it starts begins with it. */
-  readonly fileContent?: "own-reads" | "other";
   /** Keep a folder answer for the conversation; one given on a helper's card after its conversation ended stays with the helper. */
   allowFolder(directory: string, work?: string): void;
 }

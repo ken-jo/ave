@@ -6,7 +6,7 @@ import { logPermissionEvent, permissionLogId, permissionLogReasonCode } from "..
 import { BROWSER_CODE_METHODS } from "../shared/browser-tools.js";
 import { rethrowLocalityFailure, withLocalityDecision } from "../shared/local-path-io.js";
 import { isStageReportFailureTool, STAGE_REPORT_FAILURE_TOOL, STAGE_REQUEST_OUTPUT_TOOL } from "../shared/workflow-template-types.js";
-import { normalizeSessionMetadata, type ListSessionsOptions, type RestoredSubAgentSession, type SessionListEntry } from "../memory/session-repository.js";
+import { normalizeSessionMetadata, SessionMetadataCorruptError, SessionTranscriptCorruptError, type ListSessionsOptions, type RestoredSubAgentSession, type SessionListEntry } from "../memory/session-repository.js";
 import {
   SUBAGENT_MAX_ROUNDS_DEFAULT,
   SUBAGENT_MAX_ROUNDS_MIN,
@@ -138,6 +138,8 @@ import {
   type SubAgentSuspension,
 } from "../shared/subagent-events.js";
 import { sha256Hex } from "../lib/hex-digest-equal.js";
+import { nobodyToAsk } from "../shared/turn-start.js";
+import { currentEffectGateContext } from "../permissions/effect-enforcement.js";
 import { sessionAuthorityWithheld, turnExtensionPolicyContext, withholdSessionAuthorityForLifetime } from "../shared/turn-extension-policy.js";
 import { admittedUnattendedStage, endUnattendedStage, inheritUnattendedStage, registeredUnattendedStageOf } from "../permissions/unattended-lane-registry.js";
 import { holdJobShellToFolder } from "../permissions/own-computer-job-shell.js";
@@ -239,6 +241,9 @@ export interface SubAgentSpawnInput {
   includeModePreamble?: boolean;
   /** Trusted host execution mode; never accepted from the child model. */
   background?: boolean;
+  /** Host-only: no turn starts this run, and the app can ask somebody for it. A run that a turn starts takes that over from the turn instead. Without
+   * either, nobody is there. */
+  attended?: true;
   /** Host-only: what the person allowed in the conversation this run helps; absent for work of a phone, another computer, a schedule or a template. */
   conversationAnswers?: ConversationAnswers;
   /** Host-only: the instructions quote data that came from files, so the child's first turn starts at that trust origin. */
@@ -647,6 +652,13 @@ type ChildTransition = Pick<SubAgentSessionMetadata,
 > & { subAgentTaskState: A2AProjectedTaskState };
 
 class ChildAlreadyCanceled extends Error {}
+
+function childMetadataFailure(error: unknown, fallback: string): string {
+  // Parser diagnostics can quote the file. Never pass them to the parent or a callback.
+  return error instanceof SessionMetadataCorruptError
+    ? "sub-agent session metadata is damaged; the run state could not be saved"
+    : (error as Error)?.message ?? fallback;
+}
 
 // A child can compact or update its task list while a turn runs. Compare the authority and
 // state we acted on, then write only this transition over the latest locked session.
@@ -2111,11 +2123,24 @@ export class SubAgentRunner {
         );
   }
 
-  private async cleanupTerminalChildSession(
-    childSessionId: string,
-    taskState: A2AProjectedTaskState,
-  ): Promise<void> {
-    if (!isA2ATerminalTaskState(taskState)) return;
+  // The original caller can still receive a finished local answer. No new recipient,
+  // mailbox acknowledgement, resumed turn, or durable transition is authorized here.
+  private async keepCompletedLocalAnswer(
+    run: TrackedSubAgentRun,
+    result: SubAgentSpawnResult,
+    signal: AbortSignal,
+  ): Promise<boolean> {
+    if (signal.aborted || !result.ok || result.stopReason !== "end_turn" || result.suspension
+      || run.taskState !== A2ATaskState.WORKING || !run.terminalCommitClaimed
+      || this.trackedRuns.get(result.childSessionId) !== run
+      || parseWorkBoardOriginSessionId(run.originSessionId) !== null) return false;
+    log.warn("sub-agent session metadata is damaged; returning the answer without saving the run state");
+    await this.cleanupChildShell(result.childSessionId);
+    this.finalizeRun(run, result);
+    return true;
+  }
+
+  private async cleanupChildShell(childSessionId: string): Promise<void> {
     // The child's tool calls ran under its own session id, so its background shells and saved shell directory end with it, through the same teardown a parent session uses.
     try {
       const report = await endShellSession(childSessionId);
@@ -2125,6 +2150,14 @@ export class SubAgentRunner {
     } catch {
       log.warn("sub-agent terminal shell cleanup failed for %s", childSessionId);
     }
+  }
+
+  private async cleanupTerminalChildSession(
+    childSessionId: string,
+    taskState: A2AProjectedTaskState,
+  ): Promise<void> {
+    if (!isA2ATerminalTaskState(taskState)) return;
+    await this.cleanupChildShell(childSessionId);
     // A finished child reads nothing more, so an undelivered parent directive addressed to it is now garbage that would otherwise hold a slot against the per-child cap forever.
     try {
       await this.deps.parentDirectiveMailbox?.discardForChild(childSessionId);
@@ -2683,6 +2716,8 @@ export class SubAgentRunner {
     profileModel: string | undefined;
     /** The parent behind this run, when it has one that could answer for it. `null` leaves the child's approvals on the path they took before tier 2 existed: straight to the user. */
     approvalProvenance: SubAgentApprovalProvenance | null;
+    /** See {@link SubAgentSpawnInput.attended}. */
+    attended: boolean;
     unattendedStage?: boolean;
     unattendedEnvelope?: StageEnvelope;
     unattendedReadOnly?: boolean;
@@ -2791,6 +2826,9 @@ export class SubAgentRunner {
       ...(args.ownComputer ? { getAvailableSkills: undefined, getPluginCards: undefined, mcpServerGuidanceProvider: undefined, projectInstructionsFolderOnly: true } : {}),
     });
 
+    const caller = turnExtensionPolicyContext.getStore();
+    // A refused call that the person runs again from the settings belongs to no turn. They have just answered its card.
+    const ranAgain = currentEffectGateContext()?.permissionContext?.manualRerun === true;
     const childDeps: ConversationLoopDeps = {
       ...this.deps.parentDeps,
       toolRegistry: scopedRegistry,
@@ -2799,6 +2837,9 @@ export class SubAgentRunner {
       // the main `~/.ave/sessions/` list; the child's saveSession/loadSession (via `self.deps.memoryManager` in run-turn) now target the subagent namespace under the regex-valid childSessionId set by the caller.
       memoryManager: this.deps.subAgentMemoryManager,
       approvalGate: wrappedApprovalGate,
+      // These are the app's own dependencies. Where nobody can answer the turn that starts or continues the helper, nobody can answer the helper.
+      ...(caller?.start === undefined ? args.attended || ranAgain ? {} : { headless: true, approvalSurface: "unavailable" as const }
+        : nobodyToAsk(caller) ? { headless: caller.headless, approvalSurface: caller.approvalSurface } : {}),
       ...(args.unattendedStage ? { headless: true, approvalSurface: "unavailable" as const } : {}),
       unattendedMcpEnabled: envelope ? true : undefined,
       // Sub-agent runs are fire-and-forget; no post-turn hook chain to keep the parent session unaffected.
@@ -2907,7 +2948,7 @@ export class SubAgentRunner {
     try {
       return await this.runSpawn({
         title: job.title, instructions: job.text, toolScope: { kind: "parent-all" }, originSessionId: job.id,
-        projectRoot: job.projectRoot, background: true, ownComputer: job.authority,
+        projectRoot: job.projectRoot, background: true, attended: true, ownComputer: job.authority,
       }, {
         ...callbacks,
         onLinked: (link) => {
@@ -2962,6 +3003,7 @@ export class SubAgentRunner {
         ...(binding.profile.model ? { profileModel: binding.profile.model } : {}),
         ...(binding.profile.mode ? { profileMode: binding.profile.mode } : {}),
         background: true,
+        attended: true,
       },
       safeCallbacks ?? undefined,
       {
@@ -3309,6 +3351,7 @@ export class SubAgentRunner {
           profileModel: input.profileModel,
           includeAgentSend: input.ownComputer === undefined,
           ownComputer: input.ownComputer !== undefined,
+          attended: input.attended === true,
           unattendedStage: input.unattendedStage !== undefined,
           unattendedEnvelope: linkedLane && (linkedLane.readOnly || linkedLane.isolation.proven) ? linkedLane.envelope : undefined,
           unattendedReadOnly: linkedLane?.readOnly,
@@ -3481,7 +3524,7 @@ export class SubAgentRunner {
         ? "sub-agent run interrupted"
         : initialMetadataPersisted
           ? "sub-agent durable binding failed"
-          : (err as Error).message ?? "sub-agent metadata setup failed";
+          : childMetadataFailure(err, "sub-agent metadata setup failed");
       const result = this.buildFailureResult(childSessionId, message, {
         ...(interrupted ? { stopReason: "interrupted" as const } : {}),
       });
@@ -3532,11 +3575,14 @@ export class SubAgentRunner {
       try {
         await saveResult(stableResult);
       } catch (err) {
+        if (err instanceof SessionMetadataCorruptError && err.malformedJson && !executionPolicy && !input.ownComputer
+          && !input.unattendedStage && !stageParent && !input.stageSubAgents
+          && await this.keepCompletedLocalAnswer(trackedRun, stableResult, signal)) return stableResult;
         const interrupted = signal.aborted || err instanceof ChildAlreadyCanceled
           || stableResult.stopReason === "interrupted";
         const message = interrupted
           ? "sub-agent run interrupted"
-          : (err as Error).message ?? "sub-agent metadata update failed";
+          : childMetadataFailure(err, "sub-agent metadata update failed");
         stableResult = await this.prepareQuestionStageForPersistence(
           completedQuestionWait,
           this.questionDeliveryFailure(stableResult, message),
@@ -4224,6 +4270,7 @@ export class SubAgentRunner {
     }
     const { childDeps } = this.buildChildDeps({
       toolScope: frozenToolScope,
+      attended: executionPolicy !== undefined,
       title: meta.subAgentTitle,
       profileModel: meta.profileModel,
       // A resumed run's ORIGINAL instructions are not persisted, so the task here is the continuation the parent just wrote; which is
@@ -4256,7 +4303,23 @@ export class SubAgentRunner {
         "sub-agent resume: LLM provider not configured",
       );
     }
-    if (!await child.loadSession(resumeId)) {
+    let loaded: boolean;
+    try {
+      loaded = await child.loadSession(resumeId);
+    } catch (error) {
+      if (!(error instanceof SessionTranscriptCorruptError)) throw error;
+      const message = "sub-agent resume: damaged session history; original preserved";
+      if (cancellation.signal.aborted) return await finishAuthorizedFailure(message);
+      if (executionPolicy) return await finishAuthorizedFailure(message, { resumeRefusal: "invalid" });
+      // No local turn ran. Fail only the attempt so repairing the transcript can resume the same waiting child.
+      unregisterResumeChild();
+      if (this.trackedRuns.get(resumeId) === trackedRun) {
+        if (priorTrackedRun) this.attachTrackedRunChildAlias(priorTrackedRun);
+        else this.trackedRuns.delete(resumeId);
+      }
+      return refuseStructurally(message);
+    }
+    if (!loaded) {
       return await finishAuthorizedFailure(
         'sub-agent resume: failed to load session history for "' + resumeId + '"',
       );
@@ -4397,7 +4460,7 @@ export class SubAgentRunner {
     } catch (err) {
       if (err instanceof ChildAlreadyCanceled) cancellation.abort();
       return await finishAuthorizedFailure(
-        (err as Error).message ?? "sub-agent resume metadata start failed",
+        childMetadataFailure(err, "sub-agent resume metadata start failed"),
       );
     }
     if (
@@ -4475,10 +4538,12 @@ export class SubAgentRunner {
     try {
       await saveResult(result);
     } catch (err) {
+      if (err instanceof SessionMetadataCorruptError && err.malformedJson && !executionPolicy
+        && await this.keepCompletedLocalAnswer(trackedRun, result, cancellation.signal)) return result;
       const interrupted = cancellation.signal.aborted || err instanceof ChildAlreadyCanceled;
       const message = interrupted
         ? "sub-agent run interrupted"
-        : (err as Error).message ?? "sub-agent resume metadata update failed";
+        : childMetadataFailure(err, "sub-agent resume metadata update failed");
       result = await this.prepareQuestionStageForPersistence(
         completedQuestionWait,
         this.questionDeliveryFailure(result, message),

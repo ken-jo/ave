@@ -139,7 +139,7 @@ it("an undeclared outward call is denied in a scheduled run and raises a card in
   expect(tools.every(names => !names.includes(DECLARATION.toolName))).toBe(true);
   expect(gate.pendingCount).toBe(0);
   expect(execute).not.toHaveBeenCalled();
-  const attended = runner.spawn(input);
+  const attended = runner.spawn({ ...input, attended: true });
   const card = await approval;
   expect(card.toolName).toBe(DECLARATION.toolName);
   expect(execute).not.toHaveBeenCalled();
