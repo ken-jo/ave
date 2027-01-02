@@ -4,6 +4,7 @@ import { dirname, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { withVerifiedWindowsExecutable } from "../../../scripts/lib/windows-locked-executable.mjs";
 import type { CoreWindowsQueryParams } from "../../core-protocol/messages.js";
+import { recordCoreTransport } from "../../lib/core-lifecycle.js";
 import { readDevelopmentOnlyEnvVar } from "../../shared/development-env-policy.js";
 import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
 import type { CoreProcess } from "../core-process.js";
@@ -147,19 +148,13 @@ export class WindowsQueryCore {
   }
 
   async #start(): Promise<CoreProcess> {
-    // The file logger depends on home path discovery. Initialize diagnostics only
-    // when starting the selected service, after the boot modules have loaded.
-    const [{ CoreProcess }, { createLogger }] = await Promise.all([
-      import("../core-process.js"),
-      import("../../lib/logger.js"),
-    ]);
+    const { CoreProcess } = await import("../core-process.js");
     if (this.#closed) throw new Error("Windows query service stopped");
-    const log = createLogger("core-lifecycle", true);
     const core = new CoreProcess(this.binary, TOOL_TIMEOUT_POLICY.windowsPathKindQueryMs,
       (file, args, options) => withVerifiedWindowsExecutable(file, this.digest, path =>
         spawn(path, args, { ...options, cwd: dirname(path), shell: false })),
       this.home && Buffer.from(this.home, "utf16le").toString("hex"), this.shared, () => { void this.#resume(core); },
-      (event, epoch) => log.info({ event, epoch, shared: this.shared }, "Core transport"));
+      (event, epoch) => recordCoreTransport(event, epoch, this.shared));
     this.#core = core;
     await core.start();
     return core;

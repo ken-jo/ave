@@ -272,7 +272,9 @@ establish that result.
 
 ### Observing transport loss
 
-The Windows trial host writes local `core-lifecycle` diagnostics with a fixed
+Enable AVE_LOG_FILE=1 for a development build. Up to 16 initial records wait
+for log attachment after the profile lock. A host that exits before attachment
+cannot deliver these records. The Windows trial host writes local `core-lifecycle` diagnostics with a fixed
 event name, the connection epoch and whether sharing was selected. Count
 `ready` and `reconnected` as transport exposures. Count `lost` or `timeout` once
 when a ready connection closes unexpectedly, even if both the pipe and

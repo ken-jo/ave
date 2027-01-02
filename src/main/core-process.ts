@@ -2,6 +2,7 @@ import type { ChildProcess, SpawnOptions } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { isAbsolute } from "node:path";
 import { Duplex } from "node:stream";
+import type { EpochEvent } from "../lib/core-lifecycle.js";
 import { CoreSession } from "../core-protocol/core-session.js";
 import { CoreProtocolError } from "../core-protocol/errors.js";
 import type { CoreWindowsConfigurationParams, CoreWindowsConfigurationResult, CoreWindowsQueryParams } from "../core-protocol/messages.js";
@@ -11,10 +12,6 @@ import { killChild } from "../shared/process-signal.js";
 
 type Launch = (file: string, args: string[], options: SpawnOptions) => ChildProcess;
 type State = "new" | "starting" | "ready" | "lost" | "failed" | "stopping" | "stopped";
-
-// Transport observations only. A replacement is not yet a restored profile.
-type EpochEvent = "ready" | "reconnected" | "start-failed" | "restart-failed" | "start-cancelled"
-  | "lost" | "timeout" | "shutdown" | "shutdown-failed";
 
 interface Instance {
   transport: StdioTransport;
