@@ -24,6 +24,9 @@ export const otherFiles: ReadonlyArray<readonly [string, (path: string) => void]
   ["other bytes of the same length", (path) => {
     const bytes = readFileSync(path);
     bytes.writeUInt8(bytes.readUInt8(bytes.length - 2) ^ 1, bytes.length - 2);
+    const later = new Date(statSync(path).mtimeMs + 1_000);
     writeFileSync(path, bytes);
+    // A write right after a read can fall into the same tick of the clock and leave every stamp as it was.
+    utimesSync(path, later, later);
   }],
 ];
