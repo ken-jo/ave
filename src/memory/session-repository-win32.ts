@@ -1,8 +1,9 @@
+import { runIndexTransaction, indexTransactionsIdle } from "./session-index-queue.js";
 import { SearchReconciliationInterrupted } from "./session-search-reconcile.js";
 import { WindowsSearchAdmission, type SearchIndexWork } from "./session-search-admission-win32.js";
 import { lstatSync, readFileSync, statSync } from "node:fs";
 import { bindWindowsActiveSession, bindWindowsCheckpointRetirement, bindWindowsDeletionMarker, bindWindowsJournal, bindWindowsMetadataOwner, bindWindowsMetadataWrite, bindWindowsSessionAppend, bindWindowsSessionDeletion, bindWindowsSessionTouch, bindWindowsSessionSearch, bindWindowsSearchRepair, bindWindowsSessionWrite, bindWindowsToolResult, hasWindowsSessionOwner, windowsJournalIdentity, withRestoredSessionOwner } from "../shared/ave-home-configuration-access.js";
-import { publishWindowsIndex, readWindowsSearchIndex, runWindowsIndex, windowsIndexIdle, type SearchOwner } from "./session-search-core-win32.js";
+import { publishWindowsIndex, readWindowsSearchIndex, type SearchOwner } from "./session-search-core-win32.js";
 import { join } from "node:path";
 import { isValidSessionId } from "../shared/session-id.js";
 import type { ScheduleRunRecord } from "../shared/routines-types.js";
@@ -31,11 +32,11 @@ function readSessionMetadataObject(path: string): Record<string, unknown> | null
   return parseCheckedSessionMetadata(raw);
 }
 
-// The probe epoch belongs to the process, not the repository. runWindowsIndex
+// The probe epoch belongs to the process, not the repository. runIndexTransaction
 // serializes native transactions, so at most one can be publishing at a time.
 let publishingIndex = false;
 function waitForPublication(): Promise<void> | undefined {
-  return publishingIndex ? windowsIndexIdle() : undefined;
+  return publishingIndex ? indexTransactionsIdle() : undefined;
 }
 
 export class WindowsSessionRepository extends SessionRepository {
@@ -52,6 +53,7 @@ export class WindowsSessionRepository extends SessionRepository {
   private livePartialWrites = 0;
   private searchIndexState: "current" | "publishing" | "stale" | "discarded" = "current";
   private searchIndexChecked = false;
+  private searchClosed = false;
   private localIndexIdentity?: string;
   /** Conversations whose last save failed, and whether the person was told. */
   private readonly unsaved = new Map<string, boolean>();
@@ -69,16 +71,19 @@ export class WindowsSessionRepository extends SessionRepository {
   }
 
   override closeSearchIndex(): void {
+    this.searchClosed = true;
     this.cancelSearchReconciliation();
     // The last close can checkpoint the WAL. Release handles inside admitted operations, never at shutdown.
     this.admission?.close();
     this.searchSourceRevision++;
-    this.pendingSearchWrites.clear();
+    // A publication can still be sealing an earlier snapshot. Its completion
+    // must see every later write, or it could erase their only recovery marker.
     this.lastProjection = undefined;
   }
 
   private withSearchIndexPolicy(work: SearchIndexWork, read?: { bootQuery?: symbol; signal?: AbortSignal }): void {
-    if (this.admission) this.admission.enqueue(work, read);
+    if (this.searchClosed) work(() => "inactive", () => "inactive");
+    else if (this.admission) this.admission.enqueue(work, read);
     else work(this.getSearchIndexPolicy, this.getSearchIndexPolicy);
   }
 
@@ -96,7 +101,7 @@ export class WindowsSessionRepository extends SessionRepository {
 
   async searchIndexIdle(): Promise<void> {
     await this.admission?.idle();
-    await windowsIndexIdle();
+    await indexTransactionsIdle();
   }
 
   /** A scheduling hint only. The read still claims and checks its own admission. */
@@ -132,7 +137,7 @@ export class WindowsSessionRepository extends SessionRepository {
       };
       const owner = scope;
       if (owner && policy === "paused") {
-        return runWindowsIndex(async (): Promise<SessionSearchUnanswered> => {
+        return runIndexTransaction(async (): Promise<SessionSearchUnanswered> => {
           try { await this.syncNativeIndex(owner, policy, assertLive, readPolicy); } catch { return { unanswered: "unavailable" }; }
           return { unanswered: "off" };
         });
@@ -140,7 +145,7 @@ export class WindowsSessionRepository extends SessionRepository {
       onAdmission?.(assertLive);
       // Both sides of the asynchronous read must use the same project and kind.
       const filter = owner ? { ...options } : options;
-      return this.searchAdmittedHistory(query, filter, assertLive, signal, owner ? () => runWindowsIndex(async () => {
+      return this.searchAdmittedHistory(query, filter, assertLive, signal, owner ? () => runIndexTransaction(async () => {
         assertLive();
         if (this.needsNativeSync(policy)) await this.syncNativeIndex(owner, policy, assertLive, readPolicy);
         assertLive();
@@ -156,7 +161,7 @@ export class WindowsSessionRepository extends SessionRepository {
 
   override searchSessions(query: string, options: Pick<ListSessionsOptions, "kind" | "routineId" | "projectRoot" | "includeUnscoped"> = {}): SessionSearchEntry[] {
     // Require two code points; exactly two use LIKE because trigram MATCH requires three.
-    if ([...query.trim()].length < 2) return [];
+    if (this.searchClosed || [...query.trim()].length < 2) return [];
     // The synchronous compatibility API cannot acquire a native read. Never
     // open a second SQLite connection on behalf of an attached profile.
     if (!this.admission) {
@@ -447,7 +452,10 @@ export class WindowsSessionRepository extends SessionRepository {
       owner.current();
       if (admit() !== policy || this.searchSourceWrites || revision !== this.searchSourceRevision) throw new Error("Session projection changed");
     };
-    return runWindowsIndex(async () => {
+    return runIndexTransaction(async () => {
+      // The marker already covers queued projections. Only a publication
+      // that began before shutdown may use the remaining owner lifetime.
+      if (this.searchClosed && reason === "write") return;
       current();
       if (reason !== "write" || policy === "paused" || this.needsNativeSync(policy)) {
         await this.syncNativeIndex(owner, policy, current, readPolicy, reason);
@@ -502,8 +510,11 @@ export class WindowsSessionRepository extends SessionRepository {
     if (rebuild || this.pendingSearchWrites.size) {
       // The stage stays private until it is committed. A save that lands in the
       // meantime is owed to the next update and does not start this one over.
-      const live = () => {
+      const live = (phase?: "begin" | "seal") => {
         owner.current();
+        if (this.searchClosed && (phase === "begin" || (phase === "seal" && rebuild))) {
+          throw new Error("Session search index closed");
+        }
         if (readPolicy() !== policy) throw new Error("Session search policy changed");
       };
       await this.publishOwed(owed => this.publishNativeRows(owner, live, rebuild, owed));
@@ -528,7 +539,7 @@ export class WindowsSessionRepository extends SessionRepository {
     }
   }
 
-  private async publishNativeRows(owner: SearchOwner, current: () => void, rebuild: boolean, owed: string[]): Promise<void> {
+  private async publishNativeRows(owner: SearchOwner, current: (phase?: "begin" | "seal") => void, rebuild: boolean, owed: string[]): Promise<void> {
     // A crash before the final receipt must force recovery, even if the
     // directory already contained a valid older index when repair began.
     const publishing = this.persistSearchRepairIntent(owner);
@@ -744,7 +755,7 @@ export class WindowsSessionRepository extends SessionRepository {
       if (!owner) return this.reconcileAdmittedRows(current);
       let generation: string | undefined;
       return this.reconcileAdmittedRows(current, {
-        page: afterRowId => runWindowsIndex(async () => {
+        page: afterRowId => runIndexTransaction(async () => {
           current();
           const raw = await owner.read(JSON.stringify({ afterRowId }));
           current();
@@ -765,7 +776,7 @@ export class WindowsSessionRepository extends SessionRepository {
         }),
         // No source mutation or marker completion. Interrupted repairs can
         // safely leave the original missing rows for a later idle pass.
-        publish: (rows, validate) => runWindowsIndex(async () => {
+        publish: (rows, validate) => runIndexTransaction(async () => {
           if (!generation) throw new Error("Missing session index generation");
           await publishWindowsIndex(owner, validate, false, rows, generation);
         }),

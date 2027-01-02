@@ -3080,12 +3080,12 @@ export class SessionRepository {
     return readUtf8FileIfPresent(path) !== null;
   }
 
-  // Resume must distinguish a retryable read failure from a missing or invalid child.
+  // Consumers must distinguish a retryable read failure from missing or invalid metadata.
   // Read through the platform parser used for locked updates, without logging file contents.
-  readChildResumeMetadata(sessionId: string):
+  readSessionMetadataStrict(sessionId: string):
     | { metadata: SessionMetadata }
     | { failure: "missing" | "isolated" | "damaged" | "locked" | "unreadable" } {
-    if (!isValidSessionId(sessionId)) throw new Error("Invalid child session ID");
+    if (!isValidSessionId(sessionId)) throw new Error("Invalid session ID");
     let raw: Record<string, unknown> | null;
     try {
       if (this.isIsolatedChild(sessionId)) return { failure: "isolated" };

@@ -62,7 +62,7 @@ export function makeChildMetadataStore(beforeSave?: (id: string, data: SessionMe
       records.set(id, normalizeSessionMetadata({ ...data }));
     },
     loadSessionMetadata: (id: string) => records.get(id) ?? null,
-    readChildResumeMetadata(id: string) {
+    readSessionMetadataStrict(id: string) {
       const metadata = records.get(id);
       return metadata ? { metadata } : { failure: "missing" as const };
     },
