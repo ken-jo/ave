@@ -76,8 +76,19 @@ short idle interval before the listener exits.
 
 The confirmed profile service also answers bounded read-only search queries
 against the existing Windows session index. It accepts structured filters
-and search text. SQL and paths are selected by the service. The host retains
-source admission and the original transcript search for uncovered ranges.
+and search text. An idle inventory can also request up to 128 session IDs
+at a time by decimal SQLite row ID. SQL and paths are selected by the
+service. The host retains source admission and the original transcript
+search for uncovered ranges. The inventory checks for entirely absent
+rows in an otherwise usable index. An unreadable or declined page stops
+that inventory without publication. Older services can decline this optional
+read without losing the connection. Each page carries the pinned file
+identity and change clock. Before copying the source for a repair, the
+owner compares that generation with the handle pinned through commit.
+Each successful batch invalidates the inventory. A pass can publish up
+to three batches of at most 128 rows each. Refused writes are never
+retried. This does not retire a crash marker or replace startup corruption
+recovery.
 The host projects admitted session rows. The profile owner validates and
 applies those rows in an isolated database, checks the sealed transaction
 and publishes the index. Each batch has an unpredictable token and

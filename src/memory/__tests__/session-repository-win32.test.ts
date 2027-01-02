@@ -584,6 +584,34 @@ describe("SessionRepository", () => {
       expect(commands[7].rows).toMatchObject([{ sessionId: busy, content: expect.stringContaining("during") }]);
     });
 
+    it.runIf(process.platform === "win32")("uses only the attached owner to inventory and restore missing rows", async () => {
+      class Store extends WindowsSessionRepository {
+        reconcile() { return this.reconcileMissingSearchRows(new AbortController().signal); }
+      }
+      const store = new Store({ aveDir: dir });
+      const missing = "aaaaaaaa-1111-2222-3333-444444444444";
+      writeFileSync(join(dir, "sessions", `${missing}.jsonl`), JSON.stringify(first));
+      const generation = "0x1234567890abcdef:0x0123456789abcdef0123456789abcdef:0x0123456789abcdef";
+      const rows = Array.from({ length: 128 }, (_, i) => [String(i + 1), id]);
+      const read = vi.spyOn(core, "searchSessions").mockResolvedValueOnce("null")
+        .mockResolvedValueOnce(JSON.stringify({ generation, rows }))
+        .mockResolvedValueOnce(JSON.stringify({ generation: generation.replace(/f$/, "0"), rows: [] }))
+        .mockResolvedValueOnce(JSON.stringify({ generation, rows: [["9007199254740993", id]] }));
+      const update = vi.spyOn(core, "updateSessionIndex").mockResolvedValue("ok");
+      try {
+        await expect(store.reconcile()).rejects.toThrow("Invalid session index page");
+        await expect(store.reconcile()).rejects.toThrow("Session index changed");
+        expect(update).not.toHaveBeenCalled();
+        await store.reconcile();
+        expect(read.mock.calls.map(([raw]) => JSON.parse(raw).afterRowId)).toEqual(["0", "0", "128", "0"]);
+        const commands = update.mock.calls.map(([raw]) => JSON.parse(raw));
+        expect(commands.map(({ op }) => op)).toEqual(["begin", "rows", "seal", "commit"]);
+        expect(commands[0]).toMatchObject({ rebuild: false, generation });
+        expect(commands[1].rows).toMatchObject([{ sessionId: missing, content: expect.stringContaining("안녕") }]);
+        expect(existsSync(join(dir, "search", "index.db"))).toBe(false);
+      } finally { store.closeSearchIndex(); }
+    });
+
     it.runIf(process.platform === "win32")("asks the core for one search at a time when searches overlap", async () => {
       const answers: ((reply: string) => void)[] = [];
       const read = vi.spyOn(core, "searchSessions").mockImplementation(() => new Promise(resolve => { answers.push(resolve); }));

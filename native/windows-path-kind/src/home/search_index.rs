@@ -145,10 +145,23 @@ pub struct SearchStage {
 }
 
 impl SearchStage {
-    pub fn begin(path: &[u16], rebuild: bool, live: &impl Fn() -> bool) -> Option<Self> {
-        let boundary = Boundary::enter(path, true, rebuild)??;
-        if !rebuild && boundary.original.is_none() {
+    pub fn begin(
+        path: &[u16],
+        rebuild: bool,
+        expected: Option<&str>,
+        live: &impl Fn() -> bool,
+    ) -> Option<Self> {
+        if rebuild && expected.is_some() {
             return None;
+        }
+        let boundary = Boundary::enter(path, true, rebuild)??;
+        if !rebuild {
+            // Compare the inventory with the file already pinned for copy and
+            // commit. Checking the path before the stage opens would race.
+            let (_, stamp) = boundary.original.as_ref()?;
+            if expected.is_some_and(|generation| generation != stamp) {
+                return None;
+            }
         }
         let name = format!(".index-{}.tmp", unique_suffix().ok()?);
         let user = Identity::current().ok()?;
@@ -319,7 +332,7 @@ fn refuses_last_moment_disconnect_before_each_destructive_index_operation() {
     let path: Vec<u16> = home.as_os_str().encode_wide().collect();
     let index = home.join("search").join(DB);
     let publish = |bytes: &[u8], allowed: bool| {
-        let mut stage = SearchStage::begin(&path, true, &|| true).unwrap();
+        let mut stage = SearchStage::begin(&path, true, None, &|| true).unwrap();
         write_all(stage.pin.as_ref().unwrap().raw(), bytes).unwrap();
         stage.seal().unwrap();
         assert_eq!(stage.publish(&|| allowed).is_some(), allowed);
@@ -329,6 +342,13 @@ fn refuses_last_moment_disconnect_before_each_destructive_index_operation() {
     assert_eq!(fs::read(&index).unwrap(), b"original");
     assert!(SearchStage::discard(&path, &|| false).is_none());
     assert_eq!(fs::read(&index).unwrap(), b"original");
+    let previous = super::profile::SearchIndexPin::acquire(&path)
+        .unwrap()
+        .generation()
+        .unwrap();
+    assert!(SearchStage::begin(&path, false, Some(&previous), &|| true).is_some());
+    publish(b"original", true);
+    assert!(SearchStage::begin(&path, false, Some(&previous), &|| true).is_none());
     let folder = home.join("sessions");
     fs::create_dir(&folder).unwrap();
     let marker = folder.join(".search-repair.json");

@@ -89,6 +89,11 @@ impl<'a> SearchIndexPin<'a> {
         Some(())
     }
 
+    /// Bind a comparison to this exact file and change time, not just its name.
+    pub fn generation(&self) -> Option<String> {
+        replace::stamp(&self.file).ok()
+    }
+
     pub fn valid(&self) -> bool {
         self.verify().is_some()
     }
