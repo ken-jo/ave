@@ -3982,6 +3982,7 @@ export const en = {
   "extensionStartCard.invalid": "This request is missing its list of starts, so it can only be refused.",
   "extensionStart.cardReadinessDeadline": "The container check did not finish in time. {question}",
   "extensionStart.declinedReadinessDeadline": "{name} was not started: the container check did not finish in time and you declined to run it without OS isolation. Restart Ave to run the check again.",
+  "extensionStart.notStartedPluginUnconfined": "{name} was not started: it has to run in the container of its plugin, and the plugin was started without OS isolation before the container was ready. Restart Ave to run both isolated.",
   "extensionStart.notStartedReadinessDeadline": "{name} was not started: the container check did not finish in time, it would run without OS isolation and nobody approved it. Restart Ave to run the check again.",
   "extensionStart.declinedNoBackend": "{name} was not started: no isolation container is available and you declined to run it without OS isolation. See Settings > Permissions for the reason.",
   "extensionStart.declinedHomePrivacy": "{name} was not started: you declined to run it without OS isolation. Fix the Ave folder permissions shown in Settings > Permissions and restart Ave to run it isolated.",

@@ -91,8 +91,10 @@ import {
   type ResolveApiKeyVendor,
 } from "../../../main/host-api/resolve-api-key.js";
 import { spawnWorker, withWorkerCommand, WorkerNotLaunchableError } from "../../../permissions/worker-spawn.js";
-import { pluginStartLabel, runExtensionStart, turnExtensionStartSession, workerStartKey } from "../../../permissions/extension-start-consent.js";
+import { extensionStartIdentity, pluginStartLabel, refuseWorkerOfUnconfinedPlugin, runExtensionStart, turnExtensionStartSession, workerStartKey } from "../../../permissions/extension-start-consent.js";
 import { probeExtensionStart } from "../../../permissions/os-sandbox.js";
+import { liveMxcPluginChildHolder } from "../../../permissions/mxc-holder-lifetime.js";
+import { isMxcExtensionBackendSelected } from "../../../sandbox/wrap-bundled-command.js";
 import { declaredHostDirectoryFloorPierces } from "../../../plugins/sandbox-authority.js";
 import { routeExternalUrl } from "./external-url.js";
 import {
@@ -293,6 +295,8 @@ export function createHostApiFactory(
       },
     };
     const hostIncarnation = incarnation;
+    // The container check can pass after this plugin was started without a container; its workers then have none to run in.
+    const startedPastDeadline = process.platform === "win32" && probeExtensionStart("worker") === "readiness-deadline";
     // Admit host notifications only while this incarnation is live and runtime shutdown has not begun.
     const acceptsHostNotification = (): boolean =>
       hostIncarnation.isActive() && !pluginRuntime.isShuttingDown();
@@ -938,9 +942,18 @@ export function createHostApiFactory(
           ...turnExtensionStartSession(call.sessionId),
           ...(call.abortSignal ? { abortSignal: call.abortSignal } : {}),
         };
+        const recheck = () => startedPastDeadline && isMxcExtensionBackendSelected() && liveMxcPluginChildHolder(pluginId) === undefined
+          ? "plugin-unconfined" : probeExtensionStart("worker");
+        const pending = {
+          key: workerStartKey(pluginId, workerSpec.workerId), kind: "worker", recheck,
+          label: `${pluginStartLabel(pluginId, manifest.name)} / ${workerSpec.workerId}`,
+        } as const;
+        if (startedPastDeadline && recheck() === "plugin-unconfined") {
+          refuseWorkerOfUnconfinedPlugin({ ...pending, identity: extensionStartIdentity(workerSpec), cause: "readiness-deadline" });
+          throw new WorkerNotLaunchableError(t("extensionStart.notStartedPluginUnconfined", { name: pending.label }));
+        }
         const worker = await runExtensionStart(
-          { key: workerStartKey(pluginId, workerSpec.workerId), kind: "worker", label: `${pluginStartLabel(pluginId, manifest.name)} / ${workerSpec.workerId}`,
-            recheck: () => probeExtensionStart("worker") },
+          pending,
           session,
           (extensionStart) => {
             const start = () => spawnWorker({
