@@ -70,17 +70,18 @@ describe("English release notes", () => {
     const blocks = englishRelease(currentRelease()).blocks;
     expect(blocks.filter((b) => b.kind === "h3").map((b) => b.text)).toEqual([
       [{ t: "text", v: "Before you update" }],
-      [{ t: "text", v: "Fewer questions" }],
-      [{ t: "text", v: "Faster" }],
       [{ t: "text", v: "New features" }],
+      [{ t: "text", v: "Fewer questions" }],
+      [{ t: "text", v: "Approval cards and rules" }],
+      [{ t: "text", v: "Faster" }],
       [{ t: "text", v: "Fixes" }],
       [{ t: "text", v: "Smaller improvements" }],
       [{ t: "text", v: "Known limits" }],
       [{ t: "text", v: "For extension authors" }],
     ]);
-    const fixes = blocks[9];
+    const fixes = blocks[11];
     if (fixes?.kind !== "list") throw new Error("Missing list of fixes");
-    expect(fixes.items[0]?.title).toEqual([{ t: "text", v: "A program that could not start could, in rare cases, end other programs of the same user" }]);
+    expect(fixes.items[0]?.title).toEqual([{ t: "text", v: "On macOS, Ave finds your installed programs when started from the Dock" }]);
   });
 
   it("keeps the ungrouped release as one list", () => {
