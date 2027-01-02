@@ -717,7 +717,7 @@ export type WorkPlan = WorkCommand
   | { kind: "and" | "or"; left: WorkPlan; right: WorkPlan };
 
 // Names that decide which program starts, what it loads first, or where its connections go.
-const STARTUP_VARIABLE = /^(?:PATH|PATHEXT|COMSPEC|SHELL|HOME|USERPROFILE|HOMEDRIVE|HOMEPATH|APPDATA|LOCALAPPDATA|PWD|PSMODULEPATH|BASH_.*|.*_PROXY|(?:GNU)?MAKEFLAGS|MAKEFILES|NPM_CONFIG_.*|(?:JAVA_TOOL|_JAVA|JDK_JAVA)_OPTIONS|RUSTC.*|CARGO_(?:HOME|BUILD_RUSTC.*|TARGET_.*_(?:RUNNER|LINKER))|RUSTFLAGS|GOFLAGS|CLASSPATH|CC|CXX|EDITOR|VISUAL|BROWSER|.*_OPTS|DOTNET_STARTUP_HOOKS)$/i;
+export const STARTUP_VARIABLE = /^(?:PATH|PATHEXT|COMSPEC|SHELL|HOME|USERPROFILE|HOMEDRIVE|HOMEPATH|APPDATA|LOCALAPPDATA|PWD|PSMODULEPATH|BASH_.*|.*_PROXY|(?:GNU)?MAKEFLAGS|MAKEFILES|NPM_CONFIG_.*|(?:JAVA_TOOL|_JAVA|JDK_JAVA)_OPTIONS|RUSTC.*|CARGO_(?:HOME|BUILD_RUSTC.*|TARGET_.*_(?:RUNNER|LINKER))|RUSTFLAGS|GOFLAGS|CLASSPATH|CC|CXX|EDITOR|VISUAL|BROWSER|.*_OPTS|DOTNET_STARTUP_HOOKS)$/i;
 
 // Keywords, and the built-in functions and aliases of Windows PowerShell 5.1 that have no policy: the shell's own commands, no programs.
 const POWERSHELL_OWN_NAMES = new Set(("begin break catch class continue data do dynamicparam else elseif end enum exit filter finally for function if in param process return switch throw trap try until using while workflow "

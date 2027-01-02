@@ -196,6 +196,11 @@ const HARMLESS_GIT_VARIABLES: ReadonlyMap<string, RegExp> = new Map([
   ["TZ", /^[A-Za-z]+(?:\/[A-Za-z_]+)*$/u], ["TERM", /^[\w-]+$/u], ["NO_COLOR", /^\w*$/u], ["CI", /^\w*$/u],
 ]);
 
+/** Whether the value of this variable decides if a git command may get it. */
+export function isJudgedGitVariable(name: string): boolean {
+  return HARMLESS_GIT_VARIABLES.has(name) || selectsExecutionTarget(`${name}=`);
+}
+
 export function isHarmlessGitVariable(name: string, value: string): boolean {
   return HARMLESS_GIT_VARIABLES.get(name)?.test(value) === true;
 }

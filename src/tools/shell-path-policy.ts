@@ -6,8 +6,8 @@ import { readShellOptionValue as readOptionValue } from "../shared/shell-option-
 import { classifySedArgumentSlots } from "../shared/shell-sed-arguments.js";
 import { literalShellBodies, packageCallBodies, type LiteralBodyBudget } from "../shared/shell-literal-bodies.js";
 import { basename as hostBasename, dirname as hostDirname, isAbsolute, join, posix, sep, win32 } from "node:path";
-import { gitRevisionOperandIndices, readOnlyGitArguments } from "../permissions/rules/git-readonly-argv.js";
-import { isHarmlessGitVariable, isReadOnlyGitLeaf } from "../permissions/reviewer/host-risk-inspector.js";
+import { ENVIRONMENT_SELECTORS, gitRevisionOperandIndices, readOnlyGitArguments } from "../permissions/rules/git-readonly-argv.js";
+import { isHarmlessGitVariable, isJudgedGitVariable, isReadOnlyGitLeaf } from "../permissions/reviewer/host-risk-inspector.js";
 import { hostScriptInvocationReadPaths, isHostScriptReadPath, isWindowsWorkbookScript, WINDOWS_WORKBOOK_LITERAL_REQUIRED } from "../main/host-script-runtime.js";
 import { t } from "../i18n/index.js";
 import { analyzeShell, displayShellWord, shellWordHasSingleField, staticShellWord, type PreparedShellAnalysis, type ShellWord } from "../shared/shell-analysis.js";
@@ -30,7 +30,7 @@ import { CURL_OPTION_TABLE, WGET_OPTION_TABLE, WGETRC_COMMAND_TABLE, type ShellO
 import { shellFloorParserBudgetExceeded } from "../permissions/rules/shell-floor-policy.js";
 import { MAX_SHELL_ANALYSIS_TOKENS } from "../shared/shell-analysis-limits.js";
 import { POWERSHELL_COMMAND_POLICIES } from "../permissions/rules/powershell-command-policy.js";
-import { codeArgumentPlaces, codeNamesKeptFile } from "../permissions/rules/project-work.js";
+import { codeArgumentPlaces, codeNamesKeptFile, STARTUP_VARIABLE } from "../permissions/rules/project-work.js";
 import { wrapperCommand, wrapperOptions } from "../permissions/rules/shell-prefix-policy.js";
 import { shellQuote } from "../lib/shell-resolver.js";
 
@@ -2646,16 +2646,20 @@ const GIT_AUTHOR_VARIABLE = /^GIT_(?:AUTHOR|COMMITTER)_(?:NAME|EMAIL|DATE)$/u;
  */
 export function keepsGitVariables(
   environment: Readonly<Record<string, string | undefined>>, started: Readonly<Record<string, string | undefined>> = {}, unset: readonly string[] = [],
-  harmless: (name: string, value: string) => boolean = isHarmlessGitVariable,
+  accepts: (name: string, value: string | undefined) => boolean = (name, value) => value !== undefined && isHarmlessGitVariable(name, value),
 ): boolean {
   return unset.every((name) => started[name] === undefined) && Object.entries(environment).every(([name, value]) => name === "PWD" || name === "OLDPWD"
-    || GIT_AUTHOR_VARIABLE.test(name) || value !== undefined && (value === started[name] || harmless(name, value)));
+    || GIT_AUTHOR_VARIABLE.test(name) || value !== undefined && value === started[name] || accepts(name, value));
 }
 
+/** Whether a variable of this name can choose a program, a folder, a file or a connection of git. The value of another one need not be known. */
+function choosesForGit(name: string): boolean {
+  return name === "XDG_CONFIG_HOME" || isJudgedGitVariable(name) || ENVIRONMENT_SELECTORS.test(name) || STARTUP_VARIABLE.test(name);
+}
 /** Whether the command is exactly `git` or `cd`, started as the shell itself would: no wrapper, function or changed variable stands between. */
 function runsAsPlainGit(event: ShellCommandEvent, started: Readonly<Record<string, string | undefined>>): boolean {
   return (event.argv[0] === "git" || event.argv[0] === "cd") && !event.functionCall && event.definedFunctions.length === 0 && event.effective.wrappers.length === 0
-    && keepsGitVariables(event.environment, started, event.unsetVariables, () => false);
+    && keepsGitVariables(event.environment, started, event.unsetVariables, (name, value) => value === undefined && !choosesForGit(name));
 }
 
 function hostBoundPathWord(word: ShellWord, incoming: Readonly<Record<string, string | undefined>>, current: Readonly<Record<string, string | undefined>>): boolean {
@@ -3242,7 +3246,7 @@ export function inspectPosixShellPermissionPaths(command: string, cwd: string, f
     ...(targetProof.unresolvedFile ? { unresolvedFile: true as const } : {}),
     ...(targetProof.unmappedFile ? { unmappedFile: true as const } : {}),
     ...(targetProof.composedTransfer ? { composedTransfer: true as const } : {}),
-    ...(targetProof.gitWorkOnly && !targetProof.unresolvedFile && targetProof.commands > 0 && !unknownProtectedWrite ? { gitWorkOnly: true as const } : {}),
+    ...(targetProof.gitWorkOnly && !targetProof.otherGitVariables && !targetProof.unresolvedFile && targetProof.commands > 0 && !unknownProtectedWrite ? { gitWorkOnly: true as const } : {}),
     ...(targetProof.projectGitRead ? { projectGitRead: true as const } : {}), ...(targetProof.otherGitVariables ? { otherGitVariables: true as const } : {}) };
 }
 

@@ -738,7 +738,7 @@ describe("contained project work", () => {
       });
     });
 
-    it.each(["tool log leads-out", "ssh log x", "git log ../outside", "git -C ../outside status", "git -C sub diff -- ../../outside/x", "cd ../outside; git status", "$env:GIT_DIR='x'; git status", "$env:GIT_PAGER='x'; git log", "git diff 'a\" \"--output=x'", "git grep 'a\" \"-Oless' foo"])(
+    it.each(["tool log leads-out", "ssh log x", "docker diff x", "podman diff x", "git log ../outside", "git -C ../outside status", "git -C sub diff -- ../../outside/x", "cd ../outside; git status", "$env:GIT_DIR='x'; git status", "$env:GIT_PAGER='x'; git log", "git diff 'a\" \"--output=x'", "git grep 'a\" \"-Oless' foo"])(
       "still asks in powershell: %s", command => { expect(projectCommand(command, {}, "powershell").decision).not.toBe("allow"); });
 
     describe.each(["bash", "powershell"] as const)("one table of git reads in %s", dialect => {
@@ -766,10 +766,13 @@ describe("contained project work", () => {
         expect(answersOf(command, nobodyOff)).toEqual(["deny", "deny", "deny"]);
       });
       it.each(dialect === "bash"
-        ? ["GIT_EXTERNAL_DIFF=~/x git diff", "export XDG_CONFIG_HOME=sub; git grep foo", "env XDG_CONFIG_HOME=sub git grep foo", "unset HOME; git grep foo"]
+        ? ["GIT_EXTERNAL_DIFF=~/x git diff", "XDG_CONFIG_HOME=$Y git grep foo", "X=$Y git grep foo", "X=1 git grep foo", "export XDG_CONFIG_HOME=sub; git grep foo", "env XDG_CONFIG_HOME=sub git grep foo", "unset HOME; git grep foo"]
         : ["$env:GIT_PAGER='cat'; git log; make", "$env:XDG_CONFIG_HOME='sub'; cd sub; git log | Select-Object -First 3"])("asks for %s", command => {
         expect(answersOf(command, nobodyOff)).toEqual(["deny", "deny", "deny"]);
         expect(answersOf(command, {}).slice(0, 2)).toEqual(["ask", "ask"]);
+      });
+      if (dialect === "bash") it.each([["X=$Y", "allow"], ["X=~/a", "allow"], ["GIT_EDITOR=$Y", "deny"], ["LC_ALL=$Y", "deny"], ["HOME=~/a", "deny"], ["XDG_CONFIG_HOME=$Y", "deny"]])("looks at the name of %s, whose value is not known, before git commit", (variable, decision) => {
+        expect(answersOf(`${variable} git commit -m x`, nobodyOff)[2]).toBe(decision);
       });
       it.each(["show HEAD:a.txt", "grep foo -- ':!.env'", "grep foo -- ':(exclude).env'", "grep foo -- ':(glob)a.txt'"])("judges git %s by the file it names", read => {
         expect(answersOf(`git ${read}`, {})).toEqual(dialect === "bash" ? ["allow", "allow", "allow"] : ["ask", "ask", "allow"]);
