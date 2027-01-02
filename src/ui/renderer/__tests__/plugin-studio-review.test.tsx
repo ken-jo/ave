@@ -123,6 +123,7 @@ it("revokes only the selected component and refreshes the local source row", asy
   render(<LocalContentView api={{ listLocalContent } as unknown as PluginStudioApi} setContributionTrust={setContributionTrust} />);
   const hookLabel = `fixture · ${t("pluginStudio.localHookNumber", { number: 1 })}`;
   const hook = await screen.findByText(hookLabel);
+  expect(screen.getByText(t("pluginStudio.reloadToReview", { action: t("pluginStudio.reloadLocalContent") }))).toBeInTheDocument();
   const rowElement = hook.parentElement;
   if (!rowElement) throw new Error("Expected a component row");
   fireEvent.click(within(rowElement).getByRole("button", { name: t("pluginConfigTab.contributionTrustRevoke") }));

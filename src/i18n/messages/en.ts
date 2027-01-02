@@ -5681,6 +5681,7 @@ export const en = {
   "pluginStudio.stopUsingLocalBuild": "Stop using local build",
   "pluginStudio.applyLocalExecution": "Apply",
   "pluginStudio.reloadLocalContent": "Reload local content",
+  "pluginStudio.reloadToReview": "Extensions and components in a linked folder can be reviewed only after you select \"{action}\".",
   "pluginStudio.windowsLocalFolderHelp": "On Windows, you can edit, rename, or delete items inside a watched folder. To rename or delete the folder itself, unlink it or close Ave.",
   "pluginStudio.unlinkFolder": "Unlink",
   "pluginStudio.profileScope": "This profile",
