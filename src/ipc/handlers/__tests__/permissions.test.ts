@@ -1,11 +1,7 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { useTempPaths as configureTempPaths } from "../../../__tests__/test-helpers.js";
+import { describe, expect, it, vi } from "vitest";
 import { usePreparedConfigurationHome as configurePreparedHome } from "../../../__tests__/support/configuration-owner.js";
 
-const freshHome = configureTempPaths("permission-settings-home-", ".ave");
-beforeEach(() => vi.stubEnv("AVE_HOME", freshHome()));
 configurePreparedHome();
-afterEach(() => vi.unstubAllEnvs());
 
 import {
   handleSetPermissionMode,

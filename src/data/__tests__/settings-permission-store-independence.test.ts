@@ -1,12 +1,8 @@
-import { useTempPaths as configureTempPaths } from "../../__tests__/test-helpers.js";
 import { usePreparedConfigurationHome as configurePreparedHome } from "../../__tests__/support/configuration-owner.js";
 
-const freshHome = configureTempPaths("permission-settings-home-", ".ave");
-beforeEach(() => vi.stubEnv("AVE_HOME", freshHome()));
 configurePreparedHome();
-afterEach(() => vi.unstubAllEnvs());
 
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
