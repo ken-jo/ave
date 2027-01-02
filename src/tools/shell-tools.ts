@@ -115,8 +115,7 @@ import {
 export type { PowerShellAstSummary } from "./powershell-ast.js";
 import { createSandboxProcessHome } from "../permissions/sandbox-process-home.js";
 import { preparePowerShellLaunch, retainPowerShellLaunchUntilExit } from "./powershell-launch.js";
-import { ParserEndUnprovenError, parserCleanEnd } from "./parser-clean-end.js";
-import { createPowerShellParserResponse, writePowerShellParserText, type PowerShellParserResponse } from "./powershell-parser-response.js";
+import { createPowerShellParserResponse, EarlyPreparationUnusableError, parserCleanEnd, writePowerShellParserText, type PowerShellParserResponse } from "./powershell-parser-response.js";
 import { containedCommandLengthRefusal } from "./contained-command-length.js";
 import { hasVerifiedHostRead, holdVerifiedShellInputs, verifiedShellEnvironment, verifiedShellExecution, verifiedShellLaunchRefusal, verifiedShellRequiresResultCheck, verifiedShellResultRefusal, type VerifiedShellCommand, type VerifiedShellIdentity } from "../permissions/verified-shell-command.js";
 import { resolveTrustedPowerShellExecutable } from "../shared/powershell-executable.js";
@@ -128,7 +127,7 @@ import {
 import { absentGitMarkerNote, annotateWithSandboxViolations, getBuiltinShellReadPolicy, getDefaultSensitiveWriteDenyPaths, getUserReadDenies, runWithSandboxWritePreflight, userReadDenyCovering } from "../permissions/os-sandbox.js";
 import { canonicalizePathForMatch, createSensitivePathMatcher, protectedControlEntryFor } from "../permissions/sensitive-paths.js";
 import { createAveHomeBoundarySnapshot } from "../permissions/ave-home-boundary-snapshot.js";
-import { mayParseFromWorkingDirectory, parserContainerRules } from "./parser-container-rules.js";
+import { containerRuleInputs, mayParseFromWorkingDirectory, parserContainerRules, sameContainerRuleInputs } from "./parser-container-rules.js";
 import { openEgressInvocation, type ShellEgressContext } from "../permissions/egress-invocations.js";
 import { isWindowsPathAtOrUnder, mayIndicateMxcShellStartupFailure, mxcLauncherBackendCause, MXC_BASH_UNAVAILABLE_MESSAGE, MxcProtectedReadCoverageError, type MxcProtectedReadScan, parseMxcLauncherBackendError, powerShellMxcCommandLine } from "../permissions/mxc-windows.js";
 import { recheckParserStart, recheckWindowsContainerBackendAfterShellFailure, type WindowsBackendObservation } from "../permissions/windows-confinement-evidence.js";
@@ -4852,7 +4851,7 @@ export class PowerShellTool extends ZodTool<typeof PowerShellToolInputSchema> {
             try { tell(normalizePowerShellAstSummary(answer)); } catch { /* No early answer. */ }
           } : undefined);
         parsed = await Promise.race([ended, answered]);
-        ending = ended;
+        if (preparesOnAnswer) ending = ended;
       }
       parsed ??= await parsePowerShellAst(input.command, startupPinned || hostSpawnAuthorization !== undefined);
       if ("failure" in parsed) return notStarted(parsed.failure, "container-refused");
@@ -4873,7 +4872,7 @@ export class PowerShellTool extends ZodTool<typeof PowerShellToolInputSchema> {
         return result;
       } catch (error) {
         // After a clean end this is the command's own outcome. Otherwise nothing was started, and the parser's end decides.
-        if (await cleanEnd().then(() => true, () => false)) throw error;
+        if (!(error instanceof EarlyPreparationUnusableError) && await cleanEnd().then(() => true, () => false)) throw error;
       }
       try {
         const ended = await ending;
@@ -4994,7 +4993,7 @@ export class PowerShellTool extends ZodTool<typeof PowerShellToolInputSchema> {
         if (protectedReadPayload && JSON.stringify(currentGit.layouts) !== JSON.stringify(protectedReadPayload.scan.gitLayouts)) {
           return notStarted({ output: protectedReadPayload.refusal, isError: true }, "denied");
         }
-        const checked = await checkedShellResult(() => spawnPowerShellInMxc(
+        const spawnContained = () => spawnPowerShellInMxc(
           command,
           resolvedCwd,
           mxcCwdIdentity,
@@ -5004,7 +5003,11 @@ export class PowerShellTool extends ZodTool<typeof PowerShellToolInputSchema> {
           typeof ctx.metadata.toolUseId === "string" ? ctx.metadata.toolUseId : undefined,
           undefined, [...runtimeReads, ...currentGit.reads], verified, sessionId, hostSpawnAuthorization, commandReadPaths, markMxcTiming, workbookIdentity,
           ctx.cwd, protectedReadPayload, enclosingRepository, ctx.windowsNativeInvocation, input.command, ctx.privateRead, cleanEnd,
-        ), ctx.verifiedShellCommand, verifiedIdentity, ctx.abortSignal,
+        );
+        // A launch that fails before its wait gets its row in the chat only after the parser's end, too.
+        const checked = await checkedShellResult(async () => {
+          try { return await spawnContained(); } finally { await cleanEnd?.(); }
+        }, ctx.verifiedShellCommand, verifiedIdentity, ctx.abortSignal,
           { command: input.command, cwd: spawnCwd, plan: hostShellPlan });
         const block = sandboxBlockForResult(checked.result);
         if (block !== undefined && block.command !== input.command) attachSandboxBlock(checked.result, issueFilesystemSandboxBlock(input.command, resolvedCwd));
@@ -6589,6 +6592,7 @@ async function spawnPowerShellInMxc(
     }
     const runtimeFolders = protectedRead === undefined ? pathRuntimes?.folders ?? [] : [];
     const runtimeRoots = runtimeFolders.map(({ folder }) => folder);
+    const ruleInputs = cleanEnd === undefined ? undefined : containerRuleInputs(sandboxHome.path);
     // One Ave home boundary snapshot serves this command's read policy and its container grants.
     const boundarySnapshot = protectedRead?.boundary ?? createAveHomeBoundarySnapshot(sessionId);
     const composeReads = () => withWindowsRuntimePathFacts(() =>
@@ -6633,6 +6637,8 @@ async function spawnPowerShellInMxc(
     else markParserTiming?.("write-policy-ready");
     if (cleanEnd !== undefined) {
       await cleanEnd();
+      // Rules that changed during the wait are composed again.
+      if (ruleInputs !== undefined && !sameContainerRuleInputs(ruleInputs, containerRuleInputs(sandboxHome.path))) throw new EarlyPreparationUnusableError();
       signal?.throwIfAborted();
       markTiming?.("parser-clean-end");
     }
@@ -6736,7 +6742,7 @@ async function spawnPowerShellInMxc(
       ? { kind: "ran", exitCode: null, status: "failed" }
       : { kind: "not-run", reason: cancelled ? "cancelled-before-start" : "container-refused" })]);
     const released = [...ended, ...await lifecycle.dispose()];
-    if (error === controllerRevoked || error instanceof ConversationShellRouteChangedError || error instanceof ParserEndUnprovenError) {
+    if (error === controllerRevoked || error instanceof ConversationShellRouteChangedError || error instanceof EarlyPreparationUnusableError) {
       logReleaseFailures(MXC_SHELL_LABEL, released);
       throw error;
     }

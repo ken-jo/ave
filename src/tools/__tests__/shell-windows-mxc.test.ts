@@ -1255,6 +1255,24 @@ describe("builtin shell — Windows MXC containers", () => {
       expect(holds.given).toBe(holds.taken);
     }
 
+    /** Executes `command` with the rows that the chat gets. */
+    function executeObserved(command?: string, abortSignal?: AbortSignal) {
+      const finish = vi.fn();
+      setAgentTerminalObservationSink({ start: () => ({ signal: new AbortController().signal, write: vi.fn(), finish, bindEgress: vi.fn(),
+        releaseHeldOutput: vi.fn(), revoke: vi.fn() }), egress: vi.fn(), releaseSessions: vi.fn() });
+      const identity = { sessionId: "early-observed", turnId: "early-turn", toolUseId: "early-observed-use" };
+      const executing = runWithAgentObservationTurn(identity, () => runWithAgentObservationInvocation(
+        { ...identity, commandRoute: { kind: "contained", backend: "process-container" } },
+        () => executePowerShell({ ...context(identity.toolUseId), cwd, abortSignal }, command)));
+      return { finish, executing };
+    }
+    /** The command's own folder hold, the second one, does as `hold` says. */
+    function commandHold(hold: () => Promise<never>): void {
+      const usual = vi.mocked(holdHostShellSpawnDirectory).getMockImplementation();
+      if (usual === undefined) throw new Error("Expected the hold mock");
+      vi.mocked(holdHostShellSpawnDirectory).mockImplementationOnce(usual).mockImplementationOnce(hold);
+    }
+
     it("starts after the parser's clean end, and is not launched before it", async () => {
       const parsers = holdParsers();
       const executing = executePowerShell({ ...context("early-clean"), cwd });
@@ -1323,6 +1341,63 @@ describe("builtin shell — Windows MXC containers", () => {
       nothingStarted();
     });
 
+    it("leaves only the parser's row when the preparation fails before the parser ends uncleanly", async () => {
+      const parsers = holdParsers();
+      commandHold(() => Promise.reject(new HostShellDirectoryHoldError()));
+      const { finish, executing } = executeObserved();
+      const parser = await parserStarted(parsers);
+      parser.write(ANSWER);
+      await vi.waitFor(() => { expect(sandboxHomeMock.onCleanup).toHaveBeenCalledOnce(); });
+      await new Promise((resolve) => { setTimeout(resolve, 50); });
+      expect(finish).not.toHaveBeenCalled();
+      parser.end(1);
+      expect(await executing).toMatchObject({ isError: true, output: "PowerShell parser exited with code 1." });
+      expect(finish).toHaveBeenCalledExactlyOnceWith({ kind: "not-run", reason: "container-refused" });
+      nothingStarted();
+    });
+
+    it("runs the command without a not-run row when the preparation failed and the parser ends cleanly after the wait", async () => {
+      const parsers = holdParsers();
+      commandHold(() => Promise.reject(new HostShellDirectoryHoldError()));
+      const { finish, executing } = executeObserved();
+      const parser = await parserStarted(parsers);
+      parser.write(ANSWER);
+      await vi.waitFor(() => { expect(sandboxHomeMock.onCleanup).toHaveBeenCalledOnce(); });
+      await new Promise((resolve) => { setTimeout(resolve, 2_200); });
+      expect(finish).not.toHaveBeenCalled();
+      parser.end(0);
+      expect(await executing).toMatchObject({ isError: false });
+      expect(finish).toHaveBeenCalledOnce();
+      expect(finish).not.toHaveBeenCalledWith(expect.objectContaining({ kind: "not-run" }));
+      expect(launches(false)).toBe(1);
+    }, 15_000);
+
+    it("leaves one row when the request is cancelled during the preparation", async () => {
+      const abort = new AbortController();
+      const parsers = holdParsers();
+      commandHold(() => new Promise((_resolve, reject) => { abort.signal.addEventListener("abort", () => { reject(abort.signal.reason); }, { once: true }); }));
+      const { finish, executing } = executeObserved(undefined, abort.signal);
+      const parser = await parserStarted(parsers);
+      parser.write(ANSWER);
+      await vi.waitFor(() => { expect(homes()).toBe(2); });
+      abort.abort(new Error("stopped"));
+      expect(await executing).toMatchObject({ isError: true, output: "Shell command cancelled." });
+      expect(finish).toHaveBeenCalledExactlyOnceWith({ kind: "not-run", reason: "container-refused" });
+      nothingStarted();
+    });
+
+    it("prepares afresh when the rules changed during the wait", async () => {
+      const parsers = holdParsers();
+      const executing = executePowerShell({ ...context("early-rules"), cwd });
+      const parser = await parserStarted(parsers);
+      parser.write(ANSWER);
+      await prepared();
+      vi.stubEnv("AVE_EARLY_RULES_ROW", "changed");
+      parser.end(0);
+      expect(await executing).toMatchObject({ isError: false });
+      expect([launches(true), launches(false), homes()]).toEqual([1, 1, 3]);
+    });
+
     it("keeps two commands at once to their own parsers", async () => {
       const parsers = holdParsers();
       const first = executePowerShell({ ...context("early-first"), cwd });
@@ -1380,14 +1455,8 @@ describe("builtin shell — Windows MXC containers", () => {
       { end: 0, reason: "denied" },
       { end: 1, reason: "container-refused" },
     ])("reports a refusal only after the parser's end ($reason)", async ({ end, reason }) => {
-      const finish = vi.fn();
-      setAgentTerminalObservationSink({ start: () => ({ signal: new AbortController().signal, write: vi.fn(), finish, bindEgress: vi.fn(),
-        releaseHeldOutput: vi.fn(), revoke: vi.fn() }), egress: vi.fn(), releaseSessions: vi.fn() });
-      const identity = { sessionId: "early-refusal", turnId: "early-turn", toolUseId: "early-refused" };
       const parsers = holdParsers();
-      const executing = runWithAgentObservationTurn(identity, () => runWithAgentObservationInvocation(
-        { ...identity, commandRoute: { kind: "contained", backend: "process-container" } },
-        () => executePowerShell({ ...context(identity.toolUseId), cwd }, "Get-Content $n")));
+      const { finish, executing } = executeObserved("Get-Content $n");
       const parser = await parserStarted(parsers);
       parser.write(REFUSED);
       await new Promise((resolve) => { setTimeout(resolve, 100); });

@@ -15,11 +15,15 @@ export function mayParseFromWorkingDirectory(command: string): boolean {
   return /using|configuration/iu.test(command);
 }
 
-/** What the rules are made from. `settings` is compared by identity: a policy change installs a new object. */
-interface ParserRuleInputs { readonly settings: object | undefined; readonly facts: string }
+/** What a container's rules are made from, next to its own folders. `settings` is compared by identity: a policy change installs a new object. */
+interface ContainerRuleInputs { readonly settings: object | undefined; readonly facts: string }
 
-async function parserRuleInputs(home: string, signal?: AbortSignal): Promise<ParserRuleInputs> {
-  const documents = await runWithSandboxWritePreflight(signal, () => scopedWindowsDocumentsPath()?.());
+async function parserRuleInputs(home: string, signal?: AbortSignal): Promise<ContainerRuleInputs> {
+  return containerRuleInputs(home, await runWithSandboxWritePreflight(signal, () => scopedWindowsDocumentsPath()?.()));
+}
+
+/** Without `documents`, whose lookup starts a program, a moved Documents folder is not noticed. */
+export function containerRuleInputs(home: string, documents?: string): ContainerRuleInputs {
   const settings = getSandboxPolicySettings();
   const facts = JSON.stringify([
     winPath.dirname(home), policyHomeAnchors(), appOwnedSandboxPrivateRoots(), getConfiguredSessionReadPolicy(), documents ?? null,
@@ -29,9 +33,9 @@ async function parserRuleInputs(home: string, signal?: AbortSignal): Promise<Par
   return { settings, facts: createHash("sha256").update(facts).digest("hex") };
 }
 
-const sameInputs = (a: ParserRuleInputs, b: ParserRuleInputs): boolean => a.settings === b.settings && a.facts === b.facts;
+export const sameContainerRuleInputs = (a: ContainerRuleInputs, b: ContainerRuleInputs): boolean => a.settings === b.settings && a.facts === b.facts;
 
-let prepared: { readonly inputs: ParserRuleInputs; readonly home: string; readonly rules: string } | undefined;
+let prepared: { readonly inputs: ContainerRuleInputs; readonly home: string; readonly rules: string } | undefined;
 
 export function _resetParserContainerRulesForTest(): void {
   prepared = undefined;
@@ -64,7 +68,7 @@ function movedHome<T>(value: T, from: string, to: string): T | undefined {
  */
 export async function parserContainerRules<T>(home: string, compose: () => Promise<T>, signal?: AbortSignal): Promise<T> {
   const inputs = await parserRuleInputs(home, signal);
-  if (prepared !== undefined && sameInputs(prepared.inputs, inputs)) {
+  if (prepared !== undefined && sameContainerRuleInputs(prepared.inputs, inputs)) {
     const rules = movedHome(JSON.parse(prepared.rules) as T, prepared.home, home);
     if (rules !== undefined) return rules;
   }
@@ -72,7 +76,7 @@ export async function parserContainerRules<T>(home: string, compose: () => Promi
   const rules = await compose();
   const text = JSON.stringify(rules);
   // Kept only when nothing moved while they were composed.
-  if (isDeepStrictEqual(JSON.parse(text), rules) && sameInputs(inputs, await parserRuleInputs(home, signal))) {
+  if (isDeepStrictEqual(JSON.parse(text), rules) && sameContainerRuleInputs(inputs, await parserRuleInputs(home, signal))) {
     prepared = { inputs, home, rules: text };
   }
   return rules;
