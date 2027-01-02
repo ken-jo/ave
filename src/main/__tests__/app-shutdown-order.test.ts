@@ -1005,6 +1005,30 @@ describe("runAppShutdownCleanup ordering (critic M1)", () => {
     expect(calls.indexOf("unregister")).toBeLessThan(calls.indexOf("closeFileLogSink"));
   });
 
+  it("starts the shared control deadline before local API retirement and reports an unconfirmed exit", async () => {
+    getServices.mockReturnValue(makeServices());
+    vi.resetModules();
+    const { runAppShutdownCleanup, registerTransportShutdown } = await configuredShutdown();
+    const runtime = await import("../session-runtime.js");
+    const { SessionCore } = await import("../session-core.js");
+    const core = new SessionCore(process.execPath, () => { throw new Error("Unexpected spawn"); }, 10_000);
+    const begin = vi.spyOn(core, "beginShutdown");
+    const retire = vi.spyOn(core, "shutdown").mockRejectedValue(new Error("Core lost during shutdown"));
+    const selected = vi.spyOn(runtime, "sessionCore").mockReturnValue(core);
+    registerTransportShutdown({
+      stopLocalApiServer, stopTailnetObserverServer, stopTelegramBridgeServer, stopRemoteA2AReceiverServer,
+    });
+    try {
+      await expect(runAppShutdownCleanup({ reason: "before-quit", exitOnTimeout: false })).resolves.toBe("failed");
+      expect(begin).toHaveBeenCalledBefore(stopLocalApiServer);
+      expect(stopLocalApiServer).toHaveBeenCalledBefore(retire);
+      expect(retire).toHaveBeenCalledOnce();
+      expect(logInfo).not.toHaveBeenCalledWith("shutdown cleanup completed");
+    } finally {
+      selected.mockRestore();
+    }
+  });
+
   it("keeps subscription runtimes live through shutdown callbacks, then stops them at the service boundary", async () => {
     getServices.mockReturnValue(makeServices());
     vi.resetModules();

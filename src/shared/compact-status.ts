@@ -4,7 +4,7 @@
 
 /** Transient owner UI only. Never a history row or a model input. */
 export interface ResumeProgress {
-  stage: "reading" | "planning" | "summarizing" | "merging" | "archiving" | "ready";
+  stage: "reconnecting" | "reconnected" | "reading" | "planning" | "summarizing" | "merging" | "archiving" | "ready";
   current?: number;
   total?: number;
 }

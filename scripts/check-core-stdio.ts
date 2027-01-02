@@ -12,7 +12,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { tmpdir } from "node:os";
 import { configureHostResources } from "../src/main/host-resources.js";
 import { launchPosixCore } from "../src/main/posix-core-launch.js";
-import { SessionCore } from "../src/main/session-core.js";
+import { SESSION_CONTROL_DEADLINE_MS, SessionCore } from "../src/main/session-core.js";
 import { CoreProcess } from "../src/main/core-process.js";
 import { CORE_PROTOCOL_VERSION } from "../src/core-protocol/version.js";
 
@@ -457,6 +457,113 @@ async function checkWindowsSharing(recovery = false) {
   }
 }
 
+function sessionTrial(image: string, sha256: string, children: ChildProcess[]) {
+  return new SessionCore(image, (file, args, options) => {
+    const child = launchPosixCore(file, sha256, args, options);
+    children.push(child);
+    return child;
+  }, SESSION_CONTROL_DEADLINE_MS);
+}
+
+async function exercisePausedExit(image: string, sha256: string, localApi: boolean) {
+  const children: ChildProcess[] = [];
+  const service = sessionTrial(image, sha256, children);
+  try {
+    await service.attachHostLock(() => true);
+    const profile = service.profileSignal;
+    const digest = "7".repeat(64);
+    if (localApi) assert(await service.localApi("open", digest, profile));
+    assert(children[0]?.kill("SIGSTOP"));
+    const start = performance.now();
+    if (localApi) {
+      service.beginShutdown();
+      await assert.rejects(service.localApi("close", digest, profile));
+    }
+    const exit = service.shutdown();
+    assert(exit);
+    await assert.rejects(exit);
+    const shutdownMs = performance.now() - start;
+    assert(shutdownMs < SESSION_CONTROL_DEADLINE_MS / 2);
+    assert.equal(children.length, 1);
+    assert(children[0].signalCode !== null || children[0].exitCode !== null);
+    console.log(JSON.stringify({ localApi, shutdownMs: Math.round(shutdownMs), acknowledged: false, remaining: 0 }));
+  } finally {
+    await service.shutdown()?.catch(() => {});
+  }
+}
+
+// Only suspend a direct child of this trial. Never look up a PID by name.
+async function exercisePausedCore(image: string, sha256: string) {
+  const children: ChildProcess[] = [];
+  const service = sessionTrial(image, sha256, children);
+  const id = "00000000-0000-0000-0000-000000000001";
+  const stop = new AbortController();
+  const input = new AbortController();
+  let stopMs: number;
+  let lossMs: number;
+  try {
+    await service.attachHostLock(() => true);
+    const finish = await service.beginTurn(id, stop.signal);
+    const other = await service.beginTurn("00000000-0000-0000-0000-000000000002");
+    const initial = service.profileSignal;
+    assert(children[0]?.kill("SIGSTOP"));
+    const start = performance.now();
+    stop.abort();
+    await finish();
+    stopMs = performance.now() - start;
+    assert(!initial.aborted && stopMs < 800);
+    await delay(Math.max(0, 800 - stopMs));
+    assert(children[0]?.kill("SIGCONT"));
+    await other();
+    const stalled = new AbortController();
+    const releaseStalled = await service.beginTurn(id, stalled.signal);
+    assert.equal(service.profileEpoch, 1);
+    assert.equal(children.length, 1);
+    assert(!initial.aborted);
+
+    // A permanent hang still expires at the normal transport deadline.
+    assert(children[0]?.kill("SIGSTOP"));
+    const stalledAt = performance.now();
+    stalled.abort();
+    await releaseStalled();
+    assert(!initial.aborted);
+    // The next gesture waits before it binds any ticket. It has never
+    // reached the stalled process and is sent once to the replacement.
+    const prior = service.pendingTurnTransfer(id);
+    assert(prior);
+    await prior;
+    lossMs = performance.now() - stalledAt;
+    assert(initial.aborted && lossMs >= SESSION_CONTROL_DEADLINE_MS - 100);
+    assert(await service.recoverForInput(input.signal, () => {}));
+    const finishNext = await service.beginTurn(id, input.signal);
+    await finishNext();
+    assert.equal(service.profileEpoch, 2);
+    for (const epoch of [2, 3, 4]) {
+      assert.equal(service.profileEpoch, epoch);
+      const previous = service.profileSignal;
+      assert(children[epoch - 1]?.kill("SIGKILL"));
+      await waitUntil(() => previous.aborted);
+      assert.equal(await service.profileRestored(), epoch < 4);
+    }
+    await assert.rejects(service.beginTurn(id));
+    assert.equal(await service.recoverForInput(stop.signal, () => assert.fail("Cancelled input")), false);
+    assert.equal(children.length, 4);
+    let checked = false;
+    assert(await service.recoverForInput(input.signal, () => { checked = true; }));
+    assert(checked);
+    assert.equal(service.profileEpoch, 5);
+    const release = await service.beginTurn(id);
+    await finish();
+    await assert.rejects(service.beginTurn(id));
+    await release();
+  } finally {
+    await service.shutdown();
+  }
+  assert.equal(children.length, 5);
+  assert(children.every(child => child.exitCode !== null || child.signalCode !== null));
+  console.log(JSON.stringify({ stopMs: Math.round(stopMs), survivorEpoch: 1, lossMs: Math.round(lossMs), recoveredEpoch: 5, remaining: 0 }));
+}
+
 async function checkHostLockedSession() {
   const scratch = await mkdtemp(join(await realpath(tmpdir()), "ave-core-control-"));
   try {
@@ -475,11 +582,12 @@ async function checkHostLockedSession() {
 
 async function exerciseSessionControl(image: string, sha256: string) {
   const children: ChildProcess[] = [];
-  const service = new SessionCore(image, (file, args, options) => {
-    const child = launchPosixCore(file, sha256, args, options);
-    children.push(child);
-    return child;
-  }, deadlineMs);
+  if (process.argv[3] === "--session-recovery") {
+    await exercisePausedCore(image, sha256);
+    await exercisePausedExit(image, sha256, false);
+    await exercisePausedExit(image, sha256, true);
+  }
+  const service = sessionTrial(image, sha256, children);
   const sessionId = "00000000-0000-0000-0000-000000000001";
   const digest = "9".repeat(64);
   let held = true;
@@ -515,6 +623,7 @@ async function exerciseSessionControl(image: string, sha256: string) {
 }
 
 async function main() {
+  if (process.argv[3] === "--session-recovery") assert(process.platform === "darwin" || process.platform === "linux");
   if (process.argv[3] === "--windows-recovery") {
     assert.equal(process.platform, "win32");
     console.log(JSON.stringify({ protocol: CORE_PROTOCOL_VERSION, recovery: await checkWindowsSharing(true) }));

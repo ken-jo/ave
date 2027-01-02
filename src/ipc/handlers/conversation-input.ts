@@ -148,7 +148,17 @@ export function observeQueueReadiness(loop: ConversationLoop, deps: IpcDeps, cha
 }
 
 function queueRefusal(result: unknown): string | undefined {
-  if (result instanceof Error) return "send-failed";
+  if (result instanceof Error) {
+    switch (result.message) {
+      case "session-owner-paused":
+      case "session-owner-retry":
+      case "session-owner-unavailable":
+      case "turn-cancelled-before-start":
+        return result.message;
+      default:
+        return "send-failed";
+    }
+  }
   if (typeof result === "object" && result !== null && "error" in result && typeof result.error === "string") return result.error;
   return undefined;
 }

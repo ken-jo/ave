@@ -3,10 +3,13 @@ import { describe, expect, it, vi } from "vitest";
 import type { PlatformConversationEvent } from "../../../engine/conversation-platform-protocol.js";
 import { projectSharedConversationEvent } from "../../../engine/conversation-platform-protocol.js";
 import type { TurnCallbacks, TurnResult } from "../../../engine/turn/types.js";
+import { ConversationInputBinding } from "../conversation-input.js";
 import { runStreamedTurn } from "../chat-stream.js";
 import { streamedKeyboardTurn } from "../../../__tests__/support/user-keyboard-turn.js";
 import { deferred } from "../../../__tests__/support/deferred.js";
 import * as owners from "../../../shared/ave-home-configuration-access.js";
+import { SessionCore } from "../../../main/session-core.js";
+import * as runtime from "../../../main/session-runtime.js";
 import { ConversationInputQueue } from "../../../engine/conversation-input-queue.js";
 import { makeLoop, settingsService } from "./chat-stream-test-helpers.js";
 
@@ -24,7 +27,164 @@ it("rejects an already cancelled stream without announcing it", async () => {
 });
 
 describe("new message admission during writer recovery", () => {
-  it.each(["lost", "claim", "resume", "error", "accepted"] as const)("only removes an admitted queue row (%s)", async phase => {
+  it.each(["same", "replacement", "stopped", "switched", "host lost"] as const)(
+    "drains the previous ticket before binding a new keyboard send (%s)", async outcome => {
+      const { loop, runTurn } = makeLoop();
+      const prior = deferred<void>();
+      const stop = new AbortController();
+      const old = new AbortController();
+      const next = new AbortController();
+      const core = new SessionCore(process.execPath, () => { throw new Error("unexpected launch"); }, 1000);
+      vi.spyOn(runtime, "sessionCore").mockReturnValue(core);
+      vi.spyOn(core, "ownsProfile", "get").mockReturnValue(true);
+      const epoch = vi.spyOn(core, "profileEpoch", "get").mockReturnValue(1);
+      const signal = vi.spyOn(core, "profileSignal", "get").mockReturnValue(old.signal);
+      vi.spyOn(core, "pendingTurnTransfer").mockImplementation(id => id === loop.getSessionId() ? prior.promise : undefined);
+      owners.setAveHomeConfigurationOwner({ hasSingleInstanceLock: () => true, hasProfileReader: () => true });
+      const sink = vi.fn();
+      runTurn.mockImplementation(async (_text, callbacks, active) => {
+        expect((active as AbortSignal).aborted).toBe(false);
+        (callbacks as TurnCallbacks).onInputAdmitted?.();
+        return { text: "done", toolCalls: [], route: "general", stopReason: "end_turn" };
+      });
+      try {
+        const pending = runStreamedTurn(loop, "hello", sink, { ...streamedKeyboardTurn(loop), abortSignal: stop.signal });
+        expect(runTurn).not.toHaveBeenCalled();
+        expect(sink).not.toHaveBeenCalled();
+        if (outcome === "replacement") {
+          old.abort();
+          epoch.mockReturnValue(2);
+          signal.mockReturnValue(next.signal);
+        }
+        if (outcome === "stopped") stop.abort();
+        if (outcome === "switched") Object.defineProperty(loop, "sessionEpoch", { value: 2 });
+        if (outcome === "host lost") owners.setAveHomeConfigurationOwner(undefined);
+        if (outcome !== "stopped") prior.resolve();
+        if (outcome === "same" || outcome === "replacement") {
+          await expect(pending).resolves.toMatchObject({ text: "done" });
+          expect(runTurn).toHaveBeenCalledOnce();
+          expect(eventsOf(sink).map(event => event.kind)).toEqual(["turn.started", "user.message", "turn.completed"]);
+        } else {
+          await expect(pending).rejects.toThrow(outcome === "stopped" ? "turn-cancelled-before-start"
+            : outcome === "switched" ? "session-changed" : "session-owner-unavailable");
+          expect(runTurn).not.toHaveBeenCalled();
+          expect(sink).not.toHaveBeenCalled();
+        }
+      } finally {
+        prior.resolve();
+        owners.setAveHomeConfigurationOwner(undefined);
+        vi.restoreAllMocks();
+      }
+    },
+  );
+
+  it.each(["restored", "stopped", "fast"] as const)("announces only a prolonged private reconnection (%s)", async outcome => {
+    const { loop, runTurn } = makeLoop();
+    const sink = vi.fn();
+    const stop = new AbortController();
+    const ready = deferred<AbortSignal>();
+    const owner = vi.spyOn(owners, "sessionTurnOwnerSignal").mockReturnValue(AbortSignal.abort());
+    const recover = vi.spyOn(owners, "restoreSessionInputOwner").mockReturnValue(ready.promise);
+    runTurn.mockImplementation(async (_text, callbacks) => {
+      (callbacks as TurnCallbacks).onInputAdmitted?.();
+      return { text: "done", toolCalls: [], route: "general", stopReason: "end_turn" };
+    });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const pending = runStreamedTurn(loop, "input", sink, { ...streamedKeyboardTurn(loop), abortSignal: stop.signal });
+      await vi.advanceTimersByTimeAsync(99);
+      expect(sink).not.toHaveBeenCalled();
+      if (outcome !== "fast") {
+        await vi.advanceTimersByTimeAsync(1);
+        expect(eventsOf(sink)).toEqual([{ kind: "resume.progress", ownerDetail: { stage: "reconnecting" } }]);
+        expect(projectSharedConversationEvent(eventsOf(sink)[0])).toBeUndefined();
+        expect(runTurn).not.toHaveBeenCalled();
+      }
+      if (outcome === "stopped") {
+        stop.abort();
+        await expect(pending).rejects.toThrow("turn-cancelled-before-start");
+        expect(sink).toHaveBeenCalledOnce();
+        expect(runTurn).not.toHaveBeenCalled();
+      } else {
+        ready.resolve(new AbortController().signal);
+        await pending;
+        expect(runTurn).toHaveBeenCalledOnce();
+        expect(eventsOf(sink).map(event => event.kind === "resume.progress" ? event.ownerDetail.stage : event.kind)).toEqual([
+          ...(outcome === "fast" ? [] : ["reconnecting", "reconnected"]), "turn.started", "user.message", "turn.completed",
+        ]);
+      }
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+      owner.mockRestore();
+      recover.mockRestore();
+    }
+  });
+
+  it("asks for manual retry instead of replaying a started claim on a replacement", async () => {
+    const { loop, runTurn } = makeLoop();
+    const first = new AbortController();
+    const owner = vi.spyOn(owners, "sessionTurnOwnerSignal").mockReturnValueOnce(first.signal)
+      .mockReturnValue(new AbortController().signal);
+    const sink = vi.fn();
+    runTurn.mockImplementation(async () => {
+      first.abort();
+      return { text: "", toolCalls: [], route: "general", stopReason: "interrupted" };
+    });
+    try {
+      await expect(runStreamedTurn(loop, "input", sink, streamedKeyboardTurn(loop))).rejects.toThrow("session-owner-retry");
+      expect(runTurn).toHaveBeenCalledOnce();
+      expect(sink).not.toHaveBeenCalled();
+    } finally {
+      owner.mockRestore();
+    }
+  });
+
+  it.each(["reject", "interrupt"])("keeps a local stop distinct from owner loss before admission (%s)", async end => {
+    const { loop, runTurn } = makeLoop();
+    const stop = new AbortController();
+    const generation = new AbortController();
+    const owner = vi.spyOn(owners, "sessionTurnOwnerSignal").mockReturnValue(generation.signal);
+    const sink = vi.fn();
+    runTurn.mockImplementation(async () => {
+      stop.abort();
+      generation.abort();
+      if (end === "reject") throw new Error("owner lost");
+      return { text: "", toolCalls: [], route: "general", stopReason: "interrupted" };
+    });
+    try {
+      await expect(runStreamedTurn(loop, "input", sink, { ...streamedKeyboardTurn(loop), abortSignal: stop.signal }))
+        .rejects.toThrow("turn-cancelled-before-start");
+      expect(sink).not.toHaveBeenCalled();
+    } finally {
+      owner.mockRestore();
+    }
+  });
+
+  it.each([
+    ["session-owner-paused", "session-owner-paused"],
+    ["session-owner-retry", "session-owner-retry"],
+    ["private details", "send-failed"],
+  ])(
+    "exposes only safe queue refusal codes (%s)", (message, reason) => {
+      let refuse!: (result: unknown) => void;
+      const binding = new ConversationInputBinding(() => 1, {
+        getSessionId: () => "session", isCurrent: () => true, isReady: () => true, isHeld: () => false,
+        isBusy: () => false, isTurnRunning: () => false, publish: () => {},
+        send: (_claim, _admission, finish) => { refuse = finish; return true; },
+      });
+      try {
+        binding.current().add("input", "queue");
+        binding.reconcile();
+        refuse(new Error(message));
+        expect(binding.current().snapshot().rows[0]?.delivery).toEqual({ state: "paused", reason });
+      } finally {
+        binding.retire();
+      }
+    },
+  );
+
+  it.each(["lost", "paused", "returned", "claim", "resume", "error", "accepted"] as const)("only removes an admitted queue row (%s)", async phase => {
     const { loop, runTurn } = makeLoop();
     const queue = new ConversationInputQueue();
     queue.add("queued input", "queue");
@@ -33,13 +193,15 @@ describe("new message admission during writer recovery", () => {
     const generation = new AbortController();
     const owner = vi.spyOn(owners, "sessionTurnOwnerSignal").mockReturnValue(generation.signal);
     const recover = vi.spyOn(owners, "restoreSessionInputOwner");
-    if (phase === "lost") generation.abort();
+    const paused = vi.spyOn(owners, "sessionTurnOwnerPaused").mockReturnValue(phase === "paused");
+    if (phase === "lost" || phase === "paused") generation.abort();
     runTurn.mockImplementation(async (_text, callbacks) => {
       const turn = callbacks as TurnCallbacks;
       if (phase === "resume") turn.onResumeProgress?.({ stage: "reading" });
       if (phase === "error") turn.onError?.("unavailable");
       if (phase !== "accepted") {
         generation.abort();
+        if (phase === "returned") owner.mockReturnValue(new AbortController().signal);
         return { text: "", toolCalls: [], route: "general", stopReason: "interrupted" };
       }
       expect(queue.snapshot().rows).toHaveLength(1);
@@ -60,14 +222,38 @@ describe("new message admission during writer recovery", () => {
         expect(queue.snapshot().rows).toHaveLength(0);
         expect(events).toEqual(["turn.started", "user.message", "turn.completed"]);
       } else {
-        await expect(pending).rejects.toThrow("session-owner-unavailable");
+        await expect(pending).rejects.toThrow(phase === "paused" ? "session-owner-paused"
+          : phase === "returned" ? "session-owner-retry" : "session-owner-unavailable");
         expect(queue.refuse(request, "send-failed")).toBe(true);
         expect(queue.snapshot().rows).toMatchObject([{ text: "queued input", delivery: { state: "paused" } }]);
         expect(events).not.toContain("turn.started");
         expect(events).not.toContain("user.message");
       }
-      expect(runTurn).toHaveBeenCalledTimes(phase === "lost" ? 0 : 1);
+      expect(runTurn).toHaveBeenCalledTimes(phase === "lost" || phase === "paused" ? 0 : 1);
       expect(recover).not.toHaveBeenCalled();
+    } finally {
+      owner.mockRestore();
+      recover.mockRestore();
+      paused.mockRestore();
+    }
+  });
+
+  it("requires a fresh proof for this session before requesting a manual recovery", async () => {
+    const { loop, runTurn } = makeLoop();
+    const owner = vi.spyOn(owners, "sessionTurnOwnerSignal").mockReturnValue(AbortSignal.abort());
+    const recover = vi.spyOn(owners, "restoreSessionInputOwner").mockRejectedValue(new Error("offline"));
+    const input = streamedKeyboardTurn(loop);
+    const sink = vi.fn();
+    const send = (keyboard: typeof input.keyboard) => runStreamedTurn(loop, "input", sink, { ...input, keyboard });
+    try {
+      await expect(send({ ...input.keyboard, intent: undefined })).rejects.toMatchObject({ code: "keyboard-intent-unavailable" });
+      await expect(send({ ...input.keyboard, sessionId: "other" })).rejects.toMatchObject({ code: "keyboard-intent-mismatch" });
+      expect(recover).not.toHaveBeenCalled();
+      await expect(send(input.keyboard)).rejects.toThrow("session-owner-unavailable");
+      await expect(send(input.keyboard)).rejects.toMatchObject({ code: "keyboard-intent-unavailable" });
+      expect(recover).toHaveBeenCalledOnce();
+      expect(runTurn).not.toHaveBeenCalled();
+      expect(sink).not.toHaveBeenCalled();
     } finally {
       owner.mockRestore();
       recover.mockRestore();

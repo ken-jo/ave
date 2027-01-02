@@ -297,6 +297,18 @@ export function sessionTurnOwnerSignal(): AbortSignal | undefined {
   return AbortSignal.abort(new SessionOwnerLostError("Profile owner unavailable"));
 }
 
+/** A paused core can resume on keyboard input only under the original host lock. */
+export function sessionTurnOwnerPaused(): boolean {
+  const core = sessionCore();
+  if (!core?.canResumeOnInput) return false;
+  try {
+    if (core === windowsQueryCore() && captureSessionAuthority(aveHome())?.core !== core) return false;
+    return !retainedSessionLock().aborted;
+  } catch {
+    return false;
+  }
+}
+
 /** A replacement process may reacquire the profile only while the host
  * retains its original reader. Changing the host ends this lifetime too. */
 export function retainedSessionLock(): AbortSignal {
@@ -305,19 +317,40 @@ export function retainedSessionLock(): AbortSignal {
   return ownership.turnScope.signal;
 }
 
+export function sessionTurnPending(sessionId: string): boolean {
+  return sessionCore()?.pendingTurnTransfer(sessionId) !== undefined;
+}
+
 /** Only an unstarted keyboard send can wait across a writer restart. The
  * original host must have retained the profile reader throughout the gap. */
-export async function restoreSessionInputOwner(): Promise<AbortSignal> {
+export async function restoreSessionInputOwner(
+  checkInput: () => void, signal?: AbortSignal, pendingSessionId?: string,
+): Promise<AbortSignal> {
   const core = sessionCore();
   const epoch = core?.profileEpoch;
   if (!core || epoch === undefined) throw new Error("Session owner unavailable");
   const scope = captureSessionAuthority(aveHome());
   if (core === windowsQueryCore() && scope?.core !== core) throw new Error("Unverified profile");
   const host = retainedSessionLock();
-  if (!await core.profileRestored() || host.aborted || core !== sessionCore() || core.profileEpoch === epoch ||
-      core.profileEpoch === undefined || !ownership.owner?.hasProfileReader?.()) {
+  const live = signal ? AbortSignal.any([host, signal]) : host;
+  const check = () => {
+    live.throwIfAborted();
+    checkInput();
+    scope?.verifyOwner();
+    if (core !== sessionCore() || !ownership.owner?.hasProfileReader?.()) throw new Error("Session owner unavailable");
+  };
+  check();
+  // Only a fresh input with a live owner can drain a preceding ticket here.
+  // The same epoch is valid if that ticket arrived before its deadline.
+  const prior = pendingSessionId !== undefined && core.ownsProfile ? core.pendingTurnTransfer(pendingSessionId) : undefined;
+  if (prior) {
+    await prior;
+    check();
+  }
+  if (!await core.recoverForInput(live, check) || (!prior && core.profileEpoch === epoch) || core.profileEpoch === undefined) {
     throw new Error("Session owner unavailable");
   }
+  check();
   scope?.current();
   return AbortSignal.any([core.profileSignal, host]);
 }
@@ -329,7 +362,7 @@ export function hasWindowsSessionOwner(home: string): boolean {
 
 export const sessionTurnOwner = Object.freeze({ begin: beginOwnedSessionTurn, signal: sessionTurnOwnerSignal });
 
-function beginOwnedSessionTurn(home: string, sessionId: string) {
+function beginOwnedSessionTurn(home: string, sessionId: string, stop?: AbortSignal) {
   const core = sessionCore();
   if (!core) return;
   if (core === windowsQueryCore()) {
@@ -339,7 +372,7 @@ function beginOwnedSessionTurn(home: string, sessionId: string) {
     retainedSessionLock().throwIfAborted();
   }
   if (!isValidSessionId(sessionId)) throw new Error("Invalid session destination");
-  return core.beginTurn(sessionId);
+  return core.beginTurn(sessionId, stop);
 }
 
 export function bindWindowsSessionSearch(home: string) {

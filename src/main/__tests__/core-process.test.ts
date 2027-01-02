@@ -4,6 +4,7 @@ import { PassThrough } from "node:stream";
 import { setImmediate } from "node:timers/promises";
 import { describe, expect, it, vi } from "vitest";
 import { CoreProcess } from "../core-process.js";
+import { SessionCore } from "../session-core.js";
 import { WindowsQueryCore } from "../windows-paths/query-core.js";
 import { MADE_UP_PID, withoutRealSignals } from "../../__tests__/support/made-up-child.js";
 
@@ -14,6 +15,7 @@ import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
 
 function fixture(windowsQuery = false, profile = false, policyReply = "reviewer-allow", onReplaced?: () => void, refusals = 0, indexReply = () => "ok") {
   const controlRequests: unknown[] = [];
+  const turns: [string, number][] = [];
   const refuseProfile = vi.fn(() => false);
   const children: {
     owner: PassThrough;
@@ -60,6 +62,7 @@ function fixture(windowsQuery = false, profile = false, policyReply = "reviewer-
       } else if (method === "core/windowsRemoteTurn" || method === "core/sessionRemoteTurn") {
         send({ id, result: { ticket: params.operation === "register" ? 42 : params.ticket } });
       } else if (method === "core/windowsTurn" || method === "core/sessionTurn") {
+        turns.push([params.sessionId, params.ticket]);
         send({ id, result: { ticket: 1 } });
       } else if (method === "core/windowsPolicy") {
         send({ id, result: { decision: policyReply } });
@@ -78,7 +81,7 @@ function fixture(windowsQuery = false, profile = false, policyReply = "reviewer-
   };
   const observe = vi.fn();
   const core = new CoreProcess(process.execPath, 5000, launch, profile ? "43003a005c006100" : undefined, false, onReplaced, observe);
-  return { core, children, launch, observe, refuseProfile, controlRequests };
+  return { core, children, launch, observe, refuseProfile, controlRequests, turns };
 }
 
 describe("private core lifetime", () => {
@@ -238,6 +241,76 @@ describe("private core lifetime", () => {
     expect(core.state).toBe("failed");
     expect(children).toHaveLength(1);
     await core.shutdown();
+  });
+
+  it.each([false, true])("pauses after three replacements and resumes on a new local input (Windows profile %s)", async windows => {
+    const { launch, children } = fixture(false, windows);
+    const owner = new SessionCore(process.execPath, launch, 1000, windows ? "43003a005c006100" : undefined);
+    const reader = new AbortController();
+    try {
+      if (windows) await owner.acquireProfile(() => {});
+      else await owner.attachHostLock(() => !reader.signal.aborted);
+      for (let i = 0; i < 3; i++) {
+        children[i].exit(1);
+        await setImmediate();
+        expect(await owner.profileRestored()).toBe(true);
+      }
+      const former = owner.profileSignal;
+      children[3].exit(1);
+      expect(former.aborted).toBe(true);
+      const listener = owner.listenerRestored(reader.signal);
+      expect(await owner.profileRestored()).toBe(false);
+      expect(owner.canResumeOnInput).toBe(true);
+      expect(owner.ownsProfile).toBe(false);
+      const verify = vi.fn();
+      expect(await owner.recoverForInput(AbortSignal.abort(), verify)).toBe(false);
+      expect(verify).not.toHaveBeenCalled();
+      await expect(owner.recoverForInput(reader.signal, () => { throw new Error("Stale input"); })).rejects.toThrow("Stale input");
+      expect(children).toHaveLength(4);
+
+      const inputs = [owner.recoverForInput(reader.signal, verify), owner.recoverForInput(reader.signal, verify)];
+      expect(await Promise.all([...inputs, listener])).toEqual([true, true, true]);
+      expect(verify).toHaveBeenCalledOnce();
+      expect(children).toHaveLength(5);
+      expect(children[4].nonce).not.toBe(children[3].nonce);
+      expect(children[4].methods).toEqual(["initialize", "initialized", ...(windows ? ["core/windowsProfile", "core/windowsProfile"] : [])]);
+      expect(owner.profileEpoch).toBe(5);
+      expect(owner.canResumeOnInput).toBe(false);
+      expect(owner.profileSignal).not.toBe(former);
+      await expect(owner.localApi("check", "a".repeat(64), former)).rejects.toThrow("owner unavailable");
+
+      // A manual restart does not buy a fresh automatic restart budget.
+      children[4].exit(1);
+      expect(await owner.profileRestored()).toBe(false);
+      const idle = owner.listenerRestored(reader.signal);
+      await setImmediate();
+      reader.abort();
+      expect(await idle).toBe(false);
+      expect(await owner.recoverForInput(reader.signal, verify)).toBe(false);
+      expect(children).toHaveLength(5);
+    } finally {
+      await owner.shutdown();
+    }
+  });
+
+  it("does not revive a terminal protocol failure on new input", async () => {
+    const { launch, children } = fixture();
+    const owner = new SessionCore(process.execPath, launch, 1000);
+    try {
+      await owner.attachHostLock(() => true);
+      children[0].stdout.write("bad\n");
+      children[0].exit(1);
+      await setImmediate();
+      const reader = new AbortController();
+      const verify = vi.fn();
+      expect(await owner.recoverForInput(reader.signal, verify)).toBe(false);
+      expect(owner.canResumeOnInput).toBe(false);
+      expect(await owner.listenerRestored(reader.signal)).toBe(false);
+      expect(verify).not.toHaveBeenCalled();
+      expect(children).toHaveLength(1);
+    } finally {
+      await owner.shutdown();
+    }
   });
 
   it("takes the profile up again after a lost core so that the next save works", async () => {
@@ -557,6 +630,122 @@ describe("private core lifetime", () => {
     }
   });
 
+  it.each(["claim", "release"] as const)("preserves other turns when a stopped %s waits 800ms", async phase => {
+    const { launch, children, turns } = fixture();
+    const owner = new SessionCore(process.execPath, launch, 10_000);
+    await owner.attachHostLock(() => true);
+    const stop = new AbortController();
+    const executed = vi.fn();
+    const finishB = await owner.beginTurn("b");
+    const finishA = phase === "release" ? await owner.beginTurn("a", stop.signal) : undefined;
+    const profile = owner.profileSignal;
+    const added = vi.spyOn(stop.signal, "addEventListener");
+    const removed = vi.spyOn(stop.signal, "removeEventListener");
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      children[0].stdout.pause();
+      const pending = finishA
+        ? expect(finishA()).resolves.toBeUndefined()
+        : expect(owner.beginTurn("a", stop.signal).then(executed)).rejects.toMatchObject({ name: "AbortError" });
+      stop.abort();
+      // A replacement input may arrive before even the Stop promise settles.
+      const cancelled = new AbortController();
+      const skipped = expect(owner.beginTurn("a", cancelled.signal)).rejects.toMatchObject({ name: "AbortError" });
+      cancelled.abort();
+      const again = owner.beginTurn("a");
+      const sibling = finishB();
+      await vi.advanceTimersByTimeAsync(500);
+      await Promise.all([pending, skipped]);
+      await vi.advanceTimersByTimeAsync(300);
+      expect(turns.filter(([id]) => id === "a")).toHaveLength(finishA ? 2 : 1);
+      expect(turns.at(-1)).toEqual(["b", 1]);
+      expect(children[0].kill).not.toHaveBeenCalled();
+      children[0].stdout.resume();
+      await sibling;
+      await (await again)();
+      expect(executed).not.toHaveBeenCalled();
+      expect(turns.filter(([id]) => id === "a")).toEqual([["a", 0], ["a", 1], ["a", 0], ["a", 1]]);
+      expect(turns.filter(([id]) => id === "b")).toEqual([["b", 0], ["b", 1]]);
+      expect(profile.aborted).toBe(false);
+      expect(children).toHaveLength(1);
+      expect(added).toHaveBeenCalledOnce();
+      expect(removed.mock.calls).toEqual(added.mock.calls.map(([type, listener]) => [type, listener]));
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+      await owner.shutdown();
+    }
+  });
+
+  it.each(["claim", "release"] as const)("keeps the original deadline when a stopped %s never replies", async phase => {
+    const { launch, children, turns } = fixture();
+    const owner = new SessionCore(process.execPath, launch, 10_000);
+    await owner.attachHostLock(() => true);
+    const stop = new AbortController();
+    const finish = phase === "release" ? await owner.beginTurn("a", stop.signal) : undefined;
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      children[0].stdout.pause();
+      const pending = finish
+        ? expect(finish()).resolves.toBeUndefined()
+        : expect(owner.beginTurn("a", stop.signal)).rejects.toMatchObject({ name: "AbortError" });
+      await vi.advanceTimersByTimeAsync(750);
+      stop.abort();
+      await vi.advanceTimersByTimeAsync(500);
+      await pending;
+      const prior = owner.pendingTurnTransfer("a");
+      expect(prior).toBeDefined();
+      expect(owner.pendingTurnTransfer("b")).toBeUndefined();
+      const stale = expect(owner.beginTurn("a")).rejects.toThrow("Turn owner changed");
+      await vi.advanceTimersByTimeAsync(8749);
+      expect(children[0].kill).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      await stale;
+      await prior;
+      await setImmediate();
+      expect(owner.pendingTurnTransfer("a")).toBeUndefined();
+      expect(children[0].kill).toHaveBeenCalledOnce();
+      expect(turns).toHaveLength(finish ? 2 : 1);
+      expect(children[1].methods).toEqual(["initialize", "initialized"]);
+      await (await owner.beginTurn("a"))();
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+      await owner.shutdown();
+    }
+  });
+
+  it("does not wait for a preceding save to report Stop or shorten its deadline", async () => {
+    const { launch, children, turns } = fixture(true, true);
+    const owner = new class extends SessionCore {
+      connection() { return this.connect(); }
+    }(process.execPath, launch, 10_000, "43003a005c006100");
+    const stop = new AbortController();
+    await owner.acquireProfile(() => {});
+    const core = await owner.connection();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const { stdout, kill } = children[0];
+      stdout.pause();
+      const transaction = "ab".repeat(16);
+      const save = core.windowsConfiguration(1, { operation: "grant", transaction, deadlineMs: 8000 });
+      const pending = expect(owner.beginTurn("a", stop.signal)).rejects.toMatchObject({ name: "AbortError" });
+      stop.abort();
+      await vi.advanceTimersByTimeAsync(500);
+      await pending;
+      await vi.advanceTimersByTimeAsync(300);
+      expect(kill).not.toHaveBeenCalled();
+      stdout.resume();
+      await expect(save).resolves.toEqual({ transaction, status: "C" });
+      await (await owner.beginTurn("a"))();
+      expect(turns).toEqual([["a", 0], ["a", 1], ["a", 0], ["a", 1]]);
+      expect(children).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+      await owner.shutdown();
+    }
+  });
+
   it("replaces a timed out read channel once without a second watchdog or replay", async () => {
     const { core, children, observe } = fixture(true);
     await core.start();
@@ -669,6 +858,135 @@ describe("private core lifetime", () => {
       expect(core.state).toBe("stopped");
       expect(children).toHaveLength(1);
       expect(children[0].kill).toHaveBeenCalledWith("SIGKILL");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    { shared: false, timeout: 10_000, expected: 1_000 },
+    { shared: false, timeout: 250, expected: 250 },
+    { shared: true, timeout: 10_000, expected: 10_000 },
+  ])("bounds an unresponsive control peer at shutdown only (shared=$shared, timeout=$timeout)", async ({ shared, timeout, expected }) => {
+    const { launch, children, observe } = fixture();
+    const child = launch();
+    const core = new CoreProcess(process.execPath, timeout, () => child, undefined, shared, undefined, observe, true);
+    await core.start();
+    const input = child.stdin as PassThrough;
+    input.pause();
+    const writes = vi.spyOn(input, "write");
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const pending = expect(core.sessionTurn(1, "a", 0)).rejects.toThrow();
+      const stopped = expect(core.shutdown()).rejects.toThrow();
+      expect(writes.mock.calls.map(([frame]) => JSON.parse(String(frame)))).toMatchObject([
+        { method: "core/sessionTurn", params: { deadlineMs: timeout } },
+        { method: "core/shutdown", params: { deadlineMs: expected } },
+      ]);
+      await vi.advanceTimersByTimeAsync(expected - 1);
+      expect(children[0].kill).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      await Promise.all([pending, stopped]);
+      expect(children[0].kill).toHaveBeenCalledExactlyOnceWith("SIGKILL");
+      expect(observe.mock.calls).toEqual([["ready", 1], ["shutdown-failed", 1]]);
+      expect(core.state).toBe("stopped");
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+      writes.mockRestore();
+    }
+  });
+
+  it("retiring a listener cannot wait a full call timeout ahead of core shutdown", async () => {
+    const { children, launch } = fixture();
+    const owner = new SessionCore(process.execPath, launch, 10_000);
+    await owner.attachHostLock(() => true);
+    const profile = owner.profileSignal;
+    await owner.localApi("open", "ab".repeat(32), profile);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    try {
+      children[0].stdout.pause();
+      const claim = expect(owner.beginTurn("a")).rejects.toThrow();
+      await vi.advanceTimersByTimeAsync(1_500);
+      owner.beginShutdown();
+      await vi.advanceTimersByTimeAsync(400);
+      owner.beginShutdown();
+      const close = expect(owner.localApi("close", "ab".repeat(32), profile)).rejects.toMatchObject({ code: "timeout" });
+      await vi.advanceTimersByTimeAsync(599);
+      expect(children[0].kill).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      await Promise.all([claim, close]);
+      expect(profile.aborted).toBe(true);
+      await expect(owner.shutdown()).rejects.toMatchObject({ code: "peer-lost" });
+      expect(children[0].kill).toHaveBeenCalledExactlyOnceWith("SIGKILL");
+      expect(children).toHaveLength(1);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([false, true])("charges overlapping calls once and excludes host writes before final exit (responsive=%s)", async responsive => {
+    const { children, launch, observe } = fixture();
+    const child = launch();
+    const input = child.stdin as PassThrough;
+    const core = new CoreProcess(process.execPath, 10_000, () => child, undefined, false, undefined, observe, true);
+    await core.start();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    try {
+      core.beginShutdown();
+      input.pause();
+      const listener = core.sessionLocalApi(1, "close", "ab".repeat(32));
+      await vi.advanceTimersByTimeAsync(150);
+      const turn = core.sessionTurn(1, "a", 1);
+      await vi.advanceTimersByTimeAsync(250);
+      input.resume();
+      await Promise.all([listener, turn]);
+      await vi.advanceTimersByTimeAsync(2_000);
+      input.pause();
+      const writes = vi.spyOn(input, "write");
+      const stop = core.shutdown();
+      const settled = responsive ? expect(stop).resolves.toBeUndefined() : expect(stop).rejects.toThrow();
+      expect(JSON.parse(String(writes.mock.calls[0][0]))).toMatchObject({ method: "core/shutdown", params: { deadlineMs: 600 } });
+      writes.mockRestore();
+      await vi.advanceTimersByTimeAsync(599);
+      expect(children[0].kill).not.toHaveBeenCalled();
+      if (responsive) input.resume();
+      else await vi.advanceTimersByTimeAsync(1);
+      await settled;
+      expect(observe.mock.calls.at(-1)).toEqual([responsive ? "shutdown" : "shutdown-failed", 1]);
+      expect(children[0].kill).toHaveBeenCalledTimes(responsive ? 0 : 1);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("lets the profile writer finish its grant and acknowledge shutdown after the control-only limit", async () => {
+    const { launch, children, observe } = fixture(false, true);
+    const child = launch();
+    const core = new CoreProcess(process.execPath, 10_000, () => child, "43003a005c006100", false, undefined, observe, true);
+    await core.start();
+    await core.windowsProfile(1, "reserve");
+    await core.windowsProfile(1, "confirm");
+    const input = child.stdin as PassThrough;
+    input.pause();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const transaction = "ab".repeat(16);
+      const save = core.windowsConfiguration(1, { operation: "grant", transaction, deadlineMs: 10_000 });
+      core.beginShutdown();
+      await vi.advanceTimersByTimeAsync(2_000);
+      const stop = core.shutdown();
+      await vi.advanceTimersByTimeAsync(7_999);
+      expect(core.state).toBe("stopping");
+      expect(children[0].kill).not.toHaveBeenCalled();
+      input.resume();
+      await expect(save).resolves.toEqual({ transaction, status: "C" });
+      await stop;
+      expect(children[0].methods.slice(-2)).toEqual(["core/windowsConfiguration", "core/shutdown"]);
+      expect(observe.mock.calls).toEqual([["ready", 1], ["shutdown", 1]]);
+      expect(vi.getTimerCount()).toBe(0);
     } finally {
       vi.useRealTimers();
     }

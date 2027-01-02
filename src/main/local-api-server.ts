@@ -454,8 +454,19 @@ function bindLoopbackOwner() {
         } catch { log.warn("Local API owner unavailable during shutdown"); }
       }
     },
-    async restored() {
-      return !reader.aborted && await core.profileRestored() && !reader.aborted && reader === retainedSessionLock()
+    async restored(cancel?: Promise<void>) {
+      if (reader.aborted) return false;
+      // Startup must finish before a user can send input. Only a previously
+      // published listener can wait indefinitely for that input.
+      let restored: boolean;
+      if (cancel) {
+        const stop = new AbortController();
+        void cancel.then(() => stop.abort());
+        restored = await core.listenerRestored(AbortSignal.any([reader, stop.signal]));
+      } else {
+        restored = await core.profileRestored();
+      }
+      return restored && !reader.aborted && reader === retainedSessionLock()
         && core === sessionCore()
         && core.profileSignal !== profile && !core.profileSignal.aborted;
     },
@@ -475,6 +486,7 @@ async function startLocalApiServerForBoot(
   input: LocalApiStartInput,
   generation: number,
   cancellation: Promise<void>,
+  resuming: boolean,
 ): Promise<{ port: number } | null> {
   bootRouteFamilies ??= resolveLoopbackRouteFamilies(input.services.settingsService);
   if (!bootRouteFamilies.localApi && !bootRouteFamilies.a2a) return null;
@@ -490,7 +502,7 @@ async function startLocalApiServerForBoot(
       if (!owner?.profile.aborted) throw error;
     }
     if (stopped || generation !== lifecycleGeneration) return null;
-    if (!await Promise.race([owner.restored(), cancellation.then(() => false)])) return null;
+    if (!await Promise.race([owner.restored(resuming ? cancellation : undefined), cancellation.then(() => false)])) return null;
     if (stopped || generation !== lifecycleGeneration) return null;
     owner = bindLoopbackOwner();
     if (!owner) return null;
@@ -686,7 +698,7 @@ async function openLoopback(
         await invalidateA2ARuntime(a2aRuntime);
       }
       if (stopped || generation !== lifecycleGeneration) return false;
-      if (!await Promise.race([owner.restored(), cancel.then(() => false)])) return false;
+      if (!await Promise.race([owner.restored(cancel), cancel.then(() => false)])) return false;
       admitListen?.();
       return true;
     }).catch(() => log.warn("Local API could not resume after profile loss"));
@@ -719,7 +731,7 @@ async function startLoopback(
     cancel = resolve;
   });
   const generation = lifecycleGeneration;
-  const start = () => startLocalApiServerForBoot(input, generation, cancellation);
+  const start = () => startLocalApiServerForBoot(input, generation, cancellation, !!resume);
   const pending = resume
     ? resume(cancellation).then(ok => ok && !stopped && generation === lifecycleGeneration ? start() : null)
     : start();

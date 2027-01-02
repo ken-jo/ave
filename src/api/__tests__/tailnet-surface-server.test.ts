@@ -1,6 +1,7 @@
 import { testSurface } from "../../__tests__/support/approval-surface.js";
 import { AskUserQuestionGate } from "../../main/ask-user-question-gate.js";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import * as owners from "../../shared/ave-home-configuration-access.js";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { Agent as HttpAgent, request as httpRequest } from "node:http";
 import { reserveTailnetFixturePort } from "../../__tests__/support/tailnet-fixture-port.js";
 import { createRequire } from "node:module";
@@ -1267,7 +1268,11 @@ describe("Tailnet observer HTTP boundary", () => {
     expect(submit).not.toHaveBeenCalled();
   });
 
-  it.each(["native", "web"] as const)("keeps the %s image and receipt retryable until the turn is admitted", async (transport) => {
+  it.each([
+    ["native", false], ["web", false], ["native", true], ["web", true],
+  ] as const)("keeps the %s image and receipt retryable until turn admission (paused=%s)", async (transport, paused) => {
+    const state = vi.spyOn(owners, "sessionTurnOwnerPaused").mockReturnValue(paused);
+    onTestFinished(() => { state.mockRestore(); });
     const registration = deferred<void>();
     const started = deferred<void>();
     const duplicate = deferred<void>();
@@ -1318,7 +1323,7 @@ describe("Tailnet observer HTTP boundary", () => {
     registration.resolve();
     for (const reply of await Promise.all([first, retry])) {
       expect(reply.status).toBe(503);
-      expect(await reply.json()).toEqual({ ok: false, error: "receipt-unavailable" });
+      expect(await reply.json()).toEqual({ ok: false, error: paused ? "session-owner-paused" : "receipt-unavailable" });
     }
     // A successful registration, not the end of the answer, releases the response.
     const accepted = await send();

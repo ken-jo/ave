@@ -1127,7 +1127,7 @@ export interface SessionInputPublication {
 }
 
 interface SessionTurnOwner {
-  begin(home: string, sessionId: string): Promise<() => Promise<void>> | undefined;
+  begin(home: string, sessionId: string, stop?: AbortSignal): Promise<() => Promise<void>> | undefined;
   signal(): AbortSignal | undefined;
 }
 
@@ -1136,8 +1136,8 @@ export class SessionRepository {
   /** Conversations whose last save failed, and whether the person was told. */
   private readonly unsaved = new Map<string, boolean>();
   /** Hold the service ticket until the turn settles, including publication. */
-  beginOwnedTurn(sessionId: string): Promise<() => Promise<void>> | undefined {
-    return this.turnOwner?.begin(this.aveDir, sessionId);
+  beginOwnedTurn(sessionId: string, stop?: AbortSignal): Promise<() => Promise<void>> | undefined {
+    return this.turnOwner?.begin(this.aveDir, sessionId, stop);
   }
 
   private readonly sessionNamespace: ReturnType<typeof openFeatureNamespace>;
