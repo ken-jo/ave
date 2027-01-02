@@ -6,7 +6,9 @@ import { withTemporaryPolicyHome } from "../../__tests__/support/temporary-polic
 
 import { configureHostResources } from "../../main/host-resources.js";
 import { assertReadableFilePath } from "../../tools/file-read-core.js";
-import { aveHomeReadBoundaryCovering, getDefaultSensitiveReadDenyPaths } from "../os-sandbox.js";
+import { aveHomeReadBoundaryCovering, getDefaultSensitiveReadDenyPaths, getProtectedReadDenyFloor, holderReadBoundaries } from "../os-sandbox.js";
+import { rankPosixContainerRows } from "../mxc-posix.js";
+import { buildPolicyModel, policyFloorRow, policyGrantRow } from "../policy-model.js";
 import {
   SENSITIVE_PATH_ENTRIES,
   canonicalizePathForMatch,
@@ -113,6 +115,27 @@ describe("sensitive paths — one table, two projections", () => {
     expect(isSensitivePath(join(sessions, "conversation.jsonl"), "write")).not.toBeNull();
   });
 
+  it.skipIf(process.platform === "win32").each(["seatbelt", "bubblewrap"] as const)("opens the folder of the person's hooks for reading only to a start that pierces it, under %s", (backend) => {
+    const home = canonicalizePathForMatch(FAKE_AVE_HOME), hooks = join(home, "hooks"), certs = join(home, "certs");
+    process.env.AVE_HOME = home;
+    const grantsFor = (pierces: readonly string[]) => rankPosixContainerRows(buildPolicyModel({
+      floors: [...holderReadBoundaries(pierces).map((path) => policyFloorRow(path, "denied", "read-boundary", false)),
+        ...getProtectedReadDenyFloor().map((path) => policyFloorRow(path, "denied", "secrets", false)),
+        policyFloorRow(hooks, "ro", "protected-name", false)],
+      launchGrants: [policyGrantRow("/project", "rw", "launch-grant", true), policyGrantRow(hooks, "ro", "launch-grant", true),
+        ...pierces.map((path) => policyGrantRow(path, "ro", "floor-pierce", true))],
+      userGrants: [], extensionManifests: [],
+    }), backend, { home: HOME, foldsCase: false, children: () => [], exists: () => true, readable: () => true, canonical: (path) => path,
+      directoryIdentity: () => ({ device: 1n, inode: 2n }) });
+    const opened = grantsFor([hooks]);
+    expect(opened.readonly).toContain(hooks);
+    expect(opened.readwrite).toEqual(["/project"]);
+    expect([home, join(home, "secrets"), certs].filter((path) => opened.readonly.includes(path))).toEqual([]);
+    expect(grantsFor([]).readonly).not.toContain(hooks);
+    // Another pierce opens no boundary row, as before.
+    expect(holderReadBoundaries([certs])).toEqual(holderReadBoundaries([]));
+  });
+
   // Content pins, independent of the table The loop above stays green when a row is DELETED (both projections shrink together). These name the path, so a deletion reds a specific case.
 
   it.each([
@@ -127,6 +150,7 @@ describe("sensitive paths — one table, two projections", () => {
     ["policy", join(FAKE_AVE_HOME, "policy.json")],
     ["certs", join(FAKE_AVE_HOME, "certs", "ca.pem")],
     ["keys", join(FAKE_AVE_HOME, "keys", "sign.key")],
+    ["the person's hooks", join(FAKE_AVE_HOME, "hooks", "pre-tool.sh")],
     ["legacy secrets file", join(FAKE_AVE_HOME, "ave-secrets.json")],
     ["MCP servers", join(FAKE_AVE_HOME, "mcp", "servers.json")],
     ["MCP governance", join(FAKE_AVE_HOME, "governance", "mcp-policy.json")],
@@ -182,7 +206,6 @@ describe("sensitive paths — one table, two projections", () => {
     });
 
     it.each([
-      ["hook scripts", join(HOME, ".config", "ave", "hooks", "pre-tool.sh")],
       ["python history", join(HOME, ".python_history")],
       ["psql history", join(HOME, ".psql_history")],
       ["viminfo", join(HOME, ".viminfo")],

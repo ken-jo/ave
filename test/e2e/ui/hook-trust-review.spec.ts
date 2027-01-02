@@ -4,7 +4,7 @@ import { test, expect } from "./fixtures.js";
 import { openInlineSettings } from "./inline-settings.js";
 
 test("the hook review shows what a hook does and what changed, never a hash, and refuses an answer to other content", async ({ app, mainWindow, tempHome, t }, testInfo) => {
-  const hooksDir = path.join(tempHome, ".config", "ave", "hooks");
+  const hooksDir = path.join(tempHome, ".ave", "hooks");
   fs.mkdirSync(hooksDir, { recursive: true, mode: 0o700 });
   const hookPath = path.join(hooksDir, "pre-review.sh");
   fs.writeFileSync(hookPath, "#!/bin/sh\nexit 0\n", { mode: 0o700 });
