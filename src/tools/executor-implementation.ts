@@ -3,6 +3,7 @@ import { admitToolInvocationWhileOpen, claimAtToolInvocationSeal, toolInvocation
 import { AsyncLocalStorage } from "node:async_hooks";
 import { t } from "../i18n/index.js";
 import { isExtensionSwitchedOffAbort } from "../shared/extension-switched-off-abort.js";
+import { windowsTurnOwnerSignal } from "../shared/ave-home-configuration-access.js";
 import { randomUUID } from "node:crypto";
 import type { Tool } from "./base.js";
 import type { ToolRegistry } from "./registry.js";
@@ -742,7 +743,9 @@ export class ToolExecutor {
   ): Promise<InvocationResult<ToolResult | RationaleRequiredExecuteOneOutcome>> {
     // Sealed-but-open work is admitted and writes its host-shutdown row; only a closed audit refuses without one.
     // A sealed start takes back the attempt its rationale card held.
-    const signals = [opts.abortSignal, turnExtensionPolicyContext.getStore()?.abortSignal];
+    // Background invocations can outlive their card without an enclosing turn.
+    // Keep the admitting profile bound through the last handler admission check.
+    const signals = [opts.abortSignal, turnExtensionPolicyContext.getStore()?.abortSignal, windowsTurnOwnerSignal()];
     const admission = admitToolInvocationWhileOpen(toolUse.name, AbortSignal.any(signals.filter((signal) => signal !== undefined)),
       rationaleResumeContext ? toolUse.id : undefined);
     if (!admission) {
