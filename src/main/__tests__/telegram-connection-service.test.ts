@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createHash } from "node:crypto";
-import { mkdtempSync, readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { SecretEncryptionUnavailableError } from "../../data/secret-document-store.js";
@@ -708,6 +708,19 @@ describe("createTelegramConnectionService", () => {
     const snapshot = await snapshotOf(h.service);
     expect(snapshot.state).toBe("disconnected");
     expect(snapshot.botUsername).toBeNull();
+  });
+
+  it.each([
+    ["the token cannot be deleted", "secret"], ["the state cannot be saved", "state"], ["neither can", "both"],
+  ] as const)("stops the bridge and reports the failure when %s", async (_name, failing) => {
+    for (const action of ["disconnect", "pause"] as const) {
+      if (action === "pause" && failing !== "state") continue;
+      const h = await pairedHarness();
+      if (failing !== "state") h.secrets.service.deleteSecret.mockRejectedValueOnce(new Error("locked"));
+      if (failing !== "secret") writeFileSync(join(h.directory, "connection.json"), "{}");
+      expect(await h.service[action]()).toMatchObject({ ok: false });
+      expect(h.bridge.stop).toHaveBeenCalledExactlyOnceWith("user");
+    }
   });
 
   it("cannot resume once the credential is gone", async () => {

@@ -673,6 +673,18 @@ export function createTelegramConnectionService(
     });
   };
 
+  /** The bridge is stopped whatever could not be saved before it. */
+  const stopBridge = async (): Promise<boolean> => {
+    // Nothing reaches Telegram from here on, including an automatic retry.
+    cancelResumeRetry();
+    try {
+      await bridgeControl.stop("user");
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
   const disconnect = async (): Promise<TelegramConnectionMutationResult> => {
     return await runExclusive(async () => {
       let secretFailure: TelegramConnectionMutationResult | null = null;
@@ -684,41 +696,25 @@ export function createTelegramConnectionService(
           ? ENCRYPTION_UNAVAILABLE
           : UNAVAILABLE;
       }
-      try {
-        await store.setDisconnected();
-      } catch {
-        return UNAVAILABLE;
-      }
-      botUsername = null;
-      cancelResumeRetry();
-      try {
-        await bridgeControl.stop("user");
-      } catch {
-        return UNAVAILABLE;
-      }
+      const saved = await store.setDisconnected().then(() => true, () => false);
+      const stopped = await stopBridge();
+      if (stopped) botUsername = null;
       emitChange();
-      return secretFailure ?? OK;
+      return saved && stopped ? secretFailure ?? OK : UNAVAILABLE;
     });
   };
 
   const pause = async (): Promise<TelegramConnectionMutationResult> => {
     return await runExclusive(async () => {
-      let paused: boolean;
+      let saved = true;
       try {
-        paused = await store.setPaused();
+        if (!await store.setPaused()) return REJECTED;
       } catch {
-        return UNAVAILABLE;
+        saved = false;
       }
-      if (!paused) return REJECTED;
-      // Paused means nothing reaches Telegram, including an automatic retry.
-      cancelResumeRetry();
-      try {
-        await bridgeControl.stop("user");
-      } catch {
-        return UNAVAILABLE;
-      }
+      const stopped = await stopBridge();
       emitChange();
-      return OK;
+      return saved && stopped ? OK : UNAVAILABLE;
     });
   };
 

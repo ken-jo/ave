@@ -1475,6 +1475,27 @@ describe("Tailnet observer restart", () => {
     expect(getTailnetObserverRuntimeState().listeningPort).toBeNull();
   });
 
+  it("closes the running listener when switching it off cannot be saved, and starts it again from the saved file", async () => {
+    const f = options({});
+    const readConfigFile = async () => ({
+      enabled: true, authorization: APP_CAPABILITY, port: DEFAULT_TAILNET_OBSERVER_PORT,
+    });
+    await maybeStartTailnetObserverServer({
+      ...f.input, dependencies: { startServer: f.startServer as never, readConfigFile },
+    });
+    const settings = createTailnetObserverConfigService({
+      env: {}, readConfigFile,
+      writeConfigFile: async () => { throw new Error("locked"); },
+      pairedSharingBootstrapFailed: () => false,
+      readOwnDeviceAdmission: async () => false,
+      probeEnvironment: async () => tailscaleEnvironment(null),
+    });
+    const { saved } = await settings.snapshot();
+    await expect(settings.apply({ ...saved, enabled: false })).rejects.toThrow("locked");
+    expect(getTailnetObserverRuntimeState()).toMatchObject({ listeningPort: null, activeConfig: null });
+    await expect(restartTailnetObserverServer()).resolves.toMatchObject({ port: DEFAULT_TAILNET_OBSERVER_PORT });
+  });
+
   it("records why a restart failed instead of leaving a half-applied listener", async () => {
     const f = options({});
     let saved: TailnetObserverConfigFile | null = null;

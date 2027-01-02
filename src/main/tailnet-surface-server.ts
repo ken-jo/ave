@@ -864,6 +864,20 @@ export function reduceTailnetObserverCapabilities(config: TailnetObserverConfig)
   return next;
 }
 
+/** Close the listener for this run without reading the saved configuration, which may still say that it is on. */
+export function closeTailnetObserverListener(): Promise<void> {
+  const close = async (): Promise<void> => {
+    if (startPromise) await startPromise.catch(() => undefined);
+    lifecycleGeneration += 1;
+    activeConfig = null;
+    activePairedSharingRuntime = null;
+    await takeActiveServer()?.close();
+  };
+  const next = lifecycleChain.then(close, close);
+  lifecycleChain = next.then(() => undefined, () => undefined);
+  return next;
+}
+
 async function stopForShutdown(): Promise<void> {
   stopped = true;
   lifecycleGeneration += 1;
