@@ -1284,10 +1284,58 @@ describe("egress ask callback — shell calls", () => {
     signals.set(SHELL_TOKEN, controller.signal);
     answer = async (request) => {
       expect(request.abortSignal).toBe(controller.signal);
-      return { allow: false, reason: "network approval timed out" };
+      return { allow: false, reason: "network approval was cancelled" };
     };
     expect(await callback()({ host: "github.com", port: 443 }, listener(SHELL_TOKEN)))
-      .toEqual({ allow: false, reason: "network approval timed out" });
+      .toEqual({ allow: false, reason: "network approval was cancelled" });
+  });
+
+  it("names each host it did not ask about after the command's time for answers is used up", async () => {
+    const observations = vi.spyOn(terminalObservation, "observeAgentTerminalEgressDecision").mockClear();
+    try {
+      const onUnanswered = vi.fn();
+      owners.set(SHELL_TOKEN, { ...interactiveShell, context: { ...interactiveShell.context, onUnanswered } });
+      answer = async ({ destination }) => ({ allow: false, reason: `did not ask about ${destination.host}`, settledRefusal: true, unanswered: "wait-used-up" });
+      const ask = callback();
+      for (const host of ["github.com", "other.example"]) {
+        expect(await ask({ host, port: 443 }, listener(SHELL_TOKEN))).toEqual({ allow: false, reason: `did not ask about ${host}` });
+      }
+      expect(observations.mock.calls.map(([, decision]) => [decision.unansweredHost, decision.unaskedHost])).toEqual([[undefined, "github.com"], [undefined, "other.example"]]);
+      expect(onUnanswered.mock.calls).toEqual([["github.com", "wait-used-up"], ["other.example", "wait-used-up"]]);
+    } finally {
+      observations.mockRestore();
+    }
+  });
+
+  it.each([
+    ["person", "nobody answered the question about github.com", "github.com"],
+    ["owner-away", EGRESS_DENY_REASONS.headless, undefined],
+  ] as const)("asks nothing more in a command after a card that ran out (%s), and answers every later connection with the same reason", async (unanswered, reason, unansweredHost) => {
+    const observations = vi.spyOn(terminalObservation, "observeAgentTerminalEgressDecision").mockClear();
+    try {
+      await grants.grant("always", ["always"], { token: SHELL_TOKEN, sessionId: undefined, projectRoot: undefined, origin: "shell" as const },
+        { host: "registry.npmjs.org", port: 443 });
+      const onUnanswered = vi.fn();
+      owners.set(SHELL_TOKEN, { ...interactiveShell, context: { ...interactiveShell.context, onUnanswered } });
+      answer = async () => ({ allow: false, reason, settledRefusal: true, unanswered });
+      const ask = callback();
+      for (const host of ["github.com", "other.example", "github.com"]) {
+        expect(await ask({ host, port: 443 }, listener(SHELL_TOKEN))).toEqual({ allow: false, reason });
+      }
+      expect(asked).toHaveLength(1);
+      expect(observations.mock.calls.map(([, decision]) => decision.unansweredHost)).toEqual([unansweredHost, unansweredHost, unansweredHost]);
+      expect(onUnanswered.mock.calls).toEqual(unansweredHost === undefined ? [] : [[unansweredHost, "person"]]);
+      // A host that is allowed without a question still passes.
+      expect(await ask({ host: "registry.npmjs.org", port: 443 }, listener(SHELL_TOKEN))).toBe(true);
+      // Another command asks for itself.
+      signals.set(SHELL_TOKEN, new AbortController().signal);
+      answer = async () => ({ allow: false, reason: "denied by the user", humanDenied: true });
+      expect(await ask({ host: "github.com", port: 443 }, listener(SHELL_TOKEN))).toEqual({ allow: false, reason: "denied by the user" });
+      expect(await ask({ host: "other.example", port: 443 }, listener(SHELL_TOKEN))).toEqual({ allow: false, reason: "denied by the user" });
+      expect(asked).toHaveLength(3);
+    } finally {
+      observations.mockRestore();
+    }
   });
 
   it("denies without asking when asks are off, but keeps granted hosts", async () => {

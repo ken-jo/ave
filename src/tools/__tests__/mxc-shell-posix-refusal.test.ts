@@ -345,6 +345,14 @@ describe("POSIX container launch requests and refusals", () => {
     expect(() => launch.start("test:refusal", authorize, () => true)).toThrow("Container supervisor refused startup");
   });
 
+  posixIt("gives a fresh start the limit up to its go beside the command's own", async () => {
+    const launch = await prepare({ timeoutMs: 905_000, startTimeoutMs: 5_000 });
+    harness.startSupervisor.mockImplementation(() => { throw new Error("stop here"); });
+    expect(() => launch.start("test:limits", authorize, () => true)).toThrow("stop here");
+    expect(harness.startSupervisor.mock.lastCall?.[1]).toBe(905_000);
+    expect(harness.startSupervisor.mock.lastCall?.at(-1)).toBe(5_000);
+  });
+
   posixIt("refuses when its runtime root is lost before start", async () => {
     const launch = await prepare();
     harness.requireRoot.mockImplementation(() => { throw new Error("Container runtime root is unavailable"); });

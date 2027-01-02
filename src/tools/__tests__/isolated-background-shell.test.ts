@@ -253,7 +253,11 @@ describe.skipIf(process.platform === "win32")("isolated background Bash", () => 
       expect(result.metadata.backgrounded).toBe(true);
       expect(prepareMxcPosixShellLaunch).toHaveBeenCalledTimes(1);
       expect(prepareMxcPosixShellLaunch).toHaveBeenCalledWith(
-        expect.objectContaining({ timeoutMs: deadline }), expect.anything(),
+        // With a person there the container's own limit also leaves room for the time a card may wait.
+        expect.objectContaining({
+          startTimeoutMs: deadline,
+          timeoutMs: headless ? deadline : deadline + TOOL_TIMEOUT_POLICY.commandQuestionWaitMs,
+        }), expect.anything(),
       );
       run.controller.abort();
       expect(run.stop).not.toHaveBeenCalled();

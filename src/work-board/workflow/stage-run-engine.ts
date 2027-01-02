@@ -1671,7 +1671,7 @@ export function createStageRunEngine(deps: StageRunEngineDeps): StageRunEngine {
               ...(budget ? { maxRounds: budget.rounds } : readOnly ? { maxRounds: READ_STAGE_ROUND_BUDGET } : {}),
               ...(claimRound ? { claimRound } : {}),
               ...(prompt.taint ? { hostInputTaint: prompt.taint } : {}),
-              ...(lane === "unattended" ? { unattendedStage: { runKey, stageId } } : {}),
+              ...(lane === "unattended" ? { unattendedStage: { runKey, stageId } } : { attended: true as const }),
               ...(intake ? { stageOutputTool: intake.tool } : {}),
               ...(failureTool ? { stageFailureTool: failureTool } : {}),
               ...(mayDelegate ? { stageSubAgents: { stageName: stage.name, runKey, max: MAX_STAGE_SUB_AGENTS } } : {}),
