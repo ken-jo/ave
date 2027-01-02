@@ -1,5 +1,5 @@
 /** How long what was prepared on a parser's answer may wait for that parser's end before it is too old to be used. */
-export const PARSER_END_WAIT_MS = 2_000;
+const PARSER_END_WAIT_MS = 2_000;
 
 /** The parser whose answer a launch was prepared on did not end cleanly, or not in time. Nothing was started. */
 export class ParserEndUnprovenError extends Error {
