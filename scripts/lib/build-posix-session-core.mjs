@@ -5,6 +5,7 @@ import {
   chmodSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync,
 } from "node:fs";
 import { join, relative } from "node:path";
+import { macosHolderSweepToolchain } from "../build-macos-holder-sweep.mjs";
 
 const hash = (bytes) => createHash("sha256").update(bytes).digest("hex");
 
@@ -31,6 +32,7 @@ export function buildPosixSessionCore(root) {
   try {
     const env = { ...process.env, RUSTUP_AUTO_INSTALL: "0" };
     if (process.platform === "darwin") {
+      env.RUSTUP_TOOLCHAIN = macosHolderSweepToolchain(root);
       env.MACOSX_DEPLOYMENT_TARGET = JSON.parse(readFileSync(join(root, "package.json"), "utf8")).build.mac.minimumSystemVersion;
     }
     execFileSync("cargo", [

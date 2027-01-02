@@ -1,4 +1,4 @@
-import { spawn, type SpawnOptions } from "node:child_process";
+import { type ChildProcess, spawn, type SpawnOptions } from "node:child_process";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
 import {
@@ -29,7 +29,7 @@ function fixture() {
   const bytes = readFileSync("/usr/bin/true");
   const digest = createHash("sha256").update(bytes).digest("hex");
   const file = join(root, "build-evidence", "session-core", process.platform, process.arch, digest, "ave-core");
-  mkdirSync(dirname(file), { recursive: true });
+  mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
   writeFileSync(file, bytes, { mode: 0o500 });
   chmodSync(file, 0o500);
   return { file, digest, run: () => launchPosixCore(file, digest, ["--stdio"], options) };
@@ -83,4 +83,36 @@ it.runIf(process.platform === "linux")("executes only the verified descriptor on
   expect((await once(child, "exit"))[0]).toBe(0);
   expect(run).toThrow("Invalid session core image");
   expect(spawn).toHaveBeenCalledTimes(1);
+});
+
+it.runIf(process.platform === "darwin")("checks the held image again before returning the private channel", () => {
+  const { file, run } = fixture();
+  const kill = vi.fn();
+  const destroy = vi.fn();
+  const child = { on: vi.fn(), pid: 42, kill, stdio: [null, null, null, { destroy }] } as unknown as ChildProcess;
+  vi.mocked(spawn).mockImplementationOnce((command, args, supplied) => {
+    expect(command).toBe(file);
+    expect(args).toEqual(["--verified-stdio"]);
+    expect(supplied.env).toEqual({});
+    expect(supplied.stdio).toEqual(["pipe", "pipe", "inherit", "pipe", expect.any(Number)]);
+    return child;
+  });
+  expect(run()).toBe(child);
+  expect(kill).not.toHaveBeenCalled();
+
+  vi.mocked(spawn).mockImplementationOnce(() => {
+    renameSync(file, `${file}.original`);
+    writeFileSync(file, readFileSync(`${file}.original`), { mode: 0o500 });
+    return child;
+  });
+  expect(run).toThrow("Session core changed");
+  expect(kill).toHaveBeenCalledWith("SIGKILL");
+  expect(destroy).toHaveBeenCalledOnce();
+});
+
+it.runIf(process.platform === "darwin")("refuses a writable build directory even with a valid image", () => {
+  const { file, run } = fixture();
+  chmodSync(dirname(file), 0o770);
+  expect(run).toThrow("Invalid session core directory");
+  expect(spawn).not.toHaveBeenCalled();
 });
