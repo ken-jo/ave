@@ -188,7 +188,7 @@ import { spawnWithImageHold } from "./shell-image-hold.js";
 import { containerShellAllowedDirectories, deriveSandboxWritePaths } from "../permissions/sandbox-write-jail.js";
 import { linkedWorktreeGitReads } from "../permissions/linked-worktree-gitdir.js";
 import { UnattendedShellIsolationError, unattendedShellProfileOf } from "../permissions/unattended-lane-registry.js";
-import { containerLimitBehindQuestions, resolveShellTimeoutMs, TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
+import { commandQuestionWaitMs, containerLimitBehindQuestions, resolveShellTimeoutMs, TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
 import {
   assertManagedChildProcessAdmissionOpen,
   forceKillManagedChildProcess,
@@ -699,7 +699,7 @@ function watchShellLifetime(
     if (aborted) return;
     timedOut = true;
     stop();
-  }, TOOL_TIMEOUT_POLICY.commandQuestionWaitMs);
+  }, commandQuestionWaitMs());
   signal?.addEventListener("abort", cancel, { once: true });
   if (signal?.aborted) cancel();
   return {
@@ -3549,7 +3549,7 @@ async function runPosixContainerShell(input: {
       // Counts from the moment the command may run. The container's own limit only stands behind it.
       const startLimit = (): void => {
         if (timeoutMs === 0) return;
-        limit = commandClock.clock.limit(timeoutMs, () => lifecycle.revoke(), TOOL_TIMEOUT_POLICY.commandQuestionWaitMs);
+        limit = commandClock.clock.limit(timeoutMs, () => lifecycle.revoke(), commandQuestionWaitMs());
         lifecycle.onRevoke(limit.stop);
       };
       const run = launch.start(label, async grant => {

@@ -53,7 +53,7 @@ import type {
   RemoteControllerOrigin,
   TrustOriginWithUnknown,
 } from "../shared/chat-origin.js";
-import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
+import { unansweredCardCloseMs } from "../shared/unanswered-card-close.js";
 import { sessionAuthorityWithheld } from "../shared/turn-extension-policy.js";
 import type { ApprovalPurposeSuggestion } from "../shared/permission-review-status.js";
 import type {
@@ -1613,7 +1613,8 @@ export class ApprovalGate implements ApprovalPort {
   // Null only for a gate built without any desktop surface (headless/tests).
   private readonly resolveSurface: ApprovalSurfaceResolver | null;
   // Timeout in milliseconds. Defaults to five minutes.
-  private readonly timeoutMs: number;
+  /** A fixed wait that a caller gave this gate (tests); without one each card takes the person's setting when it opens. 0 never closes a card. */
+  private readonly timeoutMs: number | undefined;
   // Active policy, replaceable at runtime via setPolicy.
   private currentPolicy: PolicyFile;
   // optional NotificationService — when supplied, the gate fires an `approval` system notification at the entry of `requestAndWait` so the user sees the prompt even if the window is backgrounded.
@@ -1634,7 +1635,7 @@ export class ApprovalGate implements ApprovalPort {
   constructor(
     surface: SurfaceRef | ApprovalSurfaceResolver | null,
     initialPolicy?: PolicyFile,
-    timeoutMs = TOOL_TIMEOUT_POLICY.approvalGateUserWaitMs,
+    timeoutMs?: number,
     notificationService?: NotificationService,
     headlessExec?: { onDenied: (requestId: string, toolName: string) => void },
   ) {
@@ -2503,11 +2504,13 @@ export class ApprovalGate implements ApprovalPort {
       };
       const cardMs = ownerUnattended
         ? this.ownerAwayAutoSkipMinutes * 60_000
-        : this.timeoutMs;
-      // 0 is a card without an end of its own; a question of a command still ends with the time that command may wait.
+        : this.timeoutMs ?? unansweredCardCloseMs();
+      // 0 is a card without an end of its own; a question of a command still ends with the time that command may wait, which
+      // has no end either when the person's setting is that cards never close (the command's clock took that setting when it started).
       const leftMs = Math.ceil(approvalWaitLeftMs(toolApprovalWait));
       const waitMs = leftMs === Infinity ? cardMs : Math.max(1, Math.min(cardMs || Infinity, leftMs));
-      const deadline = Date.now() + waitMs;
+      // A card that never closes has no timer and no deadline. The owner-away card keeps its own rule as it was.
+      const deadline = !ownerUnattended && waitMs <= 0 ? Number.POSITIVE_INFINITY : Date.now() + waitMs;
       outputEntry = requestedOutput !== undefined ? { invocation: requestedOutput, deadline }
         : appControlCard ? { invocation: { canExecute: () => _callerAbortSignal?.aborted !== true, recordWinner: () => {} }, deadline, appControl: true }
         : undefined;

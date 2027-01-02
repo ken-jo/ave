@@ -1,7 +1,8 @@
 import { COMMAND_LINE } from "../../__tests__/support/turn-start.js";
 import { testSurface } from "../../__tests__/support/approval-surface.js";
 import { join } from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi, beforeEach } from "vitest";
+import { applyUnansweredCardCloseMinutes, DEFAULT_UNANSWERED_CARD_CLOSE_MINUTES } from "../../shared/unanswered-card-close.js";
 import { deferred } from "../../__tests__/support/deferred.js";
 import { makeMockWebContents } from "../../__tests__/test-helpers.js";
 import { ApprovalGate, IPC_APPROVAL_REQUEST, type ApprovalRequest } from "../../permissions/approval-gate.js";
@@ -51,6 +52,9 @@ async function fixture() {
 }
 
 describe("owner-away executor feedback", () => {
+  // These rows were written for cards that close after five minutes; that is now one choice of the person's setting.
+  beforeEach(() => applyUnansweredCardCloseMinutes(5));
+  afterEach(() => applyUnansweredCardCloseMinutes(DEFAULT_UNANSWERED_CARD_CLOSE_MINUTES));
   it("waits beyond both ordinary approval and execution deadlines by default before executing the handler", async () => {
     const current = await fixture();
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date", "performance"] });

@@ -1,5 +1,6 @@
 // FIFO questions appear in the composer dock; this broker does not enforce permission policy.
 import { approvalPresentationDenial, requireApprovalCardPresenters, UnattendedApprovalPresentationError } from "../permissions/approval-presentation.js";
+import { unansweredCardCloseMs } from "../shared/unanswered-card-close.js";
 import { randomUUID } from "node:crypto";
 import { ASK_USER_QUESTION_RESPOND_CHANNEL, ASK_USER_QUESTION_TIMEOUT_CHANNEL } from "../contract/app-contract.js";
 import { registeredSurface, type SurfaceRef } from "../permissions/approval-surface-registry.js";
@@ -200,9 +201,9 @@ function normalizeResponse(
   return { requestId: request.id, answers };
 }
 
-const DEFAULT_TIMEOUT_MS = 5 * 60 * 1000;
 // Per-session cap on concurrent pending questions. Without this, a misbehaving assistant could chain many `ask_user_question` calls in one turn and bury
 // the renderer in cards. 5 is generous for legitimate workflows (decision tree branches) and tight enough that abuse is obvious.
+// Counted for the asking conversation alone: questions waiting in other conversations, which may now wait without end, must not refuse this one.
 const MAX_CONCURRENT_PENDING = 5;
 // Notify every renderer when a question ends so copies in other windows cannot remain answerable.
 export const IPC_ASK_USER_QUESTION_TIMEOUT = ASK_USER_QUESTION_TIMEOUT_CHANNEL;
@@ -212,13 +213,14 @@ export type QuestionSurfaceResolver = (sessionId: string) => SurfaceRef | null;
 
 export class AskUserQuestionGate {
   private readonly pending = new Map<string, PendingEntry>();
-  private readonly timeoutMs: number;
+  /** A fixed wait that a caller gave this gate (tests); without one each question takes the person's setting when it opens. 0 never closes it. */
+  private readonly timeoutMs: number | undefined;
   private readonly notificationService?: NotificationService;
   private readonly resolveSurface: QuestionSurfaceResolver;
 
   constructor(
     surface: SurfaceRef | QuestionSurfaceResolver,
-    timeoutMs: number = DEFAULT_TIMEOUT_MS,
+    timeoutMs?: number,
     notificationService?: NotificationService,
   ) {
     this.timeoutMs = timeoutMs;
@@ -253,7 +255,7 @@ export class AskUserQuestionGate {
       createdAt: Date.now(),
     };
     // Enforce concurrent-pending cap before scheduling anything.
-    if (this.pending.size >= MAX_CONCURRENT_PENDING) {
+    if ([...this.pending.values()].filter((entry) => entry.request.sessionId === req.sessionId).length >= MAX_CONCURRENT_PENDING) {
       return Promise.resolve({
         requestId: req.id,
         dismissed: true,
@@ -283,11 +285,13 @@ export class AskUserQuestionGate {
       // notification failure must never block the gate
     }
     return new Promise<AskUserQuestionResponse>((resolve) => {
-      const timer = setTimeout(() => {
+      // The value that holds now: a later change of the setting does not touch this question. None means no timer at all.
+      const waitMs = this.timeoutMs ?? unansweredCardCloseMs();
+      const timer = waitMs > 0 ? setTimeout(() => {
         cleanup();
         // ignore send failures — the resolve below clears the gate either way
         resolve({ requestId: req.id, dismissed: true });
-      }, this.timeoutMs);
+      }, waitMs) : undefined;
       const abortListener = input.abortSignal
         ? () => {
             cleanup();

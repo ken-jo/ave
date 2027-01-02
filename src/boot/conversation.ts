@@ -156,7 +156,8 @@ export async function createApprovalGate(
   return new ApprovalGate(
     surface,
     bootPolicy,
-    5 * 60 * 1000,
+    // No fixed wait: each card takes the person's setting when it opens.
+    undefined,
     notificationService,
     surface === null ? {
       onDenied: (requestId, toolName) => {
