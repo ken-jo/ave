@@ -48,10 +48,12 @@ const nothingHoldsShell = (request: PermissionDecisionRequest): boolean =>
 
 /** Getting an address or sending a file with nobody there: Default refuses, Auto asks the reviewer, Allow runs. */
 export function answersTransferByMode(request: PermissionDecisionRequest): boolean {
-  return request.shell?.transfersByMode === true && request.shell.sandboxed && !request.shell.escalated && nothingHoldsShell(request);
+  return request.shell?.transfersByMode === true && request.shell.getsOwnAddress !== "written" && request.shell.sandboxed && !request.shell.escalated && nothingHoldsShell(request);
 }
 
 export function decideHeadlessContainedShell(request: PermissionDecisionRequest): PermissionPipelineDecision {
-  const decision = nothingHoldsShell(request) ? decideContainedShell(request) : undefined;
+  const { shell } = request;
+  const decision = !nothingHoldsShell(request) ? undefined : shell?.getsOwnAddress === "written" && shell.sandboxed && !shell.escalated
+    ? { outcome: "sandbox-auto" as const, reasonCode: "sandboxed-shell", reason: "The command only gets an address that the user wrote." } : decideContainedShell(request);
   return decision ?? { outcome: "deny", reasonCode: "no-approver", reason: NO_APPROVER_MESSAGE };
 }

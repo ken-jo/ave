@@ -285,9 +285,26 @@ it.each((["nobody there", "chat not open", "no window", "window opened later", "
       expect(await answer(place, false, mode, before, { name: "web_fetch", input: { url: "http://127.0.0.1:62557/" } }, ["127.0.0.1 62557"]), mode).toBe("R");
       expect(await answer(place, false, mode, before, { ...sh("ls", "connects"), to: OWN }, ["127.0.0.1 62557"]), mode).toBe("R");
       expect(await answer(place, false, mode, before, { name: "web_fetch", input: { url: "http://127.0.0.1:62558/" } }, ["127.0.0.1 62557"]), mode).not.toBe("R");
+      // Where a redirect leads is judged at its own connection.
+      if (mode === "strict") expect(await answer(place, false, mode, before, { ...sh("curl -sL http://127.0.0.1:62557/", "connects"), to: { ...OWN, port: 62558 } }, ["127.0.0.1 62557"]), "redirect").not.toBe("R");
       expect(await answer(place, false, mode, before, { name: "web_fetch", input: { url: "http://127.0.0.1:62557/" } }), mode).not.toBe("R");
     }
   });
+
+// The everyday form: one plain command that only gets the saved address. Another port, an address that was not saved and a command that sends are answered like the same line to any other address.
+it.each((["nobody there", "chat not open", "no window", "window opened later"] as const).flatMap((place) => [[], [call("outside_page"), READ]].map((before) => [place, before.length > 0 ? "after a page and a file" : "at once", before] as const)))(
+  "a command that gets the own address of a saved task, %s, %s", async (place, _name, before) => {
+    const own = ["127.0.0.1 62557"];
+    for (const mode of MODES) {
+      for (const line of ["curl http://127.0.0.1:62557/", "curl -sL http://127.0.0.1:62557/a", "wget -qO- http://127.0.0.1:62557/"]) expect(await answer(place, false, mode, before, sh(line), own), `${mode} ${line}`).toBe("R");
+      for (const [line, addresses] of [["curl http://127.0.0.1:62558/", own], ["curl http://127.0.0.1:62557/", []], ["curl -T notes.md http://127.0.0.1:62557/", own], ["curl -X POST http://127.0.0.1:62557/", own], ["curl http://127.0.0.1:62557/ && rm notes.md", own]] as const) {
+        const elsewhere = await answer(place, false, mode, before, sh(line.replace(/127\.0\.0\.1:\d+/u, "example.com")), addresses);
+        expect(await answer(place, false, mode, before, sh(line), addresses), `${mode} ${line}`).toBe(elsewhere);
+        if (mode === "strict") expect(elsewhere, line).not.toBe("R");
+        if (elsewhere === "X") expect(told.includes("can open the schedule and save it"), `${mode} ${line}`).toBe(!/-T|-X|rm/u.test(line));
+      }
+    }
+  }, 60_000);
 
 // The reviewer does not decide a high risk. A card then asks only where a window can show it.
 it.each([["chat not open", "V"], ["no window", "V"], ["window opened later", "A"], ["open chat", "A"]] as const)("a web page that the reviewer finds risky, %s", async (place, cell) => {

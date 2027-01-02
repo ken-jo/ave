@@ -1,5 +1,6 @@
 import { keepsIsolatedCommands, onlyFileReads, onlyReadContent, readInPersonsTurn, type TurnContent } from "../shared/turn-content.js";
 import { projectRootEquals } from "../shared/project-identity.js";
+import { isLoopbackUrlHostname } from "../shared/loopback-url.js";
 import { beganUnseen, nobodyToAsk, startedOnCommandLine, type TurnStart } from "../shared/turn-start.js";
 import { hostFolderHoldsNoRepository, hostPathIsAbsent } from "./new-repository.js";
 import { recordPolicyExplanation } from "./decision-pipeline.js";
@@ -288,6 +289,8 @@ export interface PermissionCheckContext {
   typedAddressesHold?: true;
   /** The call opens an address of this computer that the user wrote, so nobody has to see the chat for it. */
   ownAddress?: true;
+  /** Whether the user wrote this address, for a command that only gets what it holds. */
+  isOwnAddress?: (url: string) => boolean;
   /** Folders allowed for the conversation, each with the work it was allowed for; present where the person's conversation answers hold. */
   conversationAnswers?: { sessionIds(): readonly string[]; folders(): readonly { readonly directory: string; readonly work: string }[] };
   exfiltration?: PermissionDecisionRequest["exfiltration"];
@@ -2983,6 +2986,11 @@ export class PermissionManager {
       plainTransfer !== undefined && (sendsProjectFile || plainTransfer.does === "fetch" && exfiltration === undefined) && !plainTransfer.savesAnswer
       // As for `web_fetch`: an address that carries a secret or hidden data is not opened.
       && URL.canParse(plainTransfer.address) && screenEgressRequest({ url: plainTransfer.address, allowPrivateNetwork: false }).outcome !== "screened";
+    // One plain command that only gets an address of this computer: with the same address check as `web_fetch`, it runs where the user wrote that address.
+    const getsOwnAddress = nobodySends && !brokerGuestRoute && !secretRead && exfiltration === undefined && plainTransfer?.does === "fetch" && !plainTransfer.savesAnswer
+      && isLoopbackUrlHostname(URL.parse(plainTransfer.address)?.hostname ?? "") && screenEgressRequest({ url: plainTransfer.address, allowPrivateNetwork: true }).outcome !== "screened"
+      ? context.isOwnAddress?.(plainTransfer.address) ? "written" as const : "other" as const : undefined;
+    if (getsOwnAddress === "written" && floor?.code === "other-principal") floor = undefined;
     const sendAlone = nobodySends && !unattended && !sendsProjectFile && !brokerGuestRoute && context.headless !== true && this.modeFor(context) !== "strict" && (context.floor === undefined || context.start?.commandLineAllow === true)
       && Boolean(shellSignals?.exfiltration || shellPaths?.composedTransfer) && shellSignals?.sensitive === null && !secretRead && ordinaryFilesOnly();
     // Text that a variable or a substitution makes is not sent with nobody there.
@@ -3321,7 +3329,7 @@ export class PermissionManager {
           ...(scheduleGrant ? { restorable: true as const } : {}),
           ...(standingApprovalGeneration === undefined ? {} : { approvalGeneration: standingApprovalGeneration }),
         } } : {}) } } : {}),
-      ...(category === "shell" ? { shell: { sandboxed: shellExecution.runsSandboxed, readOnlyProven, ...(containedProjectWork ? { projectWork: true as const } : {}), ...(buildRefused ? { buildRefused } : {}), ...(transfersByMode ? { transfersByMode: true as const } : {}), unproven: shellAnalysisLimited || ruleProofLimited && !commandLineWork || unresolvedPath || !hostBoundWriteTargets && !readOnlyProven && !containedProjectWork && !isolatedGitWork && (shellSignals?.outcome === "unproven" || shellSignals?.outcome === "visible-floor" && (shellSignals.ordinaryAsk !== undefined || sendsProjectFile) || Boolean(shellShape?.ok ? shellShape.ordinaryAsk : shellShape?.reason)), destructive: shellDestructive, escalated: context.shellEscalated, ...(unresolvedPath ? { unresolvedPath: true as const } : {}), ...(headlessTargetBlocked ? { headlessTargetBlocked: true as const } : {}), ...(headlessShellExecution ? { headlessExecution: true as const } : {}), ...(ordinaryHost ? { ordinaryHost: true as const } : {}), ...(gitWorkOnly ? { gitWorkOnly: true as const } : {}), ...(verifiedHostRead ? { verifiedHostRead: true as const } : {}) } } : {}),
+      ...(category === "shell" ? { shell: { sandboxed: shellExecution.runsSandboxed, readOnlyProven, ...(containedProjectWork ? { projectWork: true as const } : {}), ...(buildRefused ? { buildRefused } : {}), ...(getsOwnAddress ? { getsOwnAddress } : {}), ...(transfersByMode ? { transfersByMode: true as const } : {}), unproven: shellAnalysisLimited || ruleProofLimited && !commandLineWork || unresolvedPath || !hostBoundWriteTargets && !readOnlyProven && !containedProjectWork && !isolatedGitWork && (shellSignals?.outcome === "unproven" || shellSignals?.outcome === "visible-floor" && (shellSignals.ordinaryAsk !== undefined || sendsProjectFile) || Boolean(shellShape?.ok ? shellShape.ordinaryAsk : shellShape?.reason)), destructive: shellDestructive, escalated: context.shellEscalated, ...(unresolvedPath ? { unresolvedPath: true as const } : {}), ...(headlessTargetBlocked ? { headlessTargetBlocked: true as const } : {}), ...(headlessShellExecution ? { headlessExecution: true as const } : {}), ...(ordinaryHost ? { ordinaryHost: true as const } : {}), ...(gitWorkOnly ? { gitWorkOnly: true as const } : {}), ...(verifiedHostRead ? { verifiedHostRead: true as const } : {}) } } : {}),
     };
     const captured = this.capturePermission(request, context);
     if (!requestedRuleSubject) return captured;
