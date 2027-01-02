@@ -8,6 +8,8 @@ import fsPromises from "node:fs/promises";
 import { createHash } from "node:crypto";
 import * as windows from "../../main/windows-paths/query-core.js";
 import { setFixtureOwner } from "../../__tests__/support/fixture-owner.js";
+import { createCodeCheckpointEdit, createCodeCheckpointTurn } from "../../__tests__/support/code-checkpoint-turn.js";
+import * as undo from "../code-checkpoints.js";
 import { bindWindowsCheckpointRetirement, bindWindowsMetadataWrite, bindWindowsSessionWrite, setAveHomeConfigurationOwner } from "../../shared/ave-home-configuration-access.js";
 import { _resetAveHomePrivacyForTest, ensureAveHomePrivate, getWindowsConfigurationWriteSeal, requireAveHomeEffectSeal, setAveHomePrivacyAtBoot } from "../../shared/ave-home.js";
 import { sleep } from "../../shared/abortable-deadline.js";
@@ -1610,7 +1612,18 @@ describe("SessionRepository", () => {
       expect(readFileSync(target, "utf8")).toContain("summary");
     });
 
-    it.runIf(process.platform === "win32").each(["commit", "refuse", "lost receipt"])("delegates deletion once with the transcript last on %s", async phase => {
+    it.runIf(process.platform === "win32").each(["commit", "refuse", "lost receipt", "ledger failure"])("delegates deletion once with the transcript last on %s", async phase => {
+      const projectFile = join(temp, "before.txt");
+      writeFileSync(projectFile, "undo contents");
+      await createCodeCheckpointTurn(() => id)("turn", createCodeCheckpointEdit(() => projectFile));
+      const ledger = join(dir, "code-checkpoints", "turns.json");
+      const originalLedger = readFileSync(ledger, "utf8");
+      const image = join(dir, "code-checkpoints", JSON.parse(originalLedger).turns[0].changes[0].before);
+      const originalImage = readFileSync(image, "utf8");
+      const expectUndo = () => {
+        expect(readFileSync(ledger, "utf8")).toBe(originalLedger);
+        expect(readFileSync(image, "utf8")).toBe(originalImage);
+      };
       const checkpoints = join(dir, "sessions", ".checkpoints");
       const folder = join(checkpoints, id);
       const snapshot = join(folder, "1.jsonl");
@@ -1624,6 +1637,7 @@ describe("SessionRepository", () => {
       const diff = join(diffs, "tool.json");
       const record = join(held, "12345678-1234-1234-1234-123456789abc.json");
       for (const path of [journal, diff, record]) writeFileSync(path, "retained");
+      if (phase === "refuse") writeFileSync(join(artifacts, "unexpected"), "unrelated");
       const transfer = join(checkpoints, `${id}.transfer`);
       const metadata = join(dir, "sessions", `${id}.meta.json`);
       const marker = join(dir, "sessions", `.${id}.deleted`);
@@ -1653,15 +1667,21 @@ describe("SessionRepository", () => {
         for (const path of [journal, diff, record]) expect(readFileSync(path, "utf8")).toBe("retained");
         expect(readFileSync(snapshot, "utf8")).toBe("original");
         expect(readFileSync(marker, "utf8")).toBe("true\n");
-        if (phase === "refuse") throw new Error("refused");
+        expectUndo();
+        if (phase === "refuse") {
+          expect(readFileSync(join(artifacts, "unexpected"), "utf8")).toBe("unrelated");
+          throw new Error("refused");
+        }
         grant();
         for (const path of [diffs, held, folder, artifacts, transfer, metadata, target]) renameSync(path, `${path}.removed`);
         if (phase === "lost receipt") throw new Error("lost");
         return "C";
       });
+      if (phase === "ledger failure") vi.spyOn(undo, "deleteCodeCheckpoints").mockRejectedValueOnce(new Error("ledger locked"));
       const deletion = repository.deleteSession(id);
       if (phase === "commit") await deletion;
       else if (phase === "refuse") await expect(deletion).rejects.toThrow("refused");
+      else if (phase === "ledger failure") await expect(deletion).rejects.toThrow("ledger locked");
       else await expect(deletion).rejects.toMatchObject({ code: "AVE_RENAME_UNCONFIRMED" });
       const requests = replace.mock.calls.map(([message]) => message.split("\n"));
       expect(requests.map(([kind]) => kind)).toEqual(phase === "refuse"
@@ -1670,6 +1690,67 @@ describe("SessionRepository", () => {
       if (phase === "refuse") expect(requests[2][6]).toBe(requests[1][5]);
       expect(existsSync(marker)).toBe(phase !== "refuse");
       for (const path of [journal, diff, record, snapshot, transfer, metadata, target]) expect(existsSync(path)).toBe(phase === "refuse");
+      if (phase !== "commit") expectUndo();
+      if (phase === "refuse") {
+        expect(readFileSync(target, "utf8")).toBe(`${JSON.stringify(first)}\n`);
+        return;
+      }
+      if (phase !== "commit") {
+        expect(repository.wasSessionDeleted(id)).toBe(true);
+        replace.mockImplementation(async (message, grant) => {
+          const fields = message.split("\n");
+          expect(fields[4]).toBe(id);
+          if (fields[0] === "session-marker-v1") {
+            if (fields[5] === "clear") {
+              expect(existsSync(image)).toBe(false);
+              grant();
+              renameSync(marker, `${marker}.cleared`);
+              return "C";
+            }
+            expect(fields[5]).toBe("mark");
+            expect(fields[6]).not.toBe("");
+            expect(fields[7]).toBe("");
+          } else {
+            expect(fields[0]).toBe("session-delete-v2");
+            expect(fields[9]).toBe("");
+          }
+          expectUndo();
+          grant();
+          return "C";
+        });
+        const restarted = new WindowsSessionRepository({ aveDir: dir });
+        try {
+          await expect(restarted.recoverSessionDeletion(id)).resolves.toBe(true);
+          expect(existsSync(marker)).toBe(true);
+          await restarted.pruneSessionDeletionMarkers(new Set(), id);
+          expect(existsSync(marker)).toBe(false);
+        } finally { restarted.closeSearchIndex(); }
+      }
+      expect(JSON.parse(readFileSync(ledger, "utf8")).turns).toEqual([]);
+      expect(existsSync(image)).toBe(false);
+    });
+
+    it.runIf(process.platform === "win32")("keeps the deletion intent when undo cleanup fails before the first transcript", async () => {
+      const marker = join(dir, "sessions", `.${id}.deleted`);
+      const replace = mockSessionWrites().mockImplementation(async (message, grant) => {
+        const fields = message.split("\n");
+        if (fields[0] === "session-marker-v1") {
+          expect(fields[5]).toBe("mark");
+          expect(fields[7]).toBe("");
+          grant();
+          writeFileSync(marker, "true\n", { flag: "wx" });
+        } else {
+          expect(fields[0]).toBe("session-delete-v2");
+          expect(fields[9]).toBe("");
+          grant();
+        }
+        return "C";
+      });
+      vi.spyOn(undo, "deleteCodeCheckpoints").mockRejectedValueOnce(new Error("ledger locked"));
+      await expect(repository.deleteSession(id)).rejects.toThrow("ledger locked");
+      expect(replace).toHaveBeenCalledTimes(2);
+      expect(repository.wasSessionDeleted(id)).toBe(true);
+      expect(readFileSync(marker, "utf8")).toBe("true\n");
     });
 
     it.runIf(process.platform === "win32")("rejects a checkpoint junction before deleting any artifacts", async () => {

@@ -3815,6 +3815,10 @@ export class SessionRepository {
       }
       throw error;
     }
+    // The undo ledger is shared across sessions. Retire its originals only
+    // after confirmed deletion, outside the marker rollback path. A failed
+    // cleanup leaves the intent in place for deletion recovery to retry.
+    await deleteCodeCheckpoints(sessionId);
   }
 
   protected prepareSessionDeletion(_sessionId: string): (() => Promise<void>) | undefined {
@@ -3825,7 +3829,6 @@ export class SessionRepository {
   protected async deleteSessionArtifacts(sessionId: string): Promise<void> {
     await withFileLock(this.sessionMetadataLockPath(sessionId), async () => {
       const removeFiles = this.prepareSessionDeletion(sessionId);
-      await deleteCodeCheckpoints(sessionId);
       if (!removeFiles) {
         await deleteHeldResults(sessionId);
         for (const dir of [join(this.sessionsDir, sessionId), join(this.checkpointsDir, sessionId), join(this.aveDir, "diff-cache", sessionId)]) {
