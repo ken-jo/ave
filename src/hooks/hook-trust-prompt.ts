@@ -82,6 +82,9 @@ export async function runHookTrustWorkflow(
   const trusted = diff.filter((d) => d.state === "trusted"
     && (d.hook.fileName !== HOOKS_CONFIG_FILENAME || configValid)).map((d) => d.hook);
 
+  // Lists from before this was written down do not say what an accepted hook judges.
+  const unrecorded = trusted.filter((hook) => lockfile?.hooks.some((entry) => entry.sourceId === options.sourceId && entry.fileName === hook.fileName && entry.judges === undefined));
+
   const configTrusted = (trustedSet: DiscoveredHook[]): HookConfigEntry[] =>
     trustedSet.some((h) => h.fileName === HOOKS_CONFIG_FILENAME)
       ? loadedConfig.entries
@@ -92,7 +95,7 @@ export async function runHookTrustWorkflow(
       trustedHooks: trusted,
       disabledHooks: [],
       // Refresh deleted entries out of the lockfile so removed hooks stop appearing in later diffs.
-      lockfile: gone.size > 0 ? await change([]) : lockfile,
+      lockfile: gone.size > 0 || unrecorded.length > 0 ? await change(unrecorded) : lockfile,
       diff,
       trustedConfigEntries: configTrusted(trusted),
     };
@@ -144,7 +147,7 @@ export async function runHookTrustWorkflow(
   }
 
   const allTrusted = [...trusted, ...newlyTrusted];
-  const next = await change(newlyTrusted);
+  const next = await change([...newlyTrusted, ...unrecorded]);
   return {
     trustedHooks: allTrusted,
     disabledHooks: disabled,

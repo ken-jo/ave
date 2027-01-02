@@ -144,14 +144,14 @@ describe("Permission policy P4 hook-discovery", () => {
       expect(diff[0].state).toBe("trusted");
     });
 
-    it("changed when hash differs", () => {
+    it.each([["pre-a.sh", "unconfirmed"], ["perm-a.sh", "unconfirmed"], ["post-a.sh", "changed"]])("%s is %s when hash differs", (name, state) => {
       const lf: LockfileShape = {
         schemaVersion: 1,
         updatedAt: "x",
-        hooks: [{ fileName: "pre-a.sh", sha256: "aaa", acceptedAt: "y" }],
+        hooks: [{ fileName: name, sha256: "aaa", acceptedAt: "y" }],
       };
-      const diff = diffAgainstLockfile([makeHook("pre-a.sh", "bbb")], lf);
-      expect(diff[0].state).toBe("changed");
+      const diff = diffAgainstLockfile([makeHook(name, "bbb")], lf);
+      expect(diff[0].state).toBe(state);
       expect(diff[0].previousSha256).toBe("aaa");
     });
 
@@ -189,7 +189,7 @@ describe("Permission policy P4 hook-discovery", () => {
       const entry = (fileName: string, sourceId?: string) => ({ ...(sourceId ? { sourceId } : {}), fileName, sha256: "old", acceptedAt });
       writeFileSync(path, JSON.stringify({ schemaVersion: 1, updatedAt: "", hooks: [entry("pre-x.sh"), entry("pre-gone.sh"), entry("pre-gone.sh", "system")] }));
       const list = await changeHookList(path, undefined, () => ({ accept: hooks, gone: new Set(["pre-gone.sh"]) }));
-      expect(list?.hooks).toEqual([entry("pre-gone.sh", "system"), { fileName: "pre-x.sh", sha256: hooks[0].sha256, acceptedAt }]);
+      expect(list?.hooks).toEqual([entry("pre-gone.sh", "system"), { fileName: "pre-x.sh", sha256: hooks[0].sha256, acceptedAt, judges: [{ event: "pre" }] }]);
     });
 
     it("writes nothing when nothing changes", async () => {

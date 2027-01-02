@@ -36,6 +36,11 @@ export interface HookConfigEntry {
   source: "config";
 }
 
+/** Entries that run nothing and refuse `calls` with `text`. */
+export function refusingEntries(name: string, text: string, hookSource: HookSourceKind, calls: readonly { event: HookEvent; matcher?: string }[]): HookConfigEntry[] {
+  return calls.map((call, at) => ({ id: `${name}#${call.event}${at}`, ...call, command: [name], timeoutMs: 0, source: "config", hookSource, unconfirmed: text }));
+}
+
 export interface ParsedHookConfig {
   entries: HookConfigEntry[];
   // Non-fatal: shapes we ignored (unknown event, malformed sub-entry, …).

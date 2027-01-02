@@ -90,14 +90,14 @@ describe("Permission policy P4 runHookTrustWorkflow", () => {
   });
 
   it("changed-hash detection on subsequent boot", async () => {
-    writeExecutableHook(hooksDir, "pre-x.sh", "#!/bin/sh\necho 'v1'");
+    writeExecutableHook(hooksDir, "post-x.sh", "#!/bin/sh\necho 'v1'");
     await runHookTrustWorkflow({
       hooksDir,
       lockfilePath,
       disabledDir,
-      promptDispatcher: makeDispatcher([{ fileName: "pre-x.sh", trust: true }]),
+      promptDispatcher: makeDispatcher([{ fileName: "post-x.sh", trust: true }]),
     });
-    writeExecutableHook(hooksDir, "pre-x.sh", "#!/bin/sh\necho 'v2-malicious'");
+    writeExecutableHook(hooksDir, "post-x.sh", "#!/bin/sh\necho 'v2-malicious'");
     // Changed bytes must prompt for trust again.
     const seen: string[] = [];
     const result = await runHookTrustWorkflow({
@@ -111,8 +111,8 @@ describe("Permission policy P4 runHookTrustWorkflow", () => {
         },
       },
     });
-    expect(seen).toEqual(["changed:pre-x.sh"]);
-    expect(result.disabledHooks.map((h) => h.fileName)).toEqual(["pre-x.sh"]);
+    expect(seen).toEqual(["changed:post-x.sh"]);
+    expect(result.disabledHooks.map((h) => h.fileName)).toEqual(["post-x.sh"]);
   });
 
   it("trusted-then-still-trusted preserves acceptedAt across runs", async () => {

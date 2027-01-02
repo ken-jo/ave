@@ -7,7 +7,7 @@ import { parseConfigurationObject } from "../shared/configuration-document.js";
 import { t } from "../i18n/index.js";
 import { asidePath, defaultLockfilePath, disableHook, isOlderThan, readHookList, readHookListForChange, readLockfile, reportProjectHooksOff, reportUnconfirmedHooks, setHookListAside, UNREAD_HOOK_SHA256, type DiscoveredHook } from "./hook-discovery.js";
 import { HOOKS_CONFIG_FILENAME, lookAtActiveHooks } from "./hook-config-trust.js";
-import type { HookConfigEntry } from "./hook-config.js";
+import { refusingEntries, type HookConfigEntry } from "./hook-config.js";
 import { acceptHookTrust, disableHookTrust, hookDefinitionSummary, listHookTrustState, type HookTrustCommandOptions, type HookTrustCommandResult, type HookTrustRow } from "./hook-trust-commands.js";
 import { buildHookRegistry } from "./hook-registry.js";
 import { BLOCKING_HOOK_EVENTS, type HookEvent } from "./script-hook-types.js";
@@ -80,15 +80,15 @@ function trustedSource(source: HookSourceLocation, controller: SourceController)
     if (mayHaveRun) reportProjectHooksOff(source.projectRoot ?? source.hooksDir, mayHaveRun.fileName);
     return untrusted;
   }
-  const unconfirmed = diff.filter((entry) => entry.state === "unconfirmed").map(({ hook, unusable }) => ({ hook, unusable,
-    text: t(unusable ? "be_hooks.hookUnreadable" : lost === "unreadable" ? "be_hooks.listUnreadable" : "be_hooks.listDamaged", { name: hook.fileName }) }));
+  const unconfirmed = diff.filter((entry) => entry.state === "unconfirmed").map(({ hook, unusable, judged }) => ({ hook, unusable, judged,
+    text: t(judged ? "be_hooks.hookChanged" : unusable ? "be_hooks.hookUnreadable" : lost === "unreadable" ? "be_hooks.listUnreadable" : "be_hooks.listDamaged", { name: hook.fileName }) }));
   // The events and matchers of something that cannot be read are not known, so it may judge every call and every prompt.
-  const everyCall = (name: string, text: string): HookConfigEntry[] => BLOCKING_HOOK_EVENTS.map((event) =>
-    ({ id: `${name}#${event}`, event, command: [name], timeoutMs: 0, source: "config", hookSource: source.kind, unconfirmed: text }));
-  const scriptGuards: DiscoveredHook[] = unconfirmed.filter(({ hook }) => hook.fileName !== HOOKS_CONFIG_FILENAME)
+  const everyCall = (name: string, text: string): HookConfigEntry[] => refusingEntries(name, text, source.kind, BLOCKING_HOOK_EVENTS.map((event) => ({ event })));
+  const scriptGuards: DiscoveredHook[] = unconfirmed.filter(({ hook, judged }) => !judged && hook.fileName !== HOOKS_CONFIG_FILENAME)
     .map(({ hook, text }) => ({ ...hook, hookSource: source.kind, sourceId: source.id, unconfirmed: text }));
   const configGuards: HookConfigEntry[] = [
-    ...unconfirmed.filter(({ hook }) => hook.fileName === HOOKS_CONFIG_FILENAME).flatMap(({ hook, unusable, text }) => unusable ? everyCall(hook.fileName, text)
+    ...unconfirmed.flatMap(({ hook, text, judged }) => refusingEntries(hook.fileName, text, source.kind, judged ?? [])),
+    ...unconfirmed.filter(({ hook, judged }) => !judged && hook.fileName === HOOKS_CONFIG_FILENAME).flatMap(({ hook, unusable, text }) => unusable ? everyCall(hook.fileName, text)
       : found.config.entries.map((entry) => ({ ...entry, hookSource: source.kind, unconfirmed: text }))),
     ...(folderHeld && unconfirmed.length === 0 ? everyCall(basename(source.hooksDir), t("be_hooks.folderUnreadable")) : []),
   ];

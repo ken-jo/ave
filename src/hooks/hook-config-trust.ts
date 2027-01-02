@@ -9,6 +9,7 @@ import {
   type HookConfigEntry,
 } from "./hook-config.js";
 import { defaultHooksDir, diffAgainstLockfile, discoverHooks, readHooksFolder, type DiscoveredHook, type HookDiff, type HookList, type UnusableHooks } from "./hook-discovery.js";
+import { judgedCalls } from "./script-hook-types.js";
 import { sha256Hex } from "../lib/hex-digest-equal.js";
 import { withLocalityDecision } from "../shared/local-path-io.js";
 import { expandLeadingTilde } from "../shared/home-tilde.js";
@@ -264,5 +265,6 @@ export function syntheticConfigHook(loaded: LoadedHookConfig): DiscoveredHook | 
     hookType: "pre",
     sha256: loaded.trustHash,
     size: 0,
+    judges: judgedCalls(loaded.entries),
   };
 }

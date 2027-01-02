@@ -36,7 +36,10 @@ These references do not specify cryptographic hook signing as the trust requirem
 Goals:
 
 - Preserve legacy command hooks, lifecycle event names, deny precedence, DLP and command sandbox admission.
-- Review every non-managed definition against its current hash. New and changed definitions are quarantined and skipped until explicitly trusted, and a notice names each one that is switched off.
+- Review every non-managed definition against its current hash. A new definition is quarantined and skipped until it is explicitly trusted. What a changed one did decides the rest (owner answer 2027-01-02):
+  - It judged tool calls (`pre`, `perm`): it is unconfirmed like a hook that cannot be read. It stays in its place, never runs, and the calls it judged are refused until the person confirms or disables it.
+  - Which calls these are is written into its entry when it is accepted (`judges`), because the changed file may have taken some out. An entry from before this was written down gets it at the next start; until then every call of its kind is refused.
+  - Any other changed definition is quarantined and skipped, and a notice names it.
 - One rule (`src/lib/entry-state.ts`) says what is at a path, for the list, the hooks folder, each hook file, `hooks.json` and the permission rules files. An entry is *missing* only when the system says that the entry itself is not there, *good* when it can be read, and otherwise *unusable*: no access, too many open files, a folder in its place, a link without a target, a closed folder above it, damaged content. An unusable entry never counts as empty and never changes a record. Where nothing was recorded it is as silent as a missing one; when the hooks folder is closed and the list in it was not read in this run, that is unknown, and calls are refused. A `hooks.json` is also unusable while a script it starts is there but cannot be read; a missing script is a changed definition. A link to a hook that can be read is good.
 - An accepted hook that is unusable itself, or whose hooks folder or list is unusable, is *unconfirmed*: it stays where it is and keeps its entry.
   - The list is read again a few times at start and before a change, and the last list read in this run stands in while it cannot be read.
@@ -96,7 +99,7 @@ Binding cwd does not grant directory access. Only host-recorded reviewed file de
 
 Project trust is a separate prerequisite from definition trust: accepting one hook does not grant project-wide trust, and trusting a project does not silently accept its hooks. User/system hooks do not inherit the project's status.
 
-Only the administrator policy source can set `allowManagedHooksOnly` or supply managed hooks. With that policy enabled, user, system, project and plugin hooks are excluded. Managed hooks are trusted by policy and expose no user disable control. A user-level disable-all affects non-managed hooks only. An absent administrator policy leaves ordinary reviewed hooks available with no HTTP exceptions. An unreadable or malformed administrator policy excludes non-managed hooks and supplies no runnable managed hooks or network exceptions.
+Only the administrator policy source can set `allowManagedHooksOnly` or supply managed hooks. With that policy enabled, user, system, project and plugin hooks are excluded. Managed hooks are trusted by policy and expose no user disable control. A user-level disable-all affects non-managed hooks only. An absent administrator policy leaves ordinary reviewed hooks available with no HTTP exceptions. An unreadable or malformed administrator policy excludes non-managed hooks and network exceptions, and which hooks it holds is not known: every tool call is refused with the name of the file, and a notice says so at the start (owner answer 2027-01-02).
 
 ### 6.2 Timeouts and environment
 
