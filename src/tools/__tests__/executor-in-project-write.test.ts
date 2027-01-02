@@ -23,6 +23,7 @@ import { approvalCacheKeyIdentity, captureApprovalWorkingDirectory, recordApprov
 import type { ExecuteOptions } from "../executor-contract.js";
 import { answeringRequestAndWait } from "../../__tests__/support/answering-approval-gate.js";
 import { resolveTurnExtensionPolicy, turnExtensionPolicyContext } from "../../shared/turn-extension-policy.js";
+import type { TurnCallbacks } from "../../engine/turn/types.js";
 import { RoutineEngine } from "../../routines/routine-engine.js";
 import { activateUnattendedAdmission, endUnattendedStage, unattendedLaneHooks } from "../../permissions/unattended-lane-registry.js";
 
@@ -297,7 +298,8 @@ describe("checkpointed project file writes", () => {
       const engine = new RoutineEngine({ createConversationLoop: () => ({
         deps: { settingsService: { get: () => ({ piiRedactEnabled: false }) } },
         startRoutineConversation: async () => sessionId,
-        runTurn: () => turnExtensionPolicyContext.run(resolveTurnExtensionPolicy(undefined, true), async () => {
+        runTurn: (_prompt: string, callbacks: TurnCallbacks) => turnExtensionPolicyContext.run(resolveTurnExtensionPolicy(undefined, true), async () => {
+          callbacks.onInputAdmitted?.();
           const result = await write(path, { trustOrigin: "plugin-emitted" });
           expect(result.is_error, String(result.content)).toBeFalsy();
           return { text: "<summary>Finished</summary>" };

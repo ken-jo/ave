@@ -458,13 +458,24 @@ describe("RoutineEngine.runRoutine — a schedule connected to a chat", () => {
     expect(loop.cleanupSession).toHaveBeenCalledTimes(3);
   });
 
-  it("records a failed answer separately from a refused scheduled message", async () => {
+  it.each(["round-cap", "max_tokens", "input-required", "stream-error"])("preserves standalone scheduled results after admission (%s)", async (stopReason) => {
     const loop = { ...makeLoop(), runTurn: vi.fn(async (_prompt: string, callbacks: TurnCallbacks) => {
+      callbacks.onInputAdmitted?.();
+      return { text: "<summary>partial</summary>", toolCalls: [], route: "llm", stopReason };
+    }) };
+    const engine = new RoutineEngine({ createConversationLoop: () => loop as never });
+    const result = await engine.runRoutine({ id: "scheduled", trigger: "schedule", prePrompt: "check" });
+    expect(result.failureReason).toBeUndefined();
+    expect(result.summary).toBe("partial");
+  });
+
+  it("records a failed connected answer separately from a refused scheduled message", async () => {
+    const loop = { ...makeLoop(), loadSession: vi.fn(async () => true), runTurn: vi.fn(async (_prompt: string, callbacks: TurnCallbacks) => {
       callbacks.onInputAdmitted?.();
       return { text: "", toolCalls: [], route: "llm", stopReason: "stream-error" };
     }) };
     const engine = new RoutineEngine({ createConversationLoop: () => loop as never });
-    expect(await engine.runRoutine({ id: "scheduled", trigger: "schedule", prePrompt: "check" }))
+    expect(await engine.runRoutine({ id: "scheduled", trigger: "schedule", prePrompt: "check", targetSessionId: TARGET }))
       .toMatchObject({ failureReason: "stream-error" });
   });
 

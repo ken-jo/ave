@@ -21,13 +21,13 @@ function harness(overrides: { readonly failSend?: boolean } = {}) {
 }
 
 describe("createTelegramControlReplySender", () => {
-  it("uses separate fixed notices for refused and unconfirmed delivery", async () => {
+  it("reports every refused or unconfirmed delivery even within the same cooldown", async () => {
     const { sender, sendMessage } = harness();
     for (const notice of ["input-refused", "receipt-unavailable"] as const) {
       expect(await sender.notify(OWNER_CHAT, notice)).toBe(true);
-      expect(await sender.notify(OWNER_CHAT, notice)).toBe(false);
+      expect(await sender.notify(OWNER_CHAT, notice)).toBe(true);
     }
-    expect(sendMessage).toHaveBeenCalledTimes(2);
+    expect(sendMessage).toHaveBeenCalledTimes(4);
     expect(sendMessage).toHaveBeenCalledWith(OWNER_CHAT, expect.any(String));
   });
 

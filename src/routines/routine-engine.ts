@@ -399,7 +399,7 @@ export class RoutineEngine {
           failureReason = t("be_routineEngine.inputRefused");
         } else {
           summary = extractSummaryTag(result.text ?? "");
-          failureReason = scheduled || input.targetSessionId ? routineTurnFailure(result) : routineToolsBlocked(result);
+          failureReason = input.targetSessionId ? routineTurnFailure(result) : routineToolsBlocked(result);
         }
       } catch (err) {
         log.warn("runRoutine error (id=%s): %s", input.id, errorMessage(err));

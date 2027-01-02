@@ -44,18 +44,21 @@ export function createTelegramControlReplySender(
 
   return Object.freeze({
     async notify(chatId: string, notice: TelegramControlNotice): Promise<boolean> {
-      const at = now();
-      // Keyed by notice as well as chat: "nothing is shared" and "commands are not supported" are different problems, and one must not silence the other for ten minutes.
-      const key = `${chatId}:${notice}`;
-      const previous = lastSentAt.get(key);
-      if (previous !== undefined && at - previous < cooldownMs) return false;
+      // A refusal is the only result for that message. The poller deduplicates updates.
+      if (notice !== "input-refused" && notice !== "receipt-unavailable") {
+        const at = now();
+        // Keyed by notice as well as chat: "nothing is shared" and "commands are not supported" are different problems, and one must not silence the other for ten minutes.
+        const key = `${chatId}:${notice}`;
+        const previous = lastSentAt.get(key);
+        if (previous !== undefined && at - previous < cooldownMs) return false;
 
-      // Record before sending: a provider failure must still hold the cooldown, or a persistently failing send would retry on every inbound message.
-      if (lastSentAt.size >= MAX_TRACKED_KEYS && !lastSentAt.has(key)) {
-        const oldest = [...lastSentAt.entries()].sort((a, b) => a[1] - b[1])[0];
-        if (oldest !== undefined) lastSentAt.delete(oldest[0]);
+        // Record before sending: a provider failure must still hold the cooldown, or a persistently failing send would retry on every inbound message.
+        if (lastSentAt.size >= MAX_TRACKED_KEYS && !lastSentAt.has(key)) {
+          const oldest = [...lastSentAt.entries()].sort((a, b) => a[1] - b[1])[0];
+          if (oldest !== undefined) lastSentAt.delete(oldest[0]);
+        }
+        lastSentAt.set(key, at);
       }
-      lastSentAt.set(key, at);
 
       try {
         await options.client.sendMessage(chatId, noticeText(notice));

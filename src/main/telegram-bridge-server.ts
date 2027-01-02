@@ -278,6 +278,7 @@ async function poll(
   wake: PollWake,
 ): Promise<void> {
   let offset = options.pollOffset();
+  const answeredButtons = new Set<number>();
   let backoffMs = 0;
   // Drives the backoff; a wake restarts it.
   let streak = 0;
@@ -349,18 +350,99 @@ async function poll(
     }
     reached();
 
-    // Strictly sequential. The shared core holds no mutex and the turn lease is single-holder, so a concurrent fan-out would silently drop all but one
-    // message as `streaming-active`.
+    // Messages stay sequential: the shared conversation has one turn lease.
+    // Button presses can settle an existing request independently.
     for (const update of result.value) {
       if (signal.aborted) return;
-      const disposition = await handleUpdate(options, update, drops);
+      // Telegram may expire older updates while a desktop is offline.
+      for (const id of answeredButtons) if (id < update.updateId) answeredButtons.delete(id);
+      if (answeredButtons.delete(update.updateId)) {
+        offset = update.updateId + 1;
+        if (!await confirmOffset(options, offset)) return;
+        continue;
+      }
+      const envelope = parseTelegramTextUpdate(update.rawBody);
+      const done = new AbortController();
+      const processing = handleUpdate(options, update, drops, envelope).finally(() => done.abort());
+      const [disposition, failure] = await Promise.all([
+        processing,
+        options.onCallbackQuery && envelope && !looksLikeTelegramPairingCode(envelope.text)
+          ? readButtonsWhilePending(options, update.updateId, result.value, answeredButtons, AbortSignal.any([signal, done.signal]), wake)
+          : undefined,
+      ]);
+      if (failure) {
+        const next = await handleFailure(options, failure.reason, failure.retryAfterMs, signal);
+        if (next.kind === "stop") return;
+        backoffMs = next.kind === "transient" ? transient() : next.ms;
+      }
       if (disposition === "retry") {
-        backoffMs = RETRY_BACKOFF_MS;
+        backoffMs = Math.max(backoffMs, RETRY_BACKOFF_MS);
         break;
       }
       offset = update.updateId + 1;
       if (!await confirmOffset(options, offset)) return;
+      if (backoffMs > 0) break;
     }
+  }
+}
+
+// A higher getUpdates offset acknowledges all earlier messages at Telegram.
+// Keep the pending offset pinned, and only handle independently authorized
+// buttons from one bounded window. Text and pairing stay in provider order.
+async function readButtonsWhilePending(
+  options: TelegramPollingIngressOptions,
+  offset: number,
+  initial: readonly TelegramPolledUpdate[],
+  answered: Set<number>,
+  signal: AbortSignal,
+  wake: PollWake,
+) {
+  const limit = 100;
+  let batch = initial;
+  let failures = 0;
+  let delay = 0;
+  // A fast acceptance needs no extra API call or out-of-order work.
+  await defaultWait(250, signal).catch(() => undefined);
+  while (!signal.aborted) {
+    for (const item of batch) {
+      if (signal.aborted || answered.size >= limit) return;
+      if (item.updateId <= offset || answered.has(item.updateId)) continue;
+      const callback = parseTelegramCallbackQueryUpdate(item.rawBody);
+      if (!callback) continue;
+      await answerButton(options, callback);
+      answered.add(item.updateId);
+    }
+    // An unconfirmed message makes repeated long polls return immediately.
+    // Wait between probes, aborting both the timer and request on admission.
+    if (batch.length >= limit || signal.aborted) return;
+    if (delay) await defaultWait(delay, signal).catch(() => undefined);
+    if (signal.aborted) return;
+    const peek = await interruptible(signal, wake, requestSignal =>
+      options.client.getUpdates({ offset, limit, timeoutSeconds: 0, signal: requestSignal }));
+    if (signal.aborted) return;
+    if (peek.interrupted) continue;
+    if (!peek.value.ok) {
+      const failure = peek.value;
+      if (failure.reason === "unauthorized" || failure.reason === "conflict") return failure;
+      const retry = failure.reason === "rate-limited"
+        ? Math.min(failure.retryAfterMs ?? DEFAULT_RATE_LIMIT_BACKOFF_MS, MAX_BACKOFF_MS)
+        : telegramTransientBackoffMs(++failures);
+      await defaultWait(Math.max(1_000, retry), signal).catch(() => undefined);
+      delay = 0;
+      if (signal.aborted) return failure;
+      continue;
+    }
+    failures = 0;
+    batch = peek.value.value;
+    delay = 1_000;
+  }
+}
+
+async function answerButton(options: TelegramPollingIngressOptions, callback: TelegramCallbackQueryEnvelope) {
+  try {
+    await options.onCallbackQuery?.(callback);
+  } catch {
+    options.log?.("[telegram-poll] callback handling failed");
   }
 }
 
@@ -449,20 +531,14 @@ async function handleUpdate(
   options: TelegramPollingIngressOptions,
   update: TelegramPolledUpdate,
   drops: PreEnvelopeDropCounter,
+  envelope: ReturnType<typeof parseTelegramTextUpdate>,
 ): Promise<UpdateDisposition> {
-  const envelope = parseTelegramTextUpdate(update.rawBody);
   // Advance permanently unsupported updates to avoid wedging the poller; count them so provider schema drift is distinguishable from no traffic.
   if (envelope === undefined) {
     // Parse verified button decisions outside the conversation gateway; consume even unhandled presses because retry cannot resolve them.
     const callback = parseTelegramCallbackQueryUpdate(update.rawBody);
     if (callback !== undefined) {
-      if (options.onCallbackQuery !== undefined) {
-        try {
-          await options.onCallbackQuery(callback);
-        } catch {
-          options.log?.("[telegram-poll] callback handling failed");
-        }
-      }
+      await answerButton(options, callback);
       return "advance";
     }
     drops.record("unparsable-update");

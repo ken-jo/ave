@@ -218,6 +218,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "tailnetWorkReviews.sending": "전송 중…",
   "tailnetWorkReviews.alreadyReceived": "이미 접수된 요청입니다.",
   "tailnetWorkReviews.received": "접수되었습니다.",
+  "tailnetWorkReviews.sendUnconfirmed": "전달 여부를 확인할 수 없어 중복 전송을 막았습니다. 컴퓨터에서 대화를 먼저 확인하세요.",
   "tailnetWorkReviews.sendFailed": "메시지를 보내지 못했습니다.",
   "tailnetWorkReviews.cancelling": "취소 요청 중…",
   "tailnetWorkReviews.cancelled": "취소를 요청했습니다.",

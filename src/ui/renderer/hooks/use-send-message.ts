@@ -56,6 +56,13 @@ function chatSendRefusal(result: unknown): { code: string; interrupted: boolean 
   return { code: error, interrupted: interrupted === true };
 }
 
+function isCompletedSend(result: unknown): boolean {
+  return result !== null && typeof result === "object" && !("ok" in result) && !("error" in result)
+    && "text" in result && typeof result.text === "string"
+    && "toolCalls" in result && Array.isArray(result.toolCalls)
+    && "route" in result && typeof result.route === "string";
+}
+
 class ChatSendRefusedError extends Error {
   /** `interrupted`: the host had already stopped the running turn when it refused. */
   constructor(readonly code: string, readonly interrupted: boolean) {
@@ -403,10 +410,12 @@ export function useSendMessage(deps: UseSendMessageDeps): UseSendMessageResult {
         );
         const refusal = chatSendRefusal(result);
         if (refusal !== undefined) throw new ChatSendRefusedError(refusal.code, refusal.interrupted);
-        // A stop before admission may still return a normal interrupted turn.
-        // Only the matching user_message confirms a named send.
-        if (sendRequestId === undefined) accept();
-        else if (!accepted()) throw new ChatSendRefusedError("turn-cancelled-before-start", false);
+        // The stream can move to another tile before user_message arrives.
+        // For a named send, main returns a TurnResult only after admission.
+        if (sendRequestId !== undefined && !accepted() && !isCompletedSend(result)) {
+          throw new ChatSendRefusedError("turn-cancelled-before-start", false);
+        }
+        accept();
         if (debugStreamEnabled) debugLog("handleAsk", "chatSend:resolved", { requestId });
       } catch (err) {
         const rawMessage = errorMessage(err);

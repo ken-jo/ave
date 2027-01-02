@@ -179,6 +179,32 @@ describe("ConversationCommandPort", () => {
     expect(turnOptions(runTurn)).not.toHaveProperty("rolePrompt");
   });
 
+  it("issues a host request ID and waits for explicit bridge admission", async () => {
+    const { port, runTurn } = makeFixture();
+    const actor = createPlatformBridgeActor("b".repeat(64), {
+      bridgeBinding: bridgeBindingFixture(), bridgeGuard: { isCurrent: () => true },
+    });
+    const answer = deferred<typeof completedTurn>();
+    const ready = deferred<() => void>();
+    runTurn.mockImplementationOnce(async (_input, callbacks) => {
+      const accept = (callbacks as TurnCallbacks).onInputAdmitted;
+      if (!accept) throw new Error("expected a bridge admission callback");
+      ready.resolve(accept);
+      return answer.promise;
+    });
+    const submitted = port.submit?.(actor, { kind: "message.send", payload: { input: "test", requestId: "forged" } });
+    expect(submitted?.requestId).toMatch(/^[a-f0-9-]{36}$/);
+    const settled = vi.fn();
+    void submitted?.admission?.then(settled);
+    const accept = await ready.promise;
+    await Promise.resolve();
+    expect(settled).not.toHaveBeenCalled();
+    accept();
+    await expect(submitted?.admission).resolves.toEqual({ requestId: submitted?.requestId, status: "accepted" });
+    answer.resolve(completedTurn);
+    await submitted?.completion;
+  });
+
   it("fences a revoked platform bridge before its deferred turn can reach the model", async () => {
     const { port, runTurn } = makeFixture();
     const bridgeBinding = bridgeBindingFixture();

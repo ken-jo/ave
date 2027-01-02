@@ -593,6 +593,34 @@ describe("handleAsk — the host refuses the send with a resolved value", () => 
 
   it.each([
     { text: "answer", toolCalls: [], route: "llm" },
+    { text: "", toolCalls: [], route: "default", stopReason: "interrupted" },
+  ])("accepts the completed send when the conversation moved before its user frame: %j", async answer => {
+    const currentSessionIdRef = { current: "fixture-session" };
+    const chatSend = vi.fn(async () => {
+      currentSessionIdRef.current = "replacement-session";
+      return answer;
+    });
+    const s = setup({ chatSend, currentSessionIdRef, attachments: [RESOURCE] });
+    const onAccepted = vi.fn();
+    const onRefused = vi.fn();
+    await act(async () => {
+      await s.result.current.handleAsk("summarize [Resource #1]", "default", undefined, { onAccepted, onRefused });
+    });
+    expect(onAccepted).toHaveBeenCalledOnce();
+    expect(onRefused).not.toHaveBeenCalled();
+    expect(s.setQuestion.mock.calls).toEqual([[""]]);
+    expect(s.setAttachments.mock.calls).toEqual([[[]]]);
+    expect(getRefusedDrafts("fixture-session")).toEqual([]);
+    expect(hasPendingQueueDraft("fixture-session")).toBe(false);
+    expect(takeComposerDraft("fixture-session").text).toBe("");
+    expect(chatSend).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    undefined,
+    { ok: true },
+    { text: "answer", toolCalls: [] },
+    { ok: false, error: "turn-cancelled-before-start" },
     { text: "", stopReason: "interrupted" },
     { text: "", stopReason: "interrupted", projectWorkRevoked: true },
     { ok: false, error: "project-scope-changed" },

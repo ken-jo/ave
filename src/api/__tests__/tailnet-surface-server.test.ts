@@ -3725,6 +3725,41 @@ describe("phone work reviews", () => {
     }
   });
 
+  it("explains why retrying the same unconfirmed phone message remains blocked", async () => {
+    const { server } = await fixture({
+      controllerCommandPort: { execute: vi.fn(), submit: vi.fn(), ownTurn: () => undefined } as unknown as ConversationCommandPort,
+      pairedSharing: pairedSharing({ observe: true, control: true }).authorizer,
+      web: { origin: WEB_ORIGIN },
+    });
+    const { browser } = await openPhoneReviewDocument(server, "ko-KR");
+    try {
+      const doc = browser.window.document;
+      const form = doc.getElementById("command");
+      if (!form) throw new Error("Missing command form");
+      await waitForPhoneDom(browser, () => expect(form.hidden).toBe(false));
+      const input = doc.getElementById("input") as HTMLTextAreaElement;
+      const sent: string[] = [];
+      const request = browser.window.fetch;
+      Object.assign(browser.window, { fetch: async (path: string, init?: RequestInit) => {
+        if (!path.endsWith("/commands")) return request(path, init);
+        sent.push(String(init?.body));
+        return Response.json({ ok: false, error: "command-outcome-unknown" }, { status: 409 });
+      } });
+      input.value = "first";
+      for (const count of [1, 2]) {
+        form.dispatchEvent(new browser.window.Event("submit", { cancelable: true }));
+        await waitForPhoneDom(browser, () => {
+          expect(sent).toHaveLength(count);
+          expect(doc.getElementById("command-status")?.textContent).toBe("전달 여부를 확인할 수 없어 중복 전송을 막았습니다. 컴퓨터에서 대화를 먼저 확인하세요.");
+        });
+        expect(input.value).toBe("first");
+      }
+      expect(sent[1]).toBe(sent[0]);
+    } finally {
+      browser.window.close();
+    }
+  });
+
   it("joins a slow phone submission, retries a lost response with the same receipt and retains a new draft", async () => {
     const entered = deferred<void>();
     const saved = deferred<void>();

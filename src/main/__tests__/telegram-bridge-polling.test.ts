@@ -262,6 +262,40 @@ describe("startTelegramPollingIngress", () => {
     expect(seen).toEqual([10, 11, 12]);
   });
 
+  it("answers buttons during slow admission without advancing the pending text or replaying either button", async () => {
+    const onCallbackQuery = vi.fn(async () => {});
+    const h = harness({ onCallbackQuery });
+    let release!: () => void;
+    const pending = new Promise<void>(resolve => { release = resolve; });
+    h.handleWebhook.mockImplementationOnce(async () => {
+      await pending;
+      return "input-refused";
+    });
+    const first = textUpdate(100, "first");
+    const second = textUpdate(101, "second");
+    const button = callbackUpdate(102, "same-batch");
+    const stop = callbackUpdate(103, "later-button");
+    h.queue(
+      { ok: true, value: [first, second, button] },
+      { ok: false, reason: "rate-limited", retryAfterMs: 1_000 },
+      { ok: true, value: [first, second, button, stop] },
+      { ok: true, value: [stop] },
+    );
+    start(h.options);
+    try {
+      await vi.waitFor(() => expect(onCallbackQuery).toHaveBeenCalledTimes(2), { timeout: 3_000 });
+      expect(h.handleWebhook).toHaveBeenCalledOnce();
+      expect(h.currentOffset()).toBe(100);
+      expect(h.getUpdatesCalls[1]).toEqual({ offset: 100, limit: 100, timeoutSeconds: 0 });
+      expect(h.getUpdatesCalls[2]).toEqual(h.getUpdatesCalls[1]);
+    } finally {
+      release();
+    }
+    await vi.waitFor(() => expect(h.currentOffset()).toBe(104));
+    expect(h.handleWebhook.mock.calls.map(([request]) => request.rawBody)).toEqual([first.rawBody, second.rawBody]);
+    expect(onCallbackQuery).toHaveBeenCalledTimes(2);
+  });
+
   it("redeems a pairing code without ever forwarding it to the conversation", async () => {
     const code = mintTelegramPairingCode();
     const h = harness({ redeemPairingCode: vi.fn(async () => true) });

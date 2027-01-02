@@ -216,6 +216,7 @@ export const en = {
   "tailnetWorkReviews.sending": "Sending…",
   "tailnetWorkReviews.alreadyReceived": "This request was already received.",
   "tailnetWorkReviews.received": "Request received.",
+  "tailnetWorkReviews.sendUnconfirmed": "Delivery is uncertain. To prevent a duplicate, this request is blocked. Check the conversation on your computer.",
   "tailnetWorkReviews.sendFailed": "Could not send the message.",
   "tailnetWorkReviews.cancelling": "Requesting cancellation…",
   "tailnetWorkReviews.cancelled": "Cancellation requested.",

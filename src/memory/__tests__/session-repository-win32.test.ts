@@ -2118,6 +2118,17 @@ describe("SessionRepository", () => {
       }
       expect(epoch).toBe(2);
       expect(replace).toHaveBeenCalledTimes(1);
+      if (phase === "before") {
+        // A separate, successful answer save clears the pending input warning.
+        replace.mockImplementationOnce(async (message, grant) => {
+          grant();
+          writeFileSync(target, message.split("\n").slice(8).join("\n"));
+          return "C";
+        });
+        await repository.saveSession(id, [first, second]);
+        expect(repository.claimUnsavedNotice(id)).toBe(false);
+        expect(repository.loadSession(id)).toEqual([first, second]);
+      }
     });
 
     it.runIf(process.platform === "win32").each(["before", "after"])("saves again in the same session when the core died %s the rename", async phase => {
