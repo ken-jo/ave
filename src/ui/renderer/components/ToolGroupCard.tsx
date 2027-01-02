@@ -28,7 +28,7 @@ import { DocumentToolLink } from "./DocumentToolLink.js";
 import { ScheduleToolResultLine } from "./schedule/ScheduleChatChip.js";
 import { WorkflowTemplateProposalCard } from "./work-board/WorkflowTemplateProposalCard.js";
 import { useOptionalChatContext } from "../context/ChatContext.js";
-import { PermissionReviewStatusCard } from "./PermissionReviewStatusCard.js";
+import { PermissionReviewDetail, PermissionReviewStatusCard } from "./PermissionReviewStatusCard.js";
 import { commandRouteBackendDetail, commandRouteLabel } from "../../../shared/shell-execution-environment.js";
 import type { CommandRoute, TerminalObservedCommand } from "../../../shared/agent-observation.js";
 import { useEntersLive } from "../../../components/ui/motion/enter-scope.js";
@@ -320,7 +320,8 @@ function ToolRowTail({ tool, open, review, sandbox }: {
       <ToolSandboxBadge mode={sandbox} />
       {open ? null : <LiveOutputLine tools={[tool]} />}
       {/* State, time and the fold mark keep the row's right end from the first moment: a late label on the left cannot move them. */}
-      <span className="ml-auto flex shrink-0 items-center gap-2">
+      {/* As tall as the verdict chip, so the row has its height before the chip comes. */}
+      <span className="ml-auto flex min-h-[calc(1lh+var(--spacing)+2px)] shrink-0 items-center gap-2 text-tiny">
         {isRunning ? (
           <Loader size={12} />
         ) : (
@@ -396,20 +397,20 @@ function SingleToolInline({
   const fileDiff = fileDiffFor(tool);
   return (
     <div ref={transcriptRow(control)} data-chat-entry-index={entryIndex} data-transcript-row={control.key} className="min-w-0 w-full max-w-full rounded-md text-dense text-muted-foreground">
-      {/* The header is a wrapping flex surface rather than one <button>: the
+      {/* The header is a flex surface rather than one <button>: the
           review chip is a focusable tooltip trigger, and interactive content
           cannot nest inside a button. The name group stays the real button
           (keyboard toggle, aria-expanded); its click bubbles up to the row,
-          which is the pointer target. Cells wrap in DOM order when the row is
-          too narrow — the chip is the widest cell, so it drops first. */}
+          which is the pointer target. The row stays one line: when it is too
+          narrow the chip shrinks first, then the name. */}
       <div
-        className="flex w-full min-w-0 flex-wrap items-center gap-x-2 gap-y-1 px-3 py-1.5 hover:bg-muted/(--opacity-muted)"
+        className="flex w-full min-w-0 items-center gap-2 px-3 py-1.5 hover:bg-muted/(--opacity-muted)"
         onClick={toggle}
         data-testid="tool-row-header"
       >
         <button
           type="button"
-          className="flex min-w-0 max-w-full items-center gap-2 text-left"
+          className="flex min-w-0 max-w-full items-center gap-2 overflow-hidden text-left"
           aria-expanded={open}
         >
           <Wrench className="h-3 w-3 flex-shrink-0" />
@@ -434,6 +435,7 @@ function SingleToolInline({
               <ToolPayloadBlock source={tool.input} value={tool.input} />
             </div>
           )}
+          {review && <PermissionReviewDetail entry={review} />}
           {tool.result !== undefined && (
             <div>
               <div className={`mb-0.5 text-tiny uppercase opacity-60 ${isError ? "ave-mark-destructive" : ""}`}>{isError ? t("toolGroupCard.error") : t("toolGroupCard.result")}</div>
@@ -598,13 +600,13 @@ export const ToolGroupCard = memo(function ToolGroupCard({
               <div key={tool.toolUseId} ref={transcriptRow(control.calls?.[index])} data-transcript-row={control.calls?.[index]?.key} className="min-w-0 rounded border border-dashed/50">
                 {/* Same row contract as the single-tool header above. */}
                 <div
-                  className="flex w-full min-w-0 flex-wrap items-center gap-x-2 gap-y-1 px-2 py-1 hover:bg-muted/(--opacity-light)"
+                  className="flex w-full min-w-0 items-center gap-2 px-2 py-1 hover:bg-muted/(--opacity-light)"
                   onClick={() => control.view.toggleCall(control, index)}
                   data-testid="tool-row-header"
                 >
                   <button
                     type="button"
-                    className="flex min-w-0 max-w-full items-center gap-2 text-left"
+                    className="flex min-w-0 max-w-full items-center gap-2 overflow-hidden text-left"
                     aria-expanded={isExpanded}
                   >
                     <span className="min-w-0 truncate">{getToolCallLabel(tool.name, tool.input)}</span>
@@ -627,6 +629,7 @@ export const ToolGroupCard = memo(function ToolGroupCard({
                         <ToolPayloadBlock source={tool.input} value={tool.input} />
                       </div>
                     )}
+                    {review && <PermissionReviewDetail entry={review} />}
                     {tool.result !== undefined && (
                       <div>
                         <div className={`mb-0.5 text-tiny uppercase opacity-60 ${tool.status === "error" ? "ave-mark-destructive" : ""}`}>
