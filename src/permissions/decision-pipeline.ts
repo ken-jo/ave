@@ -47,7 +47,7 @@ export interface PermissionDecisionRequest {
   routineTurn?: true;
   automationPause?: { kind: "consecutive" | "total"; reason: string };
   // The canonical key is for policy matching. Envelope membership requires the native resolved runtimePath.
-  paths?: readonly { lexical: string; canonical: string; runtimePath?: string; effect: "read" | "write" }[];
+  paths?: readonly { lexical: string; canonical: string; runtimePath?: string; effect: "read" | "write"; newName?: string }[];
   admissionDenial?: { code: string; reason: string };
   /** A critical-delete floor names the root it deletes in target; its reason may be a sentence. */
   floor?: { code: PermissionFloorCode; reason: string; target?: string; /** Set on an other-principal floor that only the turn's own file reads raised. */ fromFileReads?: true; };
@@ -153,7 +153,7 @@ export function policyEvidence(r: PermissionDecisionRequest, projections = false
     insideEnvelope: hasUnattendedEnvelopeEvidence(r),
     nativeShell: isNativeShellRequest(r.tool),
     networkConnection: r.unattendedNetwork?.connection === true,
-    writePath: !!r.paths?.some(p => p.effect === "write"),
+    writePath: !r.onlyMakesFolders && !!r.paths?.some(p => p.effect === "write"),
     deny: rules?.deny !== undefined,
     ask: rules?.ask !== undefined,
     allow: rules?.allow !== undefined,
@@ -184,6 +184,7 @@ export function policyEvidence(r: PermissionDecisionRequest, projections = false
     sandbox: !!shell?.sandboxed,
     readOnly: !!shell?.readOnlyProven,
     unproven: !!shell?.unproven,
+    shellKnown: typeof shell?.destructive === "boolean",
     destructive: !!shell?.destructive,
     escalated: !!shell?.escalated,
     ordinaryHost: !!shell?.ordinaryHost,

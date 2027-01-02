@@ -1,11 +1,11 @@
 /** Append each run to its own JSONL path and preserve older runs indexed by board history; storage uses read-modify-write. */
-import type { WorkBoardStorage } from "./storage.js";
+import { openBoardLog, type BoardLogStorage, type WorkBoardStorage } from "./storage.js";
 import type { RunTranscriptEvent } from "../shared/work-board-types.js";
 import { parseJsonlLines } from "../lib/jsonl-record-file.js";
 
 export type { RunTranscriptEvent };
 
-export type TranscriptStorage = Pick<WorkBoardStorage, "readText" | "write" | "exists" | "mkdir">;
+export type TranscriptStorage = BoardLogStorage & Pick<WorkBoardStorage, "mkdir">;
 
 export const RUN_TRANSCRIPTS_DIRECTORY = "sessions";
 
@@ -29,8 +29,8 @@ export function createRunTranscript(
     async append(event) {
       const full: RunTranscriptEvent = { ...event, ts: event.ts ?? new Date(now()).toISOString() };
       const line = JSON.stringify(full) + "\n";
-      const prior = (await storage.exists(path)) ? await storage.readText(path) : "";
-      await storage.write(path, prior + line);
+      const log = await openBoardLog(storage, path);
+      await log.append(line);
     },
   };
 }

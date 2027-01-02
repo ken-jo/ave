@@ -72,7 +72,7 @@ import {
 } from "../../shared/keyboard-intent.js";
 import { ASK_USER_QUESTION_PENDING_CHANNEL, ASK_USER_QUESTION_RESPOND_CHANNEL, CHANNELS } from "../../contract/app-contract.js";
 import type { IpcDeps } from "../types.js";
-import { registerTranscriptHandlers, type PaneAdmission } from "./transcript.js";
+import { registerTranscriptHandlers } from "./transcript.js";
 import { sendToWebContents } from "../safe-send.js";
 import { type SurfaceRef, updateApprovalSurface } from "../../permissions/approval-surface-registry.js";
 import {
@@ -109,7 +109,7 @@ import {
   type ConversationStreamEventSink,
 } from "../handlers/chat-stream.js";
 import {
-  handleChatSend,
+  handleChatSend, type ChatSendContext, type ChatSendResult,
   handleChatSessions,
   handleChatGetHistory,
   handleChatSessionHistory,
@@ -131,6 +131,7 @@ import {
 import { createDlpSafeUuid } from "../../shared/dlp-safe-id.js";
 import { createConversationSurfaceRuntime } from "../../engine/conversation-surface-runtime.js";
 import { createSessionGoalRevival } from "../../main/session-goal-revival.js";
+import { stopTurnAndGoal } from "../../main/session-goal-store.js";
 import { ensureSuggestionsSession } from "../../main/suggestions-session.js";
 import { isSuggestionsSession } from "../../shared/suggestions-session.js";
 import type { ConversationSurfaceRuntime } from "../../engine/conversation-surface-runtime.js";
@@ -541,7 +542,7 @@ export interface ChatRegistration {
 /** A turn is answered when it settles, so only its own end or Stop bounds it. */
 const TURN_DEADLINE_MS = Number.MAX_SAFE_INTEGER;
 
-export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmission): ChatRegistration {
+export function registerChatHandlers(deps: IpcDeps): ChatRegistration {
   const {
     conversationLoop,
     settingsService,
@@ -847,6 +848,39 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
   });
   /** The paired computer whose tile this is: nothing in it runs as the person at this one. */
   const environmentOf = ({ place }: ChatGroupContext) => place?.sender && remoteEnvironmentOf(place.sender);
+  /** The user of a paired computer whose tile this is, or undefined for the person here; `null` once that user may send nothing any more. */
+  const remoteSpeakerIn = (group: ChatGroupContext) => {
+    const environment = environmentOf(group);
+    const remote = environment && remoteControllerAuthorityFor(environment.remoteUser);
+    if (!isRemoteControllerAuthorityCurrent(remote)) return null;
+    return environment && remote && { abortSignal: environment.ended, remoteControllerAuthority: bindRemoteControllerToSession(remote, group.loop.getSessionId()) };
+  };
+  /** The one way in which a text goes into a chat without a press of Send: what waited in its queue, and its goal. */
+  const sendInChat = (
+    group: ChatGroupContext,
+    payload: { input: string; inputOrigin?: "app-emitted"; sendRequestId?: string },
+    ctx: Pick<ChatSendContext, "keyboardIntent" | "queueAdmission" | "continuesGoal" | "trackStreamTurn">,
+  ): Promise<ChatSendResult> | undefined => {
+    const { loop, surfaceRuntime: { activity, timeline } } = group;
+    const speaker = remoteSpeakerIn(group);
+    if (speaker === null) return undefined;
+    return handleChatSend(group.deps, {
+      inputOrigin: speaker ? "tailnet-surface" : ctx.keyboardIntent ? "user-keyboard" : "queue-auto",
+      ...payload,
+      ...(ctx.keyboardIntent ? { userActivation: true } : {}),
+      expectedSessionId: loop.getSessionId(),
+    }, {
+      ...ctx,
+      ...speaker,
+      createStreamEventSink: (streamId, sendRequestId) => createPlatformConversationEventSink(timeline, {
+        conversationId: loop.getSessionId(),
+        turnId: createPlatformTurnId(streamId),
+        ...(sendRequestId === undefined ? {} : { sendRequestId }),
+      }),
+      allocateStreamId: activity.allocateStreamId,
+      onTurnSettled: activity.onTurnSettled,
+    });
+  };
   const registerGroupApprovalOwner = (group: ChatGroupContext): void => {
     if (!isGroupActive(group)) return;
     const contents = groupTargetContents(group.place?.sender ?? null);
@@ -926,7 +960,6 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
       record.seal = (reason) => {
         chatFrames.flush();
         activity.sealForRetirement();
-        pages.invalidate(record.document, record.tileId);
         for (const dispose of detach.splice(0)) dispose();
         const cancellation = new Error(reason);
         activity.abortActiveTurn(cancellation);
@@ -1007,24 +1040,18 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
         currentSessionId: () => loop.getSessionId(),
         // Released groups cannot revive goals for conversations no longer on screen.
         isAttached: () => {
-          return isGroupActive(context) && contentsOf(context) !== undefined;
+          return isGroupActive(context) && contentsOf(context) !== undefined && remoteSpeakerIn(context) !== null;
         },
         isBusy: () => surfaceRuntime.activity.isBusy(),
         hasActiveTurn: () => loop.hasActiveTurn(),
         tryTakeTurn: (body) => surfaceRuntime.activity.tryTrackTurn(body),
-        runTurn: async ({ input, displayText }) => {
-          const completion = deferTurnCompletion(buildGroupSink(turns.allocateStreamId()));
-          completion.publishAfterTurnSettles(surfaceRuntime.activity.onTurnSettled);
-          await runStreamedTurn(loop, input, completion.sink, {
-            settingsService,
-            // Autonomous continuation is host-authored and must retain non-keyboard provenance.
-            inputOrigin: "agent-message",
-            displayText,
-            // Host-started turns need an announced row because no surface echoed a bubble.
-            hostSubmitted: true,
-          });
+        runTurn: async ({ input, displayText }, signal) => {
+          // A continuation is a message of this chat like any other (owner answer 2027-01-02). The revival holds the lease of the turn already.
+          const result = await sendInChat(context, { input }, { continuesGoal: { displayText }, trackStreamTurn: (factory) => factory(signal) });
+          if (result && "ok" in result) throw new Error(result.error);
         },
       });
+      detach.push(surfaceRuntime.timeline.subscribe(({ event }) => revival.observe(event)).unsubscribe);
       detach.push(surfaceRuntime.activity.onIdle(revival.reviveIfDue));
       // Idle goal resume must explicitly start a turn; there is no prior turn to trigger revival.
       detach.push(deps.sessionGoalStore.onChange((sessionId) => {
@@ -1233,7 +1260,7 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
 
   /** Belongs to the conversation, not to its tile: what waits in it moves along. */
   const bindGroupInput = (group: ChatGroupContext): ConversationInputBinding => {
-    const { loop, surfaceRuntime: { activity, timeline } } = group;
+    const { loop, surfaceRuntime: { activity } } = group;
     const readiness = observeQueueReadiness(loop, group.deps, () => binding.reconcile());
     const binding = new ConversationInputBinding(() => loop.getSessionEpoch(), {
       getSessionId: () => loop.getSessionId(),
@@ -1249,27 +1276,14 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
       isTurnRunning: () => activity.activeTurn() !== null || loop.hasActiveTurn(),
       send: (claim, admission, finish, keyboardIntent) => {
         if (activity.isBusy() || loop.hasActiveTurn()) return false;
-        const environment = environmentOf(group);
-        const remote = environment && remoteControllerAuthorityFor(environment.remoteUser);
-        if (!isRemoteControllerAuthorityCurrent(remote)) return false;
         const source = queueAppSource(claim.rows);
         const text = formatQueueInject(claim.rows);
-        const result = handleChatSend(group.deps, {
+        const result = sendInChat(group, {
           input: source === undefined ? text : formatAppMessageEnvelope(text, source),
-          inputOrigin: source !== undefined ? "app-emitted" : remote ? "tailnet-surface" : keyboardIntent ? "user-keyboard" : "queue-auto",
-          ...(keyboardIntent ? { userActivation: true } : {}),
-          expectedSessionId: loop.getSessionId(),
+          ...(source === undefined ? {} : { inputOrigin: "app-emitted" as const }),
           sendRequestId: claim.requestId,
         }, {
-          keyboardIntent,
-          ...(environment && remote && { abortSignal: environment.ended, remoteControllerAuthority: bindRemoteControllerToSession(remote, loop.getSessionId()) }),
-          createStreamEventSink: (streamId, sendRequestId) => createPlatformConversationEventSink(timeline, {
-            conversationId: loop.getSessionId(),
-            turnId: createPlatformTurnId(streamId),
-            ...(sendRequestId === undefined ? {} : { sendRequestId }),
-          }),
-          allocateStreamId: activity.allocateStreamId,
-          onTurnSettled: activity.onTurnSettled,
+          ...(keyboardIntent ? { keyboardIntent } : {}),
           queueAdmission: source === undefined || admission.displayText === undefined ? admission : {
             ...admission, displayText: formatAppMessageEnvelope(admission.displayText, source),
           },
@@ -1284,6 +1298,7 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
             }
           }),
         });
+        if (!result) return false;
         // Parse refusals can return before acquiring the activity lease.
         void result.then(finish, finish);
         return true;
@@ -1350,7 +1365,7 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
   deps.approvalGate?.onConversationInputHoldChanged?.(() => {
     for (const group of chatGroupRuntimes(lifecycle?.active())) tellWaiting(group);
   });
-  const pages = registerTranscriptHandlers((event, id, channel) => {
+  registerTranscriptHandlers((event, id, channel) => {
     const address = captureGroupAddress(event, id, channel);
     const { document, label, sender } = address;
     const lookup = () => {
@@ -1363,33 +1378,10 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
     const current = () => address.isCurrent() && validateHostRendererSender(event) && isNativeGroupFrame(event)
       && mainWindowForContents(sender) === window && lookup() === group && contentsOf(group) === sender;
     return {
-      document, group: id, current,
-      notify(change) {
-        if (current()) event.senderFrame?.send(CHANNELS.transcript.changed, change);
-      },
-      admit({ sessionId, surface }) {
-        if (!current()) return;
-        if (surface.kind === "pane") return paneAdmission?.(window.id, surface.tabId, sessionId);
-        const { loop, surfaceRuntime } = group;
-        if (surface.kind === "child") {
-          if (surface.scope === "active" && (loop.isSessionTransitioning() || loop.getSessionId() !== surface.originSessionId)) return;
-          const repository = deps.getSubAgentRunner?.()?.childTranscriptRepository(surface.originSessionId, sessionId);
-          if (repository) return { repository, active: false };
-          return;
-        }
-        const repository = memoryManager.sessions;
-        if (surface.kind === "saved") return { repository, active: false };
-        if (loop.isSessionTransitioning() || loop.getSessionId() !== sessionId) return;
-        if (surface.kind === "checkpoint") {
-          const checkpoint = loop.enterViewMode(surface.compactNum);
-          if (!checkpoint || !Number.isSafeInteger(checkpoint.messageIndexAtCreation) || checkpoint.messageIndexAtCreation < 0) return;
-          return { repository, active: false, limit: checkpoint.messageIndexAtCreation };
-        }
-        return { repository, active: loop.hasActiveTurn(), timeline: surfaceRuntime.timeline };
-      },
+      document,
+      admit: sessionId => current() && !group.loop.isSessionTransitioning() && group.loop.getSessionId() === sessionId,
     };
   });
-  settingsService?.onChanged?.("privacy", () => pages.invalidate());
   const conversationSurfaceRuntime = mainGroup.surfaceRuntime;
   const buildSink = mainGroup.buildSink;
 
@@ -1429,8 +1421,6 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
     const owner = ownerOf(e.sender);
     const rendererId = chatGroupId.trim();
     const id = scopedGroupKey(owner, rendererId);
-    const pageDocument = rendererDocuments.get(e.sender);
-    if (pageDocument) pages.invalidate(pageDocument.signal, rendererId);
     const document = watchRendererLifetime(e.sender);
     const group = groupInTile({ document, id: rendererId, label: id });
     if (group === mainGroup) {
@@ -1461,7 +1451,6 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
 
   /** A tile learns that the conversation in it changed: it shows the one that arrived, or names who has the one that left. */
   const tellTile = (place: TilePlace, change: Omit<ChatGroupMoved, "chatGroupId">): void => {
-    if (place.document) pages.invalidate(place.document, place.tileId);
     sendToWebContents(groupTargetContents(place.sender ?? null), CHANNELS.chat.groupMoved, { chatGroupId: place.tileId, ...change } satisfies ChatGroupMoved, log);
   };
   /**
@@ -1739,18 +1728,12 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
   const cancelTurn = desktopCalls.request("main", "turn/cancel", async ({ loop }) => {
     const group = groupAt(loop);
     group.inputQueue?.pauseForStop();
-    // Pause the goal on Stop so it cannot immediately revive; retain the goal for explicit resume.
-    const goalSessionId = group.loop.getSessionId();
-    const pausingGoal = deps.sessionGoalStore?.get(goalSessionId)?.status === "running";
-    const admission = pausingGoal ? group.surfaceRuntime.activity.beginSessionTransitionAdmission() : null;
-    // Latch Stop before asynchronous goal persistence; hold admission so goal revival cannot race the pause.
-    group.loop.cancelSuggestedReplies?.();
-    group.surfaceRuntime.activity.abortActiveTurn();
-    try {
-      if (pausingGoal) await deps.sessionGoalStore!.pause(goalSessionId);
-      await interruptActiveTurn(group);
-      return null;
-    } finally { admission?.release(); }
+    await stopTurnAndGoal(deps.sessionGoalStore, group.loop.getSessionId(), group.surfaceRuntime.activity, () => {
+      group.loop.cancelSuggestedReplies?.();
+      group.surfaceRuntime.activity.abortActiveTurn();
+      return true;
+    }, () => interruptActiveTurn(group));
+    return null;
   });
 
   const listShells = groupCommand("chat.listShellTasks", ({ loop }, { expected, output }: { expected: unknown; output: string | null }) => {

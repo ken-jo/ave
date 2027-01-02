@@ -2,7 +2,7 @@
 import { compileHookMatcher, HookMatcherError, type DiscoveredHook } from "./hook-discovery.js";
 import { hookEventSupportsMatcher } from "./hook-contract.js";
 import type { HookConfigEntry } from "./hook-config.js";
-import type { HookEvent } from "./script-hook-types.js";
+import { BLOCKING_HOOK_EVENTS, type HookEvent } from "./script-hook-types.js";
 import type { HttpHookDefinition } from "./http-hook-runner.js";
 import type { HookSourceKind } from "./hook-source-policy.js";
 
@@ -28,6 +28,8 @@ interface BaseHookRegistryEntry {
   matchesSubject: (subject: string) => boolean;
   // Inert guard: refuses the event without executing a command.
   matcherError?: string;
+  // Inert guard: refuses a call the matcher fits, without executing a command, until the hook is confirmed.
+  unconfirmed?: string;
   // Nonempty argv.
   command: string[];
   configDir?: string;
@@ -83,6 +85,7 @@ function fromDiscoveredHook(hook: DiscoveredHook): ShHookRegistryEntry {
     ...matcherFields(hook.hookType, hook.matcher, hook.path),
     ...(hook.matcher !== undefined ? { matcher: hook.matcher } : {}),
     command: [hook.path],
+    ...(hook.unconfirmed ? { unconfirmed: hook.unconfirmed } : {}),
     ...(hook.hookSource ? { hookSource: hook.hookSource } : {}),
     ...(hook.validateTrust ? { validateTrust: hook.validateTrust } : {}),
     reviewedHash: hook.sha256,
@@ -98,6 +101,7 @@ function fromConfigEntry(entry: HookConfigEntry): ConfigHookRegistryEntry {
     ...matcherFields(entry.event, entry.matcher, entry.configPath ?? `hooks.json:${entry.id}`, entry.matcherError),
     ...(entry.matcher !== undefined ? { matcher: entry.matcher } : {}),
     command: entry.command,
+    ...(entry.unconfirmed ? { unconfirmed: entry.unconfirmed } : {}),
     ...(entry.configDir ? { configDir: entry.configDir } : {}),
     ...(entry.fileDependencies ? { fileDependencies: entry.fileDependencies } : {}),
     ...(entry.handlerType ? { handlerType: entry.handlerType, http: entry.http } : {}),
@@ -110,19 +114,20 @@ function fromConfigEntry(entry: HookConfigEntry): ConfigHookRegistryEntry {
   };
 }
 
-// Invalid matchers become inert denial guards for pre/perm and are refused for other events; registry construction performs no I/O or input mutation.
+// Invalid matchers and unconfirmed hooks become inert denial guards for the blocking events and are skipped for other events; registry construction performs no I/O or input mutation.
 export function buildHookRegistry(
   shHooks: readonly DiscoveredHook[],
   configEntries: readonly HookConfigEntry[],
 ): HookRegistryEntry[] {
   const registry: HookRegistryEntry[] = [];
+  const admitted = (entry: HookRegistryEntry) => !(entry.matcherError || entry.unconfirmed) || (BLOCKING_HOOK_EVENTS as readonly HookEvent[]).includes(entry.event);
   for (const hook of shHooks) {
     const entry = fromDiscoveredHook(hook);
-    if (!entry.matcherError || entry.event === "pre" || entry.event === "perm") registry.push(entry);
+    if (admitted(entry)) registry.push(entry);
   }
   for (const entry of configEntries) {
     const normalized = fromConfigEntry(entry);
-    if (!normalized.matcherError || normalized.event === "pre" || normalized.event === "perm") registry.push(normalized);
+    if (admitted(normalized)) registry.push(normalized);
   }
   return registry;
 }

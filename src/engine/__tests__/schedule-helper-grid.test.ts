@@ -104,7 +104,7 @@ async function answer(place: Place, who: Who, mode: "strict" | "allow", before: 
   const { sessionId } = loop;
   const policy: TurnExtensionPolicy = { allowExternalHooks: true, ...(unseen || place === "chat not open" ? { withholdSessionAuthority: true, autonomousHostCommands: true } : {}),
     ...(place === "nobody there" || place === "chat not open" ? { routineProjectApprovalSessionId: sessionId } : {}) };
-  const options: RunTurnOptions = place === "own message" ? userKeyboardTurn() : place === "continued goal" ? { inputOrigin: "agent-message" } : headless ? { inputOrigin: "plugin-emitted" }
+  const options: RunTurnOptions = place === "own message" ? userKeyboardTurn() : place === "continued goal" ? { inputOrigin: "queue-auto", continuesGoal: true } : headless ? { inputOrigin: "plugin-emitted" }
     : { ...(unseen ? {} : { watchedSchedule: true }), inputOrigin: "agent-message", routineScope: { pluginIds: { mode: "deny-all" }, forcedPluginIds: [], directories: [] } };
   await turnExtensionPolicyContext.run(policy, () => withCodeCheckpoint({ sessionId, messageId: randomUUID() }, () => loop.runTurn("do it", undefined, undefined, options)));
   letGo();
@@ -131,12 +131,9 @@ const TABLE: Record<Action, readonly [nobody: string, later: string, shown: stri
   "read an outside file": ["?R ?R ??", "RR AR AA", "RR AR AA"],
   "change an outside file": ["?X ?X ??", "AA AA AA", "AR AR AA"],
 };
-/** The words of such a turn are not the person's, so it asks for everything. Its helper asks as after content from outside.
- * The cards for reading a project file after a file was read are the turn's own. */
-const CONTINUED: Partial<Record<Action, string>> = { "read a project file": "RR AA AA", "isolated command Ave knows": "AR AR AR" };
 
 it.each((Object.keys(TABLE) as Action[]).flatMap((action) => PLACES.map((place) => [action, place, (NOBODY as readonly string[]).includes(place) ? TABLE[action][0]
-  : place === "window opened later" ? TABLE[action][1] : place === "continued goal" ? CONTINUED[action] ?? "AA AA AA" : TABLE[action][2]] as const)))("%s, %s", async (action, place, cell) => {
+  : place === "window opened later" ? TABLE[action][1] : TABLE[action][2]] as const)))("%s, %s", async (action, place, cell) => {
   for (const who of ["helper", "late helper"] as const) {
     const histories: string[] = [];
     for (const before of HISTORIES) {
@@ -150,7 +147,7 @@ it.each((Object.keys(TABLE) as Action[]).flatMap((action) => PLACES.map((place) 
 
 const ORDER = { X: 0, A: 1, R: 2 };
 it.each(Object.keys(TABLE) as Action[])("the helper never does more than the run itself: %s", async (action) => {
-  for (const place of PLACES) for (const before of place === "continued goal" && action in CONTINUED ? [] : [[], [READ]]) {
+  for (const place of PLACES) for (const before of [[], [READ]]) {
     const [run, helper] = [await answer(place, "run", "allow", before, action), await answer(place, "helper", "allow", before, action)] as (keyof typeof ORDER)[];
     expect(ORDER[helper], `${place}: run ${run}, helper ${helper}`).toBeLessThanOrEqual(ORDER[run]);
   }

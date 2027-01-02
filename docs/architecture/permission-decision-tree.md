@@ -166,11 +166,12 @@ Template stages that a schedule started have [their own rules](#templates-and-sc
 
 - **What counts as reading a file**: `read_file` and `grep_files`. So does a command that reads a secret file (`cat .env`, owner answer 2027-01-01); what any other command prints does not count.
 - **Files** (2026-12-24): "사용자가 보낸 대화나 본인 컴퓨터가 맡긴 일에서는 파일을 읽었다는 이유만으로 다시 묻지 않는다. 작업 폴더 안의 되돌릴 수 있는 파일 수정과 격리된 명령은 읽기 전과 같은 규칙을 따른다. 웹, 외부 도구, 다른 에이전트에서 온 내용이 섞인 차례와 보호 파일, 폴더 밖, 네트워크, 격리되지 않은 셸은 지금처럼 묻는다."
-- **Isolated project work** is out of that last sentence (2026-12-31, "묻지 않기"), and so is, in Allow or with nobody there for a schedule whose files switch is on, a restorable edit in the project (owner answers 2027-01-01). Deleting, moving and copying with the file tools counts as an edit; what cannot be restored still asks. A command that only makes a new folder inside the project goes on in Allow, and with nobody there where the mode runs it.
+- **Isolated project work** is out of that last sentence (2026-12-31, "묻지 않기"), also after pasted text or an attachment in the person's own message, and so is, in Allow or with nobody there for a schedule whose files switch is on, a restorable edit in the project (owner answers 2027-01-01). Deleting, moving and copying with the file tools counts as an edit; what cannot be restored still asks. A command that only makes a new folder inside the project goes on in Allow, and with nobody there where the mode runs it.
 - **Allow** (2026-12-24): "허용 모드에서는 파일을 읽었다는 이유만으로 묻거나 거부하지 않는다. 사람이 없는 실행과 격리되지 않은 명령도 읽기 전과 같은 규칙을 따른다. 웹, 외부 도구, 다른 에이전트에서 온 내용이 섞인 차례와 보호 파일은 지금처럼 다룬다."
 - **Allow, project work** (2026-12-31): "허용 모드에서도 웹이나 확장, 다른 에이전트의 내용을 읽은 뒤 격리된 프로젝트 작업은 기본 모드와 같게 묻지 않는다."
 - **Outside the folder** (2026-12-24): "파일을 읽은 뒤 작업 폴더 밖의 파일을 고칠 때 묻는 카드에서도 '이번 대화 동안 허용'을 고를 수 있다." Not for a deletion, a protected or a secret file.
 - **Messages of another agent**: in a turn that one started or joined, project work asks once too.
+- **Goals** (owner answer 2027-01-02): a turn that goes on with a goal is judged as a message of the conversation it belongs to.
 
 ### Commands in isolation
 

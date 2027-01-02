@@ -213,13 +213,18 @@ fn descriptor_json(
     Some(output)
 }
 
-fn token_json() -> Option<String> {
-    let token = security::context()?;
-    Some(format!(
+fn token_json(token: &security::TokenContext) -> String {
+    format!(
         r#","currentUserSid":{},"elevated":{}"#,
         json(&token.user),
         token.elevated
-    ))
+    )
+}
+
+fn push_default_owner(row: &mut String, owner: Option<bool>) {
+    if let Some(value) = owner {
+        write!(row, r#","defaultOwnerIsUser":{value}"#).unwrap();
+    }
 }
 
 fn content_json(file: Raw) -> Result<String, u8> {
@@ -387,7 +392,10 @@ fn dacl_rows(args: &[Vec<u16>], input: &mut impl Read) -> Result<String, u8> {
         }
         operands
     };
-    let context = token_json().ok_or(4_u8)?;
+    // Boot reads its root alone with --access. Other snapshots keep their old shape.
+    let root_access = access && account_names && !parent && !content && paths.len() == 1;
+    let token = security::context(root_access).ok_or(4_u8)?;
+    let context = token_json(&token);
     let mut output = String::from("[");
     // Account names are looked up once per SID within this request only; the cache ends with it.
     let mut account_cache = account_names.then(BTreeMap::new);
@@ -406,6 +414,9 @@ fn dacl_rows(args: &[Vec<u16>], input: &mut impl Read) -> Result<String, u8> {
         row.push_str(&context);
         let mut bytes = "null".into();
         if facts.exists == Some(true) {
+            if facts.tag.attributes & (DIRECTORY | REPARSE) == DIRECTORY {
+                push_default_owner(&mut row, token.default_owner_is_user);
+            }
             if access
                 && facts.tag.attributes & (DIRECTORY | REPARSE) == 0
                 && facts.legacy.links != 1
@@ -635,6 +646,19 @@ pub fn deny(args: &[Vec<u16>]) -> u8 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn default_owner_evidence_never_serializes_an_unknown_as_false() {
+        for (owner, expected) in [
+            (None, ""),
+            (Some(false), r#","defaultOwnerIsUser":false"#),
+            (Some(true), r#","defaultOwnerIsUser":true"#),
+        ] {
+            let mut row = String::new();
+            push_default_owner(&mut row, owner);
+            assert_eq!(row, expected);
+        }
+    }
 
     fn frame(path: &[u8]) -> Vec<u8> {
         let length = path.len() as u32;
