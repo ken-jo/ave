@@ -1534,6 +1534,14 @@ describe("SessionRepository", () => {
       const snapshot = join(folder, "1.jsonl");
       mkdirSync(folder, { recursive: true });
       writeFileSync(snapshot, "original");
+      const artifacts = join(dir, "sessions", id);
+      const diffs = join(dir, "diff-cache", id);
+      const held = join(dir, "safety-filter", createHash("sha256").update(id).digest("hex").slice(0, 32));
+      for (const path of [artifacts, diffs, held]) mkdirSync(path, { recursive: true });
+      const journal = join(artifacts, "turn-inflight.json");
+      const diff = join(diffs, "tool.json");
+      const record = join(held, "12345678-1234-1234-1234-123456789abc.json");
+      for (const path of [journal, diff, record]) writeFileSync(path, "retained");
       const transfer = join(checkpoints, `${id}.transfer`);
       const metadata = join(dir, "sessions", `${id}.meta.json`);
       const marker = join(dir, "sessions", `.${id}.deleted`);
@@ -1557,13 +1565,15 @@ describe("SessionRepository", () => {
           }
           return "C";
         }
-        expect([fields[0], fields[4], fields.length]).toEqual(["session-delete-v2", id, 11]);
-        for (const index of [5, 7, 8, 9, 10]) expect(fields[index]).toMatch(/^0x[\da-f]{16}:0x[\da-f]{32}:0x[\da-f]{16}$/u);
+        expect([fields[0], fields[4], fields.length]).toEqual(["session-delete-v2", id, 17]);
+        for (const index of [5, 7, 8, 9, 10, 11, 12, 14, 16]) expect(fields[index]).toMatch(/^0x[\da-f]{16}:0x[\da-f]{32}:0x[\da-f]{16}$/u);
+        for (const index of [6, 13, 15]) expect(fields[index]).toMatch(/^0x[\da-f]{16}:0x[\da-f]{32}$/u);
+        for (const path of [journal, diff, record]) expect(readFileSync(path, "utf8")).toBe("retained");
         expect(readFileSync(snapshot, "utf8")).toBe("original");
         expect(readFileSync(marker, "utf8")).toBe("true\n");
         if (phase === "refuse") throw new Error("refused");
         grant();
-        for (const path of [folder, transfer, metadata, target]) renameSync(path, `${path}.removed`);
+        for (const path of [diffs, held, folder, artifacts, transfer, metadata, target]) renameSync(path, `${path}.removed`);
         if (phase === "lost receipt") throw new Error("lost");
         return "C";
       });
@@ -1577,7 +1587,7 @@ describe("SessionRepository", () => {
         : ["session-marker-v1", "session-delete-v2"]);
       if (phase === "refuse") expect(requests[2][6]).toBe(requests[1][5]);
       expect(existsSync(marker)).toBe(phase !== "refuse");
-      for (const path of [snapshot, transfer, metadata, target]) expect(existsSync(path)).toBe(phase === "refuse");
+      for (const path of [journal, diff, record, snapshot, transfer, metadata, target]) expect(existsSync(path)).toBe(phase === "refuse");
     });
 
     it.runIf(process.platform === "win32")("rejects a checkpoint junction before deleting any artifacts", async () => {

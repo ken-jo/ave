@@ -11,7 +11,7 @@ import { stripStagedEnvelopeTags } from "../shared/staged-origins.js";
 import { readBoundedTextWindow } from "../shared/bounded-tool-output.js";
 import { ToolOutputArtifactStore } from "./tool-output-artifact-store.js";
 import { deleteCodeCheckpoints } from "./code-checkpoints.js";
-import { deleteHeldResults } from "./held-results.js";
+import { deleteHeldResults, forgetHeldResults } from "./held-results.js";
 import { MAX_TOOL_RESULT_ARTIFACT_BYTES, MAX_TOOL_OUTPUT_PREVIEW_CHARS, normalizeToolOutputArtifactInfo, type ToolOutputCapture, type ToolOutputArtifactInfo } from "../shared/tool-output-artifact.js";
 import { isValidSessionId, SESSION_ID_NAMESPACE_KINDS } from "../shared/session-id.js";
 import type { BackgroundShellHandle, BackgroundShellRecovery } from "../shared/shell-tasks.js";
@@ -3820,15 +3820,19 @@ export class SessionRepository {
     await withFileLock(this.sessionMetadataLockPath(sessionId), async () => {
       const removeFiles = this.prepareSessionDeletion(sessionId);
       await deleteCodeCheckpoints(sessionId);
-      await deleteHeldResults(sessionId);
-      const removeFolder = (dir: string) => platformHost.retryTransientLock(() => rm(dir, { recursive: true, force: true }), 3);
-      await removeFolder(join(this.sessionsDir, sessionId));
-      if (!removeFiles) await removeFolder(join(this.checkpointsDir, sessionId));
-      await removeFolder(join(this.aveDir, "diff-cache", sessionId));
+      if (!removeFiles) {
+        await deleteHeldResults(sessionId);
+        for (const dir of [join(this.sessionsDir, sessionId), join(this.checkpointsDir, sessionId), join(this.aveDir, "diff-cache", sessionId)]) {
+          await platformHost.retryTransientLock(() => rm(dir, { recursive: true, force: true }), 3);
+        }
+      }
       await this.deleteSessionSearchSource(sessionId, async () => {
         const transcript = join(this.sessionsDir, `${sessionId}.jsonl`);
-        if (removeFiles) await removeFiles();
-        else {
+        if (removeFiles) {
+          // Keep delivery suppression across refusals and uncertain commits.
+          await removeFiles();
+          forgetHeldResults(sessionId);
+        } else {
           unlinkIfPresent(join(this.checkpointsDir, `${sessionId}.transfer`));
           unlinkIfPresent(join(this.sessionsDir, `${sessionId}.meta.json`));
           // Recovery uses the transcript as the commit point for artifact removal.

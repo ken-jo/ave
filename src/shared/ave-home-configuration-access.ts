@@ -497,10 +497,19 @@ export function bindWindowsSessionDeletion(home: string, sessionId: string) {
   if (!parent) throw new Error("Unverified session deletion");
   // Seal the folder before any other artifact cleanup awaits. Absence is a precondition too.
   const folder = directory ? journalDirectory(join(checkpoints, sessionId), true) : "";
+  const artifacts = join(sessions, sessionId);
+  const data = journalDirectory(artifacts, true);
+  const sidecars = (root: string, name: string) => {
+    const key = journalDirectory(root);
+    return [key, key ? journalDirectory(join(root, name), true) : ""];
+  };
   const message = ["session-delete-v2", seal.sid, seal.rootIdentity, parent, sessionId,
     regularIdentity(join(sessions, `.${sessionId}.deleted`)), directory,
     directory ? regularIdentity(join(checkpoints, `${sessionId}.transfer`)) : "",
     regularIdentity(join(sessions, `${sessionId}.meta.json`)), regularIdentity(transcript), folder,
+    data, data ? regularIdentity(join(artifacts, "turn-inflight.json")) : "",
+    ...sidecars(join(home, "diff-cache"), sessionId),
+    ...sidecars(join(home, "safety-filter"), createHash("sha256").update(sessionId).digest("hex").slice(0, 32)),
   ].join("\n");
   return () => publish(transcript, "", () => message);
 }
