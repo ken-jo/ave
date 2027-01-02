@@ -43,7 +43,7 @@ export function RetiredProviderNotice({
         variant="outline"
         size="sm"
         onClick={onChooseProvider}
-        className="h-auto shrink-0 px-2 py-0.5 text-micro"
+        className="shrink-0"
         data-testid="retired-provider-notice-action"
       >
         {retiredModel ? t("app.retiredModelNoticeAction") : t("app.retiredProviderNoticeAction")}
@@ -89,17 +89,15 @@ export function DeprecatedModelNotice({
           variant="outline"
           size="sm"
           onClick={onChooseModel}
-          className="h-auto px-2 py-0.5 text-micro"
           data-testid="deprecated-model-notice-action"
         >
           {t("app.retiredModelNoticeAction")}
         </Button>
         <Button
           variant="ghost"
-          size="sm"
+          size="icon-sm"
           onClick={onDismiss}
           aria-label={t("app.deprecatedModelNoticeDismiss")}
-          className="h-auto p-1"
           data-testid="deprecated-model-notice-dismiss"
         >
           ✕

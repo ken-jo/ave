@@ -32,7 +32,7 @@ export function HtmlPreview({ payload, toolUseId, sessionId, justFinished }: {
         </Button>
       </div>
       {payload.warnings && payload.warnings.length > 0 && (
-        <div className="border-t px-2 py-1 text-tiny text-warning">
+        <div className="border-t px-2 py-1 text-tiny ave-mark-warning">
           {t("htmlPreview.sanitizedPrefix")}{payload.warnings.join(", ")}
         </div>
       )}

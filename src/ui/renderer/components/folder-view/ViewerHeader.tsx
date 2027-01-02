@@ -56,7 +56,7 @@ export function ViewerHeader({ entry, subtitle, actions, wideLead, back }: {
     actionArea = (
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
-          <Button type="button" size="icon-xs" variant="ghost" aria-label={t("folderView.moreActions")} title={t("folderView.moreActions")}
+          <Button type="button" size="icon-sm" variant="ghost" aria-label={t("folderView.moreActions")} title={t("folderView.moreActions")}
             data-testid="folder-viewer-more" className="shrink-0">
             <Ellipsis aria-hidden="true" className="h-3.5 w-3.5" />
           </Button>
@@ -81,7 +81,7 @@ export function ViewerHeader({ entry, subtitle, actions, wideLead, back }: {
             <action.icon aria-hidden="true" className="h-3.5 w-3.5" />{action.label}
           </Button>
         ) : (
-          <Button key={action.id} type="button" size="icon-xs" variant="ghost" disabled={action.disabled}
+          <Button key={action.id} type="button" size="icon-sm" variant="ghost" disabled={action.disabled}
             onClick={action.onSelect} aria-label={action.label} title={action.label}
             data-testid={`folder-viewer-action-${action.id}`}>
             <action.icon aria-hidden="true" className="h-3.5 w-3.5" />

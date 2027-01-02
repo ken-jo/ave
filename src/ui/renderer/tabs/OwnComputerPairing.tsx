@@ -162,10 +162,10 @@ function AnswerCard({ testId, title, labels: [allowKey, declineKey] = ["ownCompu
       <div className="grid gap-3 px-3.5 py-3 text-body-sm">
         {children}
         <div className="flex gap-2">
-          <Button type="button" size="sm" disabled={busy} onClick={() => { void answer(onAllow); }}>
+          <Button type="button" disabled={busy} onClick={() => { void answer(onAllow); }}>
             {t(allowKey)}
           </Button>
-          <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => { void answer(onDecline); }}>{t(declineKey)}</Button>
+          <Button type="button" variant="outline" disabled={busy} onClick={() => { void answer(onDecline); }}>{t(declineKey)}</Button>
         </div>
       </div>
     </section>

@@ -9,7 +9,7 @@ useConfigurationOwner();
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { setProcessPlatform } from "../../__tests__/support/process-platform.js";
 import { lstat, mkdir, open } from "node:fs/promises";
-import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, parse, resolve } from "node:path";
 import { useTempDirs } from "../../__tests__/test-helpers.js";
 import { tmpdir } from "node:os";
@@ -488,6 +488,19 @@ describe("policy-store", () => {
 
     const saved = await savePolicy({ requireExplicitApproval: false }, USER_PATH, ADMIN_PATH);
     expect(saved.requireExplicitApproval).toBe(false);
+    const copies = readdirSync(dirname(USER_PATH)).filter((name) => name.includes(".damaged-"));
+    expect(copies.map((name) => readFileSync(join(dirname(USER_PATH), name), "utf8"))).toEqual(["not-valid-json"]);
+  });
+
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)("saves nothing while the user policy is there but cannot be read", async () => {
+    const before = JSON.stringify(makeTestPolicy({ managed: false }));
+    files[USER_PATH] = before;
+    chmodSync(USER_PATH, 0);
+    try {
+      await expect(savePolicy({ requireExplicitApproval: false }, USER_PATH, ADMIN_PATH)).rejects.toThrow();
+    } finally { chmodSync(USER_PATH, 0o600); }
+    expect(readFileSync(USER_PATH, "utf8")).toBe(before);
+    expect(readdirSync(dirname(USER_PATH)).filter((name) => name.includes(".damaged-"))).toEqual([]);
   });
 
   it("a managed admin policy that leaves approval unstated preserves an explicit user false", async () => {

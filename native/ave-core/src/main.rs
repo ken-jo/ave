@@ -2,7 +2,7 @@
 #[cfg(windows)]
 mod journal;
 mod owner;
-#[cfg(windows)]
+#[cfg(any(windows, test))]
 mod policy;
 mod protocol;
 #[cfg(windows)]

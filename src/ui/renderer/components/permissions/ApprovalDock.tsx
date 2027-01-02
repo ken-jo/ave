@@ -2,6 +2,7 @@ import { chatSurface } from "../chat-surface.js";
 import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { canonicalStringify } from "../../../../shared/canonical-json.js";
 import { useTranslation } from "../../../../i18n/react.js";
+import { formatLocalClock, formatMediumDateTime } from "../../../../shared/format-time.js";
 import type { ApprovalDecisionExtras } from "../../hooks/use-approval.js";
 import type { ReviewerSuggestion } from "../../hooks/use-permission-signals.js";
 import type { ApprovalChoice, ApprovalRequest } from "../../types.js";
@@ -12,10 +13,13 @@ import { approvalAction } from "./approval-action.js";
 import { ToolApprovalContent } from "../ToolApprovalContent.js";
 import { FLOATING_LANE_ITEM_WIDTH } from "../FloatingRightLane.js";
 import { MODAL_DIALOG_SELECTOR, TEST_IDS, testIdSelector } from "../../../../shared/test-ids.js";
-import { resolveConversationTitle } from "../../../../shared/conversation-title.js";
+import { isIdStandInTitle, resolveConversationTitle } from "../../../../shared/conversation-title.js";
 
 const APPROVAL_ARMING_DELAY_MS = 500;
 const APPROVAL_PANEL_SELECTOR = '[data-testid="tool-approval-panel"]';
+// The dock, or the card in it, takes the keyboard focus by itself when a request comes, so that the answer keys work. A box
+// the person did not move to must not look chosen: neither draws the focus outline. The controls inside keep theirs.
+const SELF_FOCUSED = "outline-none [&_[data-testid=tool-approval-panel]]:outline-none";
 
 function isTextField(element: Element): boolean {
   if (element instanceof HTMLInputElement) {
@@ -83,9 +87,9 @@ export function CoveredConversationApprovalDock({
   conversation: Parameters<typeof resolveConversationTitle>[0];
 }) {
   const { t } = useTranslation();
-  return <ApprovalDock {...props} conversationLabel={t("approvalAttribution.paneConversation", {
-    title: resolveConversationTitle(conversation, t),
-  })} />;
+  const title = resolveConversationTitle(conversation, t);
+  return <ApprovalDock {...props} conversationLabel={t("approvalAttribution.paneConversation", { title })}
+    {...(isIdStandInTitle(conversation.sessionId, title) ? {} : { conversationTitle: title })} />;
 }
 
 export interface ApprovalDockProps {
@@ -93,6 +97,10 @@ export interface ApprovalDockProps {
   queue: readonly ApprovalRequest[];
   /** What the card calls the conversation that asked; the tile's title, not its id. */
   conversationLabel: string;
+  /** The title of the conversation or work item that asked, when the surface has one; the review details name it by this. */
+  conversationTitle?: string;
+  /** For a conversation without a title that no surface holds: the app's sentence of when it started. */
+  conversationStarted?: string;
   /** Return to the conversation while another surface covers its pane. */
   onOpenConversation?: () => void;
   proposedChoice?: ApprovalChoice | null;
@@ -329,6 +337,7 @@ function focusPendingQuestion(scope: HTMLElement | null): boolean {
 export const ApprovalDock = memo(function ApprovalDock({
   queue,
   conversationLabel,
+  conversationTitle,
   onOpenConversation,
   proposedChoice = null,
   onDecide,
@@ -517,7 +526,7 @@ export const ApprovalDock = memo(function ApprovalDock({
       {...approvalKeyboard}
       tabIndex={-1}
       data-pip-reservation
-      className={`${chatSurface({ elevation: "signal", shape: "composer" })} pointer-events-auto absolute z-40 mx-auto flex min-w-0 max-w-[calc(var(--reading-column-max)-1.5rem)] flex-col overflow-x-hidden overflow-y-auto overscroll-contain text-input-bar-foreground`}
+      className={`${chatSurface({ elevation: "signal", shape: "composer" })} pointer-events-auto absolute z-40 mx-auto flex min-w-0 max-w-[calc(var(--reading-column-max)-1.5rem)] flex-col overflow-x-hidden overflow-y-auto overscroll-contain text-input-bar-foreground ${SELF_FOCUSED}`}
       style={{
         left: laneInsets === null ? "max(0.75rem, env(safe-area-inset-left, 0px))" : `${laneInsets.left}px`,
         right: laneInsets === null ? "max(0.75rem, env(safe-area-inset-right, 0px))" : `${laneInsets.right}px`,
@@ -580,6 +589,7 @@ export const ApprovalDock = memo(function ApprovalDock({
         open
         request={request}
         conversationLabel={conversationLabel}
+        {...(conversationTitle === undefined ? {} : { conversationTitle })}
         pendingCount={queue.length}
         onDecide={decide}
         onOpenPermanentDeny={onOpenPermanentDeny}
@@ -617,6 +627,8 @@ export function ApprovalRequestStatus({ queue }: Pick<ApprovalDockProps, "queue"
 export function ApprovalLaneCard({
   queue,
   conversationLabel,
+  conversationTitle,
+  conversationStarted,
   proposedChoice = null,
   onDecide,
   onOpenPermanentDeny,
@@ -637,7 +649,7 @@ export function ApprovalLaneCard({
   return (
     <section
       ref={cardScrollRef}
-      className={`${chatSurface({ elevation: "signal" })} pointer-events-auto flex ${FLOATING_LANE_ITEM_WIDTH} max-h-[min(100%,60dvh,28rem)] min-w-0 flex-col overflow-x-hidden overflow-y-auto overscroll-contain @max-[14rem]:max-h-[min(60dvh,28rem)] text-input-bar-foreground`}
+      className={`${chatSurface({ elevation: "signal" })} pointer-events-auto flex ${FLOATING_LANE_ITEM_WIDTH} max-h-[min(100%,60dvh,28rem)] min-w-0 flex-col overflow-x-hidden overflow-y-auto overscroll-contain @max-[14rem]:max-h-[min(60dvh,28rem)] text-input-bar-foreground ${SELF_FOCUSED}`}
       {...approvalKeyboard}
       data-testid={TEST_IDS.approvalLaneCard}
       data-signal="approval"
@@ -671,6 +683,8 @@ export function ApprovalLaneCard({
         open
         request={request}
         conversationLabel={conversationLabel}
+        {...(conversationTitle === undefined ? {} : { conversationTitle })}
+        {...(conversationStarted === undefined ? {} : { conversationStarted })}
         pendingCount={queue.length}
         onDecide={(choice, pattern, extras) => {
           if (interactionLocked) return;
@@ -685,6 +699,67 @@ export function ApprovalLaneCard({
       />
     </section>
   );
+}
+
+/**
+ * How the review details name a conversation that no surface holds: by its title; without one, by when it started (a
+ * scheduled run's start, or the time of the conversation's first message); else by nothing, and the card's label stands.
+ */
+export function unheldConversationName(
+  request: Pick<ApprovalRequest, "sessionId">,
+  row: { id: string; title: string; routineFiredAt?: string; startedAt?: number } | undefined,
+  t: (key: string, params?: Record<string, string | number>) => string,
+  locale: string,
+  now = Date.now(),
+): { conversationTitle?: string; conversationStarted?: string } {
+  if (request.sessionId === undefined || row === undefined) return {};
+  const title = row.title.trim();
+  if (title && !isIdStandInTitle(row.id, title)) return { conversationTitle: title };
+  const started = row.routineFiredAt !== undefined ? new Date(row.routineFiredAt).getTime() : row.startedAt ?? Number.NaN;
+  if (Number.isNaN(started)) return {};
+  const sameDay = new Date(started).toDateString() === new Date(now).toDateString();
+  return { conversationStarted: t("approvalAttribution.conversationStarted", {
+    when: sameDay ? formatLocalClock(started) : formatMediumDateTime(started, locale),
+  }) };
+}
+
+/**
+ * The name of the conversation behind a request that no surface holds. The window's list knows the conversations it shows in
+ * the sidebar; one it does not list is read from the host, once for each request. While that answer is out, or when the
+ * host cannot read the conversation, nothing is named and the card's label stands.
+ */
+export function useUnheldConversationName(
+  api: { chatSessionHistory(sessionId: string): Promise<{
+    ok: boolean; sessionTitle?: string; routineTitle?: string; routineFiredAt?: string; messages: readonly { createdAt?: number }[];
+    historyPage?: { before?: string }; preambleChars?: number;
+  }> },
+  request: Pick<ApprovalRequest, "sessionId"> | null,
+  listed: { id: string; title: string; routineFiredAt?: string } | undefined,
+  t: (key: string, params?: Record<string, string | number>) => string,
+  locale: string,
+): { conversationTitle?: string; conversationStarted?: string } {
+  const sessionId = request?.sessionId;
+  const [read, setRead] = useState<{ id: string; title: string; routineFiredAt?: string; startedAt?: number } | null>(null);
+  const known = listed !== undefined;
+  useEffect(() => {
+    if (sessionId === undefined || known) return;
+    let current = true;
+    api.chatSessionHistory(sessionId).then((history) => {
+      if (!current || !history.ok) return;
+      const first = history.messages[0]?.createdAt;
+      setRead({
+        id: sessionId,
+        title: resolveConversationTitle({ sessionId, messages: history.messages, ...(history.sessionTitle ? { title: history.sessionTitle } : {}),
+          ...(history.routineTitle ? { routineTitle: history.routineTitle } : {}) }, t),
+        ...(history.routineFiredAt ? { routineFiredAt: history.routineFiredAt } : {}),
+        // The first message the host keeps is the conversation's first only when no earlier page and no summary stands before it.
+        ...(!history.historyPage?.before && !history.preambleChars && typeof first === "number" ? { startedAt: first } : {}),
+      });
+    }, () => { /* The host could not read the conversation: the card's label stands. */ });
+    return () => { current = false; };
+  }, [api, sessionId, known, t]);
+  if (!request) return {};
+  return unheldConversationName(request, listed ?? (read !== null && read.id === sessionId ? read : undefined), t, locale);
 }
 
 /** Name the originating plugin, distinguishing panels from session-bound requests. */

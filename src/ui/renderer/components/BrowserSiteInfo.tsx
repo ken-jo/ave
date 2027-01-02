@@ -3,13 +3,15 @@
  * may use, its stored data, and what the agent of the owning conversation may open here. Every value is the host's own;
  * the page supplies none of it.
  */
-import { useEffect, useState } from "react";
+import { useEffect, useId, useState } from "react";
+import { NativeSelect } from "../../../components/ui/native-select.js";
 import { Button } from "../../../components/ui/button.js";
 import { useTranslation } from "../../../i18n/react.js";
 import { BROWSER_SITE_DECISIONS, BROWSER_SITE_PERMISSIONS, browserWorkspaceUrl, type BrowserAgentSiteGrant, type BrowserSiteDecision, type BrowserWorkspaceApi } from "../../../shared/browser-workspace.js";
 import { useBrowserWorkspaceSnapshot } from "../preview/browser-page-status.js";
 
 export function BrowserSiteInfo({ api, tabId, chrome }: { api: BrowserWorkspaceApi; tabId: string; chrome: "background" | "card" }) {
+  const permissionIdPrefix = useId();
   const { t } = useTranslation();
   const snapshot = useBrowserWorkspaceSnapshot();
   const tab = snapshot?.tabs.find((candidate) => candidate.tabId === tabId);
@@ -43,29 +45,29 @@ export function BrowserSiteInfo({ api, tabId, chrome }: { api: BrowserWorkspaceA
       <p data-testid="browser-site-info-connection" data-secure={secure}>{t(secure ? "browserSiteInfo.secure" : "browserSiteInfo.notSecure")}</p>
       <div className="grid grid-cols-2 gap-1">
         {BROWSER_SITE_PERMISSIONS.filter((permission) => permission !== "fullscreen" || snapshot.capabilities.fullscreen).map((permission) => (
-          <label key={permission} className="flex items-center justify-between gap-2">{t(`browserWorkspace.permission.${permission}`)}
-            <select className="rounded border bg-background p-1" aria-label={t(`browserWorkspace.permission.${permission}`)} value={decision(permission)} data-testid={`browser-site-info-permission-${permission}`}
+          <label htmlFor={`${permissionIdPrefix}-${permission}`} key={permission} className="flex items-center justify-between gap-2">{t(`browserWorkspace.permission.${permission}`)}
+            <NativeSelect id={`${permissionIdPrefix}-${permission}`} size="sm" aria-label={t(`browserWorkspace.permission.${permission}`)} value={decision(permission)} data-testid={`browser-site-info-permission-${permission}`}
               onChange={(event) => { void api.setSitePermission({ ...target, origin, permission, decision: event.target.value as BrowserSiteDecision }).then((result) => setFailed(!result.ok)); }}>
               {BROWSER_SITE_DECISIONS.map((option) => <option key={option} value={option}>{t(`browserWorkspace.decision.${option}`)}</option>)}
-            </select>
+            </NativeSelect>
           </label>
         ))}
       </div>
       <div className="flex flex-wrap items-center gap-2">
-        <Button type="button" size="sm" variant="outline" className="h-7 text-micro" data-testid="browser-site-info-clear"
-          onClick={() => { void api.clearSiteData({ ...target, origin }).then((result) => { setCleared(result.ok); setFailed(!result.ok); }); }}>{t("browserWorkspace.clearSiteData")}</Button>
+        <Button type="button" size="sm" variant="outline" data-testid="browser-site-info-clear"
+ onClick={() => { void api.clearSiteData({ ...target, origin }).then((result) => { setCleared(result.ok); setFailed(!result.ok); }); }}>{t("browserWorkspace.clearSiteData")}</Button>
         {cleared ? <span role="status" className="text-muted-foreground" data-testid="browser-site-info-cleared">{t("browserWorkspace.siteDataCleared")}</span> : null}
       </div>
       {grant === undefined ? null : (
         <div className="flex flex-wrap items-center gap-2" data-testid="browser-site-info-agent" data-grant={grant ?? "none"}>
           <span>{t(grant === "any-site" ? "browserSiteInfo.agentAny" : grant === "this-site" ? "browserSiteInfo.agentSite" : "browserSiteInfo.agentNone")}</span>
           {grant === null ? null : (
-            <Button type="button" size="sm" variant="outline" className="h-7 text-micro" data-testid="browser-site-info-revoke"
-              onClick={() => { void api.revokeAgentSiteGrant({ ...target, origin }).then((result) => { if (result.ok) setGrant(null); else setFailed(true); }); }}>{t("browserSiteInfo.revoke")}</Button>
+            <Button type="button" size="sm" variant="outline" data-testid="browser-site-info-revoke"
+ onClick={() => { void api.revokeAgentSiteGrant({ ...target, origin }).then((result) => { if (result.ok) setGrant(null); else setFailed(true); }); }}>{t("browserSiteInfo.revoke")}</Button>
           )}
         </div>
       )}
-      {failed ? <p role="alert" className="text-destructive">{t("browserWorkspace.failed")}</p> : null}
+      {failed ? <p role="alert" className="ave-mark-destructive">{t("browserWorkspace.failed")}</p> : null}
     </section>
   );
 }

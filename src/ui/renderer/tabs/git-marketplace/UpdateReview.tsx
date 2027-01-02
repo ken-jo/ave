@@ -228,8 +228,8 @@ export function ComponentApprovalDialog({ api, update, onClose, onReload }: {
           <p className="text-micro text-muted-foreground" data-testid="git-marketplace:approval:none">{t("gitMarketplace.approval.none")}</p>
         )}
         <DialogFooter className="gap-2">
-          <Button variant="outline" size="sm" onClick={onClose}>{t("common.cancel")}</Button>
-          <Button size="sm" disabled={busy || !pending || !anyChecked} onClick={() => void approve()} data-testid="git-marketplace:approval:approve">
+          <Button variant="outline" onClick={onClose}>{t("common.cancel")}</Button>
+          <Button disabled={busy || !pending || !anyChecked} onClick={() => void approve()} data-testid="git-marketplace:approval:approve">
             {t("gitMarketplace.approval.approve")}
           </Button>
         </DialogFooter>

@@ -36,10 +36,10 @@ export function ReviewInspector({ item, api, onChanged, onClose, onOpenDetail }:
     }
   };
   return (
-    <section className="shrink-0 overflow-hidden rounded-lg border border-warning/(--opacity-medium)" aria-label={t("workBoard.reviewInspector")} data-testid="work-board-review-inspector">
+    <section className="shrink-0 overflow-hidden rounded-lg border border-warning-fill" aria-label={t("workBoard.reviewInspector")} data-testid="work-board-review-inspector">
       <div className="flex items-center gap-2 border-b bg-muted/(--opacity-medium) px-3 py-2">
         <h3 className="min-w-0 flex-1 truncate text-micro font-semibold">{t(kind === "plan" ? "workBoard.planDecisionHeading" : "workBoard.resultReviewHeading")} · {item.title}</h3>
-        <Button size="icon-xs" variant="ghost" aria-label={t("workBoard.reviewClose")} onClick={onClose}><X className="h-3 w-3" /></Button>
+        <Button size="icon-sm" variant="ghost" aria-label={t("workBoard.reviewClose")} onClick={onClose}><X className="h-3 w-3" /></Button>
       </div>
       <div className="grid gap-3 p-3 @2xl:grid-cols-2">
         <div className="max-h-56 min-w-0 overflow-auto" data-testid="work-board-review-summary">
@@ -60,7 +60,7 @@ export function ReviewInspector({ item, api, onChanged, onClose, onOpenDetail }:
               <Button size="sm" disabled={busy} onClick={() => void complete()} data-testid="work-board-review-complete">{t("workBoard.reviewComplete")}</Button>
             </div>
           )}
-          {error && <p role="alert" className="text-dense text-destructive">{error}</p>}
+          {error && <p role="alert" className="text-dense ave-mark-destructive">{error}</p>}
         </div>
       </div>
     </section>

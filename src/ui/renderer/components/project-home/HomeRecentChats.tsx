@@ -70,12 +70,12 @@ export function HomeRecentChats({ loaded, failed, chats, projectLabel, onOpenSes
       );
     }
     if (failed && chats.length === 0) {
-      return <p role="alert" className="text-micro text-destructive" data-testid="home-recent-chats-error">{t("projectHome.recentChatsError")}</p>;
+      return <p role="alert" className="text-micro ave-mark-destructive" data-testid="home-recent-chats-error">{t("projectHome.recentChatsError")}</p>;
     }
     if (chats.length === 0) return <p className="text-body-sm text-muted-foreground" data-testid="home-recent-chats-empty">{t("projectHome.recentChatsEmpty")}</p>;
     return (
       <>
-        {failed ? <p role="alert" className="text-micro text-destructive" data-testid="home-recent-chats-error">{t("projectHome.recentChatsError")}</p> : null}
+        {failed ? <p role="alert" className="text-micro ave-mark-destructive" data-testid="home-recent-chats-error">{t("projectHome.recentChatsError")}</p> : null}
         <ul className="min-w-0">
           {chats.map((chat) => {
             const label = projectLabel(chat);

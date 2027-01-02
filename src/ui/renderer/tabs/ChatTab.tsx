@@ -298,7 +298,7 @@ export function ChatTab({
             <p className="text-body-sm font-medium">{t("chatTab.subAgentMaxRoundsLabel")}</p>
             <p id="subagent-round-budget-hint" className="text-dense text-muted-foreground">
               {t("chatTab.subAgentMaxRoundsHint", { min: SUBAGENT_MAX_ROUNDS_MIN, max: SUBAGENT_MAX_ROUNDS_MAX })}
-              {roundError && <span role="alert" className="block text-destructive">{t("chatTab.subAgentRoundsInvalid", { min: SUBAGENT_MAX_ROUNDS_MIN, max: SUBAGENT_MAX_ROUNDS_MAX })}</span>}
+              {roundError && <span role="alert" className="block ave-mark-destructive">{t("chatTab.subAgentRoundsInvalid", { min: SUBAGENT_MAX_ROUNDS_MIN, max: SUBAGENT_MAX_ROUNDS_MAX })}</span>}
             </p>
           </div>
         </div>

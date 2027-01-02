@@ -1,4 +1,4 @@
-// The action bar and the usage row below it must stay put across a reply from a loopback provider.
+// The action bar, with the context ring beside the turn control, must stay put across a reply from a loopback provider.
 import { test, expect } from './fixtures.js';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -7,7 +7,7 @@ import { TEST_IDS, testIdSelector } from "../../../src/shared/test-ids.js";
 import { buildLlmSettings } from './seeded-electron.js';
 
 const MAIN = '[data-composer-surface="main"] ';
-const CONTROLS = ['slash-picker-trigger', 'iab-attach-button', 'token-progress-ring', 'iab-sandbox-row', 'composer-send-button'];
+const CONTROLS = ['slash-picker-trigger', 'iab-attach-button', 'token-progress-ring', 'composer-send-button'];
 
 type Box = { x: number; y: number; width: number; height: number; radius: string; border: string };
 
@@ -70,13 +70,14 @@ test('the composer footer is the same before the first send and after the reply,
     }
     expect(before['composer-send-button'].height).toBe(leading[0].height);
     expect(leading[1].x).toBeGreaterThan(leading[0].x + leading[0].width);
+    // The context ring is a readout in the action row: inside the frame, before the turn control, on its centre line.
     const ring = before['token-progress-ring'];
-    const bottom = before['iab-sandbox-row'];
-    expect(bottom.y).toBeGreaterThanOrEqual(before.frame.y + before.frame.height - 0.5);
-    expect(ring.y).toBeGreaterThanOrEqual(bottom.y);
-    expect(ring.y + ring.height).toBeLessThanOrEqual(bottom.y + bottom.height + 0.5);
-    expect(ring.x).toBeGreaterThanOrEqual(bottom.x);
-    expect(ring.x + ring.width).toBeLessThanOrEqual(bottom.x + bottom.width + 0.5);
+    const send = before['composer-send-button'];
+    expect(ring.y).toBeGreaterThanOrEqual(before.bar.y - 0.5);
+    expect(ring.y + ring.height).toBeLessThanOrEqual(before.bar.y + before.bar.height + 0.5);
+    expect(ring.y + ring.height).toBeLessThanOrEqual(before.frame.y + before.frame.height + 0.5);
+    expect(ring.x + ring.width).toBeLessThanOrEqual(send.x + 0.5);
+    expect(Math.abs(ring.y + ring.height / 2 - (send.y + send.height / 2))).toBeLessThanOrEqual(0.5);
 
     const textarea = mainWindow.locator(`${MAIN}${testIdSelector(TEST_IDS.composerTextarea)}`);
     await textarea.fill("Footer geometry turn");

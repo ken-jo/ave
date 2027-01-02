@@ -31,7 +31,7 @@ function CatalogModelPickerList({ catalog: { settings, blocked }, ...list }: Mod
         pinned={pinned}
         onTogglePin={(option) => { void togglePin(option).then(setRefusal); }}
       />
-      {refusal === null ? null : <p role="alert" className="shrink-0 px-3 py-2 text-body-sm text-destructive">{refusal}</p>}
+      {refusal === null ? null : <p role="alert" className="shrink-0 px-3 py-2 text-body-sm ave-mark-destructive">{refusal}</p>}
     </>
   );
 }

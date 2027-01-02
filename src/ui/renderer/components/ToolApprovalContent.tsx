@@ -7,6 +7,7 @@ import {
   useState,
   type KeyboardEvent as ReactKeyboardEvent,
   type RefObject,
+  type ReactNode,
 } from "react";
 import {
   isSessionOnlyApprovalMemoryScope,
@@ -63,6 +64,7 @@ import { isRecord } from "../../../shared/is-record.js";
 import { approvalActionSummary } from "../../../shared/approval-action-summary.js";
 import { ApprovalEditDiff, ApprovalWritePreview } from "./permissions/ApprovalEditDiff.js";
 import { approvalAction } from "./permissions/approval-action.js";
+import { builtinOutsidePathHeadline, builtinReplacementNote } from "./permissions/builtin-approval-action.js";
 import { TEST_IDS } from "../../../shared/test-ids.js";
 import type { RiskLevel, ToolCategory } from "../../../shared/permission-review-status.js";
 import { commandRouteBackendDetail, commandRouteLabel, shellExecutionEnvironmentFacts, shellExecutionEnvironmentNotices } from "../../../shared/shell-execution-environment.js";
@@ -182,9 +184,25 @@ function protectedPathReason(entry: string | undefined, translate: typeof t): st
   return translate("toolApprovalDialog.reasonProtectedPath", { entry: revealHiddenCharacters(protectedEntryName(entry, translate), { lineBreaks: true }) });
 }
 
+/** A translated sentence with one path in it: the words in the text font, the path in the code font. */
+function sentenceWithPath(translate: typeof t, key: string, path: string): ReactNode {
+  const [before, after = ""] = translate(key, { path: "\u0000" }).split("\u0000");
+  return <>{before}<code className="font-mono">{path}</code>{after}</>;
+}
+
+/** An extension's host-mediated effect: its kind, and where it lands (the method, and its target when it names one). */
+function pluginEffect(args: unknown): { effect: string; where: string } {
+  const fields = typeof args === "object" && args !== null ? args as { effect?: unknown; methodPath?: unknown; target?: unknown } : {};
+  const method = typeof fields.methodPath === "string" ? fields.methodPath : "";
+  return {
+    effect: typeof fields.effect === "string" ? fields.effect : "",
+    where: typeof fields.target === "string" && fields.target ? `${method} → ${fields.target}` : method,
+  };
+}
+
 /** The host's reason for asking, worded from its code. A protected entry is a list name (`.git`) or one of two host namespaces. */
 function approvalAskReason(
-  request: Pick<ApprovalRequest, "reason" | "reasonCode" | "reasonDetail" | "target" | "targetAbsent" | "shellReasons" | "executionCwd">,
+  request: Pick<ApprovalRequest, "reason" | "reasonCode" | "reasonDetail" | "target" | "targetAbsent" | "shellReasons" | "executionCwd" | "sourcePluginId" | "approvalScope" | "args">,
   translate: typeof t,
 ): string | null {
   const shellReason = request.shellReasons?.[0];
@@ -218,6 +236,23 @@ function approvalAskReason(
         : translate("toolApprovalDialog.reasonCriticalDelete", { path: revealHiddenCharacters(displayHostPath(root), { lineBreaks: true }) });
     }
     case "protected-path": return protectedPathReason(request.reasonDetail?.protectedEntry, translate);
+    // An extension's one-off operation and its host-mediated effect: the host text is an English audit literal.
+    // A sentence needs both of its names; without one the reason the request carries stands.
+    case "plugin-operation": {
+      const operation = request.approvalScope?.replace(/^operation:/u, "") ?? "";
+      return request.sourcePluginId && operation ? translate("toolApprovalDialog.reasonPluginOperation", {
+        extension: revealHiddenCharacters(request.sourcePluginId, { lineBreaks: true }),
+        operation: revealHiddenCharacters(operation, { lineBreaks: true }),
+      }) : null;
+    }
+    case "plugin-effect": {
+      const { effect, where } = pluginEffect(request.args);
+      return request.sourcePluginId && effect && where ? translate("toolApprovalDialog.reasonPluginEffect", {
+        extension: revealHiddenCharacters(request.sourcePluginId, { lineBreaks: true }),
+        effect: revealHiddenCharacters(effect, { lineBreaks: true }),
+        where: revealHiddenCharacters(where, { lineBreaks: true }),
+      }) : null;
+    }
     // No code, or one that belongs to another card (a user-owned surface's decision): the host's reason text stands.
     default: return null;
   }
@@ -360,12 +395,12 @@ function ReviewerSuggestionBand({ suggestion }: { suggestion: ReviewerSuggestion
   const { t: tBand } = useTranslation();
   return (
     <div
-      className="flex min-w-0 items-start gap-2 rounded-md border border-warning/(--opacity-medium) bg-warning/(--opacity-faint) px-3 py-2"
+      className="flex min-w-0 items-start gap-2 rounded-md border border-warning-fill bg-warning-wash px-3 py-2"
       data-testid="reviewer-suggestion-band"
       data-reviewer-suggestion-reason={suggestion.reason}
     >
       <div className="min-w-0 flex-1">
-        <p className="text-micro font-semibold text-warning">
+        <p className="text-micro font-semibold ave-mark-warning">
           {tBand("chatView.permissionReviewSuggestionTitle")}
         </p>
         <p className="mt-0.5 break-words text-dense text-muted-foreground">
@@ -378,7 +413,7 @@ function ReviewerSuggestionBand({ suggestion }: { suggestion: ReviewerSuggestion
         </p>
         {suggestion.error ? (
           <p
-            className="mt-0.5 break-words text-tiny text-destructive"
+            className="mt-0.5 break-words text-tiny ave-mark-destructive"
             data-testid="reviewer-suggestion-error"
           >
             {suggestion.error}
@@ -390,7 +425,6 @@ function ReviewerSuggestionBand({ suggestion }: { suggestion: ReviewerSuggestion
           type="button"
           size="sm"
           variant="outline"
-          className="h-7 px-2 text-micro"
           disabled={suggestion.busy}
           data-testid="reviewer-suggestion-enable"
           onClick={suggestion.onEnable}
@@ -403,7 +437,6 @@ function ReviewerSuggestionBand({ suggestion }: { suggestion: ReviewerSuggestion
           type="button"
           size="sm"
           variant="ghost"
-          className="h-7 px-2 text-micro"
           data-testid="reviewer-suggestion-dismiss"
           onClick={suggestion.onDismiss}
         >
@@ -516,6 +549,8 @@ export function ToolApprovalContent({
   open,
   request,
   conversationLabel,
+  conversationTitle,
+  conversationStarted,
   actionTitleVisible = true,
   narrowLaneScroll = false,
   cardScrollRef,
@@ -532,8 +567,13 @@ export function ToolApprovalContent({
   open: boolean;
   request: ApprovalRequest | null;
   /** What the card calls the conversation that raised it; the surface's own name for itself (a tile's title,
-   * "Side chat", "no conversation"). The raw session id is kept for the review details, where an id is useful. */
+   * "Side chat", "no conversation"). */
   conversationLabel: string;
+  /** The title of the conversation or work item that asked, from a surface that has one. The review details name it by this,
+   * in quotation marks; without it they repeat the label. An id is no name a person knows a conversation by. */
+  conversationTitle?: string;
+  /** For a conversation without a title that no surface holds: the app's sentence of when it started, shown in the review details. */
+  conversationStarted?: string;
   /** Show the action heading when the content has no titled frame. */
   actionTitleVisible?: boolean;
   /** Let a very narrow floating approval scroll as one card when its footer cannot fit. */
@@ -1104,12 +1144,16 @@ export function ToolApprovalContent({
     ? []
     : approvalReviewRows(request, category, argsStr, originLabel, source, sourceBadge);
   const sandboxSummary = approvalSandboxSummary(request);
+  const replacementNote = builtinReplacementNote(request, tHook);
   const categoryImpact = approvalActionSummary(request, tHook);
   const specificReviewerReason = request.reviewerVerdict?.reason.trim() ?? "";
   // A coded reason is worded below in the user's language; its host text is an English literal kept for audit rows and tool results.
-  const specificHostReason = request.reasonCode || isShellAnalysisLimit ? "" : request.reason.trim();
   const askReason = approvalAskReason(request, tHook) ?? (isShellAnalysisLimit
     ? revealHiddenCharacters(request.reason, { lineBreaks: true }) : null);
+  // An extension's card code that came without the names its sentence needs is not worded: the main line then shows the reason the
+  // request carries, as for a request with no code, and not only the general category.
+  const unwordedCardCode = (request.reasonCode === "plugin-operation" || request.reasonCode === "plugin-effect") && askReason === null;
+  const specificHostReason = (request.reasonCode && !unwordedCardCode) || isShellAnalysisLimit ? "" : request.reason.trim();
   const otherShellReasons = (request.shellReasons ?? []).map((reason) => shellAskReasonText(reason, request.executionCwd, tHook))
     .filter((line) => line !== askReason);
   const shownSecretPattern = request.reasonDetail?.secretPattern
@@ -1121,7 +1165,7 @@ export function ToolApprovalContent({
       ? tHook("dockedApprovalCard.headline", { toolName: request.toolName })
       : category === "shell"
         ? tHook("dockedApprovalCard.headlineShell", { toolName: request.toolName })
-        : tHook("dockedApprovalCard.headlineWrite", { toolName: request.toolName })
+        : builtinOutsidePathHeadline(request, tHook) ?? tHook("dockedApprovalCard.headlineWrite", { toolName: request.toolName })
     : !isBoilerplateApprovalReason(specificReviewerReason)
       ? specificReviewerReason
       : !isBoilerplateApprovalReason(specificHostReason)
@@ -1159,7 +1203,7 @@ export function ToolApprovalContent({
 
   return (
     <div
-      className={`flex min-h-0 ${scrollWhenShort ? "" : "overflow-hidden "}min-w-0 ${help.scrollDock ? "flex-none" : "flex-1"} flex-col outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring ${narrowLaneScroll ? "@max-[14rem]:flex-none" : ""}`}
+      className={`flex min-h-0 ${scrollWhenShort ? "" : "overflow-hidden "}min-w-0 ${help.scrollDock ? "flex-none" : "flex-1"} flex-col outline-none ${narrowLaneScroll ? "@max-[14rem]:flex-none" : ""}`}
       data-testid="tool-approval-panel"
       data-pending-count={pendingCount}
       data-approval-request-id={request.id}
@@ -1224,13 +1268,13 @@ export function ToolApprovalContent({
             <div
                   className={`min-w-0 rounded-md border-l-2 px-3 py-2 ${
                     showsHighRiskReason
-                      ? "border-destructive bg-destructive/(--opacity-faint)"
-                      : "border-warning bg-warning/(--opacity-subtle)"
+                      ? "border-destructive-fill bg-destructive-wash"
+                      : "border-warning-fill bg-warning-wash"
                   }`}
                   data-testid="approval-impact-summary"
                 >
                   {showsHighRiskReason ? (
-                    <span className="text-tiny font-semibold text-destructive">
+                    <span className="text-tiny font-semibold ave-mark-destructive">
                       {highRiskReasonSource}
                     </span>
                   ) : null}
@@ -1240,22 +1284,25 @@ export function ToolApprovalContent({
                   >
                     {impactSummary}
                   </p>
+                  {/* A transfer asked to replace what is at its destination says so beside what it does: the flag alone sits in the full input. */}
+                  {replacementNote ? (
+                    <p className="mt-0.5 break-words text-micro leading-relaxed" data-testid="approval-replaces-file">{replacementNote}</p>
+                  ) : null}
                   {/* Path grants keep what will be granted on screen: the
                       line tracks the selected decision, so moving to
                       allow-always shows the parent folder before the press. */}
                   {isOutOfDir ? (
                     <p
-                      className="mt-0.5 break-all font-mono text-dense"
+                      className="mt-0.5 break-all text-dense"
                       data-testid="approval-decision-target"
                     >
-                      {/* Each line states a consequence of a choice the person has not made yet, never a verdict. */}
+                      {/* Each line states a consequence of a choice the person has not made yet, never a verdict. The sentence is in the
+                          text font; only the path in it is in the code font. */}
                       {decisionIndex === 0
                         ? tHook("dockedApprovalCard.ifDenied")
                         : decisionIndex === 1 && allowOutcome?.subject.kind === "folder"
-                          ? tHook("dockedApprovalCard.ifFolderAllowed", {
-                              path: revealHiddenCharacters(displayHostPath(allowOutcome.subject.path), { lineBreaks: true }),
-                            })
-                          : tHook("dockedApprovalCard.ifAllowedOnce", { path: shownCandidatePath })}
+                          ? sentenceWithPath(tHook, "dockedApprovalCard.ifFolderAllowed", revealHiddenCharacters(displayHostPath(allowOutcome.subject.path), { lineBreaks: true }))
+                          : sentenceWithPath(tHook, "dockedApprovalCard.ifAllowedOnce", shownCandidatePath)}
                     </p>
                   ) : null}
                   {/* The host's own reason for asking stays on the card whatever the purpose or reviewer text says. */}
@@ -1286,7 +1333,7 @@ export function ToolApprovalContent({
                   ) : null}
                   {pathHasHiddenCharacters ? (
                     <p
-                      className="mt-1 break-words text-tiny font-semibold text-destructive"
+                      className="mt-1 break-words text-tiny font-semibold ave-mark-destructive"
                       data-testid="approval-hidden-characters-warning"
                       role="alert"
                     >
@@ -1310,7 +1357,7 @@ export function ToolApprovalContent({
                   ) : null}
                   {requiresHostConsent ? (
                     <div className="mt-2 space-y-1" data-testid="tool-approval-host-execution">
-                      <p className="text-body-sm font-semibold text-destructive">{tHook("shellExecution.hostWarning")}</p>
+                      <p className="text-body-sm font-semibold ave-mark-destructive">{tHook("shellExecution.hostWarning")}</p>
                       <p className="break-all font-mono text-micro" data-testid="tool-approval-execution-cwd">
                         {tHook("shellExecution.cwd", { path: displayHostPath(request.executionCwd ?? "") })}
                       </p>
@@ -1365,10 +1412,17 @@ export function ToolApprovalContent({
                   <code className="font-mono" data-testid="approval-tool-identity">{sourceToolToken(request)}</code>
                 </p>
                 <p className="break-all text-tiny text-muted-foreground">
+                  {/* The conversation by the name the person knows it by, as on the other cards; its id is not a name. */}
                   {tHook("approvalAttribution.rowConversation")}:{" "}
-                  <code className="font-mono" data-testid="approval-conversation-id">
-                    {request.sessionId ?? tHook("approvalAttribution.unattributed")}
-                  </code>
+                  <span className="text-foreground" data-testid="approval-conversation-id">
+                    {/* A title is a name: quoted, its hidden characters spelled out, as the other names on the card are. A run stage's
+                        line and a surface's own words for itself ("Side chat", "not open in any tile") are the app's text, not a name. */}
+                    {!request.sessionId ? tHook("approvalAttribution.unattributed")
+                      : stageAgentLabel !== undefined ? revealHiddenCharacters(stageAgentLabel, { lineBreaks: true })
+                        : conversationTitle !== undefined
+                          ? tHook("approvalAttribution.conversationNamed", { title: revealHiddenCharacters(conversationTitle, { lineBreaks: true }) })
+                          : revealHiddenCharacters(conversationStarted ?? conversationLabel, { lineBreaks: true })}
+                  </span>
                 </p>
                 {reviewOutcome?.reason === "homeFolderRefused" && (decisionModel.variant !== "path-grant" || reviewOutcome.action === "deny") ? (
                   <p className="break-words text-tiny text-muted-foreground">{choiceOutcomeText(tHook, reviewOutcome, "hint")}</p>
@@ -1436,7 +1490,7 @@ export function ToolApprovalContent({
                     ) : null}
                     {decisionIndex === 1 && allowOutcome?.subject.kind === "folder" && (outOfDir?.adjacencyWarnings.length ?? 0) > 0 ? (
                       <p
-                        className="border-t px-3 py-2 text-dense text-warning"
+                        className="border-t px-3 py-2 text-dense ave-mark-warning"
                         data-testid="approval-adjacency-warning"
                       >
                         {`⚠ ${outOfDir?.adjacencyWarnings.join(" · ")}`}
@@ -1481,7 +1535,7 @@ export function ToolApprovalContent({
                         type="button"
                         variant="ghost"
                         size="sm"
-                        className="h-auto px-3 pb-2 pt-0 text-dense text-primary underline hover:bg-transparent"
+                        className="mx-1 mb-1 text-primary underline hover:bg-transparent"
                         onClick={() => setExpanded((v) => !v)}
                       >
                         {expanded ? tHook("toolApprovalDialog.collapse") : tHook("toolApprovalDialog.showAll")}
@@ -1513,7 +1567,7 @@ export function ToolApprovalContent({
                           className="text-micro"
                         >
                           {field.label}
-                          {field.required && <span className="ml-1 text-destructive">*</span>}
+                          {field.required && <span className="ml-1 text-destructive-fill">*</span>}
                         </Label>
                         {field.enumOptions ? (
                           <NativeSelect
@@ -1588,7 +1642,7 @@ export function ToolApprovalContent({
 
             {isUnsupportedElicitationForm && (
               <div
-                className="mt-3 rounded-md border border-destructive/(--opacity-muted) bg-destructive/(--opacity-faint) p-3 text-micro text-destructive"
+                className="mt-3 rounded-md border border-destructive-fill bg-destructive-wash p-3 text-micro text-foreground [&>svg]:text-destructive-fill"
                 data-testid="mcp-elicitation-unsupported"
               >
                 Requested form schema is not supported.
@@ -1621,7 +1675,7 @@ export function ToolApprovalContent({
                 {/* An -EncodedCommand payload is shown as the script it runs; the host checked that text, and no rule covers it. */}
                 {shellRule.decodedCommands?.map((decoded, index) => (
                   <div key={index} className="min-w-0 space-y-0.5" data-testid="approval-shell-decoded-command">
-                    <p className="text-tiny font-medium text-warning">{tHook("toolApprovalDialog.shellDecodedCommand")}</p>
+                    <p className="text-tiny font-medium ave-mark-warning">{tHook("toolApprovalDialog.shellDecodedCommand")}</p>
                     <code className="block whitespace-pre-wrap break-all rounded bg-muted px-1.5 py-1 font-mono text-dense">{decoded}</code>
                   </div>
                 ))}
@@ -1729,7 +1783,7 @@ export function ToolApprovalContent({
               </p>
             ) : null}
             {terminalCommandNotes(tHook, request).map((note) => (
-              <p key={note} className="text-tiny text-warning break-all" data-testid="approval-terminal-note">
+              <p key={note} className="text-tiny ave-mark-warning break-all" data-testid="approval-terminal-note">
                 {note}
               </p>
             ))}
@@ -1756,7 +1810,7 @@ export function ToolApprovalContent({
                     type="button"
                     size="sm"
                     variant="link"
-                    className="h-auto min-w-0 max-w-full shrink p-0 text-right text-dense whitespace-normal break-words"
+                    className="min-w-0 max-w-full shrink text-right whitespace-normal break-words"
                     data-testid={TEST_IDS.openPermanentDenySettings}
                     onClick={() => onOpenPermanentDeny(request, finalVerdict as UserApprovalVerdict)}
                   >
@@ -1766,7 +1820,7 @@ export function ToolApprovalContent({
               </div>
             ) : null}
             {recordError ? (
-              <p className="text-dense text-destructive" role="alert" data-testid="exact-decision-save-error">
+              <p className="text-dense ave-mark-destructive" role="alert" data-testid="exact-decision-save-error">
                 {recordError}
               </p>
             ) : null}
@@ -1823,11 +1877,19 @@ function approvalSandboxSummary(request: ApprovalRequest): ReviewBasisRow | null
     cap?.confines &&
     !(cap.confines.filesystem && cap.confines.process && cap.confines.network)
   ) {
-    value = t("toolApprovalDialog.sandboxNetworkOnly", {
-      net: cap.confines.network ? "✓" : "✗",
-      fs: cap.confines.filesystem ? "✓" : "✗",
-      proc: cap.confines.process ? "✓" : "✗",
-    });
+    // Said in words from the same three marks: what the isolation blocks and what it leaves open.
+    const parts = [
+      [cap.confines.network, t("toolApprovalDialog.sandboxPartNetwork")],
+      [cap.confines.filesystem, t("toolApprovalDialog.sandboxPartFiles")],
+      [cap.confines.process, t("toolApprovalDialog.sandboxPartProcess")],
+    ] as const;
+    // A part is blocked only when the host says exactly that. Anything else that is not "open" is named as partly blocked, so the
+    // sentence can never claim more isolation than there is.
+    const blocked = parts.filter(([on]) => (on as unknown) !== false)
+      .map(([on, name]) => (on as unknown) === true ? name : t("toolApprovalDialog.sandboxPartPartly", { name }));
+    const open = parts.filter(([on]) => (on as unknown) === false).map(([, name]) => name);
+    const listed = (names: readonly string[]) => names.join(", ") || t("toolApprovalDialog.sandboxPartNone");
+    value = t("toolApprovalDialog.sandboxNetworkOnly", { blocked: listed(blocked), open: listed(open) });
   } else {
     value = t("toolApprovalDialog.sandboxActive");
   }

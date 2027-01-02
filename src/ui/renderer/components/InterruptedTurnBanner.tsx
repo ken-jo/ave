@@ -28,8 +28,8 @@ export function InterruptedTurnBanner({
       <Button
         type="button"
         size="sm"
-        variant="secondary"
-        className="ml-auto h-6 px-2 text-micro"
+        variant="outline"
+        className="ml-auto"
         onClick={onContinue}
         data-testid="interrupted-turn-continue"
       >

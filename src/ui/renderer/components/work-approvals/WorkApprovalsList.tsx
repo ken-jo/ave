@@ -57,7 +57,7 @@ export function WorkApprovalsList({ state, projectRoot, onOpenItem, onOpenAll, n
   const projects = state.status === "ready" ? state.projects : [];
   const total = state.status === "ready" ? state.total : 0;
   return <section data-testid="notification-approvals">
-    {state.status === "error" && <p className="px-3 py-2 text-body-sm text-destructive" data-testid="work-approvals-list-error">{formatIpcError(state.error, undefined)}</p>}
+    {state.status === "error" && <p className="px-3 py-2 text-body-sm ave-mark-destructive" data-testid="work-approvals-list-error">{formatIpcError(state.error, undefined)}</p>}
         <header className="flex items-baseline justify-between border-b px-3 py-2">
           <h2 className="text-body-sm font-semibold">{t("workApprovals.popoverTitle", { count: total })}</h2>
           <span className="text-dense text-muted-foreground">{t("workApprovals.popoverScope")}</span>

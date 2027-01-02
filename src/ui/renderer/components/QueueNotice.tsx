@@ -25,10 +25,10 @@ export function QueueNotice({
   const Icon = paused ? Pause : TriangleAlert;
   return (
     <div
-      className="m-2 flex min-w-0 items-start gap-2 rounded border border-warning bg-warning/(--opacity-subtle) px-2 py-1 text-micro text-foreground"
+      className="m-2 flex min-w-0 items-start gap-2 rounded border border-warning-fill bg-warning-wash px-2 py-1 text-micro text-foreground [&>svg]:text-warning-fill"
       data-testid="message-queue-notice"
     >
-      <Icon className="mt-1 size-3 shrink-0 text-warning" aria-hidden="true" />
+      <Icon className="mt-1 size-3 shrink-0 text-warning-fill" aria-hidden="true" />
       <div role="status" className="min-w-0 flex-1 space-y-1 break-keep [overflow-wrap:anywhere]">
         {(paused || rowRefused) && (
           <div className="flex items-center justify-between gap-2">
@@ -38,8 +38,8 @@ export function QueueNotice({
             {onResume && (
               <Button
                 type="button"
-                variant="secondary"
-                size="compact"
+                variant="outline"
+                size="sm"
                 onClick={onResume}
                 disabled={resumeDisabled}
                 aria-label={t("messageQueuePanel.resumeAriaLabel")}
@@ -60,7 +60,7 @@ export function QueueNotice({
                   <div>{t("messageQueuePanel.draftRefused", { reason: queueRefusalMessage(draft.error) })}</div>
                   <div className="truncate">{draft.question}</div>
                 </div>
-                <Button type="button" variant="secondary" size="compact" disabled={!canRestoreDraft} onClick={() => onRestoreDraft?.(draft.id)}>
+                <Button type="button" variant="outline" size="sm" disabled={!canRestoreDraft} onClick={() => onRestoreDraft?.(draft.id)}>
                   {t("messageQueuePanel.restoreDraft")}
                 </Button>
               </li>

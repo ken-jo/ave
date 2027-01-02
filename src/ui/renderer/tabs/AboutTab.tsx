@@ -129,7 +129,7 @@ export function AboutTab({ api }: AboutTabProps) {
             onCheckedChange={(enabled) => void handleAutoCheckChange(enabled)} data-testid="about-auto-check-updates" />
         </div>
         <Button className="mt-3" variant="outline" disabled={updateBusy} onClick={() => void handleCheck()} data-testid="about-check-updates" data-settings-transient="true">{t("aboutUpdates.checkNow")}</Button>
-        {updateError !== null ? <p role="alert" className="mt-2 text-body-sm text-destructive">{updateError}</p> : null}
+        {updateError !== null ? <p role="alert" className="mt-2 text-body-sm ave-mark-destructive">{updateError}</p> : null}
         {updateChecked ? <p role="status" className="mt-2 text-body-sm text-muted-foreground">{t("aboutUpdates.checked")}</p> : null}
       </SettingsSection>
       {/* ── 시스템 정보 ─────────────────────────────── */}
@@ -202,9 +202,8 @@ export function AboutTab({ api }: AboutTabProps) {
                   {appInfo?.userDataPath ?? t("generalTab.loading")}
                 </code>
                 <Button
-                  size="sm"
                   variant="ghost"
-                  className="h-6 shrink-0 px-2 text-dense"
+                  className="shrink-0"
                   onClick={copyDataPath}
                   disabled={!appInfo}
                   aria-label={t("generalTab.copyDataPathAriaLabel")}
