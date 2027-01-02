@@ -16,6 +16,8 @@ import * as configurationAccess from "../ave-home-configuration-access.js";
 import { AveHomeConfigurationNotOwnerError, setAveHomeConfigurationOwner } from "../ave-home-configuration-access.js";
 import {
   _resetAveHomeTrustForTest,
+  AVE_HOME_INPUT_MAX_BYTES,
+  AveHomeInputSizeLimitError,
   approveAveHomeTrustItems,
   batchAveHomeInputWritesSync,
   aveHomeTreeDigest,
@@ -75,6 +77,14 @@ describe("home content trust manifest", () => {
       }
       expect(readFileSync(path, "utf8")).toBe(bytes);
     } finally { pin.mockRestore(); fixture.close(); }
+  });
+
+  it("enforces the protected input limit even when the store accepts larger ordinary files", () => {
+    const dir = home();
+    boot(dir);
+    const path = join(dir, "AGENTS.md");
+    writeFileSync(path, Buffer.alloc(AVE_HOME_INPUT_MAX_BYTES + 1));
+    expect(() => readAveHomeInputSync(path, { requireRegularFile: true, uncoveredMaxBytes: Infinity })).toThrow(AveHomeInputSizeLimitError);
   });
 
   it("keeps boot confinement tied to covered home documents", () => {

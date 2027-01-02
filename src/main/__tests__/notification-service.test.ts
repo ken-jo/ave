@@ -1,6 +1,10 @@
 import { testSurface } from "../../__tests__/support/approval-surface.js";
 import { deliverNotice, postNotice } from "../../boot/desktop-loopback.js";
 import * as markdown from "../../shared/strip-markdown.js";
+import { en, type MessageCatalogKey } from "../../i18n/messages/en.js";
+import { ko } from "../../i18n/messages/ko.js";
+import { capTitle, notificationBodyPreview } from "../../shared/notification-preview.js";
+import { NOTIFICATION_BODY_MAX_CHARS } from "../../shared/notification-types.js";
 import { collectPermissionEvents } from "../../__tests__/support/permission-events.js";
 // Audit notification metadata, never the body, which may contain PII.
 import { describe, it, expect, vi, beforeEach, afterEach, onTestFinished } from "vitest";
@@ -107,7 +111,90 @@ function makeActivationRegistrationStub(): {
   };
 }
 
+// Catalog templates only. User text, paths, plugin labels and answers are capped at delivery.
+// Existing long templates may shrink, but must not grow or expand to another locale.
+const noticeTemplates: Partial<Record<MessageCatalogKey, { en?: number; ko?: number }>> = {
+  "alerts.pluginNotificationTitle": {},
+  "alerts.pluginNotificationIdOnly": {},
+  "backgroundWork.restartFailedTitle": {},
+  "backgroundWork.restartFailedBody": {},
+  "be_approvalGate.notificationTitle": {},
+  "be_askUserQuestionGate.notificationTitle": {},
+  "be_boot.upgradeNotificationTitle": {},
+  "be_boot.upgradeNotificationBody": {},
+  "be_boot.routineNotificationFallbackTitle": {},
+  "be_conversationLoop.notificationTurnEndTitle": {},
+  "be_conversationLoop.notificationTurnFailedTitle": {},
+  "be_conversationLoop.notificationTurnFailedBody": {},
+  "be_conversationLoop.notificationUnsavedTitle": {},
+  "be_conversationLoop.notificationUnsavedBody": { en: 87 },
+  "be_shutdownRoutines.shutdownRoutineNotificationTitle": {},
+  "be_workBoard.legacyBoardKeptTitle": {},
+  "be_workBoard.legacyBoardKept": { en: 158 },
+  "extensionStart.notStartedTitle": {},
+  "extensionStart.declinedReadinessDeadline": { en: 151, ko: 101 },
+  "extensionStart.notStartedReadinessDeadline": { en: 161, ko: 102 },
+  "extensionStart.declinedNoBackend": { en: 151, ko: 91 },
+  "extensionStart.notStartedNoBackend": { en: 161, ko: 93 },
+  "extensionStart.declinedHomePrivacy": { en: 167, ko: 106 },
+  "extensionStart.notStartedHomePrivacy": { en: 180, ko: 109 },
+  "homePrivacy.configurationPreservedTitle": {},
+  "homePrivacy.configurationPreserved": { en: 85 },
+  "homePrivacy.boundaryRepairedTitle": {},
+  "homePrivacy.boundaryRepaired": {},
+  "homePrivacy.rootRepaired": {},
+  "homePrivacy.runtimeReset": {},
+  "homePrivacy.contentPendingTitle": {},
+  "homePrivacy.permissionsUnverifiedNotice": {},
+  "homePrivacy.helperUnavailableNotice": {},
+  "homePrivacy.contentPending": { en: 169, ko: 96 },
+  "homePrivacy.contentRefused": { en: 206, ko: 105 },
+  "homePrivacy.configurationRecovery": { en: 174, ko: 94 },
+  "rolesTab.agentsRefreshPendingReview": { en: 113 },
+  "mainPanels.terminalNotificationTitle": {},
+  "ptyTerminal.outputNotSavedTitle": {},
+  "ptyTerminal.outputNotSaved": {},
+  "ptyTerminal.closedOutputNotRemovedTitle": {},
+  "ptyTerminal.closedOutputNotRemoved": {},
+  "schedulePanel.chatDeletionFailedTitle": {},
+  "schedulePanel.chatDeletionFailed": {},
+  "startupTab.shortcutRegisterFailedTitle": {},
+  "startupTab.shortcutRegisterFailedBody": {},
+  "startupTab.launchRegisterFailedTitle": {},
+  "startupTab.launchRegisterFailedBody": { en: 92 },
+};
+
 describe("NotificationService — body truncation", () => {
+  it("keeps bilingual notification titles and bodies within the preview limit", () => {
+    for (const locale of ["en", "ko"] as const) {
+      const catalog = locale === "en" ? en : ko;
+      for (const key of Object.keys(catalog) as MessageCatalogKey[]) {
+        const recovery = key.startsWith("storageRecovery.");
+        const hook = (key.startsWith("be_hooks.") || key.startsWith("be_permissionRules.notice")) && (key.endsWith("Title") || key.endsWith("Body"));
+        if (!recovery && !hook && !noticeTemplates[key]) continue;
+        const value = hook ? catalog[key].replace("{name}", "x".repeat(40)) : catalog[key];
+        const label = `${locale} ${key}`;
+        const title = key.endsWith("Title") || key === "alerts.pluginNotificationIdOnly";
+        const preview = title ? capTitle(value) : notificationBodyPreview(value);
+        const length = [...value].length;
+        if (length > NOTIFICATION_BODY_MAX_CHARS) {
+          expect(length, label).toBeLessThanOrEqual(noticeTemplates[key]?.[locale] ?? NOTIFICATION_BODY_MAX_CHARS);
+        } else {
+          expect(preview, label).toBe(value);
+        }
+        if (recovery && title) {
+          const body = catalog[key.slice(0, -5) as MessageCatalogKey] ?? catalog["storageRecovery.saved"];
+          expect([...`${value} ${body}`].length, label).toBeLessThanOrEqual(NOTIFICATION_BODY_MAX_CHARS);
+        }
+        if (recovery && !title) {
+          const heading = catalog[`${key}Title` as MessageCatalogKey];
+          expect(heading, label).toBeTruthy();
+          expect([...`${heading} ${value}`].length, label).toBeLessThanOrEqual(NOTIFICATION_BODY_MAX_CHARS);
+        }
+      }
+    }
+  });
+
   it("caps body at 80 chars and appends ellipsis", () => {
     const long = "x".repeat(120);
     const result = __test.truncateBody(long);

@@ -403,7 +403,7 @@ export function WelcomeDialog({
             data-ready={ready ? "true" : "false"}
           >
             {ready
-              ? <CheckCircle2 className="h-4 w-4 shrink-0 text-success" aria-hidden />
+              ? <CheckCircle2 className="h-4 w-4 shrink-0 text-success-fill" aria-hidden />
               : <CircleDashed className="h-4 w-4 shrink-0 text-muted-foreground" aria-hidden />}
             {t(modelMissing ? "welcomeDialog.modelMissing" : ready
               ? "welcomeDialog.providerReady"
@@ -423,7 +423,7 @@ export function WelcomeDialog({
 
         {saveFailed ? (
           <div className="flex flex-wrap items-center gap-2 text-body-sm">
-            <p role="alert" className="text-destructive">{t("welcomeDialog.saveFailed")}</p>
+            <p role="alert" className="ave-mark-destructive">{t("welcomeDialog.saveFailed")}</p>
             <Button ref={closeForNowRef} type="button" variant="link" size="sm" onClick={closeForNow} data-testid="welcome-dialog:close-for-now">
               {t("welcomeDialog.closeForNow")}
             </Button>

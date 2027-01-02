@@ -1,5 +1,4 @@
 // Persist completed rows and an in-flight partial snapshot so mid-turn crashes retain progress.
-import { hash } from "node:crypto";
 import { constants, unlinkSync, type BigIntStats } from "node:fs";
 import { open } from "node:fs/promises";
 import { join } from "node:path";
@@ -78,21 +77,6 @@ export function removeTurnInflightRecord(path: string): void {
   }
 }
 
-export interface AppendReceipt {
-  before: BigIntStats;
-  after: BigIntStats;
-  hash: string;
-  idValidationMs: number;
-  firstMessage: unknown;
-}
-
-// Only verified resident indexes subscribe. The observer cannot participate in write admission.
-let observers: Map<string, (receipt: AppendReceipt) => void> | undefined;
-export function appendObservers(): Map<string, (receipt: AppendReceipt) => void> {
-  observers ??= new Map();
-  return observers;
-}
-
 export interface AppendedTranscriptState {
   size: number;
   mtimeMs: number;
@@ -101,8 +85,8 @@ export interface AppendedTranscriptState {
 
 export interface AppendOptions {
   existingOnly: boolean;
-  observe?: (receipt: AppendReceipt) => void;
-  idValidationMs?: number;
+  // Schedule-only rows retain the current writer only across a verified append.
+  observe?: (receipt: { before: BigIntStats; after: BigIntStats }) => void;
 }
 
 export function encodeAppendRows(records: readonly unknown[]): string {
@@ -126,14 +110,9 @@ export async function appendJsonlRecords(path: string, records: readonly unknown
     await handle.datasync();
     const after = await handle.stat();
     if (before && options?.observe) {
-      try {
-        const durable = await handle.stat({ bigint: true });
-        if (durable.size === before.size + BigInt(payload.length)) {
-          options.observe({ before, after: durable, hash: hash("sha256", payload),
-            firstMessage: records[0], idValidationMs: options.idValidationMs ?? 0 });
-        }
-      } catch {
-        // The source is durable. Missing continuity evidence forces a fresh generation.
+      const durable = await handle.stat({ bigint: true }).catch(() => undefined);
+      if (durable && durable.size === before.size + BigInt(payload.length)) {
+        options.observe({ before, after: durable });
       }
     }
     return { size: after.size, mtimeMs: after.mtimeMs };

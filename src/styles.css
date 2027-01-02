@@ -161,6 +161,16 @@
   --color-signal-foreground: hsl(var(--signal-foreground));
   --color-signal-wash: hsl(var(--signal-wash));
 
+  /* ─── Meaning marks and tints: the icon, dot or line of a meaning, and the ground its words stand on in ink ─── */
+  --color-destructive-fill: hsl(var(--destructive-fill));
+  --color-destructive-wash: hsl(var(--destructive-wash));
+  --color-warning-fill: hsl(var(--warning-fill));
+  --color-warning-wash: hsl(var(--warning-wash));
+  --color-success-fill: hsl(var(--success-fill));
+  --color-success-wash: hsl(var(--success-wash));
+  --color-info-fill: hsl(var(--info-fill));
+  --color-info-wash: hsl(var(--info-wash));
+
   /* Border split — hairline vs. assertive edge. `border-border-subtle` /
    * `border-border-strong` sit either side of the existing `--border`. */
   --color-border-subtle: hsl(var(--border-subtle));
@@ -473,6 +483,39 @@
      that would have to repeat that ground's colour. A mask reads only alpha; the glyph's own ink is the opaque stop. */
   .ave-glyph-notch-br {
     mask-image: conic-gradient(from 90deg at 0.4375rem 0.4375rem, transparent 90deg, currentColor 0);
+  }
+
+  /* The words of a meaning that has no tint or line of their own (docs/DESIGN.md, Meaning colours): ink, with the mark
+     before them. The mark is the element's own leading icon where it has one, and a dot where it has none. */
+  .ave-mark-destructive { --ave-mark: hsl(var(--destructive-fill)); }
+  .ave-mark-warning { --ave-mark: hsl(var(--warning-fill)); }
+  .ave-mark-success { --ave-mark: hsl(var(--success-fill)); }
+  .ave-mark-info { --ave-mark: hsl(var(--info-fill)); }
+  :is(.ave-mark-destructive, .ave-mark-warning, .ave-mark-success, .ave-mark-info) {
+    color: hsl(var(--foreground));
+  }
+  :is(.ave-mark-destructive, .ave-mark-warning, .ave-mark-success, .ave-mark-info)::before {
+    content: "";
+    display: inline-block;
+    flex: none;
+    width: 0.5em;
+    height: 0.5em;
+    margin-inline-end: 0.4em;
+    border-radius: 50%;
+    background-color: var(--ave-mark);
+    vertical-align: 0.06em;
+  }
+  :is(.ave-mark-destructive, .ave-mark-warning, .ave-mark-success, .ave-mark-info):has(> svg)::before,
+  :is(.ave-mark-destructive, .ave-mark-warning, .ave-mark-success, .ave-mark-info):empty::before {
+    content: none;
+  }
+  /* Words inside a tinted element need no second mark: the tint and its edge are the mark. */
+  [class*="-wash"] :is(.ave-mark-destructive, .ave-mark-warning, .ave-mark-success, .ave-mark-info)::before,
+  :is(.ave-mark-destructive, .ave-mark-warning, .ave-mark-success, .ave-mark-info)[class*="-wash"]::before {
+    content: none;
+  }
+  :is(.ave-mark-destructive, .ave-mark-warning, .ave-mark-success, .ave-mark-info) > svg {
+    color: var(--ave-mark);
   }
 
   /* Press depth: a convex plate that sinks while held and springs back on
@@ -925,6 +968,14 @@
     --signal-fill: 302.1127 77.1739% 36.0784%;
     --signal-foreground: 0.0000 0.0000% 100.0000%;
     --signal-wash: 300.0000 31.8182% 91.3725%;
+    --destructive-fill: 357.2727 65.2542% 46.2745%;
+    --destructive-wash: 4.4444 100.0000% 94.7059%;
+    --warning-fill: 42.5581 100.0000% 33.7255%;
+    --warning-wash: 37.5000 100.0000% 89.0196%;
+    --success-fill: 137.8723 72.3077% 25.4902%;
+    --success-wash: 126.3830 85.4545% 89.2157%;
+    --info-fill: 214.5000 90.0901% 56.4706%;
+    --info-wash: 215.1724 100.0000% 94.3137%;
     --surface-sunken: 0.0000 0.0000% 98.4314%;
     --surface: 0.0000 0.0000% 97.6471%;
     --surface-raised: 0.0000 0.0000% 95.6863%;
@@ -1154,6 +1205,11 @@
         "Apple SD Gothic Neo", "Noto Sans KR", "Malgun Gothic", sans-serif
     );
   }
+  /* Korean wraps between words, never inside one (docs/DESIGN.md, Typography); a word longer than its line still breaks. */
+  html:lang(ko) body {
+    word-break: keep-all;
+    overflow-wrap: break-word;
+  }
 
   /* ── Text selection — themed via --selection-bg / --selection-fg ─────── */
   ::selection {
@@ -1302,6 +1358,10 @@
     min-width: 0;
     overflow-wrap: anywhere;
     word-break: break-word;
+  }
+  /* Korean wraps between words, never inside one (docs/DESIGN.md, Typography); a word longer than its line still breaks. */
+  html:lang(ko) .ave-prose :is(p, li, blockquote, dd, figcaption, h1, h2, h3, h4, h5, h6, a, strong, em, th, td, caption):not(:where([class~="not-prose"] *)) {
+    word-break: keep-all;
   }
   .prose.ave-prose :where(td):not(:where([class~="not-prose"] *)),
   .ave-prose :is(td):not(:where([class~="not-prose"] *)) {
@@ -1497,6 +1557,11 @@ html[data-glass] .ave-glass-tint {
   --info: var(--glass-info);
   --info-foreground: var(--glass-info-foreground);
   --emphasis: var(--glass-emphasis);
+  /* On the material a mark takes its own glass value: 3:1 on the worst glass ground, the same hue as elsewhere. */
+  --destructive-fill: var(--glass-destructive-fill);
+  --warning-fill: var(--glass-warning-fill);
+  --success-fill: var(--glass-success-fill);
+  --info-fill: var(--glass-info-fill);
   --signal: var(--glass-signal);
   --signal-fill: var(--glass-signal-fill);
   --signal-foreground: var(--glass-signal-foreground);
@@ -1546,20 +1611,9 @@ html[data-glass] [data-sidebar-overlay="true"] .ave-glass-tint {
   }
 }
 
-/* GitHub Light's ANSI yellow is brown on white. Use ink and shape for
-   these controls without changing terminal colors or the risk palette. */
+/* GitHub Light's ANSI yellow is brown on white. The caution mark and tint no longer take it (docs/DESIGN.md, Meaning
+   colours); the star and the search match still do, so they keep ink and shape here. */
 :root[data-scheme="github-light"] {
-  .ave-warning-outline {
-    color: hsl(var(--foreground));
-    border-color: hsl(var(--ui-line));
-    background-color: transparent;
-  }
-
-  .ave-shell-warning-icon {
-    display: inline;
-    margin-inline-end: 0.3125rem;
-  }
-
   .fill-emphasis.text-emphasis {
     color: hsl(var(--foreground));
     fill: currentColor;

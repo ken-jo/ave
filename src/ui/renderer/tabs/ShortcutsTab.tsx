@@ -195,20 +195,20 @@ export function ShortcutsTab() {
     <div className="min-w-0 space-y-6">
       <SettingsPageHeader title={t("shortcutsTab.title")} description={t("shortcutsTab.description")} />
       {replacement !== null ? (
-        <div className="space-y-2 rounded-md border border-warning p-3" role="alert" data-testid="shortcuts:replacement">
+        <div className="space-y-2 rounded-md border border-warning-fill p-3" role="alert" data-testid="shortcuts:replacement">
           <p className="text-body-sm">{t("shortcutsTab.usedBy", { labels: replacement.conflicts.map((row) => t(row.definition.labelKey)).join(", ") })}</p>
           <div className="flex flex-wrap gap-2">
-            <Button size="sm" onClick={() => {
+            <Button onClick={() => {
               const bindings: Record<string, string | null> = Object.fromEntries(replacement.conflicts.map((row) => [row.id, ""]));
               bindings[replacement.id] = replacement.accelerator;
               void persistBindings(bindings, replacement.id);
             }} data-testid="shortcuts:replace">{t("shortcutsTab.replace")}</Button>
-            <Button size="sm" variant="outline" onClick={() => setReplacement(null)} data-testid="shortcuts:cancel-replace">{t("common.cancel")}</Button>
+            <Button variant="outline" onClick={() => setReplacement(null)} data-testid="shortcuts:cancel-replace">{t("common.cancel")}</Button>
           </div>
         </div>
       ) : null}
-      {pageError !== null ? <p role="alert" className="text-body-sm text-destructive">{pageError}</p> : null}
-      <Button variant="outline" size="sm" disabled={counts.modified === 0} onClick={() => {
+      {pageError !== null ? <p role="alert" className="text-body-sm ave-mark-destructive">{pageError}</p> : null}
+      <Button variant="outline" disabled={counts.modified === 0} onClick={() => {
         void persistBindings(Object.fromEntries(rows.filter((row) => row.modified).map((row) => [row.id, null])));
       }} data-testid="shortcuts:reset-all">{t("shortcutsTab.resetAll")}</Button>
       <SettingsSection data-settings-section="shortcuts-list" title={t("shortcutsTab.listTitle")} description={t("shortcutsTab.listDescription")}>
@@ -272,7 +272,7 @@ export function ShortcutsTab() {
                           <span className="min-w-0 truncate text-body-sm">{label}</span>
                           {conflict ? (
                             <span
-                              className="shrink-0 rounded border border-warning/(--opacity-medium) bg-warning/(--opacity-soft) px-1 text-tiny text-warning"
+                              className="shrink-0 rounded border border-warning-fill bg-warning-wash px-1 text-tiny text-foreground [&>svg]:text-warning-fill"
                               data-testid={`shortcuts:conflict-${row.id}`}
                             >
                               {t("shortcutsTab.conflict")}
@@ -286,7 +286,7 @@ export function ShortcutsTab() {
                           <p className="text-dense text-muted-foreground" aria-hidden="true">{t("shortcutsTab.recordingHint")}</p>
                         ) : null}
                         {rowNotice ? (
-                          <p className="text-dense text-destructive" role="alert" data-testid={`shortcuts:notice-${row.id}`}>{noticeText(rowNotice)}</p>
+                          <p className="text-dense ave-mark-destructive" role="alert" data-testid={`shortcuts:notice-${row.id}`}>{noticeText(rowNotice)}</p>
                         ) : null}
                       </div>
                       {row.rebindable ? (
@@ -314,8 +314,8 @@ export function ShortcutsTab() {
                           <Button
                             type="button"
                             variant="ghost"
-                            size="sm"
-                            className="h-7 w-7 shrink-0 p-0"
+                            size="icon-sm"
+                            className="shrink-0"
                             disabled={!row.modified}
                             onClick={() => reset(row.id)}
                             aria-label={t("shortcutsTab.resetAria", { label })}

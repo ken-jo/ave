@@ -152,7 +152,7 @@ export function DocumentEngineInstallContent({ api = getApi().documentEngine, da
       <a className="underline underline-offset-2" href={DOCUMENT_ENGINE_IMPORTER.license} rel="noreferrer"
         onClick={(event) => { event.preventDefault(); void handleOpenProvenance(DOCUMENT_ENGINE_IMPORTER.license); }}>{t("documentEngine.importerLicense")}</a>
     </div>
-    {sourceOpenFailed ? <p role="alert" className="text-micro text-destructive">{t("documentEngine.sourceOpenFailed")}</p> : null}
+    {sourceOpenFailed ? <p role="alert" className="text-micro ave-mark-destructive">{t("documentEngine.sourceOpenFailed")}</p> : null}
     <p className="text-micro text-muted-foreground">{t(linux ? "documentEngine.linuxPlatformAvailability" : "documentEngine.platformAvailability")}</p>
     {working && <div className="space-y-1" role="status" aria-live="polite">
       <div className="flex items-center gap-1.5 text-micro"><Loader size={12} />
@@ -161,7 +161,7 @@ export function DocumentEngineInstallContent({ api = getApi().documentEngine, da
         value={state.downloadedBytes} aria-label={t("documentEngine.downloading")} />}
     </div>}
     {ready && <p role="status" className="text-micro text-muted-foreground">{t("documentEngine.ready")}</p>}
-    {error && <p role={error === "cancelled" ? "status" : "alert"} className="text-micro text-destructive">{t(installationErrorKey(error))}</p>}
+    {error && <p role={error === "cancelled" ? "status" : "alert"} className="text-micro ave-mark-destructive">{t(installationErrorKey(error))}</p>}
     {statusReadFailed && error === "integrity-failed" ? <p className="text-micro text-muted-foreground">{t("documentEngine.repairRequired")}</p> : null}
     {!supported && !error && <p role="status" className="text-micro text-muted-foreground">{t("documentEngine.unsupported")}</p>}
     {appMissing && !error ? <p role="status" className="text-micro text-muted-foreground" data-testid="document-engine-app-missing">

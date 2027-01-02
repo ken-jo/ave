@@ -976,6 +976,7 @@ export class PermissionManager {
     sensitiveHit: { filePath: string; pattern: string } | null;
     outOfAllowed: { filePath: string; canonicalPath: string } | null;
     readOutsideScope: { filePath: string; canonicalPath: string } | null;
+    outsidePaths: readonly string[];
   } {
     return withLocalityDecision(() => {
       let sensitiveHit: { filePath: string; pattern: string } | null = null;
@@ -992,11 +993,16 @@ export class PermissionManager {
       };
       let outOfAllowed: { filePath: string; canonicalPath: string } | null = null;
       let readOutsideScope: { filePath: string; canonicalPath: string } | null = null;
+      // Every target outside, in order. The first one decides, as before; the rest is display data for the approval card's sentence.
+      const outsidePaths: string[] = [];
       for (const target of args.canonicalTargets) {
         if (args.folderOnly ? !isPathAllowed(target.canonicalPath, scope) : !isPathAllowedForEffect(target.canonicalPath, scope, args.effect)) {
-          outOfAllowed = { filePath: target.filePath, canonicalPath: target.canonicalPath };
-          break;
+          outOfAllowed ??= { filePath: target.filePath, canonicalPath: target.canonicalPath };
+          outsidePaths.push(target.filePath);
+          continue;
         }
+        // Past the first outside target nothing more is judged for the audit fact below, as when the walk ended there.
+        if (outOfAllowed !== null) continue;
         // The same target asked as a write. When the two answers differ, the directory list did refuse this path and only the read/write asymmetry admitted it — which is the fact the audit row records.
         if (
           readOutsideScope === null &&
@@ -1006,7 +1012,7 @@ export class PermissionManager {
           readOutsideScope = { filePath: target.filePath, canonicalPath: target.canonicalPath };
         }
       }
-      return { sensitiveHit, outOfAllowed, readOutsideScope };
+      return { sensitiveHit, outOfAllowed, readOutsideScope, outsidePaths };
     });
   }
 
@@ -2283,7 +2289,11 @@ export class PermissionManager {
     try {
       const prepared = stage?.pipelineRequest ?? this.preparePipeline(evidence, issued.hostTerminalContext).request;
       const facts = policyEvidence(prepared, true);
-      const codes = (await owner.decidePolicy(facts)).split(",");
+      const reply = await owner.decidePolicy(facts);
+      if (reply === "invalid-evidence") {
+        return refuse({ code: "policy-unavailable", reason: "The Windows core rejected the permission request format. Check that Ave and its core are from the same build. Nothing ran." });
+      }
+      const codes = reply.split(",");
       if (codes.length !== 5) throw new Error("Missing core policy projections");
       const [code, remembered, manual, effect, attended] = codes as [string, string, string, string, string];
 
@@ -3035,12 +3045,13 @@ export class PermissionManager {
     const staysInProject = (plan = workPlan) => context.invocationCwd !== undefined && conversationCwd !== undefined && plan !== undefined && inProject !== undefined &&
       (plan === powerShellPaths?.code ? powerShellPaths?.commandPaths : (shellPaths ?? powerShellPaths)?.paths)?.every(path => isPlainProjectPath(path, inProject)) === true &&
       workStaysInProject(plan, conversationCwd, context.invocationCwd, workDialect);
-    const confinedRootCommand = nativeShell && !turnPolicy?.unattendedStage && !isStagedTurnSource(overlayTriggerOrigin) &&
-      context.sessionId !== undefined && approvalConversationRoot(context.sessionId) === context.sessionId &&
-      context.nativeToolLaunch && isConfinedHostShellExecution(hostPlan, context.disposableSubstrate) &&
+    const confinedCommand = nativeShell && !turnPolicy?.unattendedStage && !isStagedTurnSource(overlayTriggerOrigin) &&
+      context.sessionId !== undefined && context.nativeToolLaunch && isConfinedHostShellExecution(hostPlan, context.disposableSubstrate) &&
       shellExecution.runsSandboxed && !context.shellEscalated && !context.outsideDirectory && command !== undefined && subject?.command === command && floor === undefined;
-    const isolatedRootCommand = confinedRootCommand &&
+    const confinedRootCommand = confinedCommand && context.sessionId !== undefined && approvalConversationRoot(context.sessionId) === context.sessionId;
+    const isolatedCommand = confinedCommand &&
       (context.trustOrigin === "file-content" ? keepsIsolatedCommands(context.content, context.start, this.modeFor(context) === "allow") : context.trustOrigin !== undefined && isUntaintedToolTrustOrigin(context.trustOrigin));
+    const isolatedRootCommand = isolatedCommand && confinedRootCommand;
     // Owner decision 2026-12-31: "명령줄에서 허용으로 실행한 작업은 앞에 사람이 없어도 격리된 명령을 묻지 않고 실행한다." The answer is the one Allow mode gives
     // with a person there. What a text hides is held by the isolation, as in a script file; what it names is judged here and by the floors above.
     const shellRestricted = ruleScopes.flat().some(rule => rule.action !== "allow" && /^(?:Bash|PowerShell)\(/u.test(rule.pattern));
@@ -3059,7 +3070,8 @@ export class PermissionManager {
       // On Windows a path such as `/etc/passwd` has no place to compare with the project; it is outside in every form of a command.
       shellPaths?.unmappedFile !== true && commandLineTextStaysHere();
     // Isolated project work: unknown programs, and files moved or copied, inside the project (owner decisions 2026-12-25 and 2026-12-31).
-    const containedProjectWork = commandLineWork || isolatedRootCommand && (attendedCommand || literalCommandHere && (isOwnComputerJob(context.remoteControllerAuthority) || isOwnersConnection(context.remoteControllerAuthority))) && !routineTurn && !approvalUnavailable &&
+    // A helper of the person's conversation follows its rules; the helpers of schedules, templates and other computers do not speak for the person.
+    const containedProjectWork = commandLineWork || (isolatedRootCommand || isolatedCommand && context.content?.speaks === "person") && (attendedCommand || literalCommandHere && (isOwnComputerJob(context.remoteControllerAuthority) || isOwnersConnection(context.remoteControllerAuthority))) && !routineTurn && !approvalUnavailable &&
       // With a person here Allow answers project work after content from outside as Default does; the command-line run has its own conditions above.
       (this.modeFor(context) !== "allow" || context.floorSetAside === true && context.start?.commandLineAllow !== true) &&
       workPlan !== undefined &&

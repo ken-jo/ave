@@ -285,7 +285,7 @@ describe("Work Board — live step panel", () => {
     // The field is an input well; refused, it carries the 1px destructive outline and no focus ring of its own.
     const well = input.parentElement as HTMLElement;
     expect(well.getAttribute("data-depth")).toBe("sink");
-    expect(well.className.split(/\s+/)).toEqual(expect.arrayContaining(["bg-sink", "shadow-(--depth-sink)", "outline", "outline-destructive"]));
+    expect(well.className.split(/\s+/)).toEqual(expect.arrayContaining(["bg-sink", "shadow-(--depth-sink)", "outline", "outline-destructive-fill"]));
     expect(well.className).not.toMatch(/ring-|(?:^|\s)border(?:-|\s|$)/);
 
     await act(async () => { fireEvent.click(within(panel).getByTestId("live-step-append")); });

@@ -150,7 +150,7 @@ export function WorkflowDraftReview({ api, templateId, initialDraft, projects, o
       ) : <WorkflowTemplateEditor draft={draft} projects={projects} profiles={profiles} profilesUnavailable={profilesUnavailable}
         onChange={setDraft} onReview={input => void handleReview(input)} disabled={busy} />}
       {busy && <p role="status" className="text-body-sm text-muted-foreground">{t("workflowTemplates.saving")}</p>}
-      {error && <p role="alert" className="text-body-sm text-destructive">{t(error)}</p>}
+      {error && <p role="alert" className="text-body-sm ave-mark-destructive">{t(error)}</p>}
     </div>
   );
 }

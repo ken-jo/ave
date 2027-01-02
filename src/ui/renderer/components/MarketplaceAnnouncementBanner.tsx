@@ -64,7 +64,7 @@ export function MarketplaceAnnouncementBanner({
             variant="outline"
             size="sm"
             onClick={() => onAction(action.target)}
-            className={`h-auto px-2 py-0.5 text-micro ${palette.action}`}
+            className={palette.action}
             data-testid={`marketplace-announcement-action-${index}`}
           >
             {announcementActionLabel(action, locale)}
@@ -72,10 +72,9 @@ export function MarketplaceAnnouncementBanner({
         ))}
         <Button
           variant="ghost"
-          size="sm"
+          size="icon-sm"
           onClick={() => onDismiss(current.id)}
           aria-label={t("marketplaceAnnouncementBanner.dismissAriaLabel")}
-          className="h-auto p-1"
           data-testid="marketplace-announcement-dismiss"
         >
           ✕
@@ -91,17 +90,17 @@ const LEVEL_PALETTE: Record<
 > = {
   info: {
     container: "ave-banner-info",
-    action: "border-info/(--opacity-medium) text-info hover:text-info/(--opacity-intense)",
+    action: "border-info-fill text-foreground [&>svg]:text-info-fill",
   },
   warning: {
     container: "ave-banner-warning",
     action:
-      "border-warning/(--opacity-medium) text-warning hover:text-warning/(--opacity-intense)",
+      "border-warning-fill text-foreground [&>svg]:text-warning-fill",
   },
   critical: {
     container: "ave-banner-critical",
     action:
-      "border-destructive/(--opacity-medium) text-destructive "
-      + "hover:text-destructive/(--opacity-intense)",
+      "border-destructive-fill text-foreground [&>svg]:text-destructive-fill "
+      + "",
   },
 };

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
+import { NativeSelect } from "../../../../components/ui/native-select.js";
 import { Button } from "../../../../components/ui/button.js";
 import { Badge } from "../../../../components/ui/badge.js";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "../../../../components/ui/dialog.js";
@@ -191,10 +192,10 @@ export function WorkflowTemplateLibrary({ api, project, projects, existingItem, 
                 {record.template.description && <p className="whitespace-pre-wrap break-words text-body-sm text-muted-foreground">{stageDisplayName(record.template.description)}</p>}
                 {record.versions.length > 0 && <Label className="flex flex-wrap items-center gap-2">
                   {t("workflowTemplates.versions")}
-                  <select className="rounded-md border border-input bg-background px-2 py-1 text-body-sm focus-visible:ring-2 focus-visible:ring-ring"
+                  <NativeSelect
                     value={selectedVersion} onChange={event => { setConfirmation(undefined); setSelectedVersion(Number(event.target.value)); }}>
                     {[...record.versions].reverse().map(entry => <option key={entry.version} value={entry.version}>{t("workflowTemplates.version", { version: entry.version })}</option>)}
-                  </select>
+                  </NativeSelect>
                 </Label>}
                 {version && <>
                   {confirmation?.version.templateId === version.templateId && confirmation.version.version === version.version &&
@@ -204,7 +205,7 @@ export function WorkflowTemplateLibrary({ api, project, projects, existingItem, 
                   <section className="space-y-1 text-body-sm">
                     <h3 className="font-semibold">{t("workflowTemplates.pinnedRuns")}</h3>
                     {pinListError
-                      ? <p role="alert" className="text-destructive">{t("workflowTemplates.runReadFailed")}</p>
+                      ? <p role="alert" className="ave-mark-destructive">{t("workflowTemplates.runReadFailed")}</p>
                       : <ul aria-label={t("workflowTemplates.pinnedRuns")} className="space-y-1">
                         {pinnedItems.flatMap(item => (item.workflowRunPins ?? [])
                           .filter(entry => entry.pin.templateId === version.templateId && entry.pin.version === version.version && entry.pin.graphHash === version.graphHash)
@@ -278,7 +279,7 @@ export function WorkflowTemplateLibrary({ api, project, projects, existingItem, 
           </div>
         )}
         {loading && <p role="status" className="text-body-sm">{t("workBoard.loadingLabel")}</p>}
-        {(error || (!selectedId && listError)) && <p role="alert" className="text-body-sm text-destructive">{t("workflowTemplates.loadFailed")}</p>}
+        {(error || (!selectedId && listError)) && <p role="alert" className="text-body-sm ave-mark-destructive">{t("workflowTemplates.loadFailed")}</p>}
       </DialogContent>
     </Dialog>
   );
@@ -361,11 +362,11 @@ function WorkflowStartForm({ api, template, version, project, projects, existing
             <Input autoFocus required value={title} maxLength={256} onChange={event => setTitle(event.target.value)} />
           </Label>
           <Label className="grid gap-1">{t("workflowTemplates.scope")}
-            <select className="rounded-md border border-input bg-background px-2 py-1 text-body-sm focus-visible:ring-2 focus-visible:ring-ring"
+            <NativeSelect
               value={root} onChange={event => setRoot(event.target.value)}>
               {!options.length && <option value="">{t("workflowTemplates.noProject")}</option>}
               {options.map(entry => <option key={entry.projectRoot} value={entry.projectRoot}>{stageDisplayName(entry.projectName)}</option>)}
-            </select>
+            </NativeSelect>
           </Label>
           <Label className="grid gap-1">{t("workBoard.detailFieldLabel")}
             <Textarea rows={3} maxLength={16384} value={detail} data-skill-memory-source="work-board" onChange={event => setDetail(event.target.value)} />
@@ -373,7 +374,7 @@ function WorkflowStartForm({ api, template, version, project, projects, existing
         </fieldset>
       )}
       {!eligible && <p role="status" className="text-body-sm text-muted-foreground">{t("workflowTemplates.projectMismatch")}</p>}
-      {error && <p role="alert" className="text-body-sm text-destructive">{error}</p>}
+      {error && <p role="alert" className="text-body-sm ave-mark-destructive">{error}</p>}
       <div className="flex justify-end">
         <Button type="submit" disabled={!eligible || sending || !title.trim()}>
           {t(existingItem ? "workflowTemplates.startRun" : "workflowTemplates.createAndRun")}

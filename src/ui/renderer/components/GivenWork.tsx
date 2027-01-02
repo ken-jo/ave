@@ -62,7 +62,7 @@ export function WorkerChoice({ choice: { workers, worker, folder, gone, choose }
           </NativeSelect>
         ) : null}
       </div>
-      {hint ? <p role={isProblem ? "alert" : "status"} className={`text-micro ${isProblem ? "text-destructive" : "text-muted-foreground"}`}>{hint}</p> : null}
+      {hint ? <p role={isProblem ? "alert" : "status"} className={`text-micro ${isProblem ? "ave-mark-destructive" : "text-muted-foreground"}`}>{hint}</p> : null}
     </div>
   );
 }
@@ -137,7 +137,7 @@ export function GivenJobCard({ given, worker, api, onGiveAgain, onUseResult }: {
               <p>{t("givenWork.refusedWhy", { name })}</p>
             </div>
           ) : null}
-          {failed ? <p role="alert" className="text-destructive">{t("ownComputers.changeFailed")}</p> : null}
+          {failed ? <p role="alert" className="ave-mark-destructive">{t("ownComputers.changeFailed")}</p> : null}
           <div className="flex flex-wrap gap-2">
             {isOpen ? <Button type="button" size="sm" variant="outline" disabled={!reached || job === null} onClick={() => { void change(() => api.stopGivenJob(id)); }}>{t("connections.stop")}</Button> : null}
             {result ? <Button type="button" size="sm" disabled={used} onClick={() => setUsed(onUseResult(`${t("givenWork.resultFrom", { name })}\n\n${result}`))}>{t(used ? "givenWork.used" : "givenWork.use")}</Button> : null}

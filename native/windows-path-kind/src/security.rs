@@ -473,14 +473,47 @@ pub fn private_descriptor(rights: &str) -> Result<Local, u32> {
 pub struct TokenContext {
     pub user: Vec<u16>,
     pub elevated: bool,
+    pub default_owner_is_user: Option<bool>,
 }
 
-pub fn context() -> Option<TokenContext> {
+// TOKEN_OWNER has one pointer followed by a SID of at most 15 subauthorities.
+// Keep the buffer aligned, and never dereference a pointer outside the reply.
+fn default_owner_is_user(token: Raw, user: Raw) -> Option<bool> {
+    const TOKEN_OWNER: i32 = 4;
+    const SID_BYTES: usize = 8 + 15 * 4;
+    let mut storage = [0_usize; 1 + SID_BYTES.div_ceil(size_of::<usize>())];
+    let capacity = size_of_val(&storage) as u32;
+    let base: Raw = storage.as_mut_ptr().cast();
+    let mut returned = 0;
+    check(unsafe { GetTokenInformation(token, TOKEN_OWNER, base, capacity, &mut returned) })
+        .ok()?;
+    if returned > capacity || (returned as usize) < size_of::<Raw>() {
+        return None;
+    }
+    let owner = unsafe { *base.cast::<Raw>() };
+    let extent = backing_extent(base, returned as usize, owner)?;
+    if extent > returned as usize - size_of::<Raw>() {
+        return None;
+    }
+    unsafe { bounded_sid(owner, extent) }?;
+    Some(unsafe { EqualSid(owner, user) } != 0)
+}
+
+pub fn context(read_owner: bool) -> Option<TokenContext> {
     let token = token().ok()?;
-    let user = user_sid(token.raw()).ok()?;
+    let (user, default_owner_is_user) = with_user_sid(token.raw(), |sid, _| {
+        let owner = if read_owner {
+            default_owner_is_user(token.raw(), sid)
+        } else {
+            None
+        };
+        Ok((sid_text(sid)?, owner))
+    })
+    .ok()?;
     Some(TokenContext {
         user,
         elevated: token_is_elevated(token.raw()).ok()?,
+        default_owner_is_user,
     })
 }
 
@@ -544,6 +577,17 @@ pub fn add_fixture_ace(file: Raw) -> Option<()> {
 #[cfg(test)]
 mod extent_tests {
     use super::*;
+
+    #[test]
+    fn token_owner_is_optional_and_uses_the_existing_user_token() {
+        assert!(context(false).unwrap().default_owner_is_user.is_none());
+        let token = token().unwrap();
+        let sid = parse_sid(&user_sid(token.raw()).unwrap()).unwrap();
+        let same = default_owner_is_user(token.raw(), sid.0).unwrap();
+        assert_eq!(context(true).unwrap().default_owner_is_user, Some(same));
+        let other = parse_sid(&ascii("S-1-0-0")).unwrap();
+        assert_eq!(default_owner_is_user(token.raw(), other.0), Some(false));
+    }
 
     #[test]
     fn acl_size_must_fit_the_backing_extent() {

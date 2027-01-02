@@ -1,22 +1,7 @@
-import { BROWSER_TOOL, browserToolResultHeader } from "./browser-tools.js";
 import type { GenericMessage } from "../engine/llm/types.js";
 import { serializeHistoryMessage } from "./chat-history.js";
 import { stagedEnvelopeCard } from "./staged-origins.js";
 import { isRecord } from "./is-record.js";
-
-const BROWSER_TOOLS: ReadonlySet<string> = new Set(Object.values(BROWSER_TOOL));
-
-/** An address is display data. Retain only the candidate's source position and a tab
- * fingerprint in the directory. Run membership depends on the reading window. */
-export function reportedTab(row: unknown) {
-  if (!isRecord(row) || row.role !== "tool_result" || row.isError || typeof row.content !== "string"
-    || typeof row.toolName !== "string" || !BROWSER_TOOLS.has(row.toolName)) return;
-  const meta = isRecord(row.meta) ? row.meta : {};
-  if (isRecord(meta.toolDisplay) && meta.toolDisplay.cancelled) return;
-  const header = browserToolResultHeader(row.content);
-  if (typeof header?.tabId !== "string" || typeof header.url !== "string") return;
-  return { tab: header.tabId, resets: row.toolName === BROWSER_TOOL.tabNew };
-}
 
 export interface ToolLink {
   id: string;
@@ -26,7 +11,7 @@ export interface ToolLink {
   call: boolean;
 }
 
-export function startsTurn(row: Record<string, unknown>) {
+function startsTurn(row: Record<string, unknown>) {
   const meta = isRecord(row.meta) ? row.meta : {};
   return row.role === "user" && !meta.checkpointMeta && meta.reasoningNudge !== true
     && meta.hostInputKind !== "stop-hook-feedback";

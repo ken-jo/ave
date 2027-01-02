@@ -29,8 +29,8 @@ const STATUS_BADGE: Record<SessionTaskStatus, { labelKey: string; cls: string; d
   },
   completed: {
     labelKey: "sessionTasksPanel.statusCompleted",
-    cls: "bg-success/(--opacity-soft) text-success",
-    dot: "bg-success",
+    cls: "bg-success-wash text-foreground [&>svg]:text-success-fill",
+    dot: "bg-success-fill",
   },
 };
 
@@ -204,8 +204,8 @@ export function SessionTasksPanel({
             <Button
               type="button"
               variant="ghost"
-              size="icon"
-              className="ml-auto h-6 w-6 shrink-0"
+              size="icon-sm"
+              className="ml-auto  shrink-0"
               data-testid="session-tasks-dismiss"
               title={t("sessionTasksPanel.dismissTitle")}
               onClick={() => { void handleDismiss(); }}

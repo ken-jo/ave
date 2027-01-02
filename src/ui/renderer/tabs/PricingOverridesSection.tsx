@@ -154,7 +154,6 @@ export function PricingOverridesSection() {
               className="grid grid-cols-[minmax(0,9rem)_minmax(0,1fr)_minmax(0,6rem)_minmax(0,6rem)_auto] items-center gap-2"
             >
               <NativeSelect
-                size="sm"
                 value={row.vendor}
                 disabled={disabled}
                 onChange={(e) => editRow(index, { vendor: e.target.value })}
@@ -207,7 +206,6 @@ export function PricingOverridesSection() {
       <div className="mt-3 flex items-center gap-2">
         <Button
           type="button"
-          size="sm"
           variant="outline"
           disabled={disabled}
           onClick={addRow}
@@ -217,16 +215,15 @@ export function PricingOverridesSection() {
         </Button>
         <Button
           type="button"
-          size="sm"
           disabled={disabled || incomplete || sameAsSaved(rows, saved)}
           onClick={save}
           data-testid="llm-pricing-override-save"
         >
           {t("common.save")}
         </Button>
-        {persistence.error && <p role="alert" className="text-micro text-destructive">{persistence.error}</p>}
+        {persistence.error && <p role="alert" className="text-micro ave-mark-destructive">{persistence.error}</p>}
         {incomplete && (
-          <Label className="text-dense text-warning" data-testid="llm-pricing-override-incomplete">
+          <Label className="text-dense ave-mark-warning" data-testid="llm-pricing-override-incomplete">
             {t("llmTab.pricingOverridesIncomplete")}
           </Label>
         )}

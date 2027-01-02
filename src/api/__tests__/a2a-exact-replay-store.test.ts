@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { createCipheriv, createHash } from "node:crypto";
 import { A2AExactReplayStore } from "../a2a-exact-replay-store.js";
 
@@ -13,6 +13,50 @@ function fixture() {
 }
 
 describe("A2A exact replay receiver store", () => {
+  it("blocks a locked ledger before and after first use, then resumes the same live owner", async () => {
+    const f = fixture();
+    const read = vi.spyOn(f.namespace, "readJson");
+    const write = vi.spyOn(f.namespace, "writeJson");
+    const store = new A2AExactReplayStore({ ...f, maxKeysPerGeneration: 2, makeOwnerToken: () => "owner" });
+    const input = { callerGenerationId: "caller", messageId: "message", bodySha256: "a".repeat(64), intentSha256: "b".repeat(64) };
+    read.mockRejectedValueOnce(new Error("locked private path"));
+    await expect(store.begin(input)).rejects.toEqual(new Error("a2a-replay-store-unavailable"));
+    expect(write).not.toHaveBeenCalled();
+    await expect(store.begin(input)).resolves.toEqual({ kind: "owner", ownerToken: "owner" });
+    const guarded = expect.objectContaining({ policy: "block", validate: expect.any(Function) });
+    expect(read).toHaveBeenCalledWith("exact-send-replay.json", { version: 2, records: [] }, guarded);
+    expect(write).toHaveBeenCalledWith("exact-send-replay.json", expect.anything(), guarded);
+    const original = structuredClone(f.persisted());
+    read.mockRejectedValueOnce(new Error("locked private path"));
+    await expect(store.begin(input)).rejects.toEqual(new Error("a2a-replay-store-unavailable"));
+    read.mockResolvedValueOnce({ version: 2, records: [] });
+    await expect(store.begin(input)).rejects.toThrow("a2a-replay-store-invalid");
+    read.mockResolvedValueOnce({ version: 2, records: [{}] });
+    await expect(store.expireDue()).rejects.toThrow("a2a-replay-store-invalid");
+    expect(write).toHaveBeenCalledTimes(1);
+    expect(f.persisted()).toEqual(original);
+    await expect(store.begin(input)).resolves.toEqual({ kind: "in-progress" });
+    write.mockRejectedValueOnce(new Error("locked private path"));
+    await expect(store.markOutcomeUnknown("owner")).rejects.toEqual(new Error("a2a-replay-store-unavailable"));
+    expect(f.persisted()).toEqual(original);
+    await expect(store.begin(input)).resolves.toEqual({ kind: "in-progress" });
+    await expect(store.markOutcomeUnknown("owner")).resolves.toBe(true);
+  });
+
+  it("retries crash recovery when the first durable write was blocked", async () => {
+    const f = fixture();
+    const input = { callerGenerationId: "caller", messageId: "message", bodySha256: "a".repeat(64), intentSha256: "b".repeat(64) };
+    await new A2AExactReplayStore({ ...f, maxKeysPerGeneration: 2 }).begin(input);
+    const before = structuredClone(f.persisted());
+    const write = vi.spyOn(f.namespace, "writeJson").mockRejectedValueOnce(new Error("locked private path"));
+    const restarted = new A2AExactReplayStore({ ...f, maxKeysPerGeneration: 2 });
+    await expect(restarted.expireDue()).rejects.toEqual(new Error("a2a-replay-store-unavailable"));
+    expect(f.persisted()).toEqual(before);
+    await expect(restarted.begin(input)).resolves.toEqual({ kind: "outcome-unknown" });
+    expect(write).toHaveBeenCalledTimes(2);
+    expect(f.persisted()).toMatchObject({ records: [{ state: "outcome-unknown" }] });
+  });
+
   it("uses keyed tokens, encrypts the completed wrapper, and returns it without re-execution", async () => {
     const f = fixture();
     const store = new A2AExactReplayStore({ namespace: f.namespace, encryption: f.encryption, maxKeysPerGeneration: 2, makeOwnerToken: () => "live-owner-secret", random: (size) => Buffer.alloc(size, 7) });

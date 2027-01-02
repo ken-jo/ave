@@ -62,7 +62,7 @@ export interface TailnetObserverConfigServiceOptions {
   // @internal deterministic injection for tests.
   readonly choosePort?: typeof chooseObserverPort;
   // @internal deterministic injection for tests.
-  readonly readOwnDeviceAdmission?: () => Promise<boolean>;
+  readonly readOwnDeviceAdmission?: () => Promise<boolean | null>;
   // @internal deterministic injection for tests.
   readonly writeOwnDeviceAdmission?: (enabled: boolean) => Promise<void>;
 }

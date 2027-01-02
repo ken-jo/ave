@@ -53,7 +53,7 @@ export function TurnDecisionError({ error }: { error: TurnReviewError | null | u
   const { t } = useTranslation();
   if (!error) return null;
   return (
-    <p role="alert" className="px-3 py-1.5 text-dense text-destructive" data-testid="turn-decision-error" data-error={error}>
+    <p role="alert" className="px-3 py-1.5 text-dense ave-mark-destructive" data-testid="turn-decision-error" data-error={error}>
       {t(DECISION_ERROR_KEY[error] ?? "fileEditDiff.decisionFailed")}
     </p>
   );

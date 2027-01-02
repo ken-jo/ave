@@ -1,5 +1,10 @@
 // Compound commands, substitutions and wrappers must preserve shell rule floors.
+import { readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { analyzeShell } from "../../shared/shell-analysis.js";
+import { readCommandLineFloor } from "../rules/command-line-floor.js";
+import { readCommandLineText } from "../rules/project-work.js";
 import {
   canonicalRuleSpecifier,
   formatRuleSpecifier,
@@ -289,7 +294,7 @@ describe("AST shell matcher", () => {
   it("runner prefixes stay visible to explicit deny and ask rules", () => {
     expect(evaluateShellRules("npx prettier src", rules({ deny: ["Bash(npx prettier *)"] }))).toMatchObject({ decision: "deny", pattern: "Bash(npx prettier *)" });
     expect(evaluateShellRules("npm exec prettier src", rules({ ask: ["Bash(npm exec *)"] }))).toMatchObject({ decision: "ask", askMatch: "Bash(npm exec *)", analysisComplete: true });
-    expect(evaluateShellRules("npx prettier src", rules({ deny: ["Bash(prettier *)"] })).decision).toBeNull();
+    expect(evaluateShellRules("npx prettier src", rules({ deny: ["Bash(prettier *)"] })).decision).toBe("deny");
   });
 
   it("requires positive nonrunner and wrapper proof before allow rules", () => {
@@ -534,6 +539,23 @@ describe("bounded prefix suggestions", () => {
   });
 });
 
+describe("the command behind a carrier", () => {
+  const decide = (command: string) => evaluateShellRules(command, rules({ deny: ["Bash(rm *)"] })).decision;
+  it.each([
+    "npx rm a.ts", "npx -y rm a.ts", "npm exec -- rm a.ts", "uv run rm a.ts", "find . -exec rm {} ';'", "find . -exec rm {} +", "arch -arm64 rm a.ts", "arch -arch x86_64 rm a.ts", "wsl rm /home/example/x",
+    "ssh host 'rm x'", "ssh host rm x", "ssh -p 22 -o A=b me@host 'cd a && rm x'", "ssh -vp 22 host rm x", "docker exec c rm x", "docker exec -it -u root -e A=1 c rm x", "docker -H tcp://h exec c sh -c 'rm x'",
+    "timeout 5 npx rm a.ts", "bash -c 'npx rm a.ts'",
+  ])("is the one a deny rule names: %s", (command) => { expect(decide(command)).toBe("deny"); });
+
+  it.each([
+    "foo rm x", "./tool rm x", "python -c 'rm x'", "flock f git commit -m 'rm x'", "npx eslint rm x", "find . -name rm", "ssh rm ls", "ssh -l rm host ls", "docker exec rm ls x", "docker exec c grep rm x", "docker run rm x", "docker ps", "arch -arm64 grep rm x", "arch -arch x86_64 grep rm x",
+  ])("is not a word that only stands in the line: %s", (command) => { expect(decide(command)).toBeNull(); });
+
+  it("ends where `find` ends it", () => {
+    for (const command of ["find . -exec npm test ';'", "find . -exec npm test ';' -print"]) expect(evaluateShellRules(command, rules({ deny: ["Bash(npm test)"] })).decision, command).toBe("deny");
+  });
+});
+
 describe("the fixed text given to a nested shell (owner decision 2026-12-25)", () => {
   const written = ["bash -c 'rm x'", "sh -c 'rm x'", "sh -lc 'rm x'", "env sh -c 'rm x'", "bash -euo pipefail -c 'rm x'", "bash --rcfile f -c 'rm x'", "eval 'rm x'", "/bin/bash -c 'cd a && rm x'", "timeout 5 sh -c 'rm x'", "sudo -u root bash -c 'rm x'", "xargs -I{} sh -c 'rm {}'", "bash -c \"bash -c 'rm x'\"",
     "if true; then bash -c 'rm x'; fi", "sh <<'EOF'\nrm x\nEOF", "bash -s <<EOF\necho a\nrm x\nEOF", "env sh <<'EOF'\nrm x\nEOF"];
@@ -552,20 +574,82 @@ describe("the fixed text given to a nested shell (owner decision 2026-12-25)", (
       "timeout 5 rm x", "nohup rm x", "nice rm x", "time rm x", "stdbuf -o0 rm x", "setsid rm x", "sudo rm x", "doas rm x", "exec rm x", "command rm x", "busybox rm x",
       "xargs rm x", "xargs sh -c 'rm x'", "find . -exec rm x ';'", "find . -exec sh -c 'rm x' ';'", "eval 'rm x'", "trap 'rm x' EXIT", "npx -c 'rm x'",
       "git bisect run rm x", "git rebase -x 'rm x' main", "git submodule foreach 'rm x'",
+      // The text of a package runner, behind any wrapper.
+      "npx -c 'rm x'", "timeout 60 npx -c 'rm x'", "env npx --call 'rm x'", "sudo npm exec -c 'rm x'", "nice npx -p p -c 'rm x'", "timeout 5 find . -exec rm x ';'", "cmd /c rm x", "cmd //c rm x", "timeout 5 powershell -Command rm x", "unshare -p rm x",
+      // `script` joins the words behind `--` for a shell, `su` hands it the words behind the user.
+      "script -q f -- echo 'y; rm x'", "su b -- -c 'rm x'",
+      // The text starts its parameters, which are the words behind it.
+      `sh -c '"$@"' x rm a`, `npx sh -c '"$@"' sh -c 'rm a'`, `sh -c '$1 a' x rm`, `sh -c '$0 a' rm`, `sh -c 'shift; "$@"' x y rm a`, `sh -c 'timeout 5 "$@"' x rm a`, `bash -s rm a <<< '"$@"'`,
+      `bash -c 'for c in "$@"; do $c a; done' x rm`, `bash -c 'sh -c "$1"' x 'rm a'`, `bash -c 'eval "$1"' x 'rm a'`, `bash -c 'trap "$1" EXIT' x 'rm a'`, `bash -c 'printf %s "$1" | sh' x 'rm a'`,
+      // A text that holds a `$` may hand its parameters to any shell, so a command behind it is read.
+      ...['for c in "$@"; do sh -c "$c"; done', 'bash -c "$@"', 'sh -c "$1"', 'bash -c "$*"', 'echo "$*" | sh', 'printf "%s\n" "$*" | bash', 'bash <<< "$*"', 'ssh h "$@"', 'ssh h "$*"', 'echo "$1"', 'x=$#; echo $x'].map((text) => `bash -c '${text}' sh -c 'rm a'`),
+      `find . -exec sh -c 'ssh h "$@"' sh rm a {} +`, `sh -c 'ssh h "$*"' sh rm a`, `flock f pwsh -c 'rm a'`, `script -q f pwsh -c 'rm a'`, `runuser -u b -- pwsh -c 'rm a'`,
+      `bash -c "$T" sh -c 'rm a'`, `timeout 5 bash -c 'ssh h "$@"' sh -c 'rm a'`, `find . -exec sh -c 'cat "$1"' rm {} ';'`,
+      `set -- rm a; "$@"`, `bash -c 'set -- rm a; "$@"'`, `f() { "$@"; }; f rm a`,
+      // A program whose own language starts another one.
+      "sqlite3 :memory: '.shell rm x'", "sed -e '1e rm x' f", "timeout 5 sed '1e rm x' f", "find . -exec sed '1e rm x' {} +",
+    ]],
+    ["may run", [
+      // Harmless as far as Ave knows, but the reading by the words alone finds the command, and that counts.
+      "npx sh -c 'echo hi' sh -c 'rm a'", "bash -c 'echo hi; ls | wc -l' sh -c 'rm a'", "script -q f echo 'rm x'", "bash -c '-x; rm x'", "command -v sh -c 'rm x'",
     ]],
     ["does not run", [
       "bash x.sh 'rm x'", "bash x.sh -c 'rm x'", "timeout 5 'rm x'", "nohup 'rm x'", "nice 'rm x'", "sudo 'rm x'", "xargs 'rm x'", "env A='rm x' true", "env 'rm x'",
+      // The words behind a script belong to it, and a package is no command.
+      "bash -x deploy.sh rm x", `sh -c 'echo "$@"' x rm a`, `bash -c 'for f; do cat "$f"; done' x rm a`, `set -- rm a; echo "$@"`, `f() { echo "$@"; }; f rm a`, `set -e; "$X" a`,
+      // Everyday lines that hand their parameters on.
+      `npm run x -- "$@"`, `docker run --rm img "$@"`, `bash -c 'npm run x -- "$@"' x a b`, `log() { echo "+ $*"; }; log rm a; npm test`, `run() { echo "+ $*"; "$@"; }; run npm run build`,
+      `for f in *.ts; do npx prettier "$f"; done`, `set -euo pipefail; for f in *.ts; do npx prettier "$f"; done`, `set -- a b; npm test -- "$@"`, `find . -name '*.ts' -exec sh -c 'npx prettier "$1"' _ {} ';'`, `find . -exec sh -c 'cat "$1"' _ {} ';'`, `bash -c 'x=$1; echo $x' _ rm`, "bash -e ./ctl.sh rm x", "uv run --with rm python a.py", "npx -p rm tool x",
+      "sed 's/rm x/y/' f", "sqlite3 a.db 'rm x'",
       "node x.js 'rm x'", "git commit -m 'rm x'", "echo 'rm x'", "find . -name 'rm x'",
     ]],
   ] as const)("a wrapper %s the text that a deny rule names", (kind, commands) => {
     const answers = commands.map((command) => [command, evaluateShellRules(command, rules({ deny: ["Bash(rm *)"] })).decision]);
-    expect(answers).toEqual(commands.map((command) => [command, kind === "runs" ? "deny" : null]));
+    expect(answers).toEqual(commands.map((command) => [command, kind === "does not run" ? null : "deny"]));
   });
 
   it("leaves other text, and text that no shell runs, alone", () => {
     for (const command of ["bash -c 'echo hi'", "bash -c 'echo rm x'", "echo 'rm x'", "cat <<'EOF'\nrm x\nEOF", "sh script.sh <<'EOF'\nrm x\nEOF", "bash -c 'cat' <<'EOF'\nrm x\nEOF", "bash -c \"$X\"", "bash script.sh", "bash script.sh -c 'rm x'", "sh -e ./script.sh -c 'rm x'", "bash -euo pipefail script.sh -c 'rm x'"]) {
       expect(evaluateShellRules(command, rules({ deny: ["Bash(rm *)"] })).decision, command).toBeNull();
     }
+  });
+
+  it("lets a command in a text go only where the whole line is one command that keeps its words", () => {
+    const answer = (command: string) => evaluateShellRules(command, rules({ deny: ["Bash(rm *)"] })).decision;
+    for (const command of ["flock f git commit -m 'rm a'", "flock f git commit -qam 'rm a'", "flock f git commit --message='rm a' b", "flock f grep 'rm a' b", "flock f grep -rn -e 'rm a' b", "flock f rg 'rm a'", "flock f echo 'x; rm a'", "flock f printf 'rm a\\n'", "/usr/bin/flock f /bin/echo 'rm a'"]) expect(answer(command), command).toBeNull();
+    for (const command of [
+      // A script may run the words it gets.
+      "flock f bash s.sh 'rm a'", "flock f bash -x ./s.sh 'rm a'", "flock f sh ./wait-for-it.sh db:1 -- sh -c 'rm a'", "flock f bash ./docker-entrypoint.sh sh -c 'rm a'", "flock f bash ./node_modules/.bin/concurrently 'rm a'",
+      // These are programs of the project, or ones that need more than a name to judge.
+      "flock f ./echo 'rm a'", "flock f bin/printf 'rm a'", "flock f node_modules/.bin/echo 'rm a'", "./flock f echo 'rm a'", "runuser -u b -- grep 'rm a' f", "runuser -w -u x echo -c 'rm a'", "flock f printf -v 'rm a' x",
+      "flock f nodemon --exec 'rm a'", "flock f concurrently 'rm a' ls", "flock f anything 'rm a'", "git bisect run bash -c 'rm a'", "flock f sh -c 'ssh h \"$@\"' sh 'rm a'", "flock f sh -c 'awk \"BEGIN{system(\\\"$*\\\")}\"' sh 'rm a'",
+      "flock f git -c x=y commit -m 'rm a'", "flock f git rebase --exec 'rm a' main", "flock f git commit -m x 'rm a'", "flock f rg --pre 'rm a' x", "flock f grep x 'rm a'", "flock f echo 'rm a' | sh", "flock f echo 'rm a'; ls", "X=1 flock f echo 'rm a'", "flock f echo 'rm a' > s.sh",
+      "flock f echo \"$X\" 'rm a'", "watch echo 'rm a'", "su b -- echo 'rm a'", "runuser b echo 'rm a'", "flock 'rm a' echo x", "flock f bash -c 'rm a'", "flock f bash sh 'rm a'", "flock f bash /dev/stdin 'rm a'", "flock f bash -O extglob s.sh 'rm a'", "flock f python -c 'rm a'"]) expect(answer(command), command).toBe("deny");
+  });
+
+  it("asks the floor of the reading in one place, and always", () => {
+    const root = join(process.cwd(), "src");
+    const uses = readdirSync(root, { recursive: true, encoding: "utf8" }).map((file) => file.replaceAll("\\", "/"))
+      .filter((file) => /\.tsx?$/u.test(file) && !file.split("/").includes("__tests__") && file !== "permissions/rules/command-line-floor.ts")
+      .flatMap((file) => (readFileSync(join(root, file), "utf8").match(/command-line-floor|\breadCommandLineFloor\(/gu) ?? []).map((use) => `${file} ${use}`));
+    expect(uses).toEqual(["permissions/rules/project-work.ts command-line-floor", "permissions/rules/project-work.ts readCommandLineFloor("]);
+    // It shares nothing with the other reading, so a change there cannot let go of what it finds.
+    expect(readFileSync(join(root, "permissions/rules/command-line-floor.ts"), "utf8")).not.toMatch(/from "\.\/project-work/u);
+    for (const command of ["flock f anything 'rm a'", "npx sh -c 'echo hi' sh -c 'rm a'", "git bisect run bash -c 'rm a'", "ls; flock f 'rm a'"]) {
+      const analysis = analyzeShell(command);
+      if (!analysis.ok) throw new Error(command);
+      const read = readCommandLineText(analysis.program), floor = readCommandLineFloor(analysis.program);
+      expect(floor.handedOn.length, command).toBeGreaterThan(0);
+      expect(read.carried, command).toEqual(expect.arrayContaining([...floor.handedOn]));
+    }
+  });
+
+  it("reads a long line of shells that start their parameters without trying every pair", () => {
+    const shells = `sh -c '"$@"' `.repeat(700), analysis = analyzeShell(`${shells}rm a`);
+    if (!analysis.ok) throw new Error(analysis.reason);
+    const { commands, carried } = readCommandLineText(analysis.program);
+    expect(commands.length).toBeLessThan(10_000);
+    expect(carried.some((argv) => argv[0] === "rm")).toBe(true);
   });
 
   it("gives ask and allow rules nothing", () => {

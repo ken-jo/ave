@@ -509,6 +509,7 @@ export function ChatComposerDock({
                 subscriptionRuntimePolicy={subscriptionRuntimePolicy}
                 subscriptionUnavailableProvider={subscriptionUnavailableProvider}
                 subscriptionPendingProvider={subscriptionPendingProvider}
+                hasModelCell={Boolean(inputStatusRow)}
               />
             </div>
           ) : null}
@@ -559,6 +560,14 @@ export function ChatComposerDock({
         {workerChoice}
         <InputActionBar
           {...(givesWork ? { sendLabel: t("givenWork.give") } : {})}
+          // The running shell count comes and goes during a turn. It has a place of its own in the row that is always there, so
+          // neither the box nor the cells beside it move when it does.
+          trailingSlot={<>
+            <span className="inline-flex min-w-[5rem] shrink-0 justify-end" data-testid="iab-shell-tasks-slot">
+              {currentSessionId && <ComposerShellTasksHelp api={api} sessionId={currentSessionId} composerRef={composerRef} />}
+            </span>
+            {ringSlot}
+          </>}
           statusSlot={
             <ComposerStatusRow
               key={currentSessionId}
@@ -597,6 +606,7 @@ export function ChatComposerDock({
           attachDisabledSubscriptionProvider={
             runtimeImageAttachmentProvider ?? runtimeFileAttachmentProvider
           }
+          attachLimitReached={attachmentSlotsFull(attachments)}
           onAttach={onAttach}
           rolePresets={rolePresets}
           activePresetId={activePresetId}
@@ -613,9 +623,7 @@ export function ChatComposerDock({
           onCancel={onCancel}
         />
           </ComposerFrame>
-          <ComposerSandboxRow statusRow={inputStatusRow} ringSlot={ringSlot}>
-            {currentSessionId && <ComposerShellTasksHelp api={api} sessionId={currentSessionId} composerRef={composerRef} />}
-          </ComposerSandboxRow>
+          <ComposerSandboxRow statusRow={inputStatusRow} />
         </div>
       </div>
       <QuestionOverlay
@@ -634,7 +642,7 @@ export function ComposerVisionUnsupportedHint({ llmModel }: { llmModel: string }
     <div
       role="status"
       aria-live="polite"
-      className="mx-4 mt-1 text-micro text-warning"
+      className="mx-4 mt-1 text-micro ave-mark-warning"
       data-testid="composer-vision-unsupported-hint"
     >
       {t("app.visionNotSupported", { llmModel })} {imageInputRecoveryMessage(t)}
@@ -666,6 +674,8 @@ interface ComposerApiKeyChipProps {
   subscriptionRuntimePolicy?: SubscriptionRuntimeUiPolicy;
   onOpenSettings: (tab?: string) => void;
   subscriptionUnavailableProvider?: string;
+  /** The composer has a model cell of its own in its status row: it asks for the model there, so no chip repeats it. */
+  hasModelCell?: boolean;
 }
 
 /** Names what is missing before a message can be sent (`chatSetup`) and leads to where it is set right. */
@@ -676,6 +686,7 @@ export function ComposerApiKeyChip({
   subscriptionUnavailableProvider,
   subscriptionRuntimePolicy,
   subscriptionPendingProvider,
+  hasModelCell = false,
 }: ComposerApiKeyChipProps) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
@@ -693,6 +704,7 @@ export function ComposerApiKeyChip({
   const subscriptionIssue = subscriptionUnavailable || subscriptionPending;
   const chipClass = "inline-flex items-center gap-1.5 rounded-full border border-border-subtle bg-secondary px-2.5 py-1 text-dense text-secondary-foreground transition-colors hover:bg-muted";
   if (setup === "model" && !subscriptionIssue) {
+    if (hasModelCell) return null;
     return (
       <button
         type="button"

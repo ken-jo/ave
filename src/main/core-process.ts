@@ -2,6 +2,7 @@ import type { ChildProcess, SpawnOptions } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { isAbsolute } from "node:path";
 import { Duplex } from "node:stream";
+import type { EpochEvent } from "../lib/core-lifecycle.js";
 import { CoreSession } from "../core-protocol/core-session.js";
 import { CoreProtocolError } from "../core-protocol/errors.js";
 import type { CoreWindowsConfigurationParams, CoreWindowsConfigurationResult, CoreWindowsQueryParams } from "../core-protocol/messages.js";
@@ -37,6 +38,7 @@ export class CoreProcess {
     private readonly windowsConfigurationRoot?: string,
     private readonly shared = false,
     private readonly onReplaced?: () => void,
+    private readonly observe?: (event: EpochEvent, epoch: number) => void,
   ) {
     if (!isAbsolute(executable) || !Number.isSafeInteger(deadlineMs) || deadlineMs < 1 || deadlineMs > 0x7fff_ffff) {
       throw new Error("Invalid core launch parameters");
@@ -45,6 +47,11 @@ export class CoreProcess {
 
   get state(): State { return this.#state; }
   get epoch(): number { return this.#epoch; }
+
+  #record(event: EpochEvent): void {
+    // The observer never receives the launch arguments, close message or credentials.
+    try { this.observe?.(event, this.#epoch); } catch { /* Diagnostics cannot interrupt cleanup. */ }
+  }
 
   async start(): Promise<void> {
     if (this.#state !== "new") throw new Error("Core process already started");
@@ -79,6 +86,7 @@ export class CoreProcess {
         reason = closed;
         if (this.#state === "ready") {
           this.#state = "lost";
+          this.#record(closed.code === "timeout" ? "timeout" : "lost");
           if (closed.code === "timeout") {
             // The channel watchdog already expired. Do not wait a second deadline.
             killChild(child, "SIGKILL");
@@ -113,6 +121,7 @@ export class CoreProcess {
       });
       if (this.#shutdown || reason) throw new CoreProtocolError("peer-lost", "Core stopped during startup");
       this.#state = "ready";
+      this.#record(epoch === 1 ? "ready" : "reconnected");
       void closed.then(code => {
         if (this.#shutdown) return;
         this.#active = undefined;
@@ -134,6 +143,7 @@ export class CoreProcess {
       await this.#active?.closed;
       this.#active = undefined;
       if (!this.#shutdown) this.#state = "failed";
+      this.#record(this.#shutdown ? "start-cancelled" : epoch === 1 ? "start-failed" : "restart-failed");
       throw error;
     }
   }
@@ -215,7 +225,11 @@ export class CoreProcess {
         else active.session.close();
         const code = await active.closed;
         if (ready && code !== 0) throw new CoreProtocolError("peer-lost", "Core shutdown failed");
+        if (ready) this.#record("shutdown");
       }
+    } catch (error) {
+      if (ready) this.#record("shutdown-failed");
+      throw error;
     } finally {
       await active?.closed;
       this.#active = undefined;

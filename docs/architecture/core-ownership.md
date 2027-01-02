@@ -284,6 +284,20 @@ establish that result.
    ownership and the last-client shutdown policy must be proven before
    switching live profiles.
 
+### Observing transport loss
+
+Enable AVE_LOG_FILE=1 for a development build. Up to 16 initial records wait
+for log attachment after the profile lock. A host that exits before attachment
+cannot deliver these records. The Windows trial host writes local `core-lifecycle` diagnostics with a fixed
+event name, the connection epoch and whether sharing was selected. Count
+`ready` and `reconnected` as transport exposures. Count `lost` or `timeout` once
+when a ready connection closes unexpectedly, even if both the pipe and
+child process report it. Startup failures, cancelled startup and shutdown
+outcomes have separate events. A replacement handshake does not confirm
+profile recovery. The same epoch number can occur in different hosts.
+These best-effort diagnostics cannot prove zero regressions without
+matching coverage of the internal release, including missing host logs.
+
 ## Reproduction
 
 From a development checkout with dependencies installed, use the repository

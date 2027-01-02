@@ -23,7 +23,9 @@ import {
   WindowsAveHomeDaclRefusedError,
   AGENTS_DOC_NAME,
   aveHome,
+  runAveHomeAuthorityEffect,
 } from "../shared/ave-home.js";
+import { ensureSessionDirectory } from "./session-directory.js";
 import { t, translate } from "../i18n/index.js";
 import { SUPPORTED_LOCALES } from "../i18n/locale.js";
 import type { AgentsMdReadResult, AgentsMdSaveResult } from "../shared/agents-md-contract.js";
@@ -593,10 +595,12 @@ export class MemoryManager implements PromptMemorySource {
     this.history = new MemoryHistory(this.memoryDir);
     this.idleWork = new IdleWorkLog(this.memoryDir);
     this.files = bindAveHomeFilesSync(this.aveDir);
+    const authorityHome = aveHome();
     this.retrieval = new MemoryRetrievalIndex({
       dbPath: join(this.aveDir, "search", "memory-index.db"),
       memoryDir: this.memoryDir,
-      ensureDir: (dir) => { this.files.mkdir(dir, { recursive: true, mode: PRIVATE_DIR_MODE }); },
+      ensureDir: (dir) => runAveHomeAuthorityEffect(authorityHome, this.aveDir, () =>
+        ensureSessionDirectory(dir, { recursive: true, mode: PRIVATE_DIR_MODE })),
       normalizer: createTextNormalizer(DEFAULT_TEXT_NORMALIZER_ID),
       isNoteFilename: isMemoryNoteFilename,
       readNote: (filename) => this.readIndexedNote(filename),

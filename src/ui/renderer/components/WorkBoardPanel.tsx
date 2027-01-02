@@ -203,7 +203,7 @@ const PRIORITY_OPTIONS: readonly WorkItemPriority[] = ["high", "medium", "low"];
 /** The priority badge is flat (docs/DESIGN.md, Depth): a tint or nothing, never an edge, except P1, whose danger lives in its
  * own 1px edge and label in the destructive colour (a tint under the label would take it below 4.5:1). */
 const PRIORITY_CHIP_TONE: Record<WorkItemPriority, string> = {
-  high: "border-destructive text-destructive",
+  high: "border-destructive-fill text-foreground [&>svg]:text-destructive-fill",
   medium: "border-transparent bg-muted text-foreground",
   low: "border-transparent text-muted-foreground",
 };
@@ -287,7 +287,7 @@ function RunIndicator({ run, item }: { run: WorkItemRunState | undefined; item?:
       case "done":
         return (
           <span
-            className="inline-flex items-center gap-1 whitespace-nowrap rounded px-1.5 py-0.5 text-tiny font-medium leading-none tabular-nums border border-success/(--opacity-medium) bg-success/(--opacity-subtle) text-success"
+            className="inline-flex items-center gap-1 whitespace-nowrap rounded px-1.5 py-0.5 text-tiny font-medium leading-none tabular-nums border border-success-fill bg-success-wash text-foreground [&>svg]:text-success-fill"
             data-testid="work-board-run-done"
           >
             <CheckCircle2 className="h-3 w-3" />
@@ -297,7 +297,7 @@ function RunIndicator({ run, item }: { run: WorkItemRunState | undefined; item?:
       case "denied":
         return (
           <span
-            className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-tiny font-medium leading-none border border-destructive/(--opacity-medium) bg-destructive/(--opacity-subtle) text-destructive"
+            className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-tiny font-medium leading-none border border-destructive-fill bg-destructive-wash text-foreground [&>svg]:text-destructive-fill"
             data-testid="work-board-run-denied"
           >
             <XCircle className="h-3 w-3" />
@@ -307,7 +307,7 @@ function RunIndicator({ run, item }: { run: WorkItemRunState | undefined; item?:
       case "error":
         return (
           <span
-            className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-tiny font-medium leading-none border border-destructive/(--opacity-medium) bg-destructive/(--opacity-subtle) text-destructive"
+            className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-tiny font-medium leading-none border border-destructive-fill bg-destructive-wash text-foreground [&>svg]:text-destructive-fill"
             title={run.reason}
             data-testid="work-board-run-error"
           >
@@ -569,7 +569,7 @@ function WorkItemCard({ item, run, actions }: WorkItemCardProps) {
       ref={setNodeRef}
       style={{ opacity: isDragging ? 0.4 : undefined }}
       className={`w-full rounded-lg p-3 text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring ${cardDepth(needsYou, isCompleted)} ${
-        overdue ? "outline outline-destructive" : ""
+        overdue ? "outline outline-destructive-fill" : ""
       }`}
       data-signal={needsYou ? "approval" : undefined}
       data-testid="work-board-card"
@@ -601,7 +601,7 @@ function WorkItemCard({ item, run, actions }: WorkItemCardProps) {
                 data-testid="work-board-live-row"
               >
                 {overdue && (
-                  <Badge variant="outline" className="shrink-0 border-destructive text-destructive">
+                  <Badge variant="outline" className="shrink-0 border-destructive-fill text-foreground [&>svg]:text-destructive-fill">
                     {t("workBoard.overdueBadge")}
                   </Badge>
                 )}
@@ -634,13 +634,13 @@ function WorkItemCard({ item, run, actions }: WorkItemCardProps) {
               )}
               <div className="mt-2 flex flex-wrap items-center gap-1.5">
                 {overdue && (
-                  <Badge variant="outline" className="border-destructive text-destructive">
+                  <Badge variant="outline" className="border-destructive-fill text-foreground [&>svg]:text-destructive-fill">
                     {t("workBoard.overdueBadge")}
                   </Badge>
                 )}
                 <span className="text-dense text-muted-foreground">{formatDue(item.due_at)}</span>
                 {runMissing ? (
-                  <Badge variant="outline" className="border-destructive text-destructive" title={t("workBoard.runRecordNotFoundHint")} data-testid="work-board-run-not-found">
+                  <Badge variant="outline" className="border-destructive-fill text-foreground [&>svg]:text-destructive-fill" title={t("workBoard.runRecordNotFoundHint")} data-testid="work-board-run-not-found">
                     {t("workBoard.runRecordNotFound")}
                   </Badge>
                 ) : <RunIndicator run={run} item={item} />}
@@ -650,18 +650,18 @@ function WorkItemCard({ item, run, actions }: WorkItemCardProps) {
         </div>
       </div>
       {item.reportedFailure && (
-        <p className="mt-2 line-clamp-3 break-words text-dense text-destructive [overflow-wrap:anywhere]" data-testid="work-board-reported-failure">
+        <p className="mt-2 line-clamp-3 break-words text-dense ave-mark-destructive [overflow-wrap:anywhere]" data-testid="work-board-reported-failure">
           {t("workBoard.reportedFailure", { what: revealHiddenCharacters(item.reportedFailure.what, { lineBreaks: false }) })}
         </p>
       )}
       {/* Inline lifecycle actions. stopPropagation so the card's open-detail
           click does not also fire when the user only wanted to transition. */}
       <div className="mt-2.5 flex flex-wrap justify-end gap-1">
-        <Button size="sm" variant="ghost" className="h-6 px-2 text-dense" onClick={(event) => { event.stopPropagation(); onMove(item.id); }} data-testid="work-board-move">
+        <Button size="sm" variant="ghost" onClick={(event) => { event.stopPropagation(); onMove(item.id); }} data-testid="work-board-move">
           {t("workBoard.moveTitle")}
         </Button>
         {item.templateId && item.runId ? (
-          <Button type="button" size="sm" variant="ghost" className="mr-auto h-6 px-2 text-dense"
+          <Button type="button" size="sm" variant="ghost" className="mr-auto"
             disabled={item.templateRunError !== undefined}
             onClick={event => { event.stopPropagation(); actions.onOpenWorkflowRun(item); }}>
             {t("workflowTemplates.openRun")}
@@ -669,8 +669,8 @@ function WorkItemCard({ item, run, actions }: WorkItemCardProps) {
         ) : live && (
           <Button
             size="sm"
-            variant={stepsShowing ? "secondary" : "ghost"}
-            className="mr-auto h-6 px-2 text-dense"
+            variant={stepsShowing ? "outline" : "ghost"}
+            className="mr-auto"
             aria-pressed={stepsShowing}
             aria-controls={LIVE_STEP_PANEL_ID}
             onClick={(e) => {
@@ -687,7 +687,6 @@ function WorkItemCard({ item, run, actions }: WorkItemCardProps) {
           <Button
             size="sm"
             variant="ghost"
-            className="h-6 px-2 text-dense"
             aria-label={t("workBoard.clearRunLabel", { id: item.id })}
             onClick={(e) => {
               e.stopPropagation();
@@ -702,7 +701,6 @@ function WorkItemCard({ item, run, actions }: WorkItemCardProps) {
           <Button
             size="sm"
             variant="ghost"
-            className="h-6 px-2 text-dense"
             onClick={(e) => {
               e.stopPropagation();
               onRun(item.id);
@@ -717,7 +715,6 @@ function WorkItemCard({ item, run, actions }: WorkItemCardProps) {
           <Button
             size="sm"
             variant="ghost"
-            className="h-6 px-2 text-dense"
             onClick={(e) => {
               e.stopPropagation();
               onStart(item.id);
@@ -731,7 +728,6 @@ function WorkItemCard({ item, run, actions }: WorkItemCardProps) {
           <Button
             size="sm"
             variant="ghost"
-            className="h-6 px-2 text-dense"
             onClick={(e) => {
               e.stopPropagation();
               onComplete(item.id);
@@ -745,7 +741,6 @@ function WorkItemCard({ item, run, actions }: WorkItemCardProps) {
           <Button
             size="sm"
             variant="ghost"
-            className="h-6 px-2 text-dense"
             onClick={(e) => {
               e.stopPropagation();
               onReopen(item.id);
@@ -938,7 +933,7 @@ export function WorkItemCreateDialog({ api, project, onClose, onCreated }: Creat
         <DialogHeader className="flex flex-row items-center justify-between space-y-0">
           <DialogTitle className="text-body">{t("workBoard.createTitle")}</DialogTitle>
           <DialogClose asChild>
-            <Button size="sm" variant="ghost" className="-mr-2 h-7 w-7 p-0" aria-label={t("workBoard.closeAriaLabel")}>✕</Button>
+            <Button size="icon-sm" variant="ghost" className="-mr-2" aria-label={t("workBoard.closeAriaLabel")}>✕</Button>
           </DialogClose>
         </DialogHeader>
 
@@ -990,13 +985,12 @@ export function WorkItemCreateDialog({ api, project, onClose, onCreated }: Creat
             <PriorityPicker value={priority} onChange={setPriority} disabled={submitting} />
           </Label>
           <p className="text-dense text-muted-foreground">{t("workBoard.createHint")}</p>
-          {error && <p className="text-body-sm text-destructive" data-testid="work-board-create-error">{error}</p>}
+          {error && <p className="text-body-sm ave-mark-destructive" data-testid="work-board-create-error">{error}</p>}
         </div>
 
         <DialogFooter>
-          <Button size="sm" variant="outline" onClick={onClose}>{t("workBoard.cancelButton")}</Button>
+          <Button variant="outline" onClick={onClose}>{t("workBoard.cancelButton")}</Button>
           <Button
-            size="sm"
             disabled={submitting || !title.trim()}
             onClick={() => void handleSubmit()}
             data-testid="work-board-create-submit"
@@ -1394,13 +1388,13 @@ function WorkItemDetailDialog({ api, itemId, run, openLatestRun, onClose, onChan
         <DialogHeader className="flex flex-row items-center justify-between space-y-0">
           <DialogTitle className="text-body">{t("workBoard.detailTitle")}</DialogTitle>
           <DialogClose asChild>
-            <Button size="sm" variant="ghost" className="-mr-2 h-7 w-7 p-0" aria-label={t("workBoard.closeAriaLabel")}>✕</Button>
+            <Button size="icon-sm" variant="ghost" className="-mr-2" aria-label={t("workBoard.closeAriaLabel")}>✕</Button>
           </DialogClose>
         </DialogHeader>
 
         {loadError ? (
           <div className="space-y-2">
-            <p role="alert" className="text-body-sm text-destructive" data-testid="work-board-detail-load-error">{loadError}</p>
+            <p role="alert" className="text-body-sm ave-mark-destructive" data-testid="work-board-detail-load-error">{loadError}</p>
             <Button size="sm" variant="outline" onClick={() => setReloadKey((k) => k + 1)}>{t("workBoard.reloadItem")}</Button>
           </div>
         ) : !item || loadingPhase !== "settled" ? (
@@ -1473,7 +1467,7 @@ function WorkItemDetailDialog({ api, itemId, run, openLatestRun, onClose, onChan
             </div>
             {actionError && (
               <div className="space-y-2">
-                <p role="alert" className="text-body-sm text-destructive" data-testid="work-board-detail-error">{actionError.message}</p>
+                <p role="alert" className="text-body-sm ave-mark-destructive" data-testid="work-board-detail-error">{actionError.message}</p>
                 {actionError.stale && (
                   <Button size="sm" variant="outline" disabled={busy} onClick={() => setReloadKey((k) => k + 1)} data-testid="work-board-detail-reload">
                     {t("workBoard.reloadItem")}
@@ -1494,9 +1488,7 @@ function WorkItemDetailDialog({ api, itemId, run, openLatestRun, onClose, onChan
         {item && (
           <DialogFooter className="sm:justify-between">
             <Button
-              size="sm"
-              variant="ghost"
-              className="text-destructive"
+              variant="danger"
               disabled={busy}
               onClick={() => void runLifecycle("delete")}
               aria-label={t("workBoard.deleteTaskWithStagesLabel")}
@@ -1508,7 +1500,6 @@ function WorkItemDetailDialog({ api, itemId, run, openLatestRun, onClose, onChan
             <div className="flex gap-2">
               {!isCompleted && (
                 <Button
-                  size="sm"
                   variant="outline"
                   disabled={busy || isRunInFlight(run)}
                   onClick={() => onRun(item.id)}
@@ -1522,11 +1513,10 @@ function WorkItemDetailDialog({ api, itemId, run, openLatestRun, onClose, onChan
                   {isRunInFlight(run) ? t("workBoard.runBusyShort") : t("workBoard.runButton")}
                 </Button>
               )}
-              <Button size="sm" variant="outline" disabled={busy} onClick={onClose}>
+              <Button variant="outline" disabled={busy} onClick={onClose}>
                 {t("workBoard.cancelButton")}
               </Button>
               <Button
-                size="sm"
                 variant="outline"
                 disabled={busy}
                 onClick={() => void runLifecycle(isCompleted ? "reopen" : "complete")}
@@ -1535,7 +1525,6 @@ function WorkItemDetailDialog({ api, itemId, run, openLatestRun, onClose, onChan
                 {isCompleted ? t("workBoard.reopenButton") : t("workBoard.completeButton")}
               </Button>
               <Button
-                size="sm"
                 disabled={!canSave}
                 onClick={() => void handleSave()}
                 data-testid="work-board-detail-save"
@@ -1672,14 +1661,14 @@ function BriefingResultLine({
 }) {
   if ("ok" in result) {
     return (
-      <p className="mt-2 text-dense text-destructive" data-testid="work-board-briefing-error">
+      <p className="mt-2 text-dense ave-mark-destructive" data-testid="work-board-briefing-error">
         {t("workBoard.briefingFailed")}: {result.error}
       </p>
     );
   }
   if (result.status === "error") {
     return (
-      <p className="mt-2 text-dense text-destructive" data-testid="work-board-briefing-error">
+      <p className="mt-2 text-dense ave-mark-destructive" data-testid="work-board-briefing-error">
         {t("workBoard.briefingFailed")}: {result.reason}
       </p>
     );
@@ -1711,14 +1700,14 @@ function ReportResultBlock({
 }) {
   if ("ok" in result) {
     return (
-      <p className="mt-2 text-dense text-destructive" data-testid="work-board-report-error">
+      <p className="mt-2 text-dense ave-mark-destructive" data-testid="work-board-report-error">
         {t("workBoard.reportFailed")}: {result.error}
       </p>
     );
   }
   if (result.status === "error") {
     return (
-      <p className="mt-2 text-dense text-destructive" data-testid="work-board-report-error">
+      <p className="mt-2 text-dense ave-mark-destructive" data-testid="work-board-report-error">
         {t("workBoard.reportFailed")}: {result.reason}
       </p>
     );
@@ -1736,7 +1725,7 @@ function ReportResultBlock({
         <span className="text-dense font-medium text-muted-foreground">
           {t("workBoard.reportResultHeading")} · {result.period}
         </span>
-        <Button size="sm" variant="ghost" className="h-5 px-1 text-dense" onClick={onClose}>
+        <Button size="sm" variant="ghost" onClick={onClose}>
           {t("workBoard.reportClose")}
         </Button>
       </div>
@@ -1755,8 +1744,8 @@ function UnreadableRowCards({ rows, onDelete }: { rows: readonly WorkItemUnreada
   return (
     <ul className="flex flex-col gap-2 pb-3" aria-label={t("workBoard.unreadableRowsLabel")} data-testid="work-board-unreadable-rows">
       {rows.map((row) => (
-        <li key={`${row.position}-${row.hash}`} className="rounded-lg border border-destructive/(--opacity-half) bg-destructive/(--opacity-faint) p-3 text-body-sm" data-testid="work-board-unreadable-row">
-          <Badge variant="outline" className="mb-1.5 border-destructive text-destructive">{t("workBoard.unreadableRowBadge")}</Badge>
+        <li key={`${row.position}-${row.hash}`} className="rounded-lg border border-destructive-fill bg-destructive-wash p-3 text-body-sm" data-testid="work-board-unreadable-row">
+          <Badge variant="outline" className="mb-1.5 border-destructive-fill text-foreground [&>svg]:text-destructive-fill">{t("workBoard.unreadableRowBadge")}</Badge>
           <p>{row.id === undefined ? t("workBoard.unreadableRowNoId") : t("workBoard.unreadableRow", { id: row.id })}</p>
           <Button
             size="sm" variant="outline" className="mt-2" data-testid="work-board-unreadable-row-delete"
@@ -1777,8 +1766,8 @@ function UnreadableRunCards({ runs, onDiscard }: { runs: readonly WorkItemUnread
   return (
     <ul className="flex flex-col gap-2 pb-3" aria-label={t("workBoard.unreadableRunsLabel")} data-testid="work-board-unreadable-runs">
       {runs.map((run) => (
-        <li key={`${run.position}-${run.hash}`} className="rounded-lg border border-destructive/(--opacity-half) bg-destructive/(--opacity-faint) p-3 text-body-sm" data-testid="work-board-unreadable-run">
-          <Badge variant="outline" className="mb-1.5 border-destructive text-destructive">{t("workBoard.unreadableRunBadge")}</Badge>
+        <li key={`${run.position}-${run.hash}`} className="rounded-lg border border-destructive-fill bg-destructive-wash p-3 text-body-sm" data-testid="work-board-unreadable-run">
+          <Badge variant="outline" className="mb-1.5 border-destructive-fill text-foreground [&>svg]:text-destructive-fill">{t("workBoard.unreadableRunBadge")}</Badge>
           <p>{run.itemId === undefined ? t("workBoard.unreadableRunNoRow") : t("workBoard.unreadableRun", { id: run.itemId })}</p>
           <Button
             size="sm" variant="outline" className="mt-2" data-testid="work-board-unreadable-run-discard"
@@ -2375,7 +2364,7 @@ export function WorkBoardPanel({
             <span>{t("workBoard.showSchedule")}</span>
           </Label>
           {onOpenSchedule && (
-            <Button type="button" variant="link" size="sm" className="h-auto px-0 text-micro" onClick={onOpenSchedule}>
+            <Button type="button" variant="link" size="sm" onClick={onOpenSchedule}>
               {t("workBoard.openSchedule")}
             </Button>
           )}
@@ -2384,13 +2373,13 @@ export function WorkBoardPanel({
           </Badge>
         </div>
       </div>
-      {loadFailed && <p role="alert" className="pb-3 text-body-sm text-destructive" data-testid="work-board-load-error">{t(loadFailed)}</p>}
-      {writesRefused && <p role="alert" className="pb-3 text-body-sm text-destructive" data-testid="work-board-writes-refused">{t(writesRefused)}</p>}
-      {pendingReview && <p role="alert" className="pb-3 text-body-sm text-destructive" data-testid="work-board-pending-review">{t("workBoard.pendingReview", { tabPermissions: t("settingsContent.tabPermissions"), homeTrustTitle: t("permissionsTab.homeTrustTitle") })}</p>}
-      {entryError && <p role="alert" className="pb-3 text-body-sm text-destructive" data-testid="work-board-unreadable-row-error">{t(entryError)}</p>}
+      {loadFailed && <p role="alert" className="pb-3 text-body-sm ave-mark-destructive" data-testid="work-board-load-error">{t(loadFailed)}</p>}
+      {writesRefused && <p role="alert" className="pb-3 text-body-sm ave-mark-destructive" data-testid="work-board-writes-refused">{t(writesRefused)}</p>}
+      {pendingReview && <p role="alert" className="pb-3 text-body-sm ave-mark-destructive" data-testid="work-board-pending-review">{t("workBoard.pendingReview", { tabPermissions: t("settingsContent.tabPermissions"), homeTrustTitle: t("permissionsTab.homeTrustTitle") })}</p>}
+      {entryError && <p role="alert" className="pb-3 text-body-sm ave-mark-destructive" data-testid="work-board-unreadable-row-error">{t(entryError)}</p>}
       {/* The schedule cards come from a read of their own; when it fails the board says so rather than show no schedule. */}
       {showSchedule && scheduleData.error && (
-        <p role="alert" className="pb-3 text-body-sm text-destructive" data-testid="work-board-schedule-error">{scheduleReadErrorText(scheduleData.error)}</p>
+        <p role="alert" className="pb-3 text-body-sm ave-mark-destructive" data-testid="work-board-schedule-error">{scheduleReadErrorText(scheduleData.error)}</p>
       )}
       {unreadableRows.length > 0 && <UnreadableRowCards rows={unreadableRows} onDelete={(row) => { void removeEntry({ invalidRow: { position: row.position, hash: row.hash } }, "workBoard.unreadableRowChanged", row.id); }} />}
       {unreadableRuns.length > 0 && <UnreadableRunCards runs={unreadableRuns} onDiscard={(run) => { void removeEntry({ runRecord: { position: run.position, hash: run.hash } }, "workBoard.unreadableRunChanged", run.itemId); }} />}
@@ -2491,6 +2480,7 @@ export function WorkBoardPanel({
           <ApprovalDock
             queue={dialogQueue}
             conversationLabel={dialogItem?.title ?? t("workBoard.panelTitle")}
+            {...(dialogItem?.title === undefined ? {} : { conversationTitle: dialogItem.title })}
             proposedChoice={approvalSurfaceValue.proposal?.requestId === dialogHead.id ? approvalSurfaceValue.proposal.choice : null}
             onDecide={decideHead(dialogHead)}
             onOpenPermanentDeny={approvalSurfaceValue.openPermanentDeny}

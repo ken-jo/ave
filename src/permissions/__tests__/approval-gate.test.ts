@@ -162,6 +162,33 @@ describe("ApprovalGate", () => {
     expect(card?.reasonCode).toBe("other-principal");
   });
 
+  // An extension's one-off operation and its host-mediated effect carry a code for their card alone: display data, read by no decision.
+  it.each(["plugin-operation", "plugin-effect"])("sends the %s reason code to the renderer", async (reasonCode) => {
+    const wc = makeMockWebContents();
+    const gate = new ApprovalGate(testSurface(wc), undefined, 1_000);
+    void gate.requestAndWait(makeRequest({
+      id: `host-card-${reasonCode}`, toolName: "write_file", reasonCode, forceExplicit: true, source: "plugin", sourcePluginId: "acme", approvalScope: "operation:export",
+      reason: "Plugin 'acme' requests one execution of 'export'",
+    })).catch(() => undefined);
+    const card = sentApprovalCards<ApprovalRequest>(wc).at(-1);
+    expect(card?.reasonCode).toBe(reasonCode);
+    // The names the card's sentence is built from reach it too.
+    expect(card?.sourcePluginId).toBe("acme");
+    expect(card?.approvalScope).toBe("operation:export");
+    // The English text stays in the request for the audit rows.
+    expect(card?.reason).toBe("Plugin 'acme' requests one execution of 'export'");
+  });
+
+  // A code nobody words is not sent: the card then shows the reason the request carries.
+  it("does not send a reason code the card does not word", async () => {
+    const wc = makeMockWebContents();
+    const gate = new ApprovalGate(testSurface(wc), undefined, 1_000);
+    void gate.requestAndWait(makeRequest({ id: "unworded-code", toolName: "write_file", reasonCode: "not-a-worded-code", forceExplicit: true, reason: "A hook asks for this." })).catch(() => undefined);
+    const card = sentApprovalCards<ApprovalRequest>(wc).at(-1);
+    expect(card?.reasonCode).toBeUndefined();
+    expect(card?.reason).toBe("A hook asks for this.");
+  });
+
   // A specific no-sandbox cause is already a localized sentence the card shows; only the generic English fallback is worded.
   it.each([
     ["shellExecution.denyUnenforceableAsk", false], ["shellExecution.denyPathUnenforceableAsk", false], ["shellExecution.gitBashHostApproval", false], [undefined, true],
@@ -2105,6 +2132,29 @@ describe("same-card policy mutation evidence", () => {
     expect(() => gate.recordApprovedDirectoryMutation(decision, { ...mutation, to: [...mutation.to, "/unrelated"] })).toThrow("not authorized by this card");
     gate.recordApprovedDirectoryMutation(decision, mutation);
     expect(gate.consumeApprovalPolicyMutation(decision)).toEqual({ directories: { ...mutation, to: ["/srv/task", "/workspace"] } });
+  });
+});
+
+describe("display facts of an outside-folder card", () => {
+  // The runner lists every path of a file tool's call that lies outside and remembers a transfer's source and destination;
+  // the card's sentence needs both as the runner made them. The gate masks the arguments and the purpose only.
+  it("hands the list of outside paths and the transfer's remembered paths to the card unchanged", async () => {
+    const wc = makeMockWebContents();
+    const gate = new ApprovalGate(testSurface(wc));
+    const outOfAllowedDir = { candidatePath: "/outside/a.txt", outsidePaths: ["/outside/a.txt", "/elsewhere/b.txt"], suggestedParent: "/outside", currentAllowed: ["/project"], adjacencyWarnings: [] };
+    const approvalMemory = { kind: "key" as const, key: "source:/outside/a.txt:destination:/elsewhere/b.txt", scope: { kind: "transfer" as const, sourcePath: "/outside/a.txt", destinationPath: "/elsewhere/b.txt", overwrite: true } };
+    const pending = gate.requestAndWait(makeRequest({
+      id: "move-both", kind: "out-of-allowed-dir", toolName: "move_file", toolCategory: "write",
+      args: { sourcePath: "/outside/a.txt", destinationPath: "/elsewhere/b.txt", overwrite: true }, outOfAllowedDir, approvalMemory,
+    }));
+    try {
+      const sent = sentApprovalCards<ApprovalRequest>(wc)[0];
+      expect(sent?.outOfAllowedDir).toEqual(outOfAllowedDir);
+      expect(sent?.approvalMemory).toEqual(approvalMemory);
+    } finally {
+      gate.disposeAll();
+      await pending;
+    }
   });
 });
 

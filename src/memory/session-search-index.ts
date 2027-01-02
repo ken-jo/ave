@@ -1,5 +1,6 @@
 // Namespace-local FTS search with fail-closed queries; JSONL rebuild is the only corruption recovery path.
-import { mkdirSync, chmodSync, unlinkSync } from "node:fs";
+import { ensureSessionDirectory } from "./session-directory.js";
+import { chmodSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
 import { createRequire } from "node:module";
 import { createLogger } from "../lib/logger.js";
@@ -88,7 +89,7 @@ function escapeLikePattern(raw: string): string {
 }
 
 function ensureDirSync(dir: string): void {
-  mkdirSync(dir, { recursive: true, mode: PRIVATE_DIR_MODE });
+  ensureSessionDirectory(dir, { recursive: true, mode: PRIVATE_DIR_MODE });
   try {
     chmodSync(dir, PRIVATE_DIR_MODE);
   } catch {

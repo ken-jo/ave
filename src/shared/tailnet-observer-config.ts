@@ -84,8 +84,9 @@ export interface TailnetObserverSnapshot {
   readonly portBlock: TailnetObserverPortBlock | null;
   /** Whether paired-sharing setup failed at boot, leaving owner controls off. */
   readonly pairedSharingBootstrapFailed: boolean;
-  /** Same-account auto-approval defaults off; other accounts still need invitation and approval, and every device still needs an explicit conversation share. */
-  readonly ownDeviceAdmission: boolean;
+  /** Same-account auto-approval defaults off. Null means unreadable, so the UI must not confirm revocation.
+   * Other accounts still need an invitation and approval. Every device needs an explicit conversation share. */
+  readonly ownDeviceAdmission: boolean | null;
   readonly environment: TailscaleEnvironmentView;
   /** Derive the web origin from the probed DNS name, never renderer input. */
   readonly derivedWebOrigin: string | null;
@@ -314,7 +315,7 @@ export function parseTailnetObserverSnapshot(
     || !isOptionalText(lastStartError)
     || (portBlock === null && value.portBlock !== null)
     || typeof pairedSharingBootstrapFailed !== "boolean"
-    || typeof ownDeviceAdmission !== "boolean"
+    || (ownDeviceAdmission !== null && typeof ownDeviceAdmission !== "boolean")
     || !isOptionalText(derivedWebOrigin)
     || !(verifiedWebOrigin === null || (verifiedWebOrigin === derivedWebOrigin && isTailnetWebOrigin(verifiedWebOrigin)))
     || !isOptionalText(serveCommand)

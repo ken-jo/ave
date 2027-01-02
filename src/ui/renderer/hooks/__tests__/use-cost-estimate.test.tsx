@@ -162,8 +162,8 @@ describe("useCostEstimate — the output limit is the range's upper end, not the
 
   it.each([
     // [vendor, model, most a turn may cost, tier before (from the most)]
-    ["claude", "claude-sonnet-4-6", 0.486, "text-warning"],
-    ["openai", "gpt-5.4-mini", 0.1455, "text-warning"],
+    ["claude", "claude-sonnet-4-6", 0.486, "ave-mark-warning"],
+    ["openai", "gpt-5.4-mini", 0.1455, "ave-mark-warning"],
   ] as const)("%s %s: shows up to $%f, and tiers on the input before any turn has completed", (vendor, model, most, before) => {
     const { costEstimate, costBadgeClass } = estimate(vendor, model, []);
     if (costEstimate.pricingKnown === false) throw new Error("Expected a priced estimate");
@@ -177,7 +177,7 @@ describe("useCostEstimate — the output limit is the range's upper end, not the
 
   it.each([
     // Recent turns averaged 1,500 output tokens.
-    ["claude", "claude-sonnet-4-6", 0.0285, "text-success"],
+    ["claude", "claude-sonnet-4-6", 0.0285, "ave-mark-success"],
     ["openai", "gpt-5.4-mini", 0.0082, "text-muted-foreground"],
   ] as const)("%s %s: tiers on the output this conversation's turns produced", (vendor, model, expectedTotal, tier) => {
     const { costEstimate, costBadgeClass } = estimate(vendor, model, [1_000, 2_000]);
@@ -190,7 +190,7 @@ describe("useCostEstimate — the output limit is the range's upper end, not the
 
 function costTierClassFor(total: number): string {
   const tier = costTier(total);
-  return tier === "trivial" ? "text-muted-foreground" : tier === "low" ? "text-success" : tier === "medium" ? "text-warning" : "text-destructive";
+  return tier === "trivial" ? "text-muted-foreground" : tier === "low" ? "ave-mark-success" : tier === "medium" ? "ave-mark-warning" : "ave-mark-destructive";
 }
 
 describe("useCostEstimate — prices through the catalog, with provenance", () => {

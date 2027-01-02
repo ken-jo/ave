@@ -79,6 +79,8 @@ const SCRIPT_TEST_TRIGGERS = [
 
 const DEV_BOOT_TRIGGERS = [
   ...DESKTOP_BOOT_TRIGGERS,
+  "native/ave-core/",
+  "src/core-protocol/",
   "src/preload/",
   "src/shared/",
   "src/ipc/",

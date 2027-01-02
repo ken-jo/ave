@@ -8,7 +8,6 @@ import {
   repositoryTable,
   summarize,
 } from "../../scripts/perf/transcript-scale/results.js";
-import { pageTable } from "../../scripts/perf/transcript-scale/page-results.js";
 import { useTempDirs } from "../../src/__tests__/test-helpers.js";
 
 describe("transcript benchmark cleanup", () => {
@@ -66,28 +65,14 @@ describe("transcript scale benchmark", () => {
       viewState: true, trials: 30, sizes: [100],
     });
     expect(() => parseOptions(["--view-state"])).toThrow();
-    expect(() => parseOptions(["--view-state", "--compare", "main", "--pages"])).toThrow();
+    expect(() => parseOptions(["--view-state", "--compare", "main", "--repository-only"])).toThrow();
   });
 
-  it("compares only matching page fixtures and enforces maxima even outside the p90", () => {
-    expect(parseOptions(["--pages", "--trials", "30"])).toMatchObject({ pages: true, repositoryOnly: true, trials: 30 });
-    const base = { sizeMiB: 1024, digest: "sample", status: "unavailable" as const };
-    const head = { ...base, status: "ok" as const, trials: Array.from({ length: 30 }, (_, i) => ({
-      openMs: 3, receiveMs: 11, repeatMs: 2, firstByteMs: 5, verifyMs: 1, reads: i === 29 ? 2 : 1,
-      envelope: i === 29 ? 524289 : 524288, heapMiB: 20, externalMiB: 30, postGcMiB: 18, peakMiB: 70,
-    })) };
-    const report = pageTable([base], [head]);
-    expect(report).toContain("structuredClone");
-    expect(report).toMatch(/page-receive.*unavailable.*harness pass, IPC gate open/);
-    expect(report).toMatch(/page-envelope.*fail/);
-    expect(report).toMatch(/page-fan-in.*fail/);
-    expect(() => pageTable([base], [{ ...head, digest: "different" }])).toThrow("Fixture mismatch");
-  });
-
-  it("isolates repository trials and refuses unsupported sample counts", () => {
-    expect(parseOptions(["--repository-only", "--trials", "30"])).toMatchObject({ repositoryOnly: true, trials: 30 });
+  it("keeps scan iterations fixed and rejects unsupported view sample counts", () => {
+    expect(parseOptions(["--repository-only"])).toMatchObject({ repositoryOnly: true });
     expect(() => parseOptions(["--trials", "7"])).toThrow();
-    expect(() => parseOptions(["--repository-only", "--trials", "0"])).toThrow();
+    expect(() => parseOptions(["--repository-only", "--trials", "30"])).toThrow();
+    expect(() => parseOptions(["--view-state", "--compare", "main", "--trials", "0"])).toThrow();
     expect(summarize(Array(8).fill({ ms: 1 }), 30)).toMatchObject({ status: "failed" });
   });
 
@@ -119,13 +104,13 @@ describe("transcript scale benchmark", () => {
     expect(summarize([...Array(7).fill({ ms: 1 }), { error: "ERR_STRING_TOO_LONG" }]).status).toBe("failed");
   });
 
-  it("reports an unavailable base and a failed index without a speedup", () => {
+  it("reports a failed scan without a speedup", () => {
     const scan = summarize(Array(8).fill({ scanMs: 1, peakRssMiB: 42 }));
-    const base = { sha: "before", rows: [{ sizeMiB: 1024, scan }] };
-    const index = { "index-cold": summarize([{ error: "resource" }]) };
-    const table = repositoryTable(base, { sha: "after", rows: [{ sizeMiB: 1024, scan, index }] });
-    expect(table).toContain("unavailable | failed (resource) | —");
-    expect(table).toContain("≤8000 ms | FAIL");
+    const base = { sha: "before", rows: [{ sizeMiB: 3072, scan }] };
+    const failed = summarize([{ error: "resource" }]);
+    const table = repositoryTable(base, { sha: "after", rows: [{ sizeMiB: 3072, scan: failed }] });
+    expect(table).toContain("failed (resource) | —");
+    expect(table).toContain("≤4000 ms | FAIL");
   });
 
   it("rejects missing intervals even when other pages reported frames", () => {

@@ -1,4 +1,4 @@
-import { DEFAULT_TAILNET_OBSERVER_PORT, TAILNET_OBSERVER_PORT_BLOCKED } from "../../shared/tailnet-observer-config.js";
+import { DEFAULT_TAILNET_OBSERVER_PORT, parseTailnetObserverSnapshot, TAILNET_OBSERVER_PORT_BLOCKED } from "../../shared/tailnet-observer-config.js";
 import { describe, expect, it, vi } from "vitest";
 import * as sandbox from "../../permissions/os-sandbox.js";
 import { createTailnetObserverConfigService } from "../tailnet-observer-config-service.js";
@@ -56,7 +56,7 @@ function service(options: {
   choosePort?: (preferred: number) => Promise<number | null>;
   runServe?: (input: { cliPath: string; port: number }) => Promise<TailscaleServeOutcome>;
   ownDeviceAdmission?: boolean;
-  readOwnDeviceAdmission?: () => Promise<boolean>;
+  readOwnDeviceAdmission?: () => Promise<boolean | null>;
   writeOwnDeviceAdmission?: (enabled: boolean) => Promise<void>;
 } = {}) {
   return createTailnetObserverConfigService({
@@ -514,6 +514,14 @@ describe("Tailnet observer configuration service", () => {
       await expect(service().snapshot()).resolves.toMatchObject({ ownDeviceAdmission: false });
       await expect(service({ ownDeviceAdmission: true }).snapshot())
         .resolves.toMatchObject({ ownDeviceAdmission: true });
+    });
+
+    it("keeps verified on/off and unreadable distinct across the snapshot boundary", async () => {
+      for (const state of [false, true, null]) {
+        const snapshot = await service({ readOwnDeviceAdmission: async () => state }).snapshot();
+        expect(parseTailnetObserverSnapshot(snapshot)?.ownDeviceAdmission).toBe(state);
+        expect(parseTailnetObserverSnapshot({ ...snapshot, ownDeviceAdmission: "off" })).toBeNull();
+      }
     });
 
     it("passes the direction to the host and never restarts the listener for it", async () => {
