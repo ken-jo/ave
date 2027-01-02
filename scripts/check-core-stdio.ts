@@ -457,6 +457,58 @@ async function checkWindowsSharing(recovery = false) {
   }
 }
 
+function sessionTrial(image: string, sha256: string, children: ChildProcess[]) {
+  return new SessionCore(image, (file, args, options) => {
+    const child = launchPosixCore(file, sha256, args, options);
+    children.push(child);
+    return child;
+  }, deadlineMs);
+}
+
+// Only suspend a direct child of this trial. Never look up a PID by name.
+async function exercisePausedCore(image: string, sha256: string) {
+  const children: ChildProcess[] = [];
+  const service = sessionTrial(image, sha256, children);
+  const id = "00000000-0000-0000-0000-000000000001";
+  const stop = new AbortController();
+  const input = new AbortController();
+  let stopMs: number;
+  try {
+    await service.attachHostLock(() => true);
+    const finish = await service.beginTurn(id, stop.signal);
+    const initial = service.profileSignal;
+    assert(children[0]?.kill("SIGSTOP"));
+    const start = performance.now();
+    stop.abort();
+    await finish();
+    stopMs = performance.now() - start;
+    assert(initial.aborted && stopMs < deadlineMs);
+    assert(await service.profileRestored());
+    for (const epoch of [2, 3, 4]) {
+      assert.equal(service.profileEpoch, epoch);
+      const previous = service.profileSignal;
+      assert(children[epoch - 1]?.kill("SIGKILL"));
+      await waitUntil(() => previous.aborted);
+      assert.equal(await service.profileRestored(), epoch < 4);
+    }
+    await assert.rejects(service.beginTurn(id));
+    assert.equal(await service.recoverForInput(stop.signal, () => assert.fail("Cancelled input")), false);
+    assert.equal(children.length, 4);
+    let checked = false;
+    assert(await service.recoverForInput(input.signal, () => { checked = true; }));
+    assert(checked && service.profileEpoch === 5);
+    const release = await service.beginTurn(id);
+    await finish();
+    await assert.rejects(service.beginTurn(id));
+    await release();
+  } finally {
+    await service.shutdown();
+  }
+  assert.equal(children.length, 5);
+  assert(children.every(child => child.exitCode !== null || child.signalCode !== null));
+  console.log(JSON.stringify({ stopMs: Math.round(stopMs), recoveredEpoch: 5, remaining: 0 }));
+}
+
 async function checkHostLockedSession() {
   const scratch = await mkdtemp(join(await realpath(tmpdir()), "ave-core-control-"));
   try {
@@ -475,11 +527,8 @@ async function checkHostLockedSession() {
 
 async function exerciseSessionControl(image: string, sha256: string) {
   const children: ChildProcess[] = [];
-  const service = new SessionCore(image, (file, args, options) => {
-    const child = launchPosixCore(file, sha256, args, options);
-    children.push(child);
-    return child;
-  }, deadlineMs);
+  if (process.argv[3] === "--session-recovery") await exercisePausedCore(image, sha256);
+  const service = sessionTrial(image, sha256, children);
   const sessionId = "00000000-0000-0000-0000-000000000001";
   const digest = "9".repeat(64);
   let held = true;
@@ -515,6 +564,7 @@ async function exerciseSessionControl(image: string, sha256: string) {
 }
 
 async function main() {
+  if (process.argv[3] === "--session-recovery") assert(process.platform === "darwin" || process.platform === "linux");
   if (process.argv[3] === "--windows-recovery") {
     assert.equal(process.platform, "win32");
     console.log(JSON.stringify({ protocol: CORE_PROTOCOL_VERSION, recovery: await checkWindowsSharing(true) }));
