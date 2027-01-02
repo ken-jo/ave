@@ -39,7 +39,8 @@ export function createWindowsSessionSearchReader(
       if (refused) return refused;
       if (!settled) return { unanswered: "unavailable" } as const;
     }
-    const matches = await sessions.searchSessionsWithCurrentPolicy(query, project.options, assertLive => { assertReply = assertLive; }, signal, bootQuery);
+    const matches = await sessions.searchSessionsWithCurrentPolicy(query, project.options, assertLive => { assertReply = assertLive; },
+      signal, bootQuery, () => !checkSender() && !checkScope());
     return () => {
       const refused = checkScope();
       if (refused) return refused;

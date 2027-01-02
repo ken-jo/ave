@@ -121,6 +121,43 @@ describe("conversation search while conversations change", () => {
     return { entered: entered.promise, release: () => release.resolve() };
   }
 
+  it.each(["ready", "abort", "timeout", "close", "scope"] as const)("wakes an interactive search after a write only while authorized: %s", async reason => {
+    const { repository } = await indexed();
+    const lock = holdRename(true);
+    const write = repository.saveSession(ID, [NEXT]);
+    await lock.entered;
+    const abort = new AbortController();
+    const resume = vi.fn(() => reason !== "scope");
+    const admitted = vi.fn();
+    const search = repository.searchSessionsWithCurrentPolicy("written meanwhile", {}, admitted, abort.signal, undefined, resume);
+    try {
+      if (reason === "abort") abort.abort();
+      if (reason === "close") repository.closeSearchIndex();
+      if (reason === "ready" || reason === "scope") lock.release();
+      if (reason === "ready") expect(await search).toHaveLength(1);
+      else expect(await search).toEqual(BUSY);
+      expect(resume).toHaveBeenCalledTimes(reason === "ready" || reason === "scope" ? 1 : 0);
+      expect(admitted).toHaveBeenCalledTimes(reason === "ready" ? 1 : 0);
+    } finally {
+      lock.release();
+      await write;
+    }
+  });
+
+  it("rechecks a revision that changed during admission once and never returns the old hit", async () => {
+    const first = deferred<Policy>();
+    const refresh = vi.fn(async () => live).mockReturnValueOnce(first.promise);
+    const { repository } = await indexed(refresh);
+    const resume = vi.fn(() => true);
+    const result = repository.searchSessionsWithCurrentPolicy("needle", { projectRoot: PROJECT }, undefined,
+      new AbortController().signal, undefined, resume);
+    await repository.saveSession(ID, [NEXT]);
+    first.resolve(live);
+    expect(await result).toEqual([]);
+    expect(resume).toHaveBeenCalledOnce();
+    expect(refresh).toHaveBeenCalledTimes(2);
+  });
+
   it("shares a pending repair marker and keeps source writes and search behind it", async () => {
     const refresh = vi.fn(async () => live);
     const { repository, marker } = await indexed(refresh);

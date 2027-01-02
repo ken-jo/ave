@@ -57,6 +57,7 @@ export class WindowsSessionRepository extends SessionRepository {
   private readonly pendingSearchWrites = new Map<string, boolean>();
   private searchSourceRevision = 0;
   private searchSourceWrites = 0;
+  private readonly searchWaiters = new Set<(ready: boolean) => void>();
   private publishingRepair?: Promise<void>;
   private removingRepair?: Promise<void>;
   private readonly liveSearchRecovery = new Set<string>();
@@ -80,6 +81,7 @@ export class WindowsSessionRepository extends SessionRepository {
   override closeSearchIndex(): void {
     // The last close can checkpoint the WAL. Release handles inside admitted operations, never at shutdown.
     this.admission?.close();
+    for (const finish of this.searchWaiters) finish(false);
     this.searchSourceRevision++;
     this.pendingSearchWrites.clear();
     this.lastProjection = undefined;
@@ -112,17 +114,48 @@ export class WindowsSessionRepository extends SessionRepository {
     return this.admission?.canJoinRead() ?? false;
   }
 
+  // A wake-up carries no read permission. A replacement query or shutdown
+  // releases its waiter even if the writer never comes back.
+  private waitForSearchWrites(signal: AbortSignal): Promise<boolean> {
+    if (signal.aborted) return Promise.resolve(false);
+    if (!this.searchSourceWrites) return Promise.resolve(true);
+    return new Promise(resolve => {
+      const finish = (ready: boolean) => {
+        clearTimeout(timer);
+        signal.removeEventListener("abort", cancel);
+        this.searchWaiters.delete(finish);
+        resolve(ready);
+      };
+      const cancel = () => finish(false);
+      const timer = setTimeout(cancel, 200);
+      signal.addEventListener("abort", cancel, { once: true });
+      this.searchWaiters.add(finish);
+    });
+  }
+
   /** Says why the index could not be read, so that a refused search is never shown as one without matches. */
   searchSessionsWithCurrentPolicy(query: string, options: Pick<ListSessionsOptions, "kind" | "routineId" | "projectRoot" | "includeUnscoped"> = {},
-    onAdmission?: (assertLive: () => void) => void, signal?: AbortSignal, bootQuery?: symbol): Promise<SessionSearchEntry[] | SessionSearchUnanswered> {
+    onAdmission?: (assertLive: () => void) => void, signal?: AbortSignal, bootQuery?: symbol,
+    canResume?: () => boolean): Promise<SessionSearchEntry[] | SessionSearchUnanswered> {
     // A write gives the admission batch no stable revision. A native start
     // cannot make that batch readable, even if the write finishes meanwhile.
     if ([...query.trim()].length < 2) return Promise.resolve([]);
-    if (signal?.aborted || this.searchSourceWrites > 0) return Promise.resolve({ unanswered: "busy" });
+    if (signal?.aborted) return Promise.resolve({ unanswered: "busy" });
+    // Only interactive readers opt in. Re-enter once with a new admission,
+    // never the boot proof or a result produced before the source changed.
+    const resume = async (): Promise<SessionSearchEntry[] | SessionSearchUnanswered> => {
+      if (!signal || !canResume || !await this.waitForSearchWrites(signal) || signal.aborted || !canResume()) {
+        return { unanswered: "busy" };
+      }
+      return this.searchSessionsWithCurrentPolicy(query, options, onAdmission, signal);
+    };
+    if (this.searchSourceWrites > 0) return resume();
+    const requested = this.searchSourceRevision;
     return this.answerFromSearchIndex<SessionSearchEntry[] | SessionSearchUnanswered>((admit, readPolicy) => {
       if (signal?.aborted) return { unanswered: "busy" };
       const revision = this.searchSourceRevision;
       const policy = admit();
+      if (policy === "inactive" && requested !== revision && readPolicy() !== "inactive") return resume();
       let scope: ReturnType<typeof bindWindowsSessionSearch>;
       if (policy !== "inactive") {
         try { scope = bindWindowsSessionSearch(this.aveDir); } catch { return { unanswered: "unavailable" }; }
@@ -425,6 +458,7 @@ export class WindowsSessionRepository extends SessionRepository {
       this.searchSourceRevision += 1;
       this.searchSourceWrites -= 1;
       if (this.searchSourceWrites === 0) {
+        for (const finish of this.searchWaiters) finish(true);
         // The answer and its usage summary can both replace the same row.
         // Closing the journal schedules the final version. A concurrent
         // search or another completed turn can still project it earlier.
