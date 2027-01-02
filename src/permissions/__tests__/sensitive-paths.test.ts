@@ -676,11 +676,11 @@ describe("default data folder of the desktop runtime", () => {
   const evidence = (path: string, effect: "read" | "write") =>
     createPermissionPathEvidence("/work/project", undefined, { inspectHostFiles: false })({ lexical: path, canonical: path, effect });
 
-  it.each(platforms)("closes the folder of %s there and names no folder of another platform", (here) => {
+  it.each(platforms)("closes the data folders on %s, the Linux one on Linux only", (here) => {
     setProcessPlatform(here);
     for (const owner of platforms) for (const file of ["", "/ave-settings.json", "/Local Storage/leveldb/000003.log"]) for (const effect of ["read", "write"] as const) {
       const found = evidence(`/home/example/${folders[owner]}${file}`, effect);
-      const pattern = owner === here ? `**/${folders[owner]}/**` : null;
+      const pattern = owner !== "linux" || here === "linux" ? `**/${folders[owner]}/**` : null;
       expect([owner, file, effect, found.admissionDenial, found.secret]).toEqual([owner, file, effect, pattern, pattern]);
     }
   });

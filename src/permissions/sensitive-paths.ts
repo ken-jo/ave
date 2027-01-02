@@ -384,13 +384,9 @@ const USER_SECRET_FILE_PATTERNS: readonly string[] = Object.freeze([
   "**/*.key",
 ]);
 
-// Each default data folder of the desktop runtime counts only on the platform that creates it, as on the sandbox floor. Where case does
-// not count, the Linux one would also name `~/.config/ave`, which is no data folder.
-const USER_DATA_PATTERN_PLATFORMS: Readonly<Record<string, "darwin" | "win32" | "linux">> = Object.freeze({
-  "**/Library/Application Support/Ave/**": "darwin",
-  "**/AppData/Roaming/Ave/**": "win32",
-  "**/.config/Ave/**": "linux",
-});
+// The Linux default data folder. Its name differs from ~/.config/ave only in case, so it counts on Linux alone.
+// The macOS and Windows folders stay closed on every platform: Ave under WSL also reaches the Windows profile.
+const LINUX_USER_DATA_PATTERN = "**/.config/Ave/**";
 
 // Patterns use minimatch-compatible glob syntax: double-star — matches any path (including path separators) single-star — matches any single path segment Ordering: credential store patterns first, then OS expansion, then Ave-specific.
 export const SENSITIVE_PATH_PATTERNS: readonly string[] = Object.freeze([
@@ -437,7 +433,9 @@ export const SENSITIVE_PATH_PATTERNS: readonly string[] = Object.freeze([
   "**/Library/Group Containers/*.com.agilebits*/**",
   ...WINDOWS_UNANCHORED_PATTERNS,
   // Electron userData dir — per-platform DEFAULT locations Holds plugin OAuth session cookies/tokens (Partitions/), Cookies (SQLite), and the safeStorage-encrypted ave-secrets.json. The sandbox floor denies the EXACT dir (it receives `app.getPath("userData")`, so it also covers `--user-data-dir` / XDG_CONFIG_HOME / a productName rename); the host guard can only pin the per-platform defaults as static globs.
-  ...Object.keys(USER_DATA_PATTERN_PLATFORMS),
+  "**/Library/Application Support/Ave/**",
+  "**/AppData/Roaming/Ave/**",
+  LINUX_USER_DATA_PATTERN,
 ]);
 
 // Credential stores, the process ownership lock, kept host terminal output and the stored write diffs retain an
@@ -1467,7 +1465,7 @@ function sensitivePatternIndex(platform: NodeJS.Platform, admissionOnly: boolean
   const index: SensitivePatternIndex = { patterns: [], fallback: [], exact: new Map(), folded: new Map() };
   for (const pattern of SENSITIVE_PATH_PATTERNS) {
     if (admissionOnly && !ADMISSION_PATH_PATTERNS.has(pattern)) continue;
-    if ((USER_DATA_PATTERN_PLATFORMS[pattern] ?? platform) !== platform) continue;
+    if (pattern === LINUX_USER_DATA_PATTERN && platform !== "linux") continue;
     const insensitive = CASE_INSENSITIVE_PATTERNS.has(pattern) || insensitivePlatform;
     const literal = pattern.replace(/\*\*\//g, "*").split(/[*?]/).sort((left, right) => right.length - left.length)[0]!;
     const ordinal = index.patterns.length;

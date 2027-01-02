@@ -23,9 +23,8 @@ describe("deterministic sensitive path glob matching", () => {
     const here = process.platform;
     for (const pattern of SENSITIVE_PATH_PATTERNS) {
       const path = pattern.replace(/\*\*\//g, "probe/").replace(/\*/g, "probe").replace(/\?/g, "x");
-      // A default data folder is reached on the platform that creates it.
-      const platforms = pattern === "**/Library/Application Support/Ave/**" ? ["darwin"] as const : pattern === "**/AppData/Roaming/Ave/**" ? ["win32"] as const
-        : pattern === "**/.config/Ave/**" ? ["linux"] as const : [here];
+      // The Linux data folder is matched on Linux only.
+      const platforms = pattern === "**/.config/Ave/**" ? ["linux"] as const : [here];
       for (const platform of platforms) {
         setProcessPlatform(platform);
         try { expect(createPermissionPathEvidence("/work", undefined, { inspectHostFiles: false })({ lexical: path.startsWith("/") ? path : `/${path}`,
