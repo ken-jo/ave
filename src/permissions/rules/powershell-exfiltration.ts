@@ -922,7 +922,7 @@ const EXPRESSION_HEAD = /^(?:[$[!-]|\d+(?:\.\.?\S*|[dl]|[kmgtp]b)?$)/iu;
 const PATTERN_OPERATOR = /^-(?:[ci]?(?:not)?(?:match|replace|split)|pattern)$/iu;
 const WILDCARD_ENDING = /^\*?\.\w+$/u;
 // Types whose objects open connections, and methods that delete.
-const CONNECTING_TYPE = /\bnet\.(?:web|http|sockets|mail)|\b(?:http|web|tcp|udp|smtp)client\b/iu;
+const CONNECTING_TYPE = /\bnet\.(?:web|http|sockets|mail|dns)|\b(?:http|web|tcp|udp|smtp)client\b/iu;
 const DELETING_METHOD = /(?:::|\.)delete$/iu;
 // They act outside the isolation, or on what runs there. What only reads (`Get-Service`) does not.
 const ACTS_OUTSIDE = /^(?:(?!get-|test-).*-(?:scheduled(?:task|job)\w*|wmi\w*|cim\w*|service|computer|pssession)|register-\w+event|invoke-(?:command|item)|stop-process|kill|spps|set-executionpolicy)$/u;
@@ -2144,6 +2144,7 @@ function inspectPowerShellPermissionPathsInDecision(input: PowerShellCommandInpu
     commandPaths.push(...paths.slice(counted).filter(({ effect }) => !reads || effect === "write"));
     counted = paths.length;
   };
+  if (isolated) for (const name of opensListedFiles(parsed) ?? []) add({ value: name, dynamic: false }, "read", false, true);
   for (const { stage: parsedStage, conditional, uncertainLocation } of stages) {
     settle();
     current = reading?.parts.get(parsedStage.command);
@@ -2302,6 +2303,14 @@ function inspectPowerShellPermissionPathsInDecision(input: PowerShellCommandInpu
       }
     }
     for (const binding of bindings.named.get("outfile") ?? []) add(binding, "write");
+    // The name a listing looks for is the file its reader opens.
+    if (isolated && stage.name === "get-childitem" && opensListedFiles(parsed) !== undefined) for (const name of ["filter", "include"]) for (const file of bindings.named.get(name) ?? []) {
+      const folders = [...bindings.named.get("path") ?? [], ...bindings.named.get("literalpath") ?? [], ...bindings.positional[0] ?? []];
+      if (!file.dynamic) for (const folder of folders.length > 0 ? folders : [{ value: ".", dynamic: false }]) if (!folder.dynamic) {
+        const path = `${folder.value.replace(/[\\/]+$/u, "")}/${file.value}`, pattern = wildcardFilePattern(path);
+        for (const found of pattern ? protectedFilesFound(pattern, currentDirectory, listings, false) : [path]) add({ value: found, dynamic: false }, "read", false, true);
+      }
+    }
     if (!writes && !effects.some((effect) => ["read", "cwd-write"].includes(effect))) continue;
     if (destination?.variableParameters?.some((name) => bindings.named.has(name))) continue;
     const values = stage.name === "select-string" ? bindings.positional.slice(1) : bindings.positional;
@@ -2494,11 +2503,52 @@ function someTraversalStage(parsed: ParsedPowerShellCommand, predicate: (stage: 
 /** Hand on or count what a listing names, and open no file. */
 const KEEPS_NAMES = new Set(["get-childitem", "where-object", "foreach-object", "sort-object", "select-object", "measure-object", "group-object", "format-table", "format-list", "out-string"]);
 
-/** Whether the command walks the subfolders and may open what it finds: a search of a folder, like `grep -r`. What has no name is unread and asks by itself. */
-export function mayOpenListedSubfolders(input: PowerShellCommandInput): boolean {
+// The same work named through .NET.
+const LISTS_BY_TYPE = /\bio\.directory(?:info)?\]::(?:get|enumerate)file/iu;
+// The value behind it is the name of a file that is looked for.
+const LOOKS_FOR = /^-(?:fi\w*|inc\w*|[ci]?(?:eq|like|in))$/iu;
+const READS_BY_TYPE = /\bio\.(?:file|streamreader)\]::(?:new|open|read)/iu;
+
+/**
+ * Whether the text opens files that only a listing names, and the names it looks for: a reader that a pipe feeds, or whose path is a value of the listing. That is a search of the
+ * listed folder, like `Get-Content *`, whatever the reader is.
+ */
+function opensListedFiles(parsed: ParsedPowerShellCommand): readonly string[] | undefined {
+  const cached = parsed.facts.get("opens-listed-files") as readonly string[] | false | undefined;
+  if (cached !== undefined) return cached || undefined;
+  let lists = false, opens = false;
+  const names: string[] = [];
+  const pending = [...parsed.syntax.pipelines ?? []];
+  for (let pipeline = pending.pop(); pipeline; pipeline = pending.pop()) {
+    for (const [place, { tokens }] of pipeline.stages.entries()) {
+      const words = (stageCommand(pipeline, place)?.tokens ?? tokens).filter((token) => token.kind === "word");
+      // `foreach ($file in Get-ChildItem)`
+      const start = words[1]?.raw.toLowerCase() === "in" ? 2 : 0;
+      const literal = words[start] === undefined ? undefined : literalWordValue(words[start]);
+      const name = literal === undefined ? "" : canonicalName(literal);
+      const policy = POWERSHELL_COMMAND_POLICIES[name];
+      lists ||= name === "get-childitem" || name === "get-item" || words.some(({ raw }) => LISTS_BY_TYPE.test(raw));
+      opens ||= words.some(({ raw }) => READS_BY_TYPE.test(raw)) || policy !== undefined && policy.native === undefined && policy.effects[0] === "read" && !KEEPS_NAMES.has(name) && name !== "get-item"
+        && (place > 0 || tokens.slice(1).some((token) => token.kind === "group" || literalWordValue(token) === undefined && wildcardWordValue(token) === undefined));
+      for (const [index, token] of words.entries()) {
+        let before = index - 1;
+        while (words[before]?.raw === ",") before -= 2;
+        const value = !LOOKS_FOR.test(words[before]?.raw ?? "") ? undefined : literalWordValue(token) ?? wildcardWordValue(token);
+        if (value !== undefined && /^\*?[\w.-]+$/u.test(value)) names.push(`./${value.replace("*", "x")}`, ...value.startsWith("*.") ? [`./${value.slice(1)}`] : []);
+      }
+      for (const token of tokens) pending.push(...token.kind === "group" ? token.body : token.nested.flat());
+    }
+  }
+  parsed.facts.set("opens-listed-files", lists && opens && names);
+  return lists && opens ? names : undefined;
+}
+
+/** Whether the command may open files that only a listing names: a search of a folder, like `grep -r`. What has no name is unread and asks by itself. */
+export function searchesListedFiles(input: PowerShellCommandInput): boolean {
   const parsed = asPowerShellCommand(input);
   if (parsed.analysisLimited || parsed.syntax.pipelines === null) return false;
-  return someTraversalStage(parsed, (stage) => stage.name === "get-childitem" && stageDefinitelyTraverses(stage)) && someTraversalStage(parsed, ({ name }) => name !== undefined && !KEEPS_NAMES.has(name));
+  return opensListedFiles(parsed) !== undefined
+    || someTraversalStage(parsed, (stage) => stage.name === "get-childitem" && stageDefinitelyTraverses(stage)) && someTraversalStage(parsed, ({ name }) => name !== undefined && !KEEPS_NAMES.has(name));
 }
 
 // The Bash check (bash-ast-validator.ts) refuses these too; the last three run a pipe's text in PowerShell's own way.

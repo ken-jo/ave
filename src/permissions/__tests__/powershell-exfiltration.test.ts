@@ -18,7 +18,7 @@ vi.mock("../../shared/shell-analysis.js", async (importOriginal) => {
 import { PermissionManager } from "../permission-manager.js";
 import { RuleBasedRiskClassifier, type ToolInvocationContext } from "../reviewer/risk-classifier.js";
 import { buildShellRuleApproval } from "../rules/shell-rule-approval.js";
-import { inspectPowerShellCommand, mayOpenListedSubfolders, powerShellExfiltrationSignal, powerShellProgramRefusal, powerShellSensitivePathSignal } from "../rules/powershell-exfiltration.js";
+import { inspectPowerShellCommand, searchesListedFiles, powerShellExfiltrationSignal, powerShellProgramRefusal, powerShellSensitivePathSignal } from "../rules/powershell-exfiltration.js";
 import * as powerShellFloorAnalysis from "../rules/powershell-exfiltration.js";
 import { inspectShellCommand, shellExfiltrationSignal, shellSensitivePathSignal } from "../rules/literal-shell-inspection.js";
 
@@ -885,8 +885,8 @@ describe("literal body flow within a pipeline", () => {
 });
 
 it("tells a listing of subfolders from a search of them", () => {
-  for (const command of ["gci -r | sls x", "Get-ChildItem -Recurse -Filter *.ts | ForEach-Object { Get-Content $_.FullName }", "Select-String -Path (Get-ChildItem -Recurse) -Pattern x"]) expect(mayOpenListedSubfolders(command), command).toBe(true);
-  for (const command of ["gci -r", "gci -r | Sort-Object Length | Select-Object -First 5", "ls -Recurse | Where-Object { $_.Length -gt 10 }", "gci | sls x", "Copy-Item a b -Recurse"]) expect(mayOpenListedSubfolders(command), command).toBe(false);
+  for (const command of ["gci -r | sls x", "gci | sls x", "Get-ChildItem -Recurse -Filter *.ts | ForEach-Object { Get-Content $_.FullName }", "Select-String -Path (Get-ChildItem -Recurse) -Pattern x"]) expect(searchesListedFiles(command), command).toBe(true);
+  for (const command of ["gci -r", "gci -r | Sort-Object Length | Select-Object -First 5", "ls -Recurse | Where-Object { $_.Length -gt 10 }", "gci; gc a.txt", "Copy-Item a b -Recurse"]) expect(searchesListedFiles(command), command).toBe(false);
 });
 
 it("finds the programs that the Bash check refuses, and no others", () => {

@@ -58,7 +58,7 @@ import { parseShellFloorCommand } from "./rules/shell-exfiltration.js";
 import { inspectShellCommand } from "./rules/literal-shell-inspection.js";
 import { ShellFloorContext, shellFloorInputExceeded, shellFloorParserBudgetExceeded } from "./rules/shell-floor-policy.js";
 import { prepareShellFloorInput, type ShellFloorInput } from "./rules/shell-literal-data.js";
-import { inspectPowerShellCommand, inspectPowerShellPermissionPaths, isLiteralPowerShellPwdOrEcho, mayOpenListedSubfolders, parsePowerShellCommand, POWERSHELL_PROVIDER_VARIABLE_REASON,
+import { inspectPowerShellCommand, inspectPowerShellPermissionPaths, isLiteralPowerShellPwdOrEcho, searchesListedFiles, parsePowerShellCommand, POWERSHELL_PROVIDER_VARIABLE_REASON,
   powerShellProviderVariable, powerShellReadFromText, powerShellRuleShape, POWERSHELL_ALIAS_DEFINITION_REASON, POWERSHELL_DRIVE_MAPPING_REASON, POWERSHELL_DRIVE_REMOVAL_REASON, powerShellDriveMutation } from "./rules/powershell-exfiltration.js";
 import { isActiveBrokerGuestSubstrate, type DisposablePathPolicyRelaxation } from "./execution-router.js";
 import { getActiveWorkloadBrokerProjection, isWorkloadBrokerActive } from "../workload/runtime.js";
@@ -2393,20 +2393,20 @@ export class PermissionManager {
     const persons = readInPersonsTurn(content), stage = registeredUnattendedStageOf(sessionId) !== undefined;
     // A run without the answers of its chat reads and changes files only as the task of a schedule or as a template stage (owner decision 2027-01-01).
     const fileWork = onlyReadContent(content) && (turnExtensionPolicyContext.getStore()?.withholdSessionAuthority !== true || content?.speaks === "schedule" || stage);
-    // After content from outside a search of the subfolders may read files that nobody saw, as in Bash.
-    const searchesSubfolders = () => !onlyFileReads(content) && context.ruleSubject?.kind === "shell" && context.ruleSubject.dialect === "powershell"
-      && mayOpenListedSubfolders(context.ruleSubject.command);
+    // After content from outside a search of a folder may read files that nobody saw, as in Bash.
+    const searchesFolder = () => !onlyFileReads(content) && context.ruleSubject?.kind === "shell" && context.ruleSubject.dialect === "powershell"
+      && searchesListedFiles(context.ruleSubject.command);
     if (category === "shell") return [
       // Allowed for this conversation.
       [conversationAnswers !== undefined && context.trustOrigin === "file-content", (request) => request.shellConversationGranted === true],
       // Project work.
-      [persons || context.start?.commandLineAllow === true, (request) => request.shell?.projectWork === true && !searchesSubfolders() && this.runsAfterOutsideContent(request, context)],
+      [persons || context.start?.commandLineAllow === true, (request) => request.shell?.projectWork === true && !searchesFolder() && this.runsAfterOutsideContent(request, context)],
       // Work after reading.
       [onlyFileReads(content), (request) => this.isWorkAfterReading(request, category, context)],
       // Everyday git work that nobody watches: only the run with Allow on the command line (rule "Nobody there").
       [this.isUnattendedCommandLineRun(context), (request) => context.unattendedGit?.line !== undefined && this.runsAfterOutsideContent(request, context)],
       // Reading the project, or only making folders in it.
-      [fileWork, (request) => !searchesSubfolders() && this.isIsolatedProjectRead(request, context)],
+      [fileWork, (request) => !searchesFolder() && this.isIsolatedProjectRead(request, context)],
     ];
     if (category === "write") return [
       // Work after reading, and a folder or file allowed for this conversation.
