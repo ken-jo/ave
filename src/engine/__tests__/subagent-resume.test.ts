@@ -3635,7 +3635,9 @@ describe("SubAgentRunner.resume — re-hydration (PR-C)", () => {
     type: "error", error: "HTTP 429 Too Many Requests",
     providerError: { origin: "provider", statusCode: 429, isRetryable: true, messagePreview: "Too Many Requests" },
   } as const;
-  it.each([["503", unavailable, "live"], ["lost connection", lost, "restart"], ["limit", limited, "live"]] as const)(
+  const reset = { type: "error", error: "read ECONNRESET" } as const;
+  // `undefined`: the answer just stops, without an error and without its end.
+  it.each([["503", unavailable, "live"], ["lost connection", lost, "restart"], ["reset", reset, "live"], ["broken answer", undefined, "live"], ["limit", limited, "live"]] as const)(
     "goes on with the same helper after a passing failure in the middle of its work (%s)", async (_name, failure, mode) => {
       const { subStore, toolRegistry } = makeNoopRunner();
       const noop = vi.fn(async () => ({ output: "ok", isError: false }));
@@ -3654,7 +3656,7 @@ describe("SubAgentRunner.resume — re-hydration (PR-C)", () => {
       };
       // The second answer breaks off inside a call, which must not run.
       const first = await run(runner, { title: "work", instructions: "original work", sourceTools: ["step"] },
-        new ScriptedProvider([call("one"), [{ type: "text_delta", text: "half an answer" }, { type: "tool_call", id: "two", name: "step", input: {} }, failure]]));
+        new ScriptedProvider([call("one"), [{ type: "text_delta", text: "half an answer" }, { type: "tool_call", id: "two", name: "step", input: {} }, ...failure ? [failure] : []]]));
       const told = JSON.parse(first.output);
       expect(first.isError).toBe(true);
       expect(told).toMatchObject({ taskState: "TASK_STATE_INPUT_REQUIRED", resumeGuidance: t("be_agentSpawn.providerPausedGuidance") });
@@ -3665,7 +3667,7 @@ describe("SubAgentRunner.resume — re-hydration (PR-C)", () => {
       const store = mode === "restart" ? makeSubStore() : subStore;
       const next = mode === "restart" ? start(store) : runner;
       // It can fail again after more work, and still goes on.
-      const again = await run(next, { resumeId: told.resumeId, instructions: "the rest" }, new ScriptedProvider([call("three"), [failure]]));
+      const again = await run(next, { resumeId: told.resumeId, instructions: "the rest" }, new ScriptedProvider([call("three"), failure ? [failure] : [{ type: "text_delta", text: "stops" }]]));
       expect(JSON.parse(again.output)).toMatchObject({ resumeId: told.resumeId, resumeGuidance: t("be_agentSpawn.providerPausedGuidance") });
       const last = cleanSpawnProvider();
       const done = await run(next, { resumeId: told.resumeId, instructions: "finish it" }, last);

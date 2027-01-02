@@ -1,5 +1,5 @@
 import type { StreamEvent } from "./types.js";
-import { isPermanentProxyFailure, type ErrorCategory } from "./error-classifier.js";
+import { isConnectionFailure, isPermanentProxyFailure, type ErrorCategory } from "./error-classifier.js";
 import { isRecord } from "../../shared/is-record.js";
 import { errorMessageOrSerialized } from "../../shared/error-message.js";
 import { scrubDiagnosticSecrets } from "../../shared/dlp.js";
@@ -13,14 +13,17 @@ export function confirmedUnavailable(event: Extract<StreamEvent, { type: "error"
     );
 }
 
+// The last is the host's own word for an answer that broke off without its end.
+const BROKEN_CONNECTION = /socket hang up|\bterminated\b|other side closed|\bepipe\b|etimedout|overloaded|stream ended without message_complete/i;
+
 /** A failure that passes by itself: the service is down or busy, the connection broke, or a limit holds for a while. */
 export function isPassingProviderFailure({ classification, providerError: info }: {
   classification?: string; providerError?: ProviderErrorDiagnostics;
 }): boolean {
   if (info?.isRetryable === false || isPermanentProxyFailure(info?.messagePreview ?? "")) return false;
-  const status = info?.statusCode;
+  const status = info?.statusCode, said = `${info?.providerCode ?? ""} ${info?.messagePreview ?? ""}`;
   return classification === "network" || classification === "rate-limit"
-    || classification === "unknown" && status !== undefined && (status >= 500 || status === 408);
+    || classification === "unknown" && (status === undefined ? isConnectionFailure(said) || BROKEN_CONNECTION.test(said) : status >= 500 || status === 408);
 }
 
 // Keep the structured event when the fallback chain exhausts its attempts.
