@@ -48,3 +48,9 @@ export function containerTargets(): ContainerTarget[] {
 export function isWindowsContainerShell(plan: { readonly platform: NodeJS.Platform; readonly substrate: string } | undefined): boolean {
   return plan?.platform === "win32" && plan.substrate === "mxc";
 }
+
+/**
+ * Whether the isolation closes secret files to programs with nobody there, so that a schedule may run builds. Windows
+ * opens here, once its container closes them too: the decision and the text at the schedule's switch both follow.
+ */
+export const isolationClosesSecretFiles = (platform: NodeJS.Platform | undefined): boolean => platform === "darwin" || platform === "linux";

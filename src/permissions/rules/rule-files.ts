@@ -16,6 +16,8 @@ import type { StoredRuleInvalidReason } from "../../shared/permissions-events.js
 // A broad allow wildcard is refused at save but retained inert when already stored.
 class BroadShellWildcardError extends RuleSpecifierError {}
 class RetiredRuleError extends RuleSpecifierError {}
+// Refused at save. A hand-written one is listed with its reason and does nothing, and the other rules of the file stay in force.
+class ReadRuleActionError extends RuleSpecifierError {}
 
 export function isRetiredHostTerminalRule(pattern: string): boolean {
   return pattern.startsWith("HostTerminal(");
@@ -24,8 +26,10 @@ export function isRetiredHostTerminalRule(pattern: string): boolean {
 // The reason a stored rule is inert, or null for a rule in force. Decisions skip such a rule and Settings lists it with this reason.
 export function storedRuleInvalidReason(rule: { pattern: string; action: string; source?: string | undefined }, parsed?: RuleSpecifier): StoredRuleInvalidReason | null {
   if (isRetiredHostTerminalRule(rule.pattern)) return "retired-host-terminal";
-  if (rule.action !== "allow" || rule.source !== undefined || !isRuleSpecifier(rule.pattern)) return null;
+  if (rule.action === "deny" || rule.source !== undefined || !isRuleSpecifier(rule.pattern)) return null;
+  if (rule.action === "ask") return rule.pattern.startsWith("Read(") ? "read-takes-deny" : null;
   const spec = parsed ?? parseRuleSpecifier(rule.pattern);
+  if (spec.kind === "read") return "read-takes-deny";
   return spec.kind === "bash" && refusedShellPrefix(spec.tokens.map((token) => literalRuleWord(token, "bash")!), spec.wildcard || spec.gitBash === "prefix") === "broad-prefix"
     ? "wildcard-not-allowlisted"
     : null;
@@ -77,6 +81,13 @@ function assertStorableSpecifier(pattern: string, spec: RuleSpecifier, action: P
   }
   if (spec.kind === "bash" && spec.gitBash !== undefined && action !== "allow") {
     throw new RuleSpecifierError(pattern, "Git Bash rules save an allow");
+  }
+  // The Linux isolation looks a pattern up when a command starts; over the whole disk it could not.
+  if (process.platform === "linux" && action === "deny" && (spec.kind === "read" || spec.kind === "edit") && /^\/[^/]*[*?]/u.test(spec.path) && spec.path.includes("**")) {
+    throw new RuleSpecifierError(pattern, "on Linux a pattern with ** must begin inside a folder");
+  }
+  if (spec.kind === "read" && action !== "deny") {
+    throw new ReadRuleActionError(pattern, "a Read rule closes a file or folder; save it as a deny");
   }
   if (spec.kind === "bash" && action === "allow") {
     const refused = refusedShellPrefix(spec.tokens.map((token) => literalRuleWord(token, "bash")!), spec.wildcard || spec.gitBash === "prefix");
@@ -164,7 +175,7 @@ export function validateRuleList(
           validatePermissionRule(rule);
         } catch (error) {
           const pattern = (rule as { pattern?: unknown }).pattern;
-          if ((error instanceof BroadShellWildcardError || error instanceof RetiredRuleError) && typeof pattern === "string" && (keep === "all" || keep.has(pattern))) {
+          if ((error instanceof BroadShellWildcardError || error instanceof RetiredRuleError || error instanceof ReadRuleActionError) && typeof pattern === "string" && (keep === "all" || keep.has(pattern))) {
             const row = rule as PermissionRule;
             if (!ACTIONS.has(row.action) || row.source !== undefined || (row.tier !== undefined && row.tier !== "read" && row.tier !== "write")) throw error;
             return { ...row };

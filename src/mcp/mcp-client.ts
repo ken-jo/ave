@@ -82,8 +82,8 @@ import {
   spawnGatedManagedProcess,
   trackManagedChildProcess,
 } from "../main/managed-child-processes.js";
-import { canonicalizePathForMatch } from "../permissions/sensitive-paths.js";
-import { assertExtensionStartAllowed, getUserReadDenies, getUserWriteDenies, probeExtensionStart, userReadDenyCovering } from "../permissions/os-sandbox.js";
+import { assertExtensionFoldersOpen, extensionFileDenies } from "../permissions/rules/scoped-rule-matcher.js";
+import { assertExtensionStartAllowed, probeExtensionStart } from "../permissions/os-sandbox.js";
 import { grantInstalledStart, mcpStdioStartIdentity, mcpStdioStartKey, takeExtensionStartGrant } from "../permissions/extension-start-consent.js";
 import {
   assertMxcHolderNotBashForm,
@@ -2142,16 +2142,14 @@ class StdioTransport implements McpTransport {
     const launch = resolveHostLaunch(spawnCommand, baseEnv);
     const { command: executable, args, script } = launch;
     if (process.platform === "win32" && isWindowsBatchFile(executable)) throw batchFileRefusal(spawnCommand.command);
+    const closedFiles = await extensionFileDenies();
     const assertHostCreate = () => {
       this.assertLaunchCurrent();
       assertManagedChildProcessAdmissionOpen(`mcp:${this.config.id}`);
       if (this.hostChoice?.image !== reviewedHostImage(this.config, launch).identity) {
         throw new Error("mcp-trust-stale: Server executable changed");
       }
-      const denied = userReadDenyCovering([...getUserReadDenies(), ...getUserWriteDenies()]);
-      if ([executable, script, this.config.cwd ?? this.config.sandboxRoot].some(path => path && denied(canonicalizePathForMatch(path)))) {
-        throw new Error("mcp-policy-refused: Server path is denied");
-      }
+      assertExtensionFoldersOpen(closedFiles, [executable, script, this.config.cwd ?? this.config.sandboxRoot].filter(path => path !== undefined));
     };
     const jobInput = () => ({
       attempt: this.attempt, args,
