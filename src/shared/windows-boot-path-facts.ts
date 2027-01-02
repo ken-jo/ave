@@ -697,7 +697,9 @@ export async function _retireWindowsRuntimePathFactsForTest(signal: AbortSignal)
 export async function stopWindowsRuntimePathFacts(signal: AbortSignal): Promise<void> {
   runtimePathFactsClosed = true;
   retireWindowsDesktopPathFacts();
-  const results = await Promise.allSettled([retireWindowsConfigurationPipe(), runtimeInventory?.close(signal), runtimePathFacts?.close(signal), drives.stopWindowsDriveSession(signal),
+  // A drive worker that never answers would otherwise keep the exit waiting for the whole shutdown limit.
+  const driveLimit = AbortSignal.any([signal, AbortSignal.timeout(TOOL_TIMEOUT_POLICY.windowsDriveLocalityMs)]);
+  const results = await Promise.allSettled([retireWindowsConfigurationPipe(), runtimeInventory?.close(signal), runtimePathFacts?.close(signal), drives.stopWindowsDriveSession(driveLimit),
     ...Array.from(activeInspections, inspection => raceWithAbort(inspection.close(), signal)),
     desktopRetirement && raceWithAbort(desktopRetirement.session.drainDesktop(desktopRetirement.released), signal)]);
   for (const result of results) if (result.status === "rejected") throw result.reason;

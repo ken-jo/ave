@@ -1324,6 +1324,7 @@ export class SettingsService {
     if (this.isMarketplaceSelectionUnavailable()) {
       throw new Error("Marketplace content recovery required for settings save");
     }
+    this.assertRead();
   }
 
   private captureRecovery(

@@ -1157,6 +1157,27 @@ describe("the chat cut into reusable blocks", () => {
     expect(at(3).slice(0, 2)).toEqual(at(1).slice(0, -1));
   });
 
+  it("keeps every sent row byte for byte over follow-ups and a change of the tools", () => {
+    const text = (value: string) => ({ type: "text" as const, text: value });
+    const tool = (name: string) => ({ name, description: name, inputSchema: { type: "object" as const, properties: {} } });
+    const talk: StreamTurnParams["messages"] = [
+      { role: "user", content: [text("What is in a.txt?"), text("<turn-context>Tools held back: web_fetch</turn-context>")] },
+      { role: "assistant", content: "", toolCalls: [{ id: "a", name: "read_file", input: { path: "a.txt" } }] },
+      { role: "tool_result", toolUseId: "a", toolName: "read_file", content: "one" },
+      { role: "assistant", content: "One." },
+      { role: "user", content: [text("And b.txt?"), text("<turn-context>Tools added: web_fetch</turn-context>")] },
+      { role: "assistant", content: "Two." },
+      { role: "user", content: "Which came first?" },
+    ];
+    const sent = (count: number, names: string[]) => serializeSubscriptionConversationPayload({
+      ...params, tools: names.map(tool), messages: talk.slice(0, count),
+    }).blocks.slice(0, -1).join("");
+    const requests = [sent(1, ["read_file"]), sent(3, ["read_file"]), sent(5, ["read_file", "web_fetch"]), sent(7, ["web_fetch"])];
+    for (const [index, earlier] of requests.slice(0, -1).entries()) {
+      expect(requests[index + 1]?.slice(0, earlier.length)).toBe(earlier);
+    }
+  });
+
   it("hands the blocks to the Claude sign-in alone", async () => {
     for (const provider of ["claude-code", "codex", "kimi-code"] as const) {
       const streamTurn = vi.fn(async function* (): AsyncIterable<StreamEvent> { yield { type: "message_complete", stopReason: "end_turn" }; });
