@@ -1625,6 +1625,11 @@ function startedFromWords(name: string, argv: readonly string[], depth: number, 
     ...analysis.ok ? readCommandLineText(analysis.program).handedOn.map((found) => ({ words: found, unread: words.join(" ") })) : [unreadStart(words.join(" "))]];
 }
 
+/** `"$PWD/x.ps1"`: whatever the folder holds, the program is `x.ps1`. A short name (`GIT~1`) may be another one. */
+function nameBehindOpenFolder(token: PsToken): string | undefined {
+  return token.kind === "word" ? /^(?:"[^"]*[\\/]([\w.+-]*\w)"|[^"'`]*[\\/]([\w.+-]*\w))$/u.exec(token.raw)?.slice(1).find(Boolean) : undefined;
+}
+
 /**
  * Every command the text starts, nested ones included, without its call operator. A word Ave cannot read is null; a null first word is a program it
  * cannot name. `texts` collects every PowerShell text the line hands on. A bare `$x`, a value or a method call is no command. Undefined when the text itself cannot be read.
@@ -1633,7 +1638,7 @@ export function powerShellStartedCommands(parsed: ParsedPowerShellCommand, depth
   const pipelines = allPipelines(parsed);
   if (pipelines === undefined) return undefined;
   const started: StartedCommand[] = [];
-  // The reader takes the `&` of `$a = & $x` for a background sign and leaves `$x` alone, so there a word it cannot read may be the program.
+  // The reader takes the `&` of `$a = & $x` for a background sign and leaves `$x` alone, so there a quoted word or one it cannot read may be the program.
   const split = parsed.facts.get("unproven-background") === true;
   for (const pipeline of pipelines) for (const [index, { tokens: all }] of pipeline.stages.entries()) {
     // An assignment in front (`$a = & $x`) is not part of the command.
@@ -1647,11 +1652,12 @@ export function powerShellStartedCommands(parsed: ParsedPowerShellCommand, depth
     const tokens = param < 0 ? given : given.slice(param + 2);
     const called = tokens[0]?.raw === "&" || tokens[0]?.raw === ".";
     const words = called ? tokens.slice(1) : tokens;
-    const argv = words.map((token) => literalWordValue(token) ?? null);
+    const behind = words[0] && (called || split && index === 0) ? nameBehindOpenFolder(words[0]) : undefined;
+    const argv = words.map((token, at) => literalWordValue(token) ?? (at === 0 ? behind : undefined) ?? null);
     // `& { … }` names no program of its own: its commands are read below.
     const block = words[0]?.kind === "group" && words[0].open === "{" && !words[0].unread;
     if (param >= 0 && !called && argv.length > 0 && !(typeof argv[0] === "string" && words[0]?.kind === "word" && !words[0].quoted)) started.push(text(words));
-    if (argv.length > 0 && !block && (called || split && index === 0 && argv[0] === null || typeof argv[0] === "string" && words[0]?.kind === "word" && !words[0].quoted)) {
+    if (argv.length > 0 && !block && (called || split && index === 0 || typeof argv[0] === "string" && words[0]?.kind === "word" && !words[0].quoted)) {
       const missing = words[argv.indexOf(null)]?.raw;
       started.push(missing === undefined ? { words: argv } : { words: argv, unread: missing });
       const name = canonicalName(argv[0] ?? "").replace(/\.exe$/u, "");

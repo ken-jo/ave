@@ -250,6 +250,16 @@ describe("rules and the commands a text starts", () => {
     expect(await decide("powershell", command, "allow", false, { pattern: "PowerShell(git push *)", action: "deny" })).toBe("allow");
   });
 
+  it("knows a program by its name behind a folder that stays open", async () => {
+    const answer = (command: string, pattern = "PowerShell(git push *)") => decide("powershell", command, "allow", false, { pattern, action: "deny" });
+    for (const command of [`& "$PWD/x.ps1"`, `. "$PSScriptRoot\\x.ps1" a`, `& "$env:ProgramFiles\\Git\\bin\\git.exe" status`, "& $env:ProgramFiles\\Git\\bin\\git.exe status", `$a = & "$PWD/x.ps1"`, `& "$(Get-Location)/x.ps1"`]) {
+      expect(await answer(command), command).toBe("allow");
+    }
+    for (const command of [`& "$dir/git.exe" push origin`, `$a = & "$dir/git.exe" push origin`, `$a = & "git" push origin`, `$a = & "C:/b/git.exe" push origin`, "& $dir/git push origin", `& "$dir/cmd.exe" /c git push origin`, `& "$dir/git" $verb origin`, `& "$dir/$name" push origin`, `& "$dir/"$name push origin`, `& "$dir/git$name" push origin`, `& "$dir/$(Get-Name a/b)" push`, `& "$dir/GIT~1" push origin`]) {
+      expect(await answer(command), command).toBe("deny");
+    }
+  });
+
   it("does not take the number of a stream for an argument", async () => {
     expect(await decide("powershell", `${push} 2>&1`, "allow", false, { pattern: "PowerShell(git push origin)", action: "ask" })).toBe("ask");
     expect(await decide("powershell", `${push} 2`, "allow", false, { pattern: "PowerShell(git push origin)", action: "ask" })).toBe("allow");
