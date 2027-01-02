@@ -1,9 +1,12 @@
 import { createHash } from "node:crypto";
 import { realpathSync } from "node:fs";
-import { dirname, resolve } from "node:path";
+import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
+import { hookRunLine } from "../shared/git-marketplace.js";
+import { homeAsTilde } from "../shared/home-tilde.js";
 import { parseHookConfig, type HookConfigEntry } from "./hook-config.js";
-import { hashHookCommandFiles } from "./hook-config-trust.js";
+import { hashHookCommandFiles, missingHookProgram } from "./hook-config-trust.js";
 import { isResolvedPathWithin } from "../plugins/plugin-storage-containment.js";
+import type { MissingHookProgram } from "./script-hook-types.js";
 import type { PluginHookOwner } from "./hook-registry.js";
 import type { ActivePluginGeneration } from "../plugins/plugin-generation-coordinator.js";
 import { resolveBundledArgv } from "../plugins/resolve-bundled-argv.js";
@@ -22,6 +25,31 @@ export interface PreparedPluginHookProjection {
   approvalDigest: string | null;
 }
 
+/** One call of a bundled hook as the extension's page shows it. */
+export interface PluginHookRun {
+  event: string;
+  matcher?: string;
+  runs: string;
+  missing?: MissingHookProgram;
+}
+
+/** What the hook runs now. A file of the extension keeps its name inside the extension: the folder that Ave gives a version says nothing to a person. */
+export function pluginHookRuns({ entries, confinement }: PreparedPluginHookProjection): PluginHookRun[] {
+  const root = realpathSync(confinement.generationRoot);
+  const shown = (text: string): string => isAbsolute(text) && isResolvedPathWithin(root, text)
+    ? relative(root, text).split(sep).join("/") || "." : homeAsTilde(text);
+  return entries.map((entry) => {
+    const missing = missingHookProgram(entry, true);
+    return {
+      event: entry.event,
+      ...(entry.matcher ? { matcher: entry.matcher } : {}),
+      runs: hookRunLine({ ...entry, command: entry.command.map(shown),
+        ...(entry.env ? { env: Object.fromEntries(Object.entries(entry.env).map(([name, value]) => [name, shown(value)])) } : {}) }),
+      ...(missing ? { missing: { ...missing, program: shown(missing.program) } } : {}),
+    };
+  });
+}
+
 // Exact-generation trust records. A record names one generation; a new generation's hook is approved explicitly or carried forward by its approval digest.
 export class PluginHookTrustStore implements ProjectionTrust<PreparedPluginHookProjection> {
   private readonly store: PluginContributionTrustStore;
@@ -37,6 +65,11 @@ export class PluginHookTrustStore implements ProjectionTrust<PreparedPluginHookP
       && (!local || (!local.signal.aborted && local.isCurrent(local.workspace)));
     if (local) return this.store.approveLocal(projection.owner, projection.approvalDigest, undefined, valid);
     return this.store.approve(projection.owner, projection.approvalDigest, carriedFrom, valid);
+  }
+
+  /** The version whose hook the person confirmed, when this one differs from it. */
+  changedSince(projection: PreparedPluginHookProjection): string | undefined {
+    return projection.owner.localExecution ? undefined : this.store.changedSince(projection.owner, projection.approvalDigest);
   }
 
   isApproved(projection: PreparedPluginHookProjection): boolean {
@@ -66,9 +99,9 @@ export class PluginHookTrustStore implements ProjectionTrust<PreparedPluginHookP
     return this.store.reconcileLocalReceipts(keep);
   }
 
-  async revoke(projection: PreparedPluginHookProjection): Promise<void> {
+  async revoke(projection: PreparedPluginHookProjection, everyVersion = false): Promise<void> {
     if (projection.owner.localExecution) await this.store.revokeLocal(projection.owner);
-    else await this.store.revoke(projection.owner);
+    else await this.store.revoke(projection.owner, everyVersion);
   }
 
   async rollbackApproval(projection: PreparedPluginHookProjection): Promise<void> {

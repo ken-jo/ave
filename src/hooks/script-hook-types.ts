@@ -30,6 +30,22 @@ export const USER_PROMPT_SUBMIT_EVENT = "UserPromptSubmit" as const;
 /** The events whose denial stops what they judge. A hook for one of them that cannot run refuses; other hooks are skipped. */
 export const BLOCKING_HOOK_EVENTS = ["pre", "perm", USER_PROMPT_SUBMIT_EVENT] as const;
 
+/** Only a lone .sh path uses interpreter resolution; generic argv, including sh ./x.sh, spawns directly. */
+export function isLoneShellScript(command: readonly string[]): boolean {
+  return command.length === 1 && command[0].toLowerCase().endsWith(".sh");
+}
+
+/** What a person installs to get the shell that a lone script needs. */
+export function hookShellName(): string {
+  return process.platform === "win32" ? "Git Bash" : "sh";
+}
+
+/** A hook whose program is not on this computer. `guard`: what it checks is refused while the hook is in use. */
+export interface MissingHookProgram {
+  program: string;
+  guard: boolean;
+}
+
 /** The calls a hook judges before a tool runs. A hook that changed refuses exactly these until the person confirms it. */
 export interface JudgedCalls { event: "pre" | "perm"; matcher?: string }
 export const EVERY_TOOL_CALL: readonly JudgedCalls[] = [{ event: "pre" }, { event: "perm" }];

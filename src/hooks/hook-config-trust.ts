@@ -9,11 +9,14 @@ import {
   type HookConfigEntry,
 } from "./hook-config.js";
 import { defaultHooksDir, diffAgainstLockfile, discoverHooks, readHooksFolder, type DiscoveredHook, type HookDiff, type HookList, type UnusableHooks } from "./hook-discovery.js";
-import { judgedCalls } from "./script-hook-types.js";
+import { BLOCKING_HOOK_EVENTS, hookShellName, isLoneShellScript, judgedCalls, type HookEvent, type MissingHookProgram } from "./script-hook-types.js";
 import { isRecord } from "../shared/is-record.js";
 import { sha256Hex } from "../lib/hex-digest-equal.js";
 import { withLocalityDecision } from "../shared/local-path-io.js";
 import { expandLeadingTilde } from "../shared/home-tilde.js";
+import { findHostProgram } from "../shared/host-program-path.js";
+import { resolveShell, ShellMismatchError } from "../lib/shell-resolver.js";
+import { buildSafeChildEnv } from "../tools/safe-env.js";
 import { disabledHookOriginalName } from "./hook-disable-state.js";
 import { admitWindowsLookupPaths, windowsObligationsApply } from "../permissions/admitted-obligation.js";
 
@@ -88,6 +91,8 @@ export interface LoadedHookConfig {
   errors: string[];
   // Its `disableAllHooks`. It counts only once the person confirmed this text.
   disablesAll?: boolean;
+  // What the file says while a program or file it names is not there: none of it runs.
+  unanchored?: HookConfigEntry[];
   // Hash config bytes and every referenced script; null when config is absent.
   trustHash: string | null;
   // The file, or a script it starts, is there but cannot be read, or the file is no JSON document.
@@ -138,12 +143,37 @@ export function loadHookConfig(
     // Refused anchors supply no runnable commands; invalid matchers retain their inert denial guards.
     entries: (anchorErrors.length ? parsed.entries.filter((entry) => entry.matcherError) : parsed.entries)
       .map((entry) => ({ ...entry, configPath, reviewedHash: trustHash, fileDependencies: fileDependencies.get(entry.id) })),
+    ...(anchorErrors.length ? { unanchored: parsed.entries.filter((entry) => !entry.matcherError) } : {}),
     warnings: parsed.warnings,
     errors: [...parsed.errors, ...anchorErrors],
     disablesAll: isRecord(parsedJson) && parsedJson.disableAllHooks === true,
     trustHash,
     ...(unusable ? { unusable: true as const } : {}),
   };
+}
+
+/** One look, when a list of hooks opens, for the program that the runner would start: the same search with the same environment. */
+export function missingHookProgram(hook: { event: HookEvent; command: readonly string[]; env?: Record<string, string>; handlerType?: "http"; unconfirmed?: string }, bundled = false): MissingHookProgram | undefined {
+  // An entry that only refuses calls runs nothing.
+  if (hook.handlerType === "http" || hook.unconfirmed !== undefined) return undefined;
+  const program = expandLeadingTilde(hook.command[0]);
+  const missing = (name: string): MissingHookProgram => ({ program: name, guard: (BLOCKING_HOOK_EVENTS as readonly HookEvent[]).includes(hook.event) });
+  return withLocalityDecision(() => {
+    if (/[\\/]/u.test(program)) {
+      const gone = windowsObligationsApply() ? admitWindowsLookupPaths([program], "preview").get(program)?.kind === "missing" : isEntryMissing(program);
+      if (gone) return missing(program);
+    }
+    if (bundled || !isLoneShellScript(hook.command)) {
+      return /[\\/]/u.test(program) || findHostProgram(program, buildSafeChildEnv(hook.env)) !== null ? undefined : missing(program);
+    }
+    try {
+      resolveShell();
+      return undefined;
+    } catch (error) {
+      if (!(error instanceof ShellMismatchError)) throw error;
+      return missing(hookShellName());
+    }
+  });
 }
 
 // `unusable`: something the command names is there but cannot be read, so the hash does not say that the hook was changed.
