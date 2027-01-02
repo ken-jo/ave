@@ -2854,7 +2854,7 @@ function findShellPathPolicyViolationInDecision(
     };
     const project = facts.guestPosixPaths ? sandboxRoot : canonicalize(sandboxRoot);
     const named = reach.names.filter((name) => name.toLowerCase().split("/").some((part) => PROTECTED_NAMES.has(part))).map((name) => name.replace(/\[[^\]]*\]|[*?]/gu, "x"));
-    return {
+    const result = {
       reach,
       /** The start folder is the project folder itself, and that is neither the home folder nor a drive. */
       isProject: (root: string): boolean => resolve(root) === project && criticalDeleteTargetFor({ lexical: project, canonical: project }, [], { inspectHostFiles: !facts.guestPosixPaths }) === undefined,
@@ -2866,8 +2866,9 @@ function findShellPathPolicyViolationInDecision(
         const below = (path: string): string => path.startsWith("/") || path === base || path.startsWith(`${base}/`) ? path : `${base}/${path}`;
         const reaches = (path: string): boolean => actions.some((action) => reach.answer(action, path) !== "no");
         const protectedFiles = named.map(below);
+        let whole = false;
         if (project === at || project.startsWith(at.endsWith("/") || at.endsWith(sep) ? at : at + (facts.guestPosixPaths ? "/" : sep))) {
-          if (reaches(`${base}/${ANY_NAME}`)) return [root];
+          whole = reaches(`${base}/${ANY_NAME}`);
           for (const place of new Set([at, project])) {
             const files = facts.guestPosixPaths ? PROTECTED_UNSEEN : protectedFilesIn(place);
             if (files === undefined) return undefined;
@@ -2875,9 +2876,21 @@ function findShellPathPolicyViolationInDecision(
             protectedFiles.push(...files.map((path) => [base, inside, path].filter((part, index) => index === 0 || part !== "").join("/")));
           }
         }
-        return protectedFiles.filter(reaches).slice(0, 3);
+        return [...whole ? [root] : [], ...protectedFiles.filter(reaches).slice(0, 3)];
       },
+      /** What a command gets for `{}` that it must not change unasked. A condition without a name that only some files meet says nothing of these. */
+      handsOn: (action: number): readonly string[] => reach.roots.flatMap((root) => reach.names.length === 0
+        && !["yes", "kind"].includes(reach.answer(action, `${root.replace(/\/+$/u, "")}/${ANY_NAME}`)) ? [] : result.reached(root, [action]) ?? []),
     };
+    return result;
+  };
+  // Whatever command gets the files that `find` hands on, as `{}`: the protected ones that it deletes or writes count like in the bare command.
+  const judgeHandedOn = (command: readonly string[], files: readonly string[], shown: ReadonlySet<string>, folder: string): void => {
+    if (files.length === 0) return;
+    const text = command.flatMap((word) => word.includes("{}") ? files.map((name) => word.replaceAll("{}", name)) : [word])
+      .map((word) => [...shown].some((part) => word.startsWith(part)) ? word : shellQuote(word)).join(" ");
+    const { paths, gitWorkOnly } = inspectPosixShellPermissionPaths(text, folder, facts, undefined, { tokens: { count: 0 }, depth: literalBudget.depth + 1 }, inspectPowerShellBody, undefined, observeDirectory);
+    evidence?.push(...paths.filter((path) => path.deleteIntent || path.effect === "write" && path.protectedControl && !gitWorkOnly));
   };
   // A command behind a runner that this walk does not open deletes and changes protected files like one that stands alone.
   // `docker exec` works on the files of its container and `ssh` on those of the other computer, and the words behind `sudo` and its kind are read below.
@@ -2890,7 +2903,7 @@ function findShellPathPolicyViolationInDecision(
     // `find` puts what it finds in place of `{}`: with a filter a name below its start folders, without one all that they hold.
     // `xargs` adds the names at the end, unless an option gives them a place.
     const deletes = runner === "find" ? findDeletes(known.slice(1), folder) : undefined;
-    const reachedTexts: string[] = [];
+    const handedOn: [string[], readonly string[]][] = [];
     let place = 0;
     const texts = textsDirectly(argv.map((value, index) => value ?? raw(index).replace(/^"([\s\S]*)"$/u, "$1")));
     for (let started of startsDirectly(known)) {
@@ -2904,12 +2917,7 @@ function findShellPathPolicyViolationInDecision(
       // A runner starts programs: behind `corepack`, `enable` is its own word and no command of the shell.
       if (SHELL_STATE_COMMANDS.has(started[0] ?? "") && runner !== "command" && runner !== "builtin") continue;
       const found = runner === "find" ? foundNames(known.slice(1, known.findIndex((word) => /^-(?:exec|ok)(?:dir)?$/u.test(word))), deletes?.reach, action) : [];
-      // A pattern that can match a protected file deletes that one too. Only for a deletion: a command that changes the files is judged by what is written.
-      if (deletes && action !== undefined && deletes.reach.names.length > 0) {
-        const reached = deletes.reach.roots.flatMap((root) => deletes.reached(root, [action]) ?? []);
-        if (reached.length > 0) reachedTexts.push(started.flatMap((word) => word.includes("{}") ? reached.map((name) => word.replaceAll("{}", name)) : [word])
-          .map((word) => [...shown].some((part) => word.startsWith(part)) ? word : shellQuote(word)).join(" "));
-      }
+      if (deletes && action !== undefined) handedOn.push([started, deletes.handsOn(action)]);
       if (runner === "find") started = started.flatMap((word) => word.includes("{}") ? found.map((name) => word.replaceAll("{}", name)) : [word]);
       // What `xargs` reads goes into the words that the transfer sends.
       if (targetProof && runner === "xargs" && ["curl", "wget"].includes(commandName(started[0] ?? ""))) targetProof.unreadTransfer = true;
@@ -2917,10 +2925,6 @@ function findShellPathPolicyViolationInDecision(
       texts.push([...started.map((word) => shown.has(word) || runner === "find" && [...shown].some((part) => word.startsWith(part)) ? word : shellQuote(word)), ...adds ? ["{}"] : []].join(" "));
     }
     // Each has the budget that it would have alone, so a long line behind a runner is read as far as without it.
-    for (const text of reachedTexts) {
-      const nested = inspectPosixShellPermissionPaths(text, folder, facts, undefined, { tokens: { count: 0 }, depth: literalBudget.depth + 1 }, inspectPowerShellBody, undefined, observeDirectory);
-      evidence.push(...nested.paths.filter((path) => path.deleteIntent));
-    }
     for (const text of texts) {
       const nested = inspectPosixShellPermissionPaths(text, folder, runner === "ssh" ? { ...facts, otherComputer: true } : facts, undefined, { tokens: { count: 0 }, depth: literalBudget.depth + 1 }, inspectPowerShellBody, undefined, runner === "ssh" ? undefined : observeDirectory);
       // Of the other computer one thing counts: a whole root is never deleted, on a server either.
@@ -2942,6 +2946,7 @@ function findShellPathPolicyViolationInDecision(
       for (const folder of clonedInto ?? []) repositories.clonedInto.add(folder);
       if (targetProof) Object.assign(targetProof, counts satisfies Partial<ShellWriteTargetProof>);
     }
+    for (const [command, files] of handedOn) judgeHandedOn(command, files, shown, folder);
   };
   const checkPath = (path: string, label: string, cwd: string | null, effect: PathEffect, deleting = false, role?: "directory" | "git-revision"): void => {
     if (commandWritesOnly && (effect !== "write" || role === "directory")) return;
@@ -3161,6 +3166,17 @@ function findShellPathPolicyViolationInDecision(
       const remover = stripCommandPath(fed[0] ?? "") === "xargs" ? fed.findIndex((word) => stripCommandPath(word) === "rm") : -1;
       const deleted = remover > 0 && deletedFolders("rm", [...fed.slice(remover), "{}"]).length > 0 ? listedFolders(written.slice(1)) : deletedFolders(verb, written);
       if (targetProof && deleted.some(reaches)) targetProof.deletesDriveRoot = true;
+      if (evidence && next?.kind === "command" && commandName(fed[0] ?? "") === "xargs") {
+        // `xargs` adds the names at the end, or puts them where its option says.
+        const words = next.words.map((word) => staticShellWord(word) ?? word.source.raw), shown = new Set(next.words.flatMap((word) => staticShellWord(word) === undefined ? [word.source.raw] : []));
+        const files = findDeletes(written.slice(1), projectedCwd);
+        for (const started of startsDirectly(words)) {
+          const options = words.slice(1, words.length - started.length), option = options.findIndex((word) => /^(?:-[Ii]|--replace)/u.test(word));
+          const mark = options[option] === "-I" ? options[option + 1] : options[option]?.replace(/^(?:-[Ii]|--replace=?)/u, "") || "{}";
+          const command = option < 0 || mark === undefined ? [...started, "{}"] : started.map((word) => word.replaceAll(mark, "{}"));
+          for (const action of files?.reach.prints ?? []) judgeHandedOn(command, files?.handsOn(action) ?? [], shown, projectedCwd ?? cwd);
+        }
+      }
       if (targetProof) {
         targetProof.commands++;
         targetProof.simpleDataCommand &&= ["echo", "printf"].includes(head) && event.original.assignments.length === 0

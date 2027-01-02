@@ -145,6 +145,15 @@ describe("what a find deletes", () => {
     for (const line of ["find . -name .mcp.json -exec rm {} +", "find . -name config -delete", "find .. -name config -exec rm {} +"]) expect(asks(line), line).toBeDefined();
   });
 
+  it.each([
+    "find . -type f -exec sed -i s/a/b/ {} +", "find . -type f -exec mv {} box/ ';'", "find . -exec chmod 644 {} +", "find . -type f -exec rm {} +", "find . -name '*.json' -exec sed -i s/a/b/ {} +",
+    "find . -type f | xargs sed -i s/a/b/", "find . -type f -print0 | xargs -0 rm", "find . -name '*.json' | xargs -I{} mv {} box/", "find . -type f | xargs -I F cp a.pyc F",
+  ])("asks when the command behind it changes a protected file: %s", (command) => { expect(asks(command)).toMatch(/^(?:critical-delete|protected-path)$/u); });
+
+  it.each([
+    "find . -name '*.ts' -exec sed -i s/a/b/ {} +", "find . -name '*.pyc' | xargs rm", "find src -type f -exec sed -i s/a/b/ {} +", "find . -type f | xargs grep x", "find . -type f -exec grep -l x {} +", "find . -name '*.json' | xargs cat",
+  ])("lets the mode answer when it changes none: %s", (command) => { expect(asks(command)).toBeUndefined(); });
+
   it("answers a start folder outside the project like the bare rm there", () => {
     expect(asks("find .. -name '*.pyc' -exec rm {} +")).toBe(asks("rm ../a.pyc"));
   });

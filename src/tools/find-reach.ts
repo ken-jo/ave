@@ -11,7 +11,7 @@ const not = (answer: Answer): Answer => answer === "yes" ? "no" : answer === "no
 
 const PATH_TESTS = new Set(["-path", "-ipath", "-wholename", "-iwholename"]);
 const NAME_TESTS = new Set(["-name", "-iname", ...PATH_TESTS]);
-const ALWAYS_TRUE = new Set(["-true", "-print", "-print0", "-ls", "-depth", "-xdev", "-mount", "-noleaf", "-maxdepth", "-mindepth"]);
+const ALWAYS_TRUE = new Set(["-true", "-ls", "-depth", "-xdev", "-mount", "-noleaf", "-maxdepth", "-mindepth"]);
 
 export interface FindReach {
   readonly roots: readonly string[];
@@ -19,9 +19,10 @@ export interface FindReach {
   readonly names: readonly string[];
   /** Whether the tests let this action run for the path, as `find` prints it. Actions count from 0, each `-delete` and `-exec` one. */
   answer(action: number, path: string): Answer;
-  /** The actions that are a `-delete`, and those that start a command. */
+  /** The actions that are a `-delete`, those that start a command, and those that print; a `find` without an action prints at its end. */
   readonly deletions: readonly number[];
   readonly starts: readonly number[];
+  readonly prints: readonly number[];
 }
 
 /** `find` matches the pattern against the whole name; its `*` also finds a leading dot and, in a path, the separators. */
@@ -48,7 +49,7 @@ export function readFindReach(args: readonly string[], operands: (primary: strin
   while (/^(?:-[HP]|-O[0-3]|--)$/u.test(args[at] ?? "")) at += 1;
   const roots: string[] = [];
   while (at < args.length && !/^(?:-.*|!|\\?[()]|,)$/su.test(args[at] ?? "")) roots.push(args[at++] ?? "");
-  const names: string[] = [], deletions: number[] = [], starts: number[] = [];
+  const names: string[] = [], deletions: number[] = [], starts: number[] = [], prints: number[] = [];
   let actions = 0, failed = false;
   const word = (): string | undefined => args[at]?.replace(/^\\(?=[()!]$)/u, "");
 
@@ -76,6 +77,11 @@ export function readFindReach(args: readonly string[], operands: (primary: strin
         at = end + 1;
       }
       return (_path, so, reached) => { reached.set(action, either(reached.get(action) ?? "no", so)); return "maybe"; };
+    }
+    if (name === "-print" || name === "-print0") {
+      const action = actions++;
+      prints.push(action);
+      return (_path, so, reached) => { reached.set(action, either(reached.get(action) ?? "no", so)); return "yes"; };
     }
     if (name === "-follow" || name === "-files0-from") return failing();
     const count = /^-newer[acmB][acmBt]$/u.test(name) ? 1 : operands(name);
@@ -124,14 +130,20 @@ export function readFindReach(args: readonly string[], operands: (primary: strin
     return left;
   };
 
-  const expression = at < args.length ? list() : undefined;
-  if (failed || at < args.length || expression === undefined) return undefined;
+  const expression = at < args.length ? list() : (): Answer => "yes";
+  if (failed || at < args.length) return undefined;
+  const atEnd = actions === 0 ? actions++ : undefined;
+  if (atEnd !== undefined) prints.push(atEnd);
   const reachedBy = new Map<string, Reached>();
   return {
-    roots: roots.length > 0 ? roots : ["."], names, deletions, starts,
+    roots: roots.length > 0 ? roots : ["."], names, deletions, starts, prints,
     answer(action, path) {
       const known = reachedBy.get(path), reached: Reached = known ?? new Map();
-      if (known === undefined) { expression(path, "yes", reached); reachedBy.set(path, reached); }
+      if (known === undefined) {
+        const passes = expression(path, "yes", reached);
+        if (atEnd !== undefined) reached.set(atEnd, passes);
+        reachedBy.set(path, reached);
+      }
       return reached.get(action) ?? "no";
     },
   };
