@@ -217,6 +217,17 @@ describe("plugin-owned Hook projections", () => {
     }
   });
 
+  it("no longer trusts an approved hook once a file that its command does not name was added to the folder", async () => {
+    const trust = new PluginHookTrustStore();
+    const [projection] = preparePluginHookGeneration(generation("1.0.0", "sibling"), payloadRoot, join(payloadRoot, "data"));
+    if (!projection) throw new Error("the hook was not prepared");
+    await trust.approve(projection);
+    expect(trust.isApproved(projection)).toBe(true);
+    const added = join(payloadRoot, "hooks", "added.mjs");
+    writeFileSync(added, "");
+    try { expect(trust.isApproved(projection)).toBe(false); } finally { unlinkSync(added); }
+  });
+
   it("tells the person once when an update brings changed hooks, and not after they turned the hook off", async () => {
     const told: HookTrustEvent[] = [];
     setHookTrustListener((event) => told.push(event));

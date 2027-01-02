@@ -371,6 +371,10 @@ describe("hook command permission admission", () => {
         }
       });
 
+      it("adds no question to an extension's start without isolation: the runner asks for that start itself", async () => {
+        for (const mode of modes) for (const nobody of [false, true]) expect(await startOf("extension", { mode, nobody, isolated: false })).toEqual(ALLOW);
+      });
+
       it("lets an extension's hook name its own data folder, and no other protected place", async () => {
         for (const nobody of [false, true]) {
           expect(await startOf("extension", { mode: "strict", nobody, command: ["node", script, "--out", "DATA/state.json"] })).toEqual(ALLOW);
