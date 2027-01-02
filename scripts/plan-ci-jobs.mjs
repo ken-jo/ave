@@ -2,6 +2,7 @@
 // and non-PR events run every job that docs-impact/platform selection enables.
 import { appendFileSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { matchesSchedulingPlan } from "./lib/ci-scheduling.mjs";
 import { pathToFileURL } from "node:url";
 import { pullRequestChangedPaths } from "./plan-vitest-tiers.mjs";
 import { BENCHMARK_DIRECTORY, readPlanFile } from "./run-ci-suite.mjs";
@@ -186,6 +187,14 @@ export function planCiJobs({ eventName, baseRef, plan, changedPaths, platformChe
   const testOnlyChanges = decoded.testOnlyChanges;
   if (!full && testOnlyChanges === undefined && decoded.tracedEvent !== "pull_request") return allEnabled("the affected plan is best-effort");
 
+  if (decoded.schedulingOnly) {
+    if (!matchesSchedulingPlan(decoded, changedPaths, baseRef)) return allEnabled("the scheduling plan does not match the diff");
+    return {
+      windows_arm64_path_kind: false, windows_payload_packaging: false, windows_nsis_smoke: false,
+      windows_script_tests: false, windows_dev_boot: false, background_ui: false,
+      linux_confinement_x64: false, packaged_smoke_linux: false, reason: decoded.reason,
+    };
+  }
   const globalInfra = changedPaths.find(path => startsWithAny(path, GLOBAL_JOB_INFRASTRUCTURE));
   if (globalInfra) return allEnabled(`${globalInfra} affects all CI jobs`);
 

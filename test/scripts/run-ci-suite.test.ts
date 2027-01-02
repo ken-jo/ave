@@ -29,6 +29,8 @@ import {
 import { ciShardCount, FULL_RUN_SHARDS, runsCoverage, validateCiShardCount } from "../../scripts/verify-ci-shard-count.mjs";
 import { parseGitRawDiff } from "../../scripts/hooks/pre-push-ref-updates.mjs";
 import { isCollectedVitestFile } from "../../scripts/hooks/pre-push-source-policy.mjs";
+import { planCiJobs } from "../../scripts/plan-ci-jobs.mjs";
+import { planVitestTiers } from "../../scripts/plan-vitest-tiers.mjs";
 import { modifiedEntry as modified } from "../../src/__tests__/support/git-diff-entry.js";
 
 vi.mock("node:child_process", async (importOriginal) => {
@@ -464,6 +466,55 @@ describe("CI test selection fallbacks", () => {
       expect(plan.reason).toContain("category merge: affected checks");
       expect(plan.tests).toContain(test);
       expect(plan.tests).not.toContain("src/permissions/__tests__/powershell-encoded-unicode.test.ts");
+    });
+  });
+
+  describe("CI scheduling scope", () => {
+    const paths = [
+      "config/ci-vitest-sequencer.ts", "config/windows-test-times.json", "scripts/plan-windows-tests.ts",
+      "test/scripts/plan-windows-tests.test.ts", "test/scripts/run-ci-suite.test.ts", "docs/guides/ci-scheduler-example.md",
+    ];
+    const diff = (files: string[]) => files.map(path => `:100644 100644 aaaa bbbb M\0${path}\0`).join("");
+    const pr = { baseRef: "main", headRef: "perf/timings" };
+    const eventName = "pull_request";
+
+    it("runs the scheduler and mandatory checks once and validates the same diff at each selector", () => {
+      withGitOutputs(["head first second\n", diff(paths), trackedTests.join("\0")], () => {
+        const plan = readPlanFile(JSON.stringify(planCiSuite(eventName, pr)));
+        expect(plan).toMatchObject({ mode: "affected", schedulingOnly: true });
+        expect(plan.tests).toEqual(expect.arrayContaining([...expandMustRunTests(mustRunDocument, trackedTests, paths),
+          "test/scripts/plan-windows-tests.test.ts", "test/scripts/run-ci-suite.test.ts", "test/scripts/run-windows-test-list.test.ts"]));
+        expect(new Set(plan.tests).size).toBe(plan.tests.length);
+        expect(ciShardCount(plan, false)).toBe(1);
+        const options = { eventName, ...pr, plan, changedPaths: paths, platformChecks: false, windowsTierTests: false };
+        expect(platformChecksRequired(eventName, plan, paths.map(modified), pr.baseRef)).toBe(false);
+        expect(planVitestTiers(options).native).toBe(false);
+        expect(planCiJobs(options)).toMatchObject({ packaged_smoke_linux: false, windows_script_tests: false, background_ui: false });
+        const changedPaths = [...paths, "src/main.ts"];
+        expect(platformChecksRequired(eventName, plan, changedPaths.map(modified), pr.baseRef)).toBe(true);
+        expect(planVitestTiers({ ...options, changedPaths }).native).toBe(true);
+        expect(planCiJobs({ ...options, changedPaths }).packaged_smoke_linux).toBe(true);
+        expect(planVitestTiers({ ...options, plan: { ...plan, tests: plan.tests.slice(0, 1) } }).native).toBe(true);
+      });
+    });
+
+    it("also recognizes a timing refresh without touching the Vitest configuration", () => {
+      const timing = ["config/windows-test-times.json"];
+      withGitOutputs(["head first second\n", diff(timing), trackedTests.join("\0")], () => {
+        const plan = planCiSuite(eventName, pr);
+        expect(plan.schedulingOnly).toBe(true);
+        expect(platformChecksRequired(eventName, plan, timing.map(modified), pr.baseRef)).toBe(false);
+        expect(platformChecksRequired("push", plan, timing.map(modified), pr.baseRef)).toBe(true);
+      });
+    });
+
+    it("does not exempt changes to collection, setup or application code", () => {
+      for (const other of ["config/vitest.analysis.config.ts", "src/main.ts", "package.json", ".github/workflows/ci.yml", "scripts/run-ci-suite.mjs", "README.md"]) {
+        withGitOutputs(["head first second\n", diff([...paths, other]), trackedTests.join("\0")], () => {
+          expect(planCiSuite(eventName, pr).mode).toBe("full");
+        });
+      }
+      expect(planCiSuite("push").mode).toBe("full");
     });
   });
 

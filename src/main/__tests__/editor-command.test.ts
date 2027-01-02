@@ -102,7 +102,9 @@ describe("the editor command's trust boundary", () => {
   it("keeps the settings file that stores it on the sensitive write and read floor at the default profile locations", () => {
     for (const path of [
       "/Users/alice/Library/Application Support/Ave/ave-settings.json",
-      "/home/alice/.config/Ave/ave-settings.json",
+      "C:/Users/alice/AppData/Roaming/Ave/ave-settings.json",
+      // Only Linux keeps the profile here.
+      ...(process.platform === "linux" ? ["/home/alice/.config/Ave/ave-settings.json"] : []),
     ]) {
       const key = caseFoldForMatch(canonicalizePathForMatch(path));
       expect(isSensitivePath(key, "write"), path).not.toBeNull();

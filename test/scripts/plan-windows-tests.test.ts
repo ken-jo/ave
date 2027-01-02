@@ -242,6 +242,27 @@ const slowest = 3_000 + Math.max(...changed.map(file => duration(file)));
     expect(plan).toMatchObject({ tiers: [], tierShards: [] });
   });
 
+  it("publishes the exact consecutive IDs the aggregate gate checks, covering each default file once", () => {
+    const directory = mkdtempSync(resolve(tmpdir(), "ave-windows-matrix-"));
+    try {
+      const output = resolve(directory, "plan.json");
+      const matrix = resolve(directory, "output.txt");
+      const result = spawnSync("bun", ["run", "scripts/plan-windows-tests.ts", output], {
+        cwd: root, encoding: "utf8",
+        env: { ...process.env, GITHUB_EVENT_NAME: "push", GITHUB_OUTPUT: matrix, GITHUB_STEP_SUMMARY: "",
+          AVE_WINDOWS_TEST_TIERS: "native", AVE_WINDOWS_TIMES_FILE: "" },
+      });
+      expect(result.status, result.stderr).toBe(0);
+      const plan: ReturnType<typeof planWindowsTests> = JSON.parse(readFileSync(output, "utf8"));
+      const ids = Array.from({ length: WINDOWS_TEST_SHARDS.length }, (_, index) => index + 1);
+      expect(readFileSync(matrix, "utf8").trim()).toBe(`shards=${JSON.stringify(ids)}`);
+      expect(plan.shards.map(shard => shard.id)).toEqual(ids);
+      expect(plan.shards.flatMap(shard => shard.batches.flat()).sort()).toEqual(defaultSuites);
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
   it("assigns every selected tier suite to exactly one tier shard", () => {
     const plan = tieredPlan();
     expect(plan.tierShards.map(shard => shard.id)).toEqual([...WINDOWS_TIER_TEST_SHARDS]);
