@@ -586,8 +586,8 @@ describe.runIf(process.platform === "win32")("contained git discovery", () => {
     expect(existsSync(join(project, ".git"))).toBe(false);
   });
 
-  it.for(["ordinary", "protected scan"] as const)("refuses creating a vacant ancestor marker and keeps the tripwire with %s launch", timeout,
-    async (mode, { skip }) => {
+  it("refuses creating a vacant ancestor marker and keeps the tripwire", timeout,
+    async ({ skip }) => {
       await ready(skip);
       const parent = realpathSync(mkdtempSync(join(base, "vacant-ancestor-")));
       const project = join(parent, "project");
@@ -616,7 +616,6 @@ describe.runIf(process.platform === "win32")("contained git discovery", () => {
             env: { SYSTEMROOT: systemRoot, LOCALAPPDATA: project, HOME: project, USERPROFILE: project },
             timeoutMs: TOOL_TIMEOUT_POLICY.shellDefaultMs, exists: existsSync,
             gitDiscovery: { project, vacantWriteDenies: [projectMarker] },
-            ...(mode === "protected scan" ? { protectedReadScan: { deadline: performance.now() + TOOL_TIMEOUT_POLICY.shellDefaultMs } } : {}),
           }, lifecycle);
           await check(launch);
           return launch;

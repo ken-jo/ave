@@ -51,7 +51,7 @@ describe.runIf(process.platform === "win32")("read rules of the person in an ins
   }
   const rank = (reads: readonly string[], userDenyRead: readonly string[], matched: readonly MxcMatchedFolder[] = []) =>
     rankMxcFilesystem(shellPolicyModel({ allowWrite: [project], allowRead: reads, denyRead: [], denyWrite: [], protectedFloor: [], userDenyRead }),
-      undefined, undefined, undefined, matched);
+      undefined, undefined, matched);
 
   it.each<[string, () => readonly string[], readonly string[]]>([
     ["a pattern anywhere", () => ["**/*.pem"], ["certs\\B.PEM", "certs\\a.pem"]],

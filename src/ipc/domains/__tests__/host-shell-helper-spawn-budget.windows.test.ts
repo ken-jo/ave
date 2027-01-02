@@ -213,8 +213,6 @@ describe.skipIf(!helperPresent)("host shell admission native helper launch budge
   }
 
   it("bounds the pre-card PowerShell parse's own helper launches, cold and with the installation proof cached", async () => {
-    shellTools._setPreCardParseBudgetForTest(60_000);
-    onTestFinished(() => shellTools._setPreCardParseBudgetForTest());
     // Admission's own decisions are attributed; every other launch before the card is the parse's.
     const parseLaunches = async () => {
       const parse = vi.spyOn(shellTools, "parsePowerShellAstBeforeCard");

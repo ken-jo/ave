@@ -21,7 +21,7 @@ import * as cwdIdentity from "../../permissions/shell-working-directory-identity
 import { _retireWindowsRuntimePathFactsForTest, stopWindowsRuntimePathFacts, withWindowsRuntimePathFacts } from "../../shared/windows-boot-path-facts.js";
 import { pinWindowsPaths } from "../../shared/windows-path-facts.js";
 import * as localFacts from "../../shared/windows-paths/local-facts.js";
-import { _setPreCardParseBudgetForTest, findPowerShellAstPathViolation, parsePowerShellAstBeforeCard } from "../shell-tools.js";
+import { findPowerShellAstPathViolation, parsePowerShellAstBeforeCard } from "../shell-tools.js";
 
 // A build ships the warm path-facts worker beside its main bundle; these rows build it from source into their own directory.
 const workerHome = vi.hoisted(() => ({ dir: undefined as string | undefined }));
@@ -55,8 +55,6 @@ const TIMEOUT = { timeout: TOOL_TIMEOUT_POLICY.shellDefaultMs + TOOL_TIMEOUT_POL
 
 describe.runIf(process.platform === "win32")("host-plan PowerShell parse before the card", () => {
   // These rows check what a completed parse sees; a cold container start may outlast the product budget.
-  beforeEach(() => _setPreCardParseBudgetForTest(TIMEOUT.timeout));
-  afterEach(() => _setPreCardParseBudgetForTest());
   it("parses in the container from an empty directory of its own", TIMEOUT, async (testContext) => {
     configureHostResources({ resourcePath: resolve("resources"), isPackaged: false });
     const base = realpathSync(mkdtempSync(join(tmpdir(), "ave-pre-card-")));
@@ -179,12 +177,10 @@ describe.runIf(process.platform === "win32")("host-plan PowerShell parse with a 
     return parsed;
   };
   beforeEach(() => {
-    _setPreCardParseBudgetForTest(TIMEOUT.timeout);
     configureHostResources({ resourcePath: resolve("resources"), isPackaged: false });
     base = realpathSync(mkdtempSync(join(tmpdir(), "ave-pre-card-warm-")));
   });
   afterEach(async () => {
-    _setPreCardParseBudgetForTest();
     // The worker entry belongs to this test's temporary build. Retire its
     // generation before removing the executable and its source directory.
     await _retireWindowsRuntimePathFactsForTest(AbortSignal.timeout(TOOL_TIMEOUT_POLICY.windowsAclRequestMs));

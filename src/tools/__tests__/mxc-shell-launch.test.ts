@@ -437,9 +437,9 @@ describe("prepareMxcShellLaunch", () => {
       vi.unstubAllEnvs();
     }
   });
-  it.runIf(process.platform === "win32").each(["ordinary", "protected scan"] as const)(
-    "keeps the enclosing repository outside %s discovery",
-    async (mode) => {
+  it.runIf(process.platform === "win32")(
+    "keeps the enclosing repository outside discovery",
+    async () => {
       relay();
       configureHostResources({ resourcePath: join(process.cwd(), "resources"), isPackaged: false });
       const root = realpathSync.native(mkdtempSync(join(tmpdir(), "mxc-git-policy-")));
@@ -463,7 +463,6 @@ describe("prepareMxcShellLaunch", () => {
           },
           filesystem: { ...INPUT.filesystem, allowWrite: [cwd], denyWrite: [localMarker] },
           gitDiscovery: { project: cwd, vacantWriteDenies: [localMarker] },
-          ...(mode === "protected scan" ? { protectedReadScan: { deadline: Number.POSITIVE_INFINITY } } : {}),
         }, lifecycle);
         const request = decodeRequest(launch.argv);
         const env = request.process.env as string[];
@@ -1707,63 +1706,6 @@ describe("prepareMxcShellLaunch", () => {
         expect(await lifecycle.dispose()).toEqual([]);
       }
     });
-  });
-
-  it.runIf(process.platform === "win32")("protects admitted names in a scoped payload despite narrower grants", async () => {
-    relay();
-    const sibling = String.raw`C:\work\extra`;
-    const names = [".env", "nested\\.ENV.LOCAL", "nested\\id_ed25519", "public.pem", "public.key",
-      "nested\\.git-credentials", "nested\\.ssh\\note.txt", ".git\\config",
-      ".vscode\\settings.json", ".ave\\hooks\\guard.ps1"];
-    for (const name of [...names, ".env.example"]) onDrive(`${WS}\\${name}`, "file");
-    onDrive(`${sibling}\\.env`, "file");
-    for (const name of ["head", "Config", "config.worktree"]) onDrive(`${sibling}\\store\\${name}`, "file");
-    for (const name of ["objects", "refs"]) onDrive(`${sibling}\\store\\${name}`);
-    onDrive(`${sibling}\\config`, "file");
-    const lifecycle = createContainedShellLifecycle();
-    try {
-      const scoped = { ...INPUT, protectedReadScan: { deadline: Number.POSITIVE_INFINITY },
-        filesystem: { ...INPUT.filesystem, allowRead: [sibling, `${WS}\\.git\\config`] } };
-      const launch = await prepareMxcShellLaunch(scoped, lifecycle);
-      const rows = decodeRequest(launch.argv).filesystem;
-      const covers = (path: string): boolean => (rows.deniedPaths as string[]).some(denied => path === denied || path.startsWith(`${denied}\\`));
-      for (const name of names) expect(covers(`${WS}\\${name}`)).toBe(true);
-      expect(covers(`${sibling}\\.env`)).toBe(true);
-      expect(covers(`${sibling}\\store\\Config`)).toBe(true);
-      expect(covers(`${sibling}\\store\\config.worktree`)).toBe(true);
-      expect(covers(`${sibling}\\config`)).toBe(false);
-      expect(covers(`${WS}\\.env.example`)).toBe(false);
-      expect(rows.readonlyPaths ?? []).not.toContain(`${WS}\\.git\\config`);
-    } finally {
-      expect(await lifecycle.dispose()).toEqual([]);
-    }
-  });
-
-  it("refuses a scoped payload if a listed entry cannot be verified", async () => {
-    relay();
-    onDrive(`${WS}\\vanished`, "vanished");
-    const lifecycle = createContainedShellLifecycle();
-    try {
-      const scoped = { ...INPUT, protectedReadScan: { deadline: Number.POSITIVE_INFINITY } };
-      await expect(prepareMxcShellLaunch(scoped, lifecycle)).rejects.toThrow(/protected read coverage/i);
-      expect(h.openRelay).not.toHaveBeenCalled();
-    } finally {
-      expect(await lifecycle.dispose()).toEqual([]);
-    }
-  });
-
-  it("checks scoped read coverage again at activation", async () => {
-    relay();
-    onDrive(`${WS}\\.env`, "file");
-    const lifecycle = createContainedShellLifecycle();
-    try {
-      const scoped = { ...INPUT, protectedReadScan: { deadline: Number.POSITIVE_INFINITY } };
-      const launch = await prepareMxcShellLaunch(scoped, lifecycle);
-      onDrive(`${WS}\\.env.local`, "file");
-      expect(() => launch.activate()).toThrow(/changed/i);
-    } finally {
-      expect(await lifecycle.dispose()).toEqual([]);
-    }
   });
 
   it("expands a pattern deny over the filesystem by default, denies a placeholder directory whole and leaves links alone", async () => {

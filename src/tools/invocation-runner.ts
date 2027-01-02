@@ -535,7 +535,6 @@ async function runToolInvocationAttempt(
     let conversationRouteSelection: ConversationShellRouteSelection | undefined;
     let preparedShellInvocation: PreparedShellInvocation | undefined;
     let preCardPowerShellParse: PreCardPowerShellParse | undefined;
-    let releasePowerShellReadPolicy: (() => void) | undefined;
     let shellApprovalDirectory: ShellApprovalDirectory | undefined;
     let verifiedShellCommand: VerifiedShellCommand | undefined;
     let commandRoute: CommandRoute | undefined;
@@ -1685,7 +1684,6 @@ async function runToolInvocationAttempt(
       ...(approvalCacheKey ? { approvalCacheKey } : {}),
       approvalMemory,
       shellAnalysisLimited: undefined,
-      containedPowerShellRead: undefined,
       windowsNativeInvocation: undefined,
       disposableSubstrate,
       get disposableShellRoute() { return disposableShellRouteSelected(); },
@@ -3653,7 +3651,6 @@ async function runToolInvocationAttempt(
         ? await generationAccess.runWithLease(generationLease, executeAdmitted)
         : await executeAdmitted();
     } finally {
-      releasePowerShellReadPolicy?.();
       conversationRouteSelection?.release();
       shellApprovalDirectory?.dispose();
       disposePreparedShellInvocation(preparedShellInvocation);

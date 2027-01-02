@@ -22,7 +22,7 @@ import { createContainedShellLifecycle } from "../../src/tools/contained-shell-l
 import { prepareMxcShellLaunch } from "../../src/tools/mxc-shell-launch.js";
 import { containedPowerShellAstParser, POWER_SHELL_AST_PARSER } from "../../src/tools/powershell-ast.js";
 import { writePowerShellParserText } from "../../src/tools/powershell-parser-response.js";
-import { _setPreCardParseBudgetForTest, parsePowerShellAstBeforeCard, PowerShellTool } from "../../src/tools/shell-tools.js";
+import { parsePowerShellAstBeforeCard, PowerShellTool } from "../../src/tools/shell-tools.js";
 import type { BenchResult, BenchRow } from "./bench-win-powershell-classify.js";
 
 declare const __AVE_WINDOWS_PATH_KIND_SHA256__: string | null | undefined;
@@ -191,7 +191,6 @@ it("measures PowerShell classification on the contained route", { timeout: 3_600
     setActiveSandboxCapability(windowsProxyOnlyCapability(substrate));
     setShellSandboxRequestedAtBoot(true);
     // A parse past the pre-card budget is dropped; the bench measures every parse to completion.
-    _setPreCardParseBudgetForTest(TOOL_TIMEOUT_POLICY.shellDefaultMs);
     const plan = getHostShellExecutionPlan();
     expect(plan.mode).toBe("os-sandbox");
 
@@ -387,7 +386,6 @@ it("measures PowerShell classification on the contained route", { timeout: 3_600
     benchPolicyHome.anchor = undefined;
     vi.restoreAllMocks();
     vi.unstubAllEnvs();
-    _setPreCardParseBudgetForTest();
     await stopWindowsRuntimePathFacts(AbortSignal.timeout(TOOL_TIMEOUT_POLICY.shellDefaultMs));
     await osSandbox.resetOsSandbox();
     rmSync(base, { recursive: true, force: true });

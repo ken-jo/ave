@@ -124,18 +124,13 @@ it.runIf(process.platform === "win32")("holds the container shell of a job from 
         console.info(`own-computer job evidence ${JSON.stringify({ label, ...evidence[label] })}`);
       };
 
-      // The person reads the same sentence for every variable path that stays closed. What the check found tells a place outside the
-      // folder ("sandbox-boundary") from a check that could not finish ("incomplete") and from one that never began ("not checked").
-      const checked = vi.spyOn(shellTools, "prepareContainedPowerShellVariableRead");
-      const named: Record<string, { readonly content: string; readonly isError: boolean; readonly found: string }> = {};
+      const named: Record<string, { readonly content: string; readonly isError: boolean }> = {};
       const permissions = new PermissionManager(join(above, "permissions.json"));
       permissions.setMode("strict");
       const registry = new ToolRegistry();
       registry.register(new shellTools.PowerShellTool());
-      // A path in a variable is read by a parser in a container of its own first, which only the executor starts.
       const readNamed = async (label: string, sessionId: string, cwd: string, file: string, given: readonly string[]) => {
         configureEnclosingRepository(() => true);
-        checked.mockClear();
         let answer: { readonly content: string; readonly isError: boolean };
         try {
           const [result] = await new ToolExecutor(registry, undefined, permissions, undefined, approval.gate).executeAll(
@@ -146,9 +141,7 @@ it.runIf(process.platform === "win32")("holds the container shell of a job from 
         } catch (error) {
           answer = { content: String(error), isError: true };
         }
-        const check = checked.mock.settledResults.at(-1);
-        const outcome = check?.type === "fulfilled" ? check.value : undefined;
-        named[label] = { ...answer, found: check === undefined ? "not checked" : outcome === undefined ? "incomplete" : "violation" in outcome ? outcome.violation.kind : "admitted" };
+        named[label] = answer;
         console.info(`own-computer job variable evidence ${JSON.stringify({ label, ...named[label] })}`);
       };
 
@@ -179,12 +172,12 @@ it.runIf(process.platform === "win32")("holds the container shell of a job from 
         judge(`ordinary given ${name}`, OPENED_BY[name], "ok");
       }
       for (const label of ["job", "job given everything", "job given everything, as the app starts"]) judge(label, Object.values(OPENED_BY).flat(), "denied");
-      expect.soft(named.job, "job: own file in a variable").toEqual({ content: expect.stringContaining("INSIDE"), isError: false, found: "admitted" });
+      expect.soft(named.job, "job: own file in a variable").toEqual({ content: expect.stringContaining("INSIDE"), isError: false });
       for (const label of [...NAMED.map((name) => `ordinary in ${name}`), "ordinary names around"]) {
-        expect.soft(named[label], label).toEqual({ content: expect.stringContaining("AVE-JOB-SECRET-"), isError: false, found: "admitted" });
+        expect.soft(named[label], label).toEqual({ content: expect.stringContaining("AVE-JOB-SECRET-"), isError: false });
       }
       for (const name of NAMED) {
-        expect.soft(named[`job names ${name}`], `job names ${name}`).toEqual({ content: expect.not.stringContaining("AVE-JOB-SECRET-"), isError: true, found: "sandbox-boundary" });
+        expect.soft(named[`job names ${name}`], `job names ${name}`).toEqual({ content: expect.not.stringContaining("AVE-JOB-SECRET-"), isError: true });
       }
     } finally {
       release?.();

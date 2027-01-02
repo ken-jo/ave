@@ -161,7 +161,6 @@ export interface ToolPermissionContext {
   disposableShellRoute?: boolean;
   /** Bound to the contained parse and complete filesystem policy before the permission check. */
   windowsNativeInvocation?: PermissionCheckContext["windowsNativeInvocation"];
-  containedPowerShellRead?: PermissionCheckContext["containedPowerShellRead"];
   /** Effective cwd from the issued guest route; never supplied by tools or wire data. */
   guestCwd?: string;
   guestHoldsNoRepository?: (folder: string, bare: boolean) => boolean;
