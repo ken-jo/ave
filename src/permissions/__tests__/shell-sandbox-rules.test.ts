@@ -253,8 +253,8 @@ describe("shell confinement and escape rules", () => {
       expect(definitelyTraversesPowerShellRecursively(command)).toBe(true);
       expect(mayTraversePowerShellRecursively(command)).toBe(true);
       const result = checkPowerShell(command);
-      const readOnlyListing = ["Get-ChildItem -Recurse src", "gci -r src", "ls -Rec src", "dir -recurs src", "Get-ChildItem src -s", "ls -Recurse src -Name", "ls -Recurse src -Depth 1", "dir -Recurse -File -Filter *.md src", "Get-ChildItem src -Depth 2"].includes(command);
-      const staticGrammar = readOnlyListing || ["Copy-Item src out -Recurse", "Get-ChildItem -Recurse src | Select-String term", "Get-ChildItem -r src | Select-String term"].includes(command);
+      const readOnlyListing = ["Get-ChildItem -Recurse src", "Get-ChildItem -Recurse src | Select-String term", "Get-ChildItem -r src | Select-String term", "gci -r src", "ls -Rec src", "dir -recurs src", "Get-ChildItem src -s", "ls -Recurse src -Name", "ls -Recurse src -Depth 1", "dir -Recurse -File -Filter *.md src", "Get-ChildItem src -Depth 2"].includes(command);
+      const staticGrammar = readOnlyListing || command === "Copy-Item src out -Recurse";
       const staticConfined = staticGrammar;
       expect(result).toMatchObject(readOnlyListing ? { decision: "allow", reasonCode: "read-only-shell" } : staticConfined
         ? { decision: "allow", reasonCode: "sandboxed-shell" }

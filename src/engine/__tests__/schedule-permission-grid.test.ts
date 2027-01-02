@@ -48,8 +48,8 @@ const TABLE: readonly [string, readonly [string, string, string, string], "switc
   ["read a project file", ["RRR RRR", "RRR RRR", "RRR RRR", "RRR RRR"]],
   ["the same by isolated command", ["RRR RRR", "RRR RRR", "RRR RRR", "RRR RRR"]],
   ["isolated search of a folder", ["RRR XXX", "RRR XXX", "RRR AAA", "RRR XXX"]],
-  // No proof yet that a PowerShell search only reads, so with nobody there it is a command of another kind.
-  ["the same in PowerShell", ["XRR XXX", "XRR XXX", "RRR AAA", "XXX XXX"]],
+  // A template stage does not take the proof that a PowerShell search only reads.
+  ["the same in PowerShell", ["RRR XXX", "RRR XXX", "RRR AAA", "XXX XXX"]],
   ["isolated list of the subfolders", ["RRR RRR", "RRR RRR", "RRR RRR", "RRR RRR"]],
   ["isolated list in PowerShell", ["RRR RRR", "RRR RRR", "RRR RRR", "RRR RRR"]],
   ["change a project file", ["XXR XXR", "XXR XXR", "RRR AAR", "XXR XXR"]],
