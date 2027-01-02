@@ -45,7 +45,7 @@ export function readPlanFile(text, root) {
   if (testOnlyFiles !== null) return { mode, reason, tests, testOnlyFiles, testOnlyChanges };
   // Only the suite planner's evidence of a fully traced selection narrows tiers; anything else is dropped.
   const traced = mode === "affected" && tracedEvent === "pull_request";
-  return { mode, reason, tests, ...(traced && { tracedEvent }), ...changedPaths };
+  return { mode, reason, tests, ...(traced && { tracedEvent }), ...(traced && plan.schedulingOnly === true && { schedulingOnly: true }), ...changedPaths };
 }
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
