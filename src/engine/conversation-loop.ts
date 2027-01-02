@@ -37,7 +37,7 @@ import type {
 } from "./llm/types.js";
 import { toolResultRowsWithId } from "./llm/types.js";
 import type { ReadableToolResult } from "../tools/tool-result-chunk.js";
-import type { SessionToolHelp } from "../memory/session-repository.js";
+import type { SessionMetadata, SessionToolHelp } from "../memory/session-repository.js";
 import type { SessionKind } from "../shared/session-lookup.js";
 import type { ActiveRolePrompt } from "../data/role-presets.js";
 import type { TurnMemoryUse } from "../prompts/system-prompt-builder.js";
@@ -1284,11 +1284,11 @@ export class ConversationLoop {
     }));
   }
 
-  loadSession(sessionId: string, lease?: SessionTransitionLease): Promise<boolean> {
-    if (lease !== undefined) return loadSession(this, sessionId, lease);
+  loadSession(sessionId: string, lease?: SessionTransitionLease, childMetadata?: SessionMetadata): Promise<boolean> {
+    if (lease !== undefined) return loadSession(this, sessionId, lease, childMetadata);
     return this.runSessionTransition(
       "load-session",
-      (ownedLease) => loadSession(this, sessionId, ownedLease),
+      (ownedLease) => loadSession(this, sessionId, ownedLease, childMetadata),
     );
   }
 

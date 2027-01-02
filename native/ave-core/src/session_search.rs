@@ -26,6 +26,12 @@ struct Search {
     routine_id: Option<String>,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct IndexPage {
+    after_row_id: String,
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Hit<'a> {
@@ -179,7 +185,7 @@ fn uri(path: &Path, writable: bool) -> Option<CString> {
     CString::new(encoded).ok()
 }
 
-fn run(path: &Path, search: &Search) -> Option<String> {
+fn run(path: &Path, read: impl FnOnce(&Database) -> Option<String>) -> Option<String> {
     let name = uri(path, false)?;
     let deadline = Instant::now() + Duration::from_secs(8);
     let mut db = Database(null_mut());
@@ -205,7 +211,7 @@ fn run(path: &Path, search: &Search) -> Option<String> {
     ] {
         db.rows(sql, &[], |_| Some(()))?;
     }
-    let result = search.execute(&db)?;
+    let result = read(&db)?;
     (Instant::now() < deadline).then_some(result)
 }
 
@@ -336,22 +342,63 @@ impl Search {
     }
 }
 
+// Only the admitted host can enumerate this profile. Keep the cursor exact
+// across JavaScript and SQLite and release the snapshot between pages.
+fn index_page(db: &Database, page: IndexPage) -> Option<String> {
+    let after = page.after_row_id.parse::<i64>().ok()?;
+    if after < 0 || after.to_string() != page.after_row_id {
+        return None;
+    }
+    let start = if after == 0 {
+        i64::MIN
+    } else if let Some(next) = after.checked_add(1) {
+        next
+    } else {
+        return Some("[]".to_owned());
+    };
+    let mut out = String::from("[");
+    db.rows(
+        "SELECT rowid,sessionId FROM sessions_fts WHERE rowid>=CAST(? AS INTEGER) ORDER BY rowid LIMIT 128",
+        &[&start.to_string()],
+        |row| {
+            let id = row.text(1)?;
+            if !ave_windows_effects::valid_session_id(id) {
+                return None;
+            }
+            append(&mut out, [row.text(0)?, id])
+        },
+    )?;
+    out.push(']');
+    Some(out)
+}
+
 fn admitted(home: &Path, request: &str) -> Option<String> {
     if request.len() > 64 * 1024 {
         return None;
     }
-    let search: Search = serde_json::from_str(request).ok()?;
-    if !matches!(
-        search.kind.as_str(),
-        "main" | "routine" | "subagent" | "all"
-    ) || search.query.chars().count() < 2
-        || search.query.contains('\0')
-    {
-        return None;
-    }
     let units: Vec<u16> = home.as_os_str().encode_wide().collect();
     let pin = SearchIndexPin::acquire(&units)?;
-    let out = run(&home.join("search").join("index.db"), &search)?;
+    let path = home.join("search").join("index.db");
+    let out = if let Ok(search) = serde_json::from_str::<Search>(request) {
+        if !matches!(
+            search.kind.as_str(),
+            "main" | "routine" | "subagent" | "all"
+        ) || search.query.chars().count() < 2
+            || search.query.contains('\0')
+        {
+            return None;
+        }
+        run(&path, |db| search.execute(db))?
+    } else {
+        let page = serde_json::from_str::<IndexPage>(request).ok()?;
+        let generation = pin.generation()?;
+        let rows = run(&path, |db| index_page(db, page))?;
+        if generation != pin.generation()? {
+            return None;
+        }
+        let stamp = serde_json::to_string(&generation).ok()?;
+        format!(r#"{{"generation":{stamp},"rows":{rows}}}"#)
+    };
     pin.valid().then_some(out)
 }
 
@@ -382,6 +429,55 @@ mod tests {
         assert_eq!(&units[..2], &['…' as u16, 0xde42]);
         assert_eq!(units.len(), 204);
         assert_eq!(excerpt("ABC", "bc", 2), vec![65, 66, 67]);
+    }
+
+    #[test]
+    fn index_inventory_uses_bounded_exact_row_ids_and_refuses_invalid_entries() {
+        let mut db = Database(null_mut());
+        assert_eq!(
+            unsafe { sqlite3_open_v2(c":memory:".as_ptr(), &mut db.0, 6, null()) },
+            0
+        );
+        db.rows(
+            "CREATE VIRTUAL TABLE sessions_fts USING fts5(sessionId UNINDEXED,content)",
+            &[],
+            |_| Some(()),
+        )
+        .unwrap();
+        db.rows(
+            "WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<129)
+             INSERT INTO sessions_fts(rowid,sessionId,content)
+             SELECT i+9007199254740992,printf('aaaaaaaa-1111-4222-8333-%012d',i),'private' FROM n",
+            &[],
+            |_| Some(()),
+        )
+        .unwrap();
+        let page = |after: &str| {
+            index_page(
+                &db,
+                IndexPage {
+                    after_row_id: after.to_owned(),
+                },
+            )
+        };
+        let first: Value = serde_json::from_str(&page("0").unwrap()).unwrap();
+        assert_eq!(first.as_array().unwrap().len(), 128);
+        assert_eq!(first[0][0], "9007199254740993");
+        let second = page(first[127][0].as_str().unwrap()).unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&second).unwrap(),
+            json!([["9007199254741121", "aaaaaaaa-1111-4222-8333-000000000129"]])
+        );
+        for invalid in ["-1", "00", "9223372036854775808", "1 OR 1"] {
+            assert!(page(invalid).is_none());
+        }
+        db.rows(
+            "INSERT INTO sessions_fts VALUES ('../bad','private')",
+            &[],
+            |_| Some(()),
+        )
+        .unwrap();
+        assert!(page("9007199254741121").is_none());
     }
 
     #[test]
