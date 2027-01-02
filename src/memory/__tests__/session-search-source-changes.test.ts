@@ -389,6 +389,51 @@ describe("conversation search while conversations change", () => {
     return { repository, aveDir, marker: join(aveDir, "sessions", ".search-repair.json") };
   }
 
+  it("keeps an excluded project private after its sidecar disappears across an index discard", async () => {
+    const { repository, aveDir, marker } = await indexed();
+    const sidecar = join(aveDir, "sessions", `${ID}.meta.json`);
+    writeFileSync(sidecar, "{");
+    await repository.saveSession(ID, [NEXT]);
+    await repository.saveSession(OTHER, [ROW]);
+    await repository.searchIndexIdle();
+    expect(await repository.searchSessionsWithCurrentPolicy("needle")).toMatchObject([{ sessionId: OTHER }]);
+    expect(await repository.searchSessionsWithCurrentPolicy("written", { kind: "all" })).toEqual([]);
+    expect(existsSync(marker)).toBe(true);
+    policy = "paused";
+    expect(await repository.searchSessionsWithCurrentPolicy("written")).toEqual({ unanswered: "off" });
+    expect(existsSync(marker)).toBe(false);
+    unlinkSync(sidecar);
+    policy = "enabled-with-recovery";
+    expect(await repository.searchSessionsWithCurrentPolicy("written", { projectRoot: "C:/other", includeUnscoped: true })).toEqual([]);
+    expect(await repository.searchSessionsWithCurrentPolicy("needle")).toMatchObject([{ sessionId: OTHER }]);
+    expect(existsSync(marker)).toBe(true);
+    writeFileSync(sidecar, JSON.stringify({ projectRoot: PROJECT }));
+    expect(await repository.searchSessionsWithCurrentPolicy("written", { projectRoot: "C:/other", includeUnscoped: true })).toEqual([]);
+    expect(await repository.searchSessionsWithCurrentPolicy("written", { projectRoot: PROJECT })).toMatchObject([{ sessionId: ID }]);
+    expect(existsSync(marker)).toBe(false);
+  });
+
+  it("rechecks the whole index if another marker replaces the excluded row's intent", async () => {
+    const { repository, aveDir, marker } = await indexed();
+    await repository.saveSession(OTHER, [ROW]);
+    await repository.searchIndexIdle();
+    const sidecar = join(aveDir, "sessions", `${ID}.meta.json`);
+    writeFileSync(sidecar, "{");
+    await repository.saveSession(ID, [NEXT]);
+    await repository.searchIndexIdle();
+    expect(existsSync(marker)).toBe(true);
+    const rebuild = vi.spyOn(SessionSearchIndex.prototype, "writeRebuiltSessions");
+    expect(await repository.searchSessionsWithCurrentPolicy("needle")).toMatchObject([{ sessionId: OTHER }]);
+    expect(rebuild).not.toHaveBeenCalled();
+    writeFileSync(join(aveDir, "sessions", `${OTHER}.meta.json`), JSON.stringify({ projectRoot: PROJECT }));
+    writeFileSync(sidecar, JSON.stringify({ projectRoot: PROJECT }));
+    unlinkSync(marker);
+    writeFileSync(marker, "true");
+    expect(await repository.searchSessionsWithCurrentPolicy("needle", { projectRoot: PROJECT })).toMatchObject([{ sessionId: OTHER }]);
+    expect(rebuild).toHaveBeenCalledOnce();
+    expect(existsSync(marker)).toBe(false);
+  });
+
   function holdRename(marker = false) {
     const entered = deferred<string>();
     const release = deferred<void>();

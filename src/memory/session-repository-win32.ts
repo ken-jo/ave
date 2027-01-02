@@ -14,7 +14,7 @@ import { parseStrictJsonText } from "../shared/strict-json.js";
 import { encodeAppendRows, type AppendOptions, type AppendedTranscriptState, turnInflightPath, writeTurnInflightRecord, type TurnInflightRecord, type TurnInflightPartial } from "./session-turn-journal.js";
 import {
   SessionRepository, liveTurnJournals, versionOf,
-  parseCheckedSessionMetadata,
+  parseCheckedSessionMetadata, SessionMetadataCorruptError,
   type SessionSearchEntry, type ListSessionsOptions, type SessionMetadata, type TranscriptReplacement,
 } from "./session-repository.js";
 
@@ -44,6 +44,10 @@ export class WindowsSessionRepository extends SessionRepository {
   private readonly admission?: WindowsSearchAdmission;
   /** Rows the index still owes. Full saves request projection when the journal closes. Reads always drain all rows. */
   private readonly pendingSearchWrites = new Map<string, boolean>();
+  // The index no longer contains these rows. Keep the durable repair intent
+  // through restart, but don't rebuild every healthy row on each keystroke.
+  private readonly excludedSearchRows = new Set<string>();
+  private excludedMarker?: string;
   private searchSourceRevision = 0;
   private searchSourceWrites = 0;
   private publishingRepair?: Promise<void>;
@@ -119,7 +123,10 @@ export class WindowsSessionRepository extends SessionRepository {
       if (policy !== "inactive") {
         try { scope = bindWindowsSessionSearch(this.aveDir); } catch { return { unanswered: "unavailable" }; }
       }
-      if (!scope && policy !== "inactive") this.flushSearchWrites(admit, readPolicy);
+      if (!scope && policy !== "inactive") {
+        this.queueRecoveredRows(policy);
+        this.flushSearchWrites(admit, readPolicy);
+      }
       if (!scope && !this.canUseSearchIndex("read", admit)) {
         if (this.searchSourceWrites > 0) return { unanswered: "busy" };
         if (policy === "paused") return { unanswered: "off" };
@@ -142,6 +149,7 @@ export class WindowsSessionRepository extends SessionRepository {
       const filter = owner ? { ...options } : options;
       return this.searchAdmittedHistory(query, filter, assertLive, signal, owner ? () => runWindowsIndex(async () => {
         assertLive();
+        this.queueRecoveredRows(policy);
         if (this.needsNativeSync(policy)) await this.syncNativeIndex(owner, policy, assertLive, readPolicy);
         assertLive();
         return readWindowsSearchIndex(owner.read, query, filter);
@@ -163,6 +171,7 @@ export class WindowsSessionRepository extends SessionRepository {
       try { if (bindWindowsSessionSearch(this.aveDir)) return []; } catch { return []; }
     }
     const admit = this.admission === undefined ? this.getSearchIndexPolicy : (): SessionSearchIndexPolicy => "inactive";
+    if (this.excludedSearchRows.size && this.queueRecoveredRows(admit())) this.flushSearchWrites(admit, admit);
     return this.canUseSearchIndex("read", admit) ? super.searchSessions(query, options) : [];
   }
 
@@ -430,9 +439,53 @@ export class WindowsSessionRepository extends SessionRepository {
     }
   }
 
+  private markerVersion(): string | undefined {
+    const marker = lstatSync(join(this.sessionsDir, ".search-repair.json"), { bigint: true, throwIfNoEntry: false });
+    if (!marker) return;
+    if (!marker.isFile() || marker.nlink !== 1n) throw new Error("Invalid search repair marker");
+    return versionOf(marker);
+  }
+
+  private needsFullRepair(): boolean {
+    // A replacement marker may cover other conversations, even if another
+    // local write is already queued. Only our exact marker has a known debt.
+    return this.excludedMarker ? this.excludedMarker !== this.markerVersion()
+      : !this.pendingSearchWrites.size && !this.liveSearchRecovery.size && this.hasSearchRepairIntent();
+  }
+
+  private retainExcludedRows(discard: boolean): boolean {
+    this.excludedMarker = undefined;
+    // Discard may retire the marker, not turn an unknown scope into an absent one.
+    if (discard || !this.excludedSearchRows.size) return false;
+    this.excludedMarker = this.markerVersion();
+    if (!this.excludedMarker) throw new Error("Search repair marker disappeared");
+    return true;
+  }
+
+  private queueRecoveredRows(policy: SessionSearchIndexPolicy): boolean {
+    if (!this.excludedSearchRows.size || policy === "paused" || policy === "inactive"
+      || this.searchSourceWrites || this.searchIndexState !== "current" || !this.excludedMarker) return false;
+    // Rotate a bounded number of probes. A locked row must not starve later
+    // ones. Projection re-reads the scope under the usual write admission.
+    let left = Math.min(8, this.excludedSearchRows.size);
+    let recovered = false;
+    for (const id of this.excludedSearchRows) {
+      if (!left--) break;
+      this.excludedSearchRows.delete(id);
+      this.excludedSearchRows.add(id);
+      if (this.pendingSearchWrites.has(id) || this.isTurnJournalLive(id)) continue;
+      // A probe never authorizes a write. Inconclusive reads leave the
+      // existing exclusion and marker intact for the next admission.
+      try { if (this.searchScope(id) === undefined) continue; } catch { continue; }
+      this.pendingSearchWrites.set(id, false);
+      recovered = true;
+    }
+    return recovered;
+  }
+
   private needsNativeSync(policy: SessionSearchIndexPolicy): boolean {
     return this.searchIndexState !== "current" || this.pendingSearchWrites.size !== 0
-      || (this.liveSearchRecovery.size === 0 && this.hasSearchRepairIntent())
+      || this.needsFullRepair()
       || (policy === "enabled-with-recovery" && !this.searchIndexChecked);
   }
 
@@ -457,17 +510,17 @@ export class WindowsSessionRepository extends SessionRepository {
 
   private *pendingProjections(ids: Iterable<string>) {
     for (const id of ids) {
-      yield this.sessionSearchInput(id, this.readSessionMetadataForSearch(id)) ?? { remove: id };
+      yield this.sessionSearchInput(id, this.readSessionMetadataForSearch(id, true)) ?? { remove: id };
     }
   }
 
-  private async clearNativeRepair(owner: SearchOwner, current: () => void): Promise<void> {
+  private async clearNativeRepair(owner: SearchOwner, current: () => void, discard = false): Promise<void> {
     // Rows owed by a save that landed meanwhile still need the marker after a crash.
     if (this.searchSourceWrites || this.livePartialWrites || this.liveSearchRecovery.size
       || this.pendingSearchWrites.size || this.searchIndexState !== "publishing") return;
     const stamp = owner.repairStamp();
-    if (!stamp) return;
     current();
+    if (this.retainExcludedRows(discard) || !stamp) return;
     this.removingRepair = owner.update(JSON.stringify({ op: "clear", stamp })).then(response => {
       if (response !== "ok") throw new Error("Session repair marker changed");
     }).finally(() => { this.removingRepair = undefined; });
@@ -483,14 +536,14 @@ export class WindowsSessionRepository extends SessionRepository {
       await this.publishOwed(async () => {
         if (await owner.update('{"op":"discard"}') !== "ok") throw new Error("Session index discard refused");
         current();
-        await this.clearNativeRepair(owner, current);
+        await this.clearNativeRepair(owner, current, true);
         current();
       });
       this.searchIndexState = "discarded";
       return;
     }
-    let rebuild = reason === "detach" || this.searchIndexState !== "current"
-      || (!this.pendingSearchWrites.size && !this.liveSearchRecovery.size && this.hasSearchRepairIntent());
+    if (reason === "boot") this.queueRecoveredRows(policy);
+    let rebuild = reason === "detach" || this.searchIndexState !== "current" || this.needsFullRepair();
     if (!rebuild) {
       const state = await owner.update('{"op":"check"}');
       current();
@@ -600,7 +653,7 @@ export class WindowsSessionRepository extends SessionRepository {
     if (this.hasSearchRepairIntent()) {
       // The caller has already counted itself. A pre-existing marker with no other owner means crash recovery.
       if (this.searchSourceWrites + this.livePartialWrites === 1 && !this.pendingSearchWrites.size && !this.liveSearchRecovery.size
-        && this.searchIndexState !== "publishing") {
+        && this.searchIndexState !== "publishing" && this.needsFullRepair()) {
         this.searchIndexState = "stale";
       }
       if (!rebuildOwner) return undefined;
@@ -616,9 +669,10 @@ export class WindowsSessionRepository extends SessionRepository {
     return this.publishingRepair;
   }
 
-  protected override clearSearchRepairIntent(): void {
+  protected override clearSearchRepairIntent(discard = false): void {
     if (this.searchSourceWrites > 0 || this.livePartialWrites > 0 || this.liveSearchRecovery.size > 0) return;
-    super.clearSearchRepairIntent();
+    if (!discard && this.excludedSearchRows.size) this.markSearchRepair();
+    if (!this.retainExcludedRows(discard)) super.clearSearchRepairIntent();
   }
 
   private pauseSearchIndex(): void {
@@ -627,7 +681,7 @@ export class WindowsSessionRepository extends SessionRepository {
     this.lastProjection = undefined;
     this.searchIndex.discard();
     this.localIndexIdentity = undefined;
-    this.clearSearchRepairIntent();
+    this.clearSearchRepairIntent(true);
     this.pendingSearchWrites.clear();
     this.searchIndexState = "discarded";
   }
@@ -652,7 +706,7 @@ export class WindowsSessionRepository extends SessionRepository {
       }
       const identity = this.indexIdentity();
       if (this.searchIndexState !== "current" || (this.localIndexIdentity && identity !== this.localIndexIdentity)
-        || (this.pendingSearchWrites.size === 0 && this.liveSearchRecovery.size === 0 && this.hasSearchRepairIntent())) {
+        || this.needsFullRepair()) {
         this.rebuildSessionSearchRows();
       } else {
         this.localIndexIdentity = identity;
@@ -715,6 +769,7 @@ export class WindowsSessionRepository extends SessionRepository {
     return this.answerFromSearchIndex((admit, readPolicy) => {
       const native = this.scheduleNativeSync(admit, readPolicy, "boot");
       if (native) return native;
+      if (this.excludedSearchRows.size && this.queueRecoveredRows(admit())) this.flushSearchWrites(admit, readPolicy);
       if (this.canUseSearchIndex("read", admit) && !this.hasUsableIndex("boot")) this.rebuildSessionSearchRows();
     });
   }
@@ -722,7 +777,7 @@ export class WindowsSessionRepository extends SessionRepository {
   protected override reconcileMissingSearchRows(signal: AbortSignal): Promise<boolean> {
     return this.answerFromSearchIndex<boolean>((admit, readPolicy) => {
       const policy = admit();
-      if (signal.aborted || policy === "paused") return false;
+      if (signal.aborted || policy === "paused" || this.excludedSearchRows.size) return false;
       if (policy === "inactive") {
         if (readPolicy() !== "inactive") throw new SearchReconciliationInterrupted("Session source changed");
         return false;
@@ -844,15 +899,36 @@ export class WindowsSessionRepository extends SessionRepository {
     this.searchSourceRevision += 1;
   }
 
-  protected override readSessionMetadataForSearch(sessionId: string): SessionMetadata | null {
+  protected override readSessionMetadataForSearch(sessionId: string, projecting = false): SessionMetadata | null | undefined {
+    const metadata = this.searchScope(sessionId);
+    if (projecting) {
+      if (metadata === undefined) this.excludedSearchRows.add(sessionId);
+      else this.excludedSearchRows.delete(sessionId);
+    }
+    return metadata;
+  }
+
+  private searchScope(sessionId: string): SessionMetadata | null | undefined {
     if (this.isIsolatedChild(sessionId)) return null;
     const path = join(this.sessionsDir, `${sessionId}.meta.json`);
-    try {
-      const metadata = readSessionMetadataObject(path);
-      if (metadata === null) return null;
-      return this.normalizeSearchMetadata(metadata);
-    } catch {
-      throw new Error("invalid session metadata for search");
+    const before = lstatSync(path, { bigint: true, throwIfNoEntry: false });
+    if (!before) {
+      // Removing a damaged sidecar does not prove its conversation is unscoped.
+      if (this.excludedSearchRows.has(sessionId)
+        && lstatSync(join(this.sessionsDir, `${sessionId}.jsonl`), { throwIfNoEntry: false })) return undefined;
+      return null;
     }
+    if (!before.isFile() || before.nlink !== 1n) throw new Error("Invalid session metadata source");
+    let metadata: SessionMetadata | undefined;
+    try {
+      metadata = this.normalizeSearchMetadata(parseCheckedSessionMetadata(readFileSync(path, "utf-8")));
+    } catch (error) {
+      // Only a stable damaged or temporarily locked sidecar is row-local.
+      // Permission errors and a changed source still abort the transaction.
+      if (!(error instanceof SessionMetadataCorruptError)
+        && !["EBUSY", "EIO", "ENOENT", "EAGAIN"].includes((error as NodeJS.ErrnoException).code ?? "")) throw error;
+    }
+    if (versionOf(before) !== versionOf(lstatSync(path, { bigint: true }))) throw new Error("Session metadata changed");
+    return metadata;
   }
 }

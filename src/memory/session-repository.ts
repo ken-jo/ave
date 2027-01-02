@@ -1700,19 +1700,20 @@ export class SessionRepository {
         typeof projectRoot !== "string" || projectRoot.includes("\0")
         || projectRoot.trim().length === 0 || projectRoot.trim().length > MAX_PROJECT_ROOT_CHARS
       )) {
-      throw new TypeError("invalid search scope");
+      throw new SessionMetadataCorruptError("invalid search scope");
     }
     return normalizeSessionMetadata(metadata);
   }
 
-  protected readSessionMetadataForSearch(sessionId: string): SessionMetadata | null {
+  // null is an absent sidecar. undefined means that its scope could not be verified.
+  protected readSessionMetadataForSearch(sessionId: string, _projecting = false): SessionMetadata | null | undefined {
     return this.loadSessionMetadata(sessionId);
   }
 
   // One index row requires a single text value. Never scan a paged source in a
   // synchronous rebuild or let an old full-text row stand in for it.
-  protected sessionSearchInput(sessionId: string, metadata: SessionMetadata | null, messages?: unknown[]) {
-    if (this.isIsolatedChild(sessionId)) return null;
+  protected sessionSearchInput(sessionId: string, metadata: SessionMetadata | null | undefined, messages?: unknown[]) {
+    if (metadata === undefined || this.isIsolatedChild(sessionId)) return null;
     if (metadata?.checkpoints?.some(entry => entry.archivedHistory)) this.archivedSearchSources.add(sessionId);
     if (this.isLargeSession(sessionId)) {
       this.archivedSearchSources.add(sessionId);
@@ -1727,9 +1728,9 @@ export class SessionRepository {
 
   // Only persisted rows can be reused on rename. Live tool output may have been stripped on disk.
   protected writeSessionSearchRow(sessionId: string, messages?: unknown[]): boolean {
-    const metadata = this.readSessionMetadataForSearch(sessionId);
+    const metadata = this.readSessionMetadataForSearch(sessionId, true);
     const version = messages ? undefined : fileVersion(join(this.sessionsDir, `${sessionId}.jsonl`));
-    const projection = version && !metadata?.checkpoints && !fileVersion(turnInflightPath(this.sessionsDir, sessionId))
+    const projection = metadata !== undefined && version && !metadata?.checkpoints && !fileVersion(turnInflightPath(this.sessionsDir, sessionId))
       ? JSON.stringify([sessionId, version, metadata?.sessionKind ?? "main", metadata?.routineId, metadata?.projectRoot])
       : undefined;
     // The index may have been replaced between operations while the transcript stayed unchanged.
@@ -1914,7 +1915,7 @@ export class SessionRepository {
     for (const file of files) {
       const sessionId = file.slice(0, -".jsonl".length);
       if (!isValidSessionId(sessionId)) continue;
-      const metadata = this.readSessionMetadataForSearch(sessionId);
+      const metadata = this.readSessionMetadataForSearch(sessionId, true);
       // A missing sidecar must not turn a child transcript into a primary search hit.
       if (metadata?.sessionKind !== "subagent" && SESSION_ID_NAMESPACE_KINDS.some(kind => sessionId.startsWith(`${kind}-`))) continue;
       const input = this.sessionSearchInput(sessionId, metadata);
