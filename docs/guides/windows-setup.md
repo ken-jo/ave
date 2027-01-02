@@ -192,7 +192,11 @@ bun run check:plugin-host-protocol-schema
 bun run test -- src/permissions/__tests__/allowed-directories.test.ts src/permissions/__tests__/sensitive-paths-canonicalize.test.ts src/shared/__tests__/ave-home.test.ts src/lib/__tests__/atomic-file.test.ts src/lib/__tests__/with-file-lock.test.ts src/tools/__tests__/bash-dialect.test.ts src/tools/__tests__/shell-windows-partial-plan-b.test.ts src/permissions/__tests__/windows-sandbox-logic.test.ts src/main/__tests__/windows-job-launcher.test.ts
 ```
 
-When CI requires native platform checks, eight regular Windows x64 shards run the collected Vitest suites outside the native tier, with two workers per shard. The build job balances estimated worker loads using `config/windows-test-times.json`. It uses Windows samples first, then Mac durations scaled to Windows, then a 1 s default, and adds a per-suite allowance for collection and startup. Each shard re-derives the inventory from its own checkout and refuses a plan that omits, repeats or adds a suite. The three tier shards run the native and census workloads when selected.
+The full Windows x64 matrix uses 28 regular shards with two workers each. A narrowed pull request uses only the shards required by its selected suites. The native tier has two separate shards. Each runner verifies the inventory from its checkout and rejects missing, repeated or unexpected suites.
+
+The planner refreshes file durations automatically from the latest two successful main pushes, using the newest complete Windows matrix it can validate. If a sample is missing, it uses the committed Windows and scaled Mac estimates in `config/windows-test-times.json`, then a fixture family or default estimate. A per-file allowance covers collection and startup. Check the **Read Windows timings** step for the source run or a fallback warning.
+
+The matrix lists the longest estimated shards first. Runner availability determines their actual start times. Within each command Vitest follows the planned file order while keeping the serial permission measurements last. A single slow file still sets a lower bound for its shard.
 
 The build job provides the test plan. The preparation job verifies launcher process ownership and folder classification, fetches the container runtime for native permission tests, and uploads the checked native helpers and interpreter mirror. It keys the helper cache on tracked inputs, the toolchain, and the runner image. It verifies cached digests and binary identities before use and rebuilds if verification fails.
 
