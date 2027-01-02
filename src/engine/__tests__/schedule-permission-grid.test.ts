@@ -290,3 +290,10 @@ it.runIf(HOST !== "win32").each(["npm test > log.txt", "npm test | tee log.txt",
     expect(told).not.toContain("only as a command of its own");
   }
 });
+
+it.runIf(HOST !== "win32").each(["git push origin main && echo ok", "echo hi | tee notes.md", "kubectl delete pod web && ls", "rm -rf ../outside && ls"])("does not speak of builds for %s", async command => {
+  for (const before of HISTORIES) {
+    expect(await answer("chat not open", true, "auto", before, sh(command, "posix"))).toBe("X");
+    expect(told).not.toContain("only as a command of its own");
+  }
+});
