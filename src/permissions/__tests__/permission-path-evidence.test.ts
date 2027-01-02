@@ -803,6 +803,15 @@ describe("shell target operand roles", () => {
     expect(inspectShellPermissionPaths(command, project).createsRepository).toBe(true);
   });
 
+  it("names every write that a command behind a runner leaves open", () => {
+    const open = (command: string) => inspectShellPermissionPaths(command, project);
+    for (const command of ['cp a "$D"; cp b "$E"', "git clone x y; cp a \"$D\""]) {
+      const [bare, behind] = [open(command), open(`flock f bash -c '${command}'`)];
+      expect([...behind.openWrites ?? [behind.unknownProtectedWrite]], command).toEqual([...bare.openWrites ?? [bare.unknownProtectedWrite]]);
+      expect(bare.unknownProtectedWrite, command).toBeDefined();
+    }
+  });
+
   it("names the working folder when a runner clones into it", () => {
     expect(inspectShellPermissionPaths("cat r.txt | xargs -I{} git clone {} .", project).clonedInto).toEqual(inspectShellPermissionPaths("git clone x .", project).clonedInto);
   });

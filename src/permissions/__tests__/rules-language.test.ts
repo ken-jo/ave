@@ -628,9 +628,9 @@ describe("the fixed text given to a nested shell (owner decision 2026-12-25)", (
 
   it("counts a line past the limit of one reading as unread, for deny and for ask rules", () => {
     const growing = `X=a; ${"X=$X$X; ".repeat(30)}echo $X`;
-    for (const [given, told] of [[{ deny: ["Bash(rm *)"] }, { decision: null, pastLimit: true }], [{ ask: ["Bash(rm *)"] }, { decision: "ask", askMatch: "Bash(rm *)" }]] as const) {
+    for (const [given, told] of [["deny", { decision: null, pastLimit: true }], ["ask", { decision: "ask", askMatch: "Bash(rm *)" }]] as const) {
       const before = performance.now();
-      expect(evaluateShellRules(growing, rules({ ...given } as Parameters<typeof rules>[0]))).toMatchObject({ ...told, analysisComplete: false });
+      expect(evaluateShellRules(growing, rules({ [given]: ["Bash(rm *)"] }))).toMatchObject({ ...told, analysisComplete: false });
       expect(performance.now() - before).toBeLessThan(5_000);
     }
   });

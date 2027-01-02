@@ -2839,11 +2839,12 @@ function findShellPathPolicyViolationInDecision(
       // What is known of the command counts as if it stood alone, also what a later version learns of it. Named here is only what must not:
       // everyday git is known by its bare name alone, so neither that mark nor the writes that it covers go on;
       // and whether `find` deletes a whole root depends on its tests too, and is read where those are known.
-      const { paths, unproven, unknownProtectedWrite, newRepositories, clonedInto, gitWorkOnly, resolvedWriteTargetsOnly: _plainDataOnly, ...counts } = nested;
+      const { paths, unproven, unknownProtectedWrite, openWrites: _openWrites, newRepositories, clonedInto, gitWorkOnly, resolvedWriteTargetsOnly: _plainDataOnly, ...counts } = nested;
       if (runner === "find" && known.some((word) => word.includes("{}"))) delete counts.deletesDriveRoot;
       evidence.push(...gitWorkOnly ? paths.filter((path) => !(path.effect === "write" && path.protectedControl)) : paths);
       unresolvedEvidence ??= unproven;
       if (unknownProtectedWrite) onUnknownWrite?.(unknownProtectedWrite);
+      noteOpenWrites(openWritesOf(nested));
       for (const folder of newRepositories ?? []) repositories.created.add(folder);
       for (const folder of clonedInto ?? []) repositories.clonedInto.add(folder);
       if (targetProof) Object.assign(targetProof, counts satisfies Partial<ShellWriteTargetProof>);
