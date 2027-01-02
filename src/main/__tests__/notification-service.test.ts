@@ -140,6 +140,8 @@ const noticeTemplates: Partial<Record<MessageCatalogKey, { en?: number; ko?: num
   "extensionStart.notStartedHomePrivacy": { en: 180, ko: 109 },
   "homePrivacy.configurationPreservedTitle": {},
   "homePrivacy.configurationPreserved": { en: 85 },
+  "homePrivacy.settingsUnreadableTitle": {},
+  "homePrivacy.settingsUnreadable": {},
   "homePrivacy.boundaryRepairedTitle": {},
   "homePrivacy.boundaryRepaired": {},
   "homePrivacy.rootRepaired": {},
