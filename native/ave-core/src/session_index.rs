@@ -145,7 +145,7 @@ fn check(home: &Path, path: &[u16]) -> Option<&'static str> {
 
 // A large transcript is projected as a gap. Repeated appends often leave
 // this exact row unchanged. Check both tables on the pinned generation.
-fn matches(home: &Path, path: &[u16], row: &Row) -> Option<bool> {
+fn matches(home: &Path, path: &[u16], row: &Row, stop: &AtomicBool) -> Option<bool> {
     if !valid_session_id(&row.session_id) {
         return None;
     }
@@ -153,9 +153,12 @@ fn matches(home: &Path, path: &[u16], row: &Row) -> Option<bool> {
     let db = open(&home.join("search/index.db"), false)?;
     // Looking one row up reads through the table. This only saves an update, so
     // it never takes long: an answer that is late counts as a changed row.
-    let end = Instant::now() + Duration::from_secs(1);
+    let deadline = ProbeDeadline {
+        end: Instant::now() + Duration::from_secs(1),
+        stop,
+    };
     unsafe {
-        sqlite3_progress_handler(db.0, 1000, late, (&raw const end).cast_mut().cast());
+        sqlite3_progress_handler(db.0, 1000, late, (&raw const deadline).cast_mut().cast());
     }
     let mut count = 0;
     let mut same = false;
@@ -169,7 +172,7 @@ fn matches(home: &Path, path: &[u16], row: &Row) -> Option<bool> {
           && r.text(5)?==row.title.as_deref().unwrap_or("") && r.text(6)?==if row.unavailable{"gap"}else{"absent"};
         Some(())
       });
-    if found.is_none() && Instant::now() < end {
+    if stop.load(Ordering::Relaxed) || (found.is_none() && Instant::now() < deadline.end) {
         return None;
     }
     pin.valid().then_some(found.is_some() && count == 1 && same)
@@ -179,9 +182,15 @@ fn matches(home: &Path, path: &[u16], row: &Row) -> Option<bool> {
 // the request loop and its step thread and is never used by both at once.
 unsafe impl Send for Database {}
 
-unsafe extern "C" fn late(end: Handle) -> c_int {
+struct ProbeDeadline<'a> {
+    end: Instant,
+    stop: &'a AtomicBool,
+}
+
+unsafe extern "C" fn late(ptr: Handle) -> c_int {
     // The deadline outlives the only statement that runs under it.
-    (Instant::now() >= unsafe { *end.cast::<Instant>() }) as c_int
+    let clock = unsafe { &*ptr.cast::<ProbeDeadline>() };
+    (clock.stop.load(Ordering::Relaxed) || Instant::now() >= clock.end) as c_int
 }
 
 unsafe extern "C" fn stopped(flag: Handle) -> c_int {
@@ -360,6 +369,10 @@ struct Step {
 
 #[derive(Default)]
 pub(crate) struct IndexWriter {
+    // The shared pipe can wait for input and this thread simultaneously.
+    // A standalone stdio client retains its ordinary single-call behavior.
+    defer_comparisons: bool,
+    comparison: Option<(Arc<AtomicBool>, JoinHandle<Option<bool>>)>,
     active: Option<Batch>,
     step: Option<Step>,
     // Told to stop, but still inside one uninterruptible call.
@@ -380,7 +393,35 @@ impl Drop for IndexWriter {
 }
 
 impl IndexWriter {
+    pub(crate) fn enable_deferred_comparisons(&mut self) {
+        self.defer_comparisons = true;
+    }
+
+    pub(crate) fn comparison(&self) -> Option<&JoinHandle<Option<bool>>> {
+        self.comparison.as_ref().map(|(_, thread)| thread)
+    }
+
+    pub(crate) fn finish_comparison(&mut self) -> &'static str {
+        self.published = false;
+        match self
+            .comparison
+            .take()
+            .and_then(|(_, thread)| thread.join().ok().flatten())
+        {
+            Some(true) => {
+                self.published = true;
+                "same"
+            }
+            Some(false) => "changed",
+            None => "refused",
+        }
+    }
+
     fn retire(&mut self) {
+        if let Some((stop, thread)) = self.comparison.take() {
+            stop.store(true, Ordering::Relaxed);
+            let _ = thread.join();
+        }
         self.active = None;
         self.published = false;
         if let Some(step) = self.step.take() {
@@ -395,16 +436,24 @@ impl IndexWriter {
         stop: Arc<AtomicBool>,
         work: impl FnOnce() -> Option<Batch> + Send + 'static,
     ) -> Option<&'static str> {
-        let ending = self.ending.take();
+        // If spawning fails, the unstarted closure is dropped here. Join the
+        // retired writer then too, before the profile reservation can end.
+        struct Previous(Option<Step>);
+        impl Drop for Previous {
+            fn drop(&mut self) {
+                if let Some(step) = self.0.take() {
+                    let _ = step.thread.join();
+                }
+            }
+        }
+        let previous = Previous(self.ending.take());
         let (finished, done) = mpsc::channel();
         #[cfg(test)]
         let delay = self.delay;
         let thread = thread::Builder::new()
             .name("session-index".into())
             .spawn(move || {
-                if let Some(step) = ending {
-                    let _ = step.thread.join();
-                }
+                drop(previous);
                 #[cfg(test)]
                 thread::sleep(delay);
                 let batch = work();
@@ -436,7 +485,8 @@ impl IndexWriter {
         request: &str,
         live: impl Fn() -> bool,
     ) -> &'static str {
-        if request.len() <= 3 * 1024 * 1024
+        if self.comparison.is_none()
+            && request.len() <= 3 * 1024 * 1024
             && live()
             && let Ok(command) = serde_json::from_str(request)
             && let Some(response) = self.process(home, command, &live)
@@ -472,7 +522,18 @@ impl IndexWriter {
                         SearchStage::clear_marker(&path, &stamp, live)?;
                     }
                     Command::Matches { row } => {
-                        self.published = matches(home, &path, &row)?;
+                        if self.defer_comparisons {
+                            let home = home.to_owned();
+                            let stop = Arc::new(AtomicBool::new(false));
+                            let flag = stop.clone();
+                            let thread = thread::Builder::new()
+                                .name("session-compare".into())
+                                .spawn(move || matches(&home, &path, &row, &flag))
+                                .ok()?;
+                            self.comparison = Some((stop, thread));
+                            return Some("deferred");
+                        }
+                        self.published = matches(home, &path, &row, &AtomicBool::new(false))?;
                         return Some(if self.published { "same" } else { "changed" });
                     }
                     Command::Check => return Some(check(home, &path).unwrap_or("repair")),
@@ -718,6 +779,79 @@ mod tests {
                 "refused"
             );
             assert!(!writer.published);
+        }
+    }
+
+    #[test]
+    fn only_shared_clients_defer_the_comparison_and_revoke_the_old_receipt() {
+        let request = serde_json::json!({
+            "op": "matches",
+            "row": { "sessionId": id(1), "content": "text1", "timestamp": "1", "sessionKind": "main" }
+        })
+        .to_string();
+        let home = Path::new("unused");
+        let mut writer = IndexWriter::default();
+        // An unpinnable index refuses the probe in either transport.
+        assert_eq!(writer.handle(home, &request, || true), "refused");
+        assert!(writer.comparison().is_none());
+        writer.enable_deferred_comparisons();
+        writer.published = true;
+        assert_eq!(writer.handle(home, &request, || true), "deferred");
+        assert!(!writer.published);
+        assert!(writer.comparison().is_some());
+        assert_eq!(writer.finish_comparison(), "refused");
+        assert!(writer.comparison().is_none());
+        assert!(!writer.published);
+    }
+
+    #[test]
+    fn only_a_matching_worker_can_issue_a_single_clear_receipt() {
+        let mut writer = IndexWriter::default();
+        writer.enable_deferred_comparisons();
+        for (result, reply) in [
+            (Some(true), "same"),
+            (Some(false), "changed"),
+            (None, "refused"),
+        ] {
+            writer.comparison = Some((Arc::default(), thread::spawn(move || result)));
+            assert_eq!(writer.finish_comparison(), reply);
+            assert_eq!(writer.published, reply == "same");
+            assert!(writer.comparison().is_none());
+            assert_eq!(writer.finish_comparison(), "refused");
+            assert!(!writer.published);
+        }
+    }
+
+    #[test]
+    fn a_conflicting_command_or_disconnect_cancels_and_joins_the_comparison() {
+        for disconnect in [false, true] {
+            let mut writer = IndexWriter::default();
+            writer.enable_deferred_comparisons();
+            let stop = Arc::new(AtomicBool::new(false));
+            let flag = stop.clone();
+            let worker = thread::spawn(move || {
+                let deadline = Instant::now() + Duration::from_secs(5);
+                while !flag.load(Ordering::Relaxed) && Instant::now() < deadline {
+                    thread::sleep(Duration::from_millis(1));
+                }
+                // Even an answer racing cancellation must be discarded.
+                Some(true)
+            });
+            writer.comparison = Some((stop.clone(), worker));
+            if disconnect {
+                drop(writer);
+            } else {
+                assert_eq!(
+                    writer.handle(Path::new("unused"), r#"{"op":"check"}"#, || true),
+                    "refused"
+                );
+                assert!(writer.comparison().is_none());
+                assert!(!writer.published);
+                assert_eq!(writer.finish_comparison(), "refused");
+                assert!(!writer.published);
+            }
+            // Both the writer and its worker must have released the flag.
+            assert!(Arc::try_unwrap(stop).unwrap().into_inner());
         }
     }
 

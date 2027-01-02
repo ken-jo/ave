@@ -299,10 +299,30 @@ pub fn serve(input: impl BufRead, mut out: impl Write, key: [u8; 32]) -> io::Res
 }
 
 pub(crate) fn serve_client(
-    mut input: impl BufRead,
+    input: impl BufRead,
+    out: impl Write,
+    key: [u8; 32],
+    live: impl Fn() -> bool,
+) -> io::Result<Value> {
+    dispatch(
+        input,
+        out,
+        key,
+        live,
+        #[cfg(windows)]
+        None,
+    )
+}
+
+#[cfg(windows)]
+type NextByte<R> = fn(&mut R, std::os::windows::io::BorrowedHandle<'_>) -> io::Result<Option<u8>>;
+
+pub(crate) fn dispatch<R: BufRead>(
+    mut input: R,
     mut out: impl Write,
     key: [u8; 32],
     live: impl Fn() -> bool,
+    #[cfg(windows)] next_byte: Option<NextByte<R>>,
 ) -> io::Result<Value> {
     let mut buf = Vec::new();
     read(&mut input, &mut buf)?;
@@ -331,6 +351,12 @@ pub(crate) fn serve_client(
     let mut config = crate::windows_configuration::Configuration::default();
     #[cfg(windows)]
     let mut index = crate::session_search::IndexWriter::default();
+    #[cfg(windows)]
+    if next_byte.is_some() {
+        index.enable_deferred_comparisons();
+    }
+    #[cfg(windows)]
+    let mut pending: Option<Id> = None;
     buf.fill(0);
     read(&mut input, &mut buf)?;
     let frame = parse(&buf)?;
@@ -349,16 +375,45 @@ pub(crate) fn serve_client(
     )?;
 
     loop {
+        #[cfg(windows)]
+        let first = if let Some(id) = pending.as_ref() {
+            use std::os::windows::io::AsHandle;
+            let worker = index.comparison().ok_or(InvalidData)?;
+            let byte = if worker.is_finished() {
+                None
+            } else {
+                next_byte.ok_or(InvalidData)?(&mut input, worker.as_handle())?
+            };
+            if byte.is_none() {
+                let response = index.finish_comparison();
+                if !live() || !attached || !profile.as_ref().is_some_and(|owner| owner.valid()) {
+                    return Err(InvalidData.into());
+                }
+                send(
+                    &mut out,
+                    json!({"jsonrpc":"2.0","id":id,"result":{"response":response}}),
+                )?;
+                pending = None;
+                continue;
+            }
+            byte
+        } else {
+            None
+        };
+        #[cfg(windows)]
+        let mut packet = first.as_slice().chain(input.by_ref());
+        #[cfg(not(windows))]
+        let mut packet = input.by_ref();
         // The only non-JSON input is an ordered upload part on the confirmed
         // owner's private pipe. It cannot grant or publish. The next control
         // frame (including the explicit seal) checks live admission again.
         #[cfg(windows)]
-        if attached && input.fill_buf()?.first() == Some(&0) {
-            input.consume(1);
-            config.receive_part(&mut input)?;
+        if attached && packet.fill_buf()?.first() == Some(&0) {
+            packet.consume(1);
+            config.receive_part(&mut packet)?;
             continue;
         }
-        read(&mut input, &mut buf)?;
+        read(&mut packet, &mut buf)?;
         let frame = parse(&buf)?;
         if !live() {
             return Err(io::ErrorKind::BrokenPipe.into());
@@ -429,7 +484,16 @@ pub(crate) fn serve_client(
                 if !live() || !owner.valid() {
                     return Err(InvalidData.into());
                 }
+                // The host serializes index operations for a profile. Never
+                // let a second index command consume an outstanding receipt.
+                if pending.is_some() {
+                    return Err(InvalidData.into());
+                }
                 let response = index.handle(&home, &search.request, || live() && owner.valid());
+                if index.comparison().is_some() {
+                    pending = Some(frame.id);
+                    continue;
+                }
                 if !live() || !owner.valid() || !(1..=64).contains(&response.len()) {
                     return Err(InvalidData.into());
                 }

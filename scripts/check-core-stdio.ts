@@ -257,6 +257,34 @@ async function checkWindowsSharing(recovery = false) {
     const invalid = client(first.home, true);
     await assert.rejects(invalid.core.start(), { code: "peer-lost" });
     const document = (updatedAt: string) => JSON.stringify({ mainActiveMode: "fresh", mainActiveSessionId: null, updatedAt });
+    // Compare a real committed generation on the same connection as a
+    // liveness request. A comparison has one final reply and no poll token.
+    const core = first.core;
+    const token = randomBytes(16).toString("hex");
+    const index = (request: object) => core.windowsSessionIndex(core.epoch, JSON.stringify(request));
+    const update = async (request: object) => {
+      const deadline = performance.now() + deadlineMs;
+      let result = await index({ ...request, token });
+      while (result === "pending") {
+        assert(performance.now() < deadline, "Index setup timed out");
+        await delay(10);
+        result = await index({ op: "wait", token });
+      }
+      assert.equal(result, "ok");
+    };
+    const row = { sessionId: "00000000-0000-0000-0000-000000009999", content: "", sessionKind: "main",
+      timestamp: "2027-01-01T00:00:00Z", unavailable: true };
+    await update({ op: "begin", rebuild: true });
+    await update({ op: "rows", sequence: 0, rows: [row] });
+    await update({ op: "seal", sequence: 1, count: 1 });
+    await update({ op: "commit" });
+    for (const changed of [false, true, false]) {
+      const [response] = await Promise.all([
+        index({ op: "matches", row: changed ? { ...row, unavailable: false } : row }),
+        core.ping(),
+      ]);
+      assert.equal(response, changed ? "changed" : "same");
+    }
     const pending = await prepare(first, document("interrupted"));
     const independent = document("survivor");
     const commit = await prepare(survivor, independent);

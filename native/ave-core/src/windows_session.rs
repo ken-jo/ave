@@ -155,8 +155,13 @@ fn serve(mut connection: Connection) -> io::Result<()> {
     }
     let input = BufReader::with_capacity(32 * 1024, connection.try_clone()?);
     let mut output = BufWriter::new(connection.try_clone()?);
-    let receipt =
-        crate::protocol::serve_client(input, &mut output, key, || connection.peer_alive())?;
+    let receipt = crate::protocol::dispatch(
+        input,
+        &mut output,
+        key,
+        || connection.peer_alive(),
+        Some(Connection::next_byte),
+    )?;
     output.write_all(&[0])?;
     crate::protocol::send(&mut output, receipt)
 }

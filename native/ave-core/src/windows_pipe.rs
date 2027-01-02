@@ -391,6 +391,7 @@ impl Connection {
         &mut self,
         length: usize,
         timeout_ms: u32,
+        interrupt: Option<std::os::windows::io::BorrowedHandle<'_>>,
         begin: impl FnOnce(HANDLE, u32, *mut OVERLAPPED) -> i32,
     ) -> io::Result<usize> {
         if length == 0 {
@@ -411,7 +412,35 @@ impl Connection {
             if error.raw_os_error() != Some(ERROR_IO_PENDING as i32) {
                 return Err(error);
             }
-            if timeout_ms != INFINITE {
+            if let Some(thread) = interrupt {
+                // Only the single-byte prefetch at a frame boundary is
+                // interruptible. Normal reads and writes keep their deadlines.
+                let handles = [self.event.as_raw_handle(), thread.as_raw_handle()];
+                // SAFETY: both handles remain borrowed throughout this wait.
+                let wait = unsafe { WaitForMultipleObjects(2, handles.as_ptr(), 0, INFINITE) };
+                if wait != WAIT_OBJECT_0 {
+                    let failure = (wait != WAIT_OBJECT_0 + 1).then(io::Error::last_os_error);
+                    let mut count = 0;
+                    // SAFETY: cancel only our overlapped read and drain it
+                    // before releasing the buffer, including on wait failure.
+                    let completed = unsafe {
+                        CancelIoEx(handle, &raw const operation);
+                        GetOverlappedResult(handle, &raw const operation, &mut count, 1)
+                    };
+                    if let Some(error) = failure {
+                        return Err(error);
+                    }
+                    if completed != 0 {
+                        // Input won the cancellation race. Preserve the byte.
+                        return Ok(count as usize);
+                    }
+                    let error = io::Error::last_os_error();
+                    if error.raw_os_error() == Some(ERROR_OPERATION_ABORTED as i32) {
+                        return Err(ErrorKind::Interrupted.into());
+                    }
+                    return Err(error);
+                }
+            } else if timeout_ms != INFINITE {
                 let wait = unsafe { WaitForSingleObject(self.event.as_raw_handle(), timeout_ms) };
                 if wait != WAIT_OBJECT_0 {
                     let reason = if wait == WAIT_TIMEOUT {
@@ -436,12 +465,34 @@ impl Connection {
         Ok(count as usize)
     }
 
+    pub(crate) fn next_byte(
+        input: &mut std::io::BufReader<Self>,
+        worker: std::os::windows::io::BorrowedHandle<'_>,
+    ) -> io::Result<Option<u8>> {
+        if let Some(&byte) = input.buffer().first() {
+            std::io::BufRead::consume(input, 1);
+            return Ok(Some(byte));
+        }
+        let mut byte = [0u8];
+        // SAFETY: transfer reaps the read even when the worker finishes first.
+        match input
+            .get_mut()
+            .transfer(1, INFINITE, Some(worker), |h, len, op| unsafe {
+                ReadFile(h, byte.as_mut_ptr(), len, null_mut(), op)
+            }) {
+            Ok(1) => Ok(Some(byte[0])),
+            Ok(_) => Err(ErrorKind::UnexpectedEof.into()),
+            Err(error) if error.kind() == ErrorKind::Interrupted => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
     fn write_timeout(&mut self, bytes: &[u8], timeout_ms: u32) -> io::Result<usize> {
         if self.peer.write_failed.load(Ordering::Acquire) {
             return Err(ErrorKind::BrokenPipe.into());
         }
         // SAFETY: transfer reaps cancellation before releasing this slice.
-        let result = self.transfer(bytes.len(), timeout_ms, |h, len, op| unsafe {
+        let result = self.transfer(bytes.len(), timeout_ms, None, |h, len, op| unsafe {
             WriteFile(h, bytes.as_ptr(), len, null_mut(), op)
         });
         // Cancellation can race the delivery of a frame prefix. Even a
@@ -454,7 +505,7 @@ impl Connection {
 
     pub(crate) fn read_timeout(&mut self, bytes: &mut [u8], timeout_ms: u32) -> io::Result<usize> {
         // SAFETY: transfer keeps the exclusive buffer borrow through completion.
-        match self.transfer(bytes.len(), timeout_ms, |h, len, op| unsafe {
+        match self.transfer(bytes.len(), timeout_ms, None, |h, len, op| unsafe {
             ReadFile(h, bytes.as_mut_ptr(), len, null_mut(), op)
         }) {
             Err(e) if e.kind() == ErrorKind::BrokenPipe => Ok(0),
@@ -611,9 +662,50 @@ impl Drop for Listener {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::{BufRead, BufReader};
     use std::process::Command;
     use std::thread;
     use std::time::{Duration, Instant};
+
+    const FRAMES: u8 = 16;
+
+    fn check_prefetch(connection: &Connection, output: &mut Connection) -> io::Result<()> {
+        let mut input = BufReader::new(connection.try_clone()?);
+        // The peer cannot write until prompted. A completed worker must
+        // interrupt this read and leave the same pipe usable.
+        let worker = thread::spawn(|| {});
+        assert_eq!(Connection::next_byte(&mut input, worker.as_handle())?, None);
+        worker.join().unwrap();
+
+        // A live worker must not hold up input. Once prefetched, even a
+        // binary frame marker belongs to the reader, not the next read.
+        let idle = event()?;
+        output.write_all(&[0])?;
+        assert_eq!(
+            Connection::next_byte(&mut input, idle.as_handle())?,
+            Some(0)
+        );
+        assert_eq!(input.fill_buf()?.first(), Some(&0));
+        let ready = thread::spawn(|| {});
+        assert_eq!(
+            Connection::next_byte(&mut input, ready.as_handle())?,
+            Some(0)
+        );
+        ready.join().unwrap();
+
+        // Race a worker exit against each reply. Either winner is valid,
+        // but the first byte must be delivered exactly once, in order.
+        for n in 1..FRAMES {
+            let mut prompt = output.try_clone()?;
+            let worker = thread::spawn(move || prompt.write_all(&[n]));
+            let first = Connection::next_byte(&mut input, worker.as_handle())?;
+            worker.join().unwrap()?;
+            let mut frame = [0xff; 2];
+            first.as_slice().chain(&mut input).read_exact(&mut frame)?;
+            assert_eq!(frame, [n, 0]);
+        }
+        Ok(())
+    }
 
     #[test]
     fn session_transport() -> io::Result<()> {
@@ -624,8 +716,15 @@ mod tests {
             assert!(connection.peer_alive());
             let mut reader = connection.try_clone()?;
             let reply = thread::spawn(move || {
+                for n in 0..FRAMES {
+                    let mut prompt = [0];
+                    assert_eq!(reader.read_timeout(&mut prompt, 10_000).unwrap(), 1);
+                    assert_eq!(prompt, [n]);
+                    reader.write_all(&[n, 0]).unwrap();
+                }
                 let mut bytes = [0; 4];
-                reader.read_exact(&mut bytes).unwrap();
+                assert_eq!(reader.read_timeout(&mut bytes[..1], 10_000).unwrap(), 1);
+                reader.read_exact(&mut bytes[1..]).unwrap();
                 assert_eq!(&bytes, b"ack\0");
             });
             // A pending read must not serialize writes on the same pipe.
@@ -681,6 +780,7 @@ mod tests {
                 connection.read_timeout(&mut [0], 1).unwrap_err().kind(),
                 ErrorKind::TimedOut
             );
+            check_prefetch(&connection, &mut output)?;
             output.write_all(b"ack\0")?;
             assert!(child.wait()?.success());
             assert!(!connection.peer_alive());
