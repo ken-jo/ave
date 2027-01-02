@@ -1452,7 +1452,7 @@ function linePipelines(syntax: LexedPowerShell): readonly PsPipeline[] | undefin
 }
 
 /** Every pipeline of the line, those of a redirected line, of blocks, subexpressions and redirection targets included. Undefined when the line cannot be read. */
-function allPipelines(parsed: ParsedPowerShellCommand): readonly PsPipeline[] | undefined {
+export function allPipelines(parsed: ParsedPowerShellCommand): readonly PsPipeline[] | undefined {
   const line = linePipelines(parsed.syntax);
   if (parsed.analysisLimited || line === undefined) return undefined;
   const all: PsPipeline[] = [];
@@ -1532,7 +1532,8 @@ export function _recordPowerShellLexesForTest(): { readonly lexed: readonly stri
 
 export type PowerShellRuleShape =
   | { ok: true; commands: (string | null)[][]; opaque: string | null; exactLiteralEvaluation?: true }
-  | { ok: false; reason: string; visible: (string | null)[][] };
+  /** `named`: only a redirection keeps the line from an allow rule; every command of it has a name. */
+  | { ok: false; reason: string; visible: (string | null)[][]; named?: true };
 
 export function powerShellRuleShape(input: PowerShellCommandInput, options?: { restrictionsOnly: true }): PowerShellRuleShape {
   const command = typeof input === "string" ? input : input.command;
@@ -1544,7 +1545,10 @@ export function powerShellRuleShape(input: PowerShellCommandInput, options?: { r
   if (cached !== undefined) return cached;
   if (parsed.syntax.pipelines === null) {
     const visible = (parsed.syntax.readable ?? []).map(commandArgv).filter((argv): argv is (string | null)[] => argv !== null);
-    const shape = { ok: false as const, reason: parsed.syntax.reason ?? "unreadable", visible };
+    const line = linePipelines(parsed.syntax);
+    const program = line && staticProgram([...line], parsed.context);
+    const named = program !== undefined && !program.dynamic && program.encodedReason === null;
+    const shape = { ok: false as const, reason: parsed.syntax.reason ?? "unreadable", visible, ...(named ? { named } : {}) };
     parsed.facts.set(cacheKey, shape);
     return shape;
   }
@@ -2533,19 +2537,10 @@ function unresolvedOperand(argument: PowerShellTraversalArgument): boolean {
 }
 
 function someTraversalStage(parsed: ParsedPowerShellCommand, predicate: (stage: TraversalStage, place: number) => boolean): boolean {
-  const pending = [...parsed.syntax.pipelines!];
-  while (pending.length > 0) {
-    const pipeline = pending.pop()!;
-    for (let stageIndex = 0; stageIndex < pipeline.stages.length; stageIndex += 1) {
-      const stage = traversalStage(pipeline, stageIndex);
-      if (stage !== null && predicate(stage, stageIndex)) return true;
-      for (const token of pipeline.stages[stageIndex]!.tokens) {
-        if (token.kind === "group") pending.push(...token.body);
-        else for (const body of token.nested) pending.push(...body);
-      }
-    }
-  }
-  return false;
+  return allPipelines(parsed)?.some((pipeline) => pipeline.stages.some((_, place) => {
+    const stage = traversalStage(pipeline, place);
+    return stage !== null && predicate(stage, place);
+  })) === true;
 }
 
 /** Hand on or count what a listing names, and open no file. */
@@ -2566,8 +2561,7 @@ function opensListedFiles(parsed: ParsedPowerShellCommand): readonly string[] | 
   if (cached !== undefined) return cached || undefined;
   let lists = false, opens = false;
   const names: string[] = [];
-  const pending = [...parsed.syntax.pipelines ?? []];
-  for (let pipeline = pending.pop(); pipeline; pipeline = pending.pop()) {
+  for (const pipeline of allPipelines(parsed) ?? []) {
     for (const [place, { tokens }] of pipeline.stages.entries()) {
       const words = (stageCommand(pipeline, place)?.tokens ?? tokens).filter((token) => token.kind === "word");
       // `foreach ($file in Get-ChildItem)`
@@ -2584,7 +2578,6 @@ function opensListedFiles(parsed: ParsedPowerShellCommand): readonly string[] | 
         const value = !LOOKS_FOR.test(words[before]?.raw ?? "") ? undefined : literalWordValue(token) ?? wildcardWordValue(token);
         if (value !== undefined && /^\*?[\w.-]+$/u.test(value)) names.push(`./${value.replace("*", "x")}`, ...value.startsWith("*.") ? [`./${value.slice(1)}`] : []);
       }
-      for (const token of tokens) pending.push(...token.kind === "group" ? token.body : token.nested.flat());
     }
   }
   parsed.facts.set("opens-listed-files", lists && opens && names);
@@ -2593,10 +2586,10 @@ function opensListedFiles(parsed: ParsedPowerShellCommand): readonly string[] | 
 
 /** Whether the command may open files that only a listing names: a search of a folder, like `grep -r`. What has no name is unread and asks by itself. */
 export function searchesListedFiles(input: PowerShellCommandInput): boolean {
-  const parsed = asPowerShellCommand(input);
-  if (parsed.analysisLimited || parsed.syntax.pipelines === null) return false;
-  return opensListedFiles(parsed) !== undefined
-    || someTraversalStage(parsed, (stage) => stage.name === "get-childitem" && stageDefinitelyTraverses(stage)) && someTraversalStage(parsed, ({ name }) => name !== undefined && !KEEPS_NAMES.has(name));
+  const texts = [asPowerShellCommand(input)];
+  powerShellStartedCommands(texts[0]!, 0, texts);
+  return texts.some((parsed) => opensListedFiles(parsed) !== undefined
+    || someTraversalStage(parsed, (stage) => stage.name === "get-childitem" && stageDefinitelyTraverses(stage)) && someTraversalStage(parsed, ({ name }) => name !== undefined && !KEEPS_NAMES.has(name)));
 }
 
 // The Bash check (bash-ast-validator.ts) refuses these too; the last three run a pipe's text in PowerShell's own way.
@@ -2627,15 +2620,13 @@ export function powerShellProgramRefusal(input: PowerShellCommandInput): string 
 /** Definite: some command element certainly walks a tree (the host block's rule). Unparsed input is undecided, not definite. */
 export function definitelyTraversesPowerShellRecursively(input: PowerShellCommandInput): boolean {
   const parsed = asPowerShellCommand(input);
-  if (parsed.analysisLimited || parsed.syntax.pipelines === null) return false;
   return someTraversalStage(parsed, stageDefinitelyTraverses);
 }
 
 /** May: true unless every PowerShell command element is known not to walk a tree; unparsed input counts as walking. */
 export function mayTraversePowerShellRecursively(input: PowerShellCommandInput): boolean {
   const parsed = asPowerShellCommand(input);
-  if (parsed.analysisLimited || parsed.syntax.pipelines === null) return true;
-  return someTraversalStage(parsed, stageMayTraverse);
+  return allPipelines(parsed) === undefined || someTraversalStage(parsed, stageMayTraverse);
 }
 
 export const POWERSHELL_PROVIDER_VARIABLE_REASON = "PowerShell variable-path notation ($C:x, $alias:…, $function:…) isn't supported; use Set-Content, Get-Content or the matching cmdlet instead.";
@@ -2673,7 +2664,7 @@ export function powerShellProviderVariable(source: string, parsed?: PowerShellCo
   const mutation = powerShellDriveMutation(parsed ?? source);
   const command = asPowerShellCommand(parsed ?? source);
   const mutatesDrive = mutation !== undefined
-    || ((command.analysisLimited || command.syntax.pipelines === null) && POWERSHELL_DRIVE_MUTATION.test(normalizeDashes(normalizedEscapes(source))));
+    || (allPipelines(command) === undefined && POWERSHELL_DRIVE_MUTATION.test(normalizeDashes(normalizedEscapes(source))));
   for (let index = 0; index < source.length; index += 1) {
     const char = source.charAt(index);
     // A backtick escapes the next character, so only an odd run of backticks hides a `$`.
@@ -2705,7 +2696,6 @@ const ALIAS_DEFINITION_NAMES = new Set(["set-alias", "new-alias", "import-alias"
  */
 export function powerShellDriveMutation(input: PowerShellCommandInput): "alias" | "map" | "remove" | undefined {
   const parsed = asPowerShellCommand(input);
-  if (parsed.analysisLimited || parsed.syntax.pipelines === null) return undefined;
   const rank = { alias: 3, map: 2, remove: 1 } as const;
   let found: "alias" | "map" | "remove" | undefined;
   const note = (kind: "alias" | "map" | "remove") => { if (found === undefined || rank[kind] > rank[found]) found = kind; };

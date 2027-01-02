@@ -549,6 +549,7 @@ describe("work after reading a file", () => {
       it.runIf(shell === "powershell").each([
         "Get-ChildItem -Filter NAME -Recurse | Get-Content", "Get-ChildItem -Recurse -Include a.ts, NAME | Select-String x", "Get-ChildItem | ? { $_.Name -eq 'NAME' } | % { Get-Content $_ }",
         "foreach ($f in Get-ChildItem -Filter NAME) { Get-Content $f }", "Get-Content (Get-ChildItem -Filter NAME).FullName",
+        "Get-ChildItem -Filter NAME -Recurse | Get-Content 2>&1",
       ])("asks where a listing looks for a secret file and a reader opens it: %s", async (command) => {
         for (const name of ["id_rsa", ".env"]) expect(await answer([], command.replace("NAME", name)), name).toBe(1);
         expect(await answer([], command.replace("NAME", "notes"))).toBe(0);
@@ -1033,7 +1034,8 @@ describe("work after reading a file", () => {
 
       it.each(["../outside/o.md", ".env", ".git/config", "<root>/outside/o.md"].map((path) => `${SHOW} ${path}`).concat(
         // A search of a folder may read a file that nobody saw.
-        shell === "bash" ? ["grep -r x .", "grep -rn x", "rg --hidden x", "rg x", "rg x .", "rg x notes.md .", "rg -A 3 notes.md", "cat notes.md; grep -rn x"] : ["gci -r | sls x", "Get-ChildItem -Recurse -Filter *.md | ForEach-Object { Get-Content $_.FullName }"]))(
+        shell === "bash" ? ["grep -r x .", "grep -rn x", "rg --hidden x", "rg x", "rg x .", "rg x notes.md .", "rg -A 3 notes.md", "cat notes.md; grep -rn x"] : ["gci -r | sls x", "gci -r | sls x 2>&1", "gci -r 2>$null | gc", "powershell -Command 'Get-ChildItem -Recurse | Get-Content'",
+          "Get-ChildItem -Recurse -Filter *.md | ForEach-Object { Get-Content $_.FullName }"]))(
         "asks before it reads any other file: %s", async (command) => { expect(await cards("strict", MIXED, command.replace("<root>", root.replaceAll("\\", "/")))).toBe("card"); });
 
       it.each((["strict", "allow"] as const).flatMap((mode) => (["page, file", "file, extension"] as const).flatMap((history) => (["person", "nobody"] as const).map((who) => [mode, history, who] as const))))(

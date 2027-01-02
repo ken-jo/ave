@@ -84,15 +84,13 @@ describe.each([
       expect(withoutDeny(quotedExpansionInputLimit)).toMatchObject(limitCard);
     });
 
-    const unsupportedRedirection = { shape: "unsupported redirection", command: "echo hi > out.txt", denyPattern: "PowerShell(Get-Date *)" };
-    // Without a saved deny, a lexer refusal takes the analysis limit; only the redirection keeps its read pipelines and
-    // the ordinary decision.
-    describe.each<{ shape: string; command: string; denyPattern?: string; refused?: true }>([
-      { shape: "an escaped brace in a variable name", command: `${escapedVariableStart}}; Write-Output s`, refused: true },
-      { shape: "a quote in a braced expansion", command: `${quotedExpansionStart}}"; Write-Output s`, refused: true },
-      unsupportedRedirection,
-      { shape: "an unsupported quote delimiter", command: "echo ‘hi’", denyPattern: "PowerShell(Get-Date *)", refused: true },
-    ])("unreadable command with $shape", ({ command, denyPattern, refused }) => {
+    const unsupportedQuote = { shape: "an unsupported quote delimiter", command: "echo ‘hi’", denyPattern: "PowerShell(Get-Date *)" };
+    // Without a saved deny, a lexer refusal takes the analysis limit.
+    describe.each<{ shape: string; command: string; denyPattern?: string }>([
+      { shape: "an escaped brace in a variable name", command: `${escapedVariableStart}}; Write-Output s` },
+      { shape: "a quote in a braced expansion", command: `${quotedExpansionStart}}"; Write-Output s` },
+      unsupportedQuote,
+    ])("unreadable command with $shape", ({ command, denyPattern }) => {
       it.each(["strict", "auto", "allow"] as const)("refuses in %s mode with a saved deny", async (executionMode) => {
         const withDeny = await evaluate({ executionMode, denyPattern });
         const result = withDeny(command);
@@ -102,20 +100,26 @@ describe.each([
         expect(result.reviewer).toBeUndefined();
       });
 
-      it("keeps the ordinary shell approval in default mode without a saved deny", async () => {
+      it("asks in default mode without a saved deny", async () => {
         const withoutDeny = await evaluate({ saveDeny: false, executionMode: "strict" });
-        expect(withoutDeny(command)).toMatchObject({ decision: "ask", reasonCode: refused ? "shell-analysis-limit" : "shell-approval" });
+        expect(withoutDeny(command)).toMatchObject({ decision: "ask", reasonCode: "shell-analysis-limit" });
       });
 
-      it("keeps the ordinary allow-mode decision without a saved deny", async () => {
+      it("asks in allow mode without a saved deny", async () => {
         const withoutDeny = await evaluate({ saveDeny: false });
-        expect(withoutDeny(command)).toMatchObject(refused ? { decision: "ask", reasonCode: "shell-analysis-limit" } : { decision: "allow", reasonCode: "allow-mode" });
+        expect(withoutDeny(command)).toMatchObject({ decision: "ask", reasonCode: "shell-analysis-limit" });
       });
     });
 
+    it("decides a line with a redirection like the line without it", async () => {
+      for (const saveDeny of [false, true]) for (const [executionMode, expected] of [["strict", { decision: "ask", reasonCode: "shell-approval" }], ["allow", { decision: "allow", reasonCode: "allow-mode" }]] as const) {
+        expect((await evaluate({ saveDeny, executionMode, denyPattern: "PowerShell(Get-Date *)" }))("echo hi > out.txt"), executionMode).toMatchObject(expected);
+      }
+    });
+
     it.each(["strict", "auto", "allow"] as const)("refuses in %s mode without evidence from an unrelated saved ask", async (executionMode) => {
-      const check = await evaluate({ executionMode, denyPattern: unsupportedRedirection.denyPattern, askPattern: "PowerShell(Get-Location *)" });
-      const result = check(unsupportedRedirection.command);
+      const check = await evaluate({ executionMode, denyPattern: unsupportedQuote.denyPattern, askPattern: "PowerShell(Get-Location *)" });
+      const result = check(unsupportedQuote.command);
       expect(result).toMatchObject(pastLimit);
       expect(result.pipelineRequest?.rules).not.toHaveProperty("ask");
       expect(result.forceModal).toBeUndefined();
@@ -237,6 +241,10 @@ describe("rules and the commands a text starts", () => {
 
   it.each([...SHOWN.powershell.flatMap((command) => ["2>&1", "> out.txt", "*>$null", "| Out-Null"].map((end) => `${command} ${end}`)), `Write-Output 1 > "$(${push})"`])("meets %s as it meets the line without its end", async (command) => {
     for (const action of ["ask", "deny"] as const) expect(await decide("powershell", command, "allow", false, { pattern: "PowerShell(git push *)", action })).toBe(action);
+  });
+
+  it.each(["git status 2>&1", "npm test > out.txt"])("keeps a deny rule for another command away from %s", async (command) => {
+    expect(await decide("powershell", command, "allow", false, { pattern: "PowerShell(git push *)", action: "deny" })).toBe("allow");
   });
 
   it("does not take the number of a stream for an argument", async () => {

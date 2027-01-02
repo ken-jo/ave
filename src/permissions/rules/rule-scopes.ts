@@ -13,7 +13,7 @@ import type { PermissionRule } from "../permission-manager.js";
 import { sameShellExecutable } from "./git-bash-executable.js";
 import { isRuleSpecifier, literalRuleWord, parseRuleSpecifier, type RuleSpecifier } from "./rule-specifier.js";
 import { canonicalPowerShellName, POWERSHELL_COMMAND_POLICIES } from "./powershell-command-policy.js";
-import { inspectPowerShellCommand, parsePowerShellCommand, powerShellRuleShape, powerShellStartedCommands, proveLiteralPowerShell, type ParsedPowerShellCommand, type PowerShellCommandInput } from "./powershell-exfiltration.js";
+import { allPipelines, inspectPowerShellCommand, parsePowerShellCommand, powerShellRuleShape, powerShellStartedCommands, proveLiteralPowerShell, type ParsedPowerShellCommand, type PowerShellCommandInput } from "./powershell-exfiltration.js";
 import { isRetiredHostTerminalRule, PermissionRulesFileCorruptError, storedRuleInvalidReason, validatePermissionRule } from "./rule-files.js";
 import { matchesProjectRuleRootBinding, ProjectRuleScopeChangedError, projectRulesLocation, storedFileRulesLocation, readProjectRulesFile, updateProjectRulesFile, type ProjectRuleRootBinding } from "./project-rule-files.js";
 import { evaluateShellRules, type ShellRuleEvaluation, type ShellRuleInput, type ShellRuleSet } from "./shell-rule-matcher.js";
@@ -313,7 +313,7 @@ export function evaluatePowerShellSubject(
     const restricted = visible.map((argv) => ({ argv, forms: restrictedForms(argv) }));
     const matching = (list: readonly PowerShellRuleInput[]) => list.find((rule) => restricted.some(({ argv, forms }) =>
       matchesPowerShellRule(rule.spec, argv) || forms.some((form) => matchesPowerShellRule(rule.restriction, form))));
-    const analysisComplete = shape.ok && shape.opaque === null;
+    const analysisComplete = shape.ok ? shape.opaque === null : shape.named === true;
     const deny = matching(rules.deny);
     if (deny) return { decision: "deny", analysisComplete, pattern: deny.pattern, reason: `deny rule ${deny.pattern}` };
     const ask = matching(rules.ask) ?? startedRestriction(parsed, rules.ask);
@@ -408,7 +408,7 @@ export function shellDenyOnBoundedPrefix(input: {
   if (powerShellDenies.length === 0) return {};
   if (input.analysisLimited || command.length > SHELL_FLOOR_INPUT_LIMIT) return { analysisRefused: true };
   const parsedCommand = parsedPowerShell ?? parsePowerShellCommand(command);
-  if (parsedCommand.analysisLimited || parsedCommand.syntax.pipelines === null) return { analysisRefused: true };
+  if (allPipelines(parsedCommand) === undefined) return { analysisRefused: true };
   const evaluated = evaluatePowerShellSubject({ command: parsedCommand, cwd, exactAllowOnly: false }, ...denies);
   if (evaluated.decision === "deny") return { pattern: evaluated.pattern };
   const started = startedRestriction(parsedCommand, powerShellDenies);
