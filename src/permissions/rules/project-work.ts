@@ -784,6 +784,19 @@ function losesWork(argv: readonly string[]): boolean {
   return startedCommands(argv).some(started => isDestructiveShellArgv(started) || noReusableRuleReason(started) !== null);
 }
 
+/** Runners that change only when, how long or how eagerly a command runs, or which variables it has. */
+const PLAIN_RUNNERS = new Set(["timeout", "nice", "nohup", "env"]);
+
+/** Where the command behind a plain runner starts, and the variables that `env` sets for it. Any other form has no answer. */
+function behindPlainRunner(argv: readonly string[]): { start: number; sets: (readonly [string, string])[] } | undefined {
+  const name = argv[0] ?? "";
+  if (!PLAIN_RUNNERS.has(name)) return undefined;
+  const { index, code, ordinaryAsk, candidateRange } = wrapperCommand(argv, 1, 0);
+  const own = argv.slice(1, index);
+  return index >= argv.length || code || ordinaryAsk || candidateRange || name === "env" && own.some((word) => !/^[A-Za-z_]\w*=/u.test(word)) ? undefined
+    : { start: index, sets: name === "env" ? own.map((word) => [word.slice(0, word.indexOf("=")), word.slice(word.indexOf("=") + 1)] as const) : [] };
+}
+
 export function planWorkCommand(
   argv: readonly string[], raw: readonly string[], dialect: WorkDialect, stdin: boolean,
   targets: readonly string[] = [], assignments: readonly (readonly [name: string, value: string])[] = [], reads = false, input: readonly string[] = [],
@@ -792,6 +805,8 @@ export function planWorkCommand(
   if (assignments.some(([name, value]) => STARTUP_VARIABLE.test(name) || ENVIRONMENT_SELECTORS.test(name) || selectsExecutionTarget(`${name}=${value}`))) return undefined;
   const command: WorkCommand = { kind: "command", argv, unknown: false, ...(reads ? { reads: true as const } : {}), targets, values: assignments.map(([, value]) => value) };
   if (argv.length === 0) return command;
+  const behind = dialect === "bash" ? behindPlainRunner(argv) : undefined;
+  if (behind) return planWorkCommand(argv.slice(behind.start), raw.slice(behind.start), dialect, stdin, targets, [...assignments, ...behind.sets], reads, input, standard);
   if (SHELLS.includes(plainName(argv[0] ?? ""))) return planShellCommand(argv, command, standard);
   if (losesWork(argv) && !isPlainTransfer(argv, dialect)) return undefined;
   const proof = proveStaticArgv(argv, dialect, raw);
