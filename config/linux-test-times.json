@@ -1815,7 +1815,6 @@
     "src/shared/__tests__/model-host-policy.test.ts": 9,
     "src/shared/__tests__/model-pricing.test.ts": 173,
     "src/shared/__tests__/openrouter-free-models.test.ts": 5,
-    "src/shared/__tests__/owner-away-permission.test.ts": 19,
     "src/shared/__tests__/patch-envelope.test.ts": 16,
     "src/shared/__tests__/permission-judge-settings.test.ts": 7,
     "src/shared/__tests__/platform.test.ts": 14,

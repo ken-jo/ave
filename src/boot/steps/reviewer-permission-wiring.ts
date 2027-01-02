@@ -39,11 +39,6 @@ export async function wireReviewerAndPermissions(ctx: BootContext): Promise<void
     subscriptionProviderFactory,
   } = ctx;
 
-  const applyOwnerAwayAutoSkip = () => ctx.approvalGate.setOwnerAwayAutoSkipMinutes(
-    settingsService.get("permissions")?.ownerAwayAutoSkipMinutes ?? 0,
-  );
-  applyOwnerAwayAutoSkip();
-  settingsService.onChanged("permissions", applyOwnerAwayAutoSkip);
   // One value for both kinds of card and for a command's waiting for answers. Each reads it when a card opens or a command
   // starts, so a change never touches an open card or a running command.
   const applyUnansweredCardClose = () => applyUnansweredCardCloseMinutes(

@@ -97,7 +97,7 @@ export function createSkillLoadTool(deps: SkillLoadToolDeps): Tool {
       const refusedUnattended = () => markHostRefusal({ output: JSON.stringify({ reasonCode: unattended, error: t("reasonCodes.unattended-approval-denied") }), isError: true });
       // A server's skill needs the person's answer to its card.
       if (unattended && parseMcpSkillSelector(skillName)) return refusedUnattended();
-      if (parseMcpSkillSelector(skillName) && (ctx.headless === true || turnExtensionPolicyContext.getStore()?.headless === true || nobodyToAsk(currentEffectGateContext()))) {
+      if (parseMcpSkillSelector(skillName) && (ctx.headless === true || turnExtensionPolicyContext.getStore()?.headless === true)) {
         return markHostRefusal({ output: JSON.stringify({ error: "MCP skills require an interactive conversation" }), isError: true });
       }
       const skillDenial = deps.overlay.mcpAdmissionDenial?.(deps.store, sessionId, "skill_load", { ...a, skillName });
@@ -162,6 +162,9 @@ export function createSkillLoadTool(deps: SkillLoadToolDeps): Tool {
       const asks = skillOwner !== undefined && !await deps.approvals.isApproved(approvalKey, skillApprovalMaterial(skill));
       if (asks) {
         if (!invocationCurrent()) return interrupted();
+        // A person's turn with no window to answer in (a run from the command line) still loads a skill whose text was
+        // accepted before. Only a text that needs the card is refused here, with the words the gate gives, and no card opens.
+        if (nobodyToAsk(currentEffectGateContext())) return UNANSWERED_ACTIVATION;
         const requestId = randomUUID();
         const decision = await deps.approvalGate.requestAndWait({
           id: requestId,

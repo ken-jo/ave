@@ -1,7 +1,7 @@
 import { COMMAND_LINE } from "../../__tests__/support/turn-start.js";
 import { testSurface } from "../../__tests__/support/approval-surface.js";
 import { join } from "node:path";
-import { afterEach, describe, expect, it, vi, beforeEach } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { applyUnansweredCardCloseMinutes, DEFAULT_UNANSWERED_CARD_CLOSE_MINUTES } from "../../shared/unanswered-card-close.js";
 import { deferred } from "../../__tests__/support/deferred.js";
 import { makeMockWebContents } from "../../__tests__/test-helpers.js";
@@ -51,9 +51,7 @@ async function fixture() {
   return { gate, surface, shown: shown.promise, execute, run };
 }
 
-describe("owner-away executor feedback", () => {
-  // These rows were written for cards that close after five minutes; that is now one choice of the person's setting.
-  beforeEach(() => applyUnansweredCardCloseMinutes(5));
+describe("a command-line run's card follows the person's one setting", () => {
   afterEach(() => applyUnansweredCardCloseMinutes(DEFAULT_UNANSWERED_CARD_CLOSE_MINUTES));
   it("waits beyond both ordinary approval and execution deadlines by default before executing the handler", async () => {
     const current = await fixture();
@@ -73,9 +71,9 @@ describe("owner-away executor feedback", () => {
     expect(current.execute).toHaveBeenCalledTimes(1);
   });
 
-  it("returns no-retry feedback to the model after the configured one-minute auto-skip", async () => {
+  it("returns no-retry feedback to the model after the person's one minute", async () => {
     const current = await fixture();
-    current.gate.setOwnerAwayAutoSkipMinutes(1);
+    applyUnansweredCardCloseMinutes(1);
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date", "performance"] });
     const running = current.run();
     await current.shown;

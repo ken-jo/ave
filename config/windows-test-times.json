@@ -2136,7 +2136,6 @@
     "src/shared/__tests__/model-pricing.test.ts": 153,
     "src/shared/__tests__/multimodal-token-estimate.test.ts": 42,
     "src/shared/__tests__/openrouter-free-models.test.ts": 4,
-    "src/shared/__tests__/owner-away-permission.test.ts": 7,
     "src/shared/__tests__/patch-envelope.test.ts": 11,
     "src/shared/__tests__/permission-judge-settings.test.ts": 6,
     "src/shared/__tests__/platform.test.ts": 12,
