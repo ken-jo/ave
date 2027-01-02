@@ -281,7 +281,7 @@ async function checkWindowsSharing(recovery = false) {
       const path = join(snapshotDir, `${number}.jsonl`);
       const stream = number !== 1;
       const transaction = randomBytes(16).toString("hex");
-      const body = JSON.stringify({ role: "user", content: "row".repeat(stream ? 360000 : 1) }) + "\n";
+      const body = `${JSON.stringify({ role: "user", content: "row".repeat(stream ? 360000 : 1) })}\n`;
       const header = [stream ? "snapshot-stream-v1" : "snapshot-v1", sid, identity(first.home), identity(sessions),
         sessionId, identity(checkpoints), identity(snapshotDir), number, "", Buffer.byteLength(body),
         createHash("sha256").update(body).digest("base64")].join("\n");

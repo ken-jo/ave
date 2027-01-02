@@ -1186,7 +1186,10 @@ function watchShellOwner(entry: BackgroundShellEntry | BrokerBackgroundShellEntr
     entry.releaseOwner = undefined;
     if (!isHostExitAbort(signal.reason)) stop();
   };
-  if (signal.aborted) return lost();
+  if (signal.aborted) {
+    lost();
+    return;
+  }
   signal.addEventListener("abort", lost, { once: true });
   entry.releaseOwner = () => {
     signal.removeEventListener("abort", lost);
