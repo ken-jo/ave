@@ -8,6 +8,7 @@ mod owner;
 #[cfg(any(windows, test))]
 mod policy;
 mod protocol;
+mod session_control;
 #[cfg(windows)]
 mod session_search;
 #[cfg(test)]

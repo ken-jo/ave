@@ -83,6 +83,91 @@ fn remote_turn(id: usize, operation: &str, ticket: u32) -> Value {
         "params":{"operation":operation,"binding":"cd".repeat(32),"ticket":ticket,"deadlineMs":100}})
 }
 
+fn session_turn(id: usize, ticket: u32) -> Value {
+    json!({"jsonrpc":"2.0","id":id,"method":"core/sessionTurn",
+        "params":{"sessionId":"00000000-0000-0000-0000-000000000001","ticket":ticket,"deadlineMs":100}})
+}
+
+#[test]
+fn session_control_requires_an_authenticated_explicit_opt_in() {
+    let mut frames = session();
+    frames[2] = session_turn(2, 0);
+    let replies = exchange(lines(&frames).as_bytes(), false);
+    assert_eq!(replies.len(), 2);
+    assert!(
+        replies[0]["result"]["capabilities"]
+            .get("sessionControl")
+            .is_none()
+    );
+
+    #[cfg(windows)]
+    {
+        frames[0]["params"]["sessionControl"] = json!(true);
+        assert!(exchange(lines(&frames).as_bytes(), false).is_empty());
+        frames[0]["params"]["windowsConfigurationRoot"] = json!("43003a005c006100");
+    }
+    for bad in [json!(false), json!(null), json!(1), json!("true")] {
+        frames[0]["params"]["sessionControl"] = bad;
+        assert!(exchange(lines(&frames).as_bytes(), false).is_empty());
+    }
+    frames[0]["params"]["sessionControl"] = json!(true);
+    let replies = exchange(lines(&frames).as_bytes(), true);
+    assert_eq!(replies[0]["result"]["capabilities"]["sessionControl"], true);
+    assert_eq!(replies[1]["params"]["bootStatus"]["lifecycleOnly"], false);
+    assert_eq!(
+        replies[2]["result"]["ticket"],
+        if cfg!(windows) { Value::Null } else { json!(1) }
+    );
+    frames[0]["params"]["nonce"] = json!("dd".repeat(32));
+    assert!(exchange(lines(&frames).as_bytes(), false).is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn session_control_is_connection_local_and_grants_no_windows_operations() {
+    let mut frames = session();
+    frames[0]["params"]["sessionControl"] = json!(true);
+    let mut register = remote_turn(4, "register", 0);
+    register["method"] = json!("core/sessionRemoteTurn");
+    let api = |id: usize, operation: &str| {
+        json!({"jsonrpc":"2.0","id":id,"method":"core/sessionLocalApi",
+           "params":{"operation":operation, "digest":"93".repeat(32),"deadlineMs":100}})
+    };
+    frames.truncate(2);
+    frames.extend([
+        session_turn(2, 0),
+        session_turn(3, 0),
+        register,
+        api(5, "check"),
+        api(6, "open"),
+        api(7, "check"),
+    ]);
+    // Abrupt disconnect drops registrations, including the outstanding remote turn.
+    let mut previous = 0;
+    for _ in 0..2 {
+        let replies = exchange(lines(&frames).as_bytes(), false);
+        assert_eq!(replies[2]["result"], json!({"ticket":1}));
+        assert_eq!(replies[3]["result"], json!({"ticket":null}));
+        let ticket = replies[4]["result"]["ticket"].as_u64().unwrap();
+        assert!(ticket > previous);
+        previous = ticket;
+        assert_eq!(replies[5]["result"]["accepted"], false);
+        assert_eq!(replies[6]["result"]["accepted"], true);
+        assert_eq!(replies[7]["result"]["accepted"], true);
+    }
+    for offset in [2, 4, 6] {
+        let mut denied = session();
+        denied[0]["params"]["sessionControl"] = json!(true);
+        denied[2] = frames[offset].clone();
+        let method = denied[2]["method"]
+            .as_str()
+            .unwrap()
+            .replace("core/session", "core/windows");
+        denied[2]["method"] = json!(method);
+        assert_eq!(exchange(lines(&denied).as_bytes(), false).len(), 2);
+    }
+}
+
 #[test]
 fn remote_turn_requires_a_profile_and_strict_binding_and_ticket() {
     let mut frames = session();
@@ -226,10 +311,28 @@ fn local_api_and_remote_turn_registrations_never_survive_a_broken_profile_connec
             remote_turn(17, "finish", stale),
             remote_turn(18, "register", 0),
         ]);
+        if epoch == 5 {
+            // Mix the old and new names in both directions on one profile.
+            frames[0]["params"]["sessionControl"] = json!(true);
+            for id in [3, 7, 10, 11] {
+                frames[id]["method"] = json!("core/sessionLocalApi");
+            }
+            for id in [4, 13, 15] {
+                frames[id]["method"] = json!("core/sessionRemoteTurn");
+            }
+            frames.push(session_turn(19, 0));
+            let mut duplicate = session_turn(20, 0);
+            duplicate["method"] = json!("core/windowsTurn");
+            frames.push(duplicate);
+        }
         // EOF with a live registration drops the owner without a close or a receipt.
         let replies = exchange(lines(&frames).as_bytes(), false);
         assert_eq!(replies[2]["result"]["status"], "reserved");
         assert_eq!(replies[5]["result"]["status"], "held");
+        if epoch == 5 {
+            assert_eq!(replies[19]["result"], json!({"ticket":1}));
+            assert_eq!(replies[20]["result"], json!({"ticket":null}));
+        }
         for id in [4, 13, 14, 16, 17, 18] {
             assert_eq!(replies[id]["result"], json!({"ticket":null}));
         }
