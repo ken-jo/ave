@@ -7,6 +7,7 @@ export const NATIVE_TIER_TESTS = [
   "src/permissions/__tests__/mxc-extension-native.integration.test.ts",
   "src/permissions/__tests__/contained-path-runtime.native.integration.test.ts",
   "src/mcp/__tests__/mcp-settings-windows-holder.native.test.ts",
+  "src/hooks/__tests__/windows-hook-start.native.test.ts",
   "src/permissions/__tests__/sealed-dependency-worker.native.test.ts",
   "src/permissions/__tests__/mxc-runtime-root-floor.test.ts",
   "src/permissions/__tests__/mxc-runtime-root.test.ts",

@@ -111,6 +111,7 @@
       "src/tools/__tests__/closed-file-folders.native.test.ts",
       "src/tools/__tests__/saved-file-denies.native.test.ts",
       "src/tools/__tests__/unattended-secret-files.native.test.ts",
+      "src/hooks/__tests__/windows-hook-start.native.test.ts",
       "src/tools/__tests__/unattended-git-killed-host.test.ts",
       "src/tools/__tests__/browser-tools.test.ts",
       "src/tools/__tests__/document-tools-runtime.test.ts",
