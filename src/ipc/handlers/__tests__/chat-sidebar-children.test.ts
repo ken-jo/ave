@@ -104,7 +104,7 @@ it("omits a child deleted while the board lookup is pending and clears its paren
   const pending = handleChatSessions({ ...deps, workBoardStore: { get } } as unknown as IpcDeps, {
     families: ["main", "subagent", "work-board"], limit: 10, sidebar: { rootLimit: 10, expandedParentIds: [first] },
   });
-  expect(get).toHaveBeenCalledWith(1);
+  await vi.waitFor(() => expect(get).toHaveBeenCalledWith(1));
   unlinkSync(`${childPath(3)}.jsonl`);
   item.resolve({ status: "found", item: { title: "Item" } });
   const { sessions, related, sidebar } = await pending;
@@ -124,7 +124,7 @@ it("drops a later kept child and its parent hint when deleted during a kept boar
     sidebar: { rootLimit: 10, expandedParentIds: [], keptSessionIds: [id(4), id(3)] },
   });
   await afterQueuedCallbacks();
-  expect(get).toHaveBeenCalledWith(1);
+  await vi.waitFor(() => expect(get).toHaveBeenCalledWith(1));
   unlinkSync(`${childPath(3)}.jsonl`);
   item.resolve({ status: "found", item: { title: "Item" } });
   const { related, sidebar } = await pending;

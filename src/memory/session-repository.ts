@@ -3375,7 +3375,7 @@ export class SessionRepository {
     return this.ranking.then(order => order && ((options: ListSessionsOptions) => {
       order.current?.();
       if (this.listDirectoryVersion() !== order.directory) return this.listSessionsPage(options);
-      const page = this.readSessionPage(options, id => this.loadSessionMetadata(id), order.files, order.partial);
+      const page = this.readSessionPage(options, id => this.metadataForLists(id), order.files, order.partial);
       // A cursor, project or kind filter can exhaust the native prefix.
       if (order.partial && page.length < (options.limit ?? Infinity)) return this.listSessionsPage(options);
       return page;
