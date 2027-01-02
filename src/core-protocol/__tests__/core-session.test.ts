@@ -140,22 +140,27 @@ describe("Windows configuration ownership", () => {
     }
     const { session, peer, queries, requests } = pair({ windowsConfiguration: true, profile: true, localApi: true });
     await session.start(configured);
-    for (const invalid of [digest.toUpperCase(), digest.slice(1), digest + "0", "g".repeat(64)]) {
+    for (const invalid of [digest.toUpperCase(), digest.slice(1), `${digest}0`, "g".repeat(64)]) {
       await expect(session.windowsLocalApi("check", invalid, 500)).rejects.toMatchObject({ code: "frame-malformed" });
     }
     await expect(session.windowsLocalApi("reset" as "close", digest, 500)).rejects.toMatchObject({ code: "frame-malformed" });
     expect(requests).toEqual([]);
+    const requestId = () => {
+      const id = requests.at(-1);
+      if (id === undefined) throw new Error("Missing local API request");
+      return id;
+    };
     for (const operation of ["open", "check", "close"] as const) {
       const reply = session.windowsLocalApi(operation, digest, 500);
       await Promise.resolve();
       expect(queries.at(-1)).toEqual({ operation, digest, deadlineMs: 500 });
       const accepted = operation !== "check";
-      peer.send({ jsonrpc: "2.0", id: requests.at(-1)!, result: { accepted } });
+      peer.send({ jsonrpc: "2.0", id: requestId(), result: { accepted } });
       await expect(reply).resolves.toBe(accepted);
     }
     const invalid = session.windowsLocalApi("open", digest, 500);
     await Promise.resolve();
-    peer.send({ jsonrpc: "2.0", id: requests.at(-1)!, result: { accepted: true, extra: true } });
+    peer.send({ jsonrpc: "2.0", id: requestId(), result: { accepted: true, extra: true } });
     await expect(invalid).rejects.toMatchObject({ code: "frame-malformed" });
     session.close();
   });
