@@ -684,9 +684,10 @@ succeeds. A PowerShell command that runs in its MXC container is judged from its
 text and started once; PowerShell does not parse it first. The container is the
 boundary, so a text that PowerShell cannot parse fails inside it. Only the exact
 form that starts a bundled script gets that script's extra access, read from the
-same text. If the container plan was replaced after the judgment, the command is
-refused. A command for the host is still parsed in a confined invocation before
-its card. That parser response has a separate 1 MiB byte limit; truncation or an
+same text. If the shell route changed after the judgment, the command is judged
+again before anything starts; an MCP server or plugin worker that comes or goes
+changes no shell route. A command for the host is still parsed in a confined
+invocation before its card. That parser response has a separate 1 MiB byte limit; truncation or an
 oversized response is a parser failure, never a partial proof. Native preflight
 is deferred on unpinned paths. A pinned path retains the original full-text
 literal-evaluation exact exception.

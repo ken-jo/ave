@@ -118,6 +118,7 @@ import { MAX_TIMER_DELAY_MS, TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeo
 import { offerWindowsInstallationAdoption } from "../../shared/verified-executable.js";
 import { unattendedGitPartContext, BashTool, parsePowerShellAstBeforeCard, PowerShellTool } from "../shell-tools.js";
 import * as unattendedGit from "../unattended-git.js";
+import { ConversationShellRouteChangedError } from "../../permissions/host-shell-execution-plan-issuance.js";
 import type { UnattendedGitStep } from "../../work-board/workflow/repository-remote.js";
 import { runWithAgentObservationInvocation, runWithAgentObservationTurn } from "../agent-observation-context.js";
 import { setAgentTerminalObservationSink, type AgentTerminalObservationSink } from "../agent-terminal-observation.js";
@@ -153,9 +154,13 @@ import {
   __resetSandboxRequestedAtBootForTest,
   __resetWindowsSandboxSubstrateForTest,
   getHostShellExecutionPlan,
+  markMcpServerWrapped,
+  markPluginWorkerWrapped,
   setActiveSandboxCapability,
   setShellSandboxRequestedAtBoot,
   setWindowsSandboxSubstrate,
+  unmarkMcpServerWrapped,
+  unmarkPluginWorkerWrapped,
 } from "../../permissions/sandbox-capability.js";
 import {
   mxcShellCapability,
@@ -534,7 +539,7 @@ describe("builtin shell — Windows MXC containers", () => {
     },
   );
 
-  it("refuses a prepared command when the container route ends before native spawn", async () => {
+  it("has a prepared command judged again when the container route ends before native spawn", async () => {
     bootMxcShells();
     const prepare = mxcLaunchMock.prepare.getMockImplementation();
     if (!prepare) throw new Error("Container preparation fixture is unavailable");
@@ -543,21 +548,79 @@ describe("builtin shell — Windows MXC containers", () => {
       endMxcRoute();
       return launch;
     });
-    const result = await executePowerShell(context("route-ended-before-spawn"));
-    expect(result.isError).toBe(true);
+    await expect(executePowerShell(context("route-ended-before-spawn"))).rejects.toThrow(ConversationShellRouteChangedError);
     expect(mxcLaunchMock.prepare).toHaveBeenCalledOnce();
     expect(childProcessMock.spawn.mock.calls.some(([file]) => file === WXC_EXEC)).toBe(false);
     expect(mxcLaunchMock.release).toHaveBeenCalledOnce();
   });
 
-  it("refuses a command whose container plan was replaced after it was judged", async () => {
+  it("runs an approved command although an isolated MCP server answered while its card was open", async () => {
+    bootMxcShells();
+    const judged = context("server-answered-during-card");
+    const server = markMcpServerWrapped("card-server");
+    try {
+      const result = await executePowerShell(judged);
+      expect(result, result.output).toMatchObject({ isError: false, metadata: { sandboxed: true } });
+    } finally { unmarkMcpServerWrapped("card-server", server); }
+  });
+
+  const twoParts = { runBegan: undefined, addressRule: async () => "allow" as const,
+    line: { kind: "and" as const, left: { kind: "isolated" as const, text: "git status" }, right: { kind: "isolated" as const, text: "git log" } } };
+  const commandLaunches = () => childProcessMock.spawn.mock.calls.filter(([file]) => file === WXC_EXEC).length;
+  /** Something happens after the first part of a git line has run. */
+  const afterFirstPart = (happen: () => void): void => {
+    childProcessMock.spawn.mockImplementationOnce(() => { happen(); return fakeChild(`${CONTAINER_OUTPUT}\n`, 0); });
+  };
+
+  it("runs the second part of a git line although a plugin worker ended after the first", async () => {
+    bootMxcShells();
+    markPluginWorkerWrapped("line-plugin", "line-worker");
+    try {
+      const judged = context("worker-ended-between-parts");
+      afterFirstPart(() => unmarkPluginWorkerWrapped("line-plugin", "line-worker"));
+      const result = await executePowerShell({ ...judged, unattendedGit: twoParts }, "git status; git log");
+      expect(result, result.output).toMatchObject({ isError: false });
+      expect(commandLaunches()).toBe(2);
+    } finally { unmarkPluginWorkerWrapped("line-plugin", "line-worker"); }
+  });
+
+  it("has a command judged again when the shell route changed after it was judged", async () => {
     bootMxcShells();
     const judged = context("replaced-container-plan");
-    bootMxcShells();
-    const result = await executePowerShell(judged);
-    expect(result).toMatchObject({ isError: true, metadata: UNAVAILABLE });
-    expect(result.output).toBe("PowerShell spawn failed: container shell route is no longer available");
+    endMxcRoute();
+    await expect(executePowerShell(judged)).rejects.toThrow(ConversationShellRouteChangedError);
+    await expect(executePowerShell({ ...judged, unattendedGit: twoParts }, "git status; git log")).rejects.toThrow(ConversationShellRouteChangedError);
     expect(sandboxHomeMock.onCreate).not.toHaveBeenCalled();
+    expect(childProcessMock.spawn).not.toHaveBeenCalled();
+  });
+
+  it("stops a git line whose shell route changed after its first part, so that no part runs twice", async () => {
+    bootMxcShells();
+    const judged = context("route-changed-between-parts");
+    afterFirstPart(endMxcRoute);
+    const result = await executePowerShell({ ...judged, unattendedGit: twoParts }, "git status; git log");
+    expect(result).toMatchObject({ isError: true });
+    expect(result.output).toContain("Conversation shell route changed before execution.");
+    expect(commandLaunches()).toBe(1);
+  });
+
+  it.each(["drive look-up", "cancelled start"] as const)("leaves a command a not-run row after a failed %s", async (failure) => {
+    bootMxcShells();
+    const finish = vi.fn(), cancel = new AbortController();
+    const derive = sandboxWriteJail.deriveSandboxWritePaths;
+    vi.spyOn(sandboxWriteJail, "deriveSandboxWritePaths").mockImplementation((...args) => {
+      if (failure === "drive look-up") throw new Error("drive unavailable");
+      cancel.abort();
+      return derive(...args);
+    });
+    setAgentTerminalObservationSink({ start: () => ({ signal: new AbortController().signal, write: vi.fn(), finish, bindEgress: vi.fn(), releaseHeldOutput: vi.fn(), revoke: vi.fn() }),
+      egress: vi.fn(), releaseSessions: vi.fn() });
+    const identity = { sessionId: "failed-start", turnId: "failed-start-turn", toolUseId: "failed-start-command" };
+    const run = runWithAgentObservationTurn(identity, () => runWithAgentObservationInvocation({ ...identity, commandRoute: { kind: "contained", backend: "process-container" } },
+      () => executePowerShell({ ...context(identity.toolUseId), abortSignal: cancel.signal })));
+    if (failure === "drive look-up") expect(await run).toMatchObject({ output: "PowerShell spawn failed: drive unavailable", isError: true, metadata: UNAVAILABLE });
+    else await expect(run).rejects.toThrow();
+    expect(finish).toHaveBeenCalledExactlyOnceWith({ kind: "not-run", reason: failure === "drive look-up" ? "container-refused" : "cancelled-before-start" });
     expect(childProcessMock.spawn).not.toHaveBeenCalled();
   });
 
@@ -711,10 +774,11 @@ describe("builtin shell — Windows MXC containers", () => {
     const identity = { sessionId: "observed-shell", turnId: "observed-turn", toolUseId: "ps-observed" };
     const cwd = realpathSync(mkdtempSync(join(tmpdir(), "ave-mxc-observed-")));
     try {
-      const result = await runWithAgentObservationTurn(identity, () => runWithAgentObservationInvocation({ ...identity, commandRoute: { kind: "contained", backend: "process-container" } },
+      const run = runWithAgentObservationTurn(identity, () => runWithAgentObservationInvocation({ ...identity, commandRoute: { kind: "contained", backend: "process-container" } },
         () => executePowerShell(
           { ...context(identity.toolUseId), cwd, metadata: { ...context(identity.toolUseId).metadata, sessionId: identity.sessionId } })));
-      expect(result.isError).toBe(refused);
+      if (refused) await expect(run).rejects.toThrow(ConversationShellRouteChangedError);
+      else expect((await run).isError).toBe(false);
       expect(mxcLaunchMock.prepare).toHaveBeenCalledOnce();
       expect(start).toHaveBeenCalledExactlyOnceWith(identity, expect.objectContaining({ kind: "shell", command: "Write-Output hi", cwd,
         sandbox: { mode: "isolated", detail: "filesystem/process confinement" },

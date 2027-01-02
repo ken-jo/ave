@@ -1,31 +1,32 @@
 import type { ConversationShellRouteSelection } from "./conversation-shell-route-store.js";
 import type { HostShellExecutionPlan } from "./host-shell-execution-plan.js";
 
-// Plans the host's live provider issued, with the capability generation they were issued under. A leaf module so
+// Plans the host's live provider issued, with the capability generation and the shell route they were issued under. A leaf module so
 // startup proof and spawn admission read the same registry without importing sandbox-capability.
 const issuedPlans = new WeakMap<HostShellExecutionPlan, {
   generation: string;
+  shellRoute: string;
   conversationRoute?: ConversationShellRouteSelection;
 }>();
-let currentGeneration: (() => string) | undefined;
+let currentShellRoute: (() => string) | undefined;
 
-// sandbox-capability claims the only recorder when it loads and binds its generation counter; nothing else can issue.
+// sandbox-capability claims the only recorder when it loads and binds its shell route; nothing else can issue.
 export function claimHostShellExecutionPlanIssuer(
-  generation: () => string,
-): (plan: HostShellExecutionPlan, issuedGeneration: string, conversationRoute?: ConversationShellRouteSelection) => void {
-  if (currentGeneration !== undefined) throw new Error("The host shell execution plan issuer is already claimed.");
-  currentGeneration = generation;
-  return (plan, generation, conversationRoute) => { issuedPlans.set(plan, { generation, conversationRoute }); };
+  shellRoute: () => string,
+): (plan: HostShellExecutionPlan, generation: string, issuedShellRoute: string, conversationRoute?: ConversationShellRouteSelection) => void {
+  if (currentShellRoute !== undefined) throw new Error("The host shell execution plan issuer is already claimed.");
+  currentShellRoute = shellRoute;
+  return (plan, generation, issuedShellRoute, conversationRoute) => { issuedPlans.set(plan, { generation, shellRoute: issuedShellRoute, conversationRoute }); };
 }
 
 export function issuedHostShellExecutionPlanGeneration(plan: unknown): string | undefined {
   return typeof plan === "object" && plan !== null ? issuedPlans.get(plan as HostShellExecutionPlan)?.generation : undefined;
 }
 
-// Issued under the capability generation that is live now; a stale plan proves nothing.
+// Issued for the shell route that is live now; a stale plan proves nothing. An MCP server or plugin worker that comes or goes replaces no shell plan.
 export function isCurrentIssuedHostShellExecutionPlan(plan: unknown): boolean {
-  const generation = issuedHostShellExecutionPlanGeneration(plan);
-  return generation !== undefined && generation === currentGeneration?.();
+  const issued = typeof plan === "object" && plan !== null ? issuedPlans.get(plan as HostShellExecutionPlan) : undefined;
+  return issued !== undefined && issued.shellRoute === currentShellRoute?.();
 }
 
 export class ConversationShellRouteChangedError extends Error {

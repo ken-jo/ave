@@ -18,7 +18,7 @@ import { PermissionManager } from "../permission-manager.js";
 import { decidePermission } from "../decision-pipeline.js";
 import { buildHostShellExecutionPlan as buildPlan, type HostShellExecutionPlan } from "../host-shell-execution-plan.js";
 import { buildIssuedHostShellExecutionPlan as buildHostShellExecutionPlan } from "../../__tests__/support/issued-host-shell-plan.js";
-import { __issueHostShellExecutionPlanForTest, getSandboxGeneration } from "../sandbox-capability.js";
+import { __issueHostShellExecutionPlanForTest } from "../sandbox-capability.js";
 import { inspectPowerShellCommand, inspectPowerShellPermissionPaths } from "../rules/powershell-exfiltration.js";
 import { powerShellMxcCommandLine } from "../mxc-windows.js";
 
@@ -113,9 +113,9 @@ describe("confined native shell startup decisions", () => {
     expect(check(String.raw`Set-Content -Path ..\outside.txt -Value y`, MXC_PLAN).decision).toBe(check(`Set-Content -Path ${join(root, "outside.txt")} -Value y`, MXC_PLAN).decision);
   });
 
-  it("does not pin a plan issued under a stale capability generation", () => {
+  it("does not pin a plan issued for another shell route", () => {
     const stale = buildPlan({ platform: "win32", requestedSandbox: true, shellSubstrate: "mxc", activeCapability: CAPABILITY });
-    __issueHostShellExecutionPlanForTest(stale, `${getSandboxGeneration()}-stale`);
+    __issueHostShellExecutionPlanForTest(stale, "another shell route");
     expect(isPowerShellStartupPinned("win32", stale)).toBe(false);
     expect(check(WRITES[0], stale)).toMatchObject({ decision: "ask", reasonCode: "shell-approval" });
   });

@@ -3192,6 +3192,7 @@ async function checkedShellResult<T extends ToolExecutionResult>(
     launchRefusal = refusal === undefined ? undefined : { output: refusal, isError: true, metadata: {} };
     return launchRefusal === undefined;
   } : undefined;
+  const notRunReason = (): CommandNotRunReason => signal?.aborted ? "cancelled-before-start" : attempt.plan.sandboxed ? "container-refused" : "denied";
   let result: T | SpawnResult;
   try {
     result = await shellObservations.run(observationScope, () => execute(validateInputs));
@@ -3203,7 +3204,13 @@ async function checkedShellResult<T extends ToolExecutionResult>(
       for (const observation of leases) observation.releaseHeldOutput(false);
       throw error;
     }
-    if (!requiresResultCheck || error instanceof ConversationShellRouteChangedError) throw error;
+    if (error instanceof ConversationShellRouteChangedError) throw error;
+    if (!requiresResultCheck) {
+      if (!observationScope.attemptedObservation && !attempt.disposable) {
+        startShellObservation(attempt.command, attempt.cwd)?.finish({ kind: "not-run", reason: notRunReason() });
+      }
+      throw error;
+    }
     const prefix = identity.dialect === "powershell" ? "PowerShell " : "";
     result = { output: `${prefix}spawn failed: ${errorMessage(error)}`, isError: true, metadata: {} };
   } finally {
@@ -3213,8 +3220,7 @@ async function checkedShellResult<T extends ToolExecutionResult>(
     await inputs.hold?.release();
   }
   if (!observationScope.attemptedObservation && result.isError && !attempt.disposable) {
-    const reason = signal?.aborted ? "cancelled-before-start" : attempt.plan.sandboxed ? "container-refused" : "denied";
-    startShellObservation(attempt.command, attempt.cwd)?.finish({ kind: "not-run", reason });
+    startShellObservation(attempt.command, attempt.cwd)?.finish({ kind: "not-run", reason: notRunReason() });
   }
   const abortedBeforeCheck = signal?.aborted === true;
   const refusal = launchRefusal ?? await verifiedShellOutputRefusal(handle, identity);
@@ -4898,11 +4904,8 @@ export class PowerShellTool extends ZodTool<typeof PowerShellToolInputSchema> {
     if (powerShellProviderVariable(input.command) !== undefined) {
       return notStarted({ output: `PowerShell command blocked: ${POWERSHELL_PROVIDER_VARIABLE_REASON}`, isError: true }, "denied");
     }
-    // Judged from its text before the card. A plan that no longer says so was replaced since then, and the line starts nothing.
-    if (inMxc && !powerShellReadFromText(hostShellPlan)) {
-      if (authorizeShellStart(hostShellPlan) === "route-changed") throw new ConversationShellRouteChangedError();
-      return notStarted(mxcSpawnFailure("container shell route is no longer available"), "container-refused");
-    }
+    // Judged from its text before the card. A plan that no longer says so was for another shell route, so the line is judged again.
+    if (inMxc && !powerShellReadFromText(hostShellPlan)) throw new ConversationShellRouteChangedError();
     if (inMxc && mxcCwdIdentity == null) return notStarted(mxcSpawnFailure("working directory admission is unavailable"), "container-refused");
     let commandAst: PowerShellAstSummary;
     try {
@@ -4988,14 +4991,19 @@ export class PowerShellTool extends ZodTool<typeof PowerShellToolInputSchema> {
       // Namespace-scoped write-jail (owner plugin sandbox root ∪ allowed
       // directories), not the bare cwd. cwd stays readable. A container shell's
       // roots leave out the host temp directory.
-      const writePaths = withLocalityDecision(() => deriveSandboxWritePaths({
-        ...(ctx.ownerPluginSandboxRoot !== undefined
-          ? { ownerPluginSandboxRoot: ctx.ownerPluginSandboxRoot }
-          : {}),
-        allowedDirectories: hostShellPlan.substrate === "mxc"
-          ? containerShellAllowedDirectories(spawnCwd, ctx.extraAllowedDirectories)
-          : [spawnCwd, ...ctx.extraAllowedDirectories],
-      }, sessionId));
+      let writePaths: ReturnType<typeof deriveSandboxWritePaths>;
+      try {
+        writePaths = withLocalityDecision(() => deriveSandboxWritePaths({
+          ...(ctx.ownerPluginSandboxRoot !== undefined
+            ? { ownerPluginSandboxRoot: ctx.ownerPluginSandboxRoot }
+            : {}),
+          allowedDirectories: hostShellPlan.substrate === "mxc"
+            ? containerShellAllowedDirectories(spawnCwd, ctx.extraAllowedDirectories)
+            : [spawnCwd, ...ctx.extraAllowedDirectories],
+        }, sessionId));
+      } catch (error) {
+        return notStarted(mxcSpawnFailure((error as Error).message), "container-refused");
+      }
       const command = runtimeReads.length > 0 ? awaitedHostScriptCommand(input.command, commandAst.commands[0]!) : input.command;
       if (command === null) return notStarted({ output: "PowerShell command blocked: host script runtime has no parser extent", isError: true }, "denied");
       if (isWindowsContainerShell(hostShellPlan)) {
@@ -6146,8 +6154,11 @@ async function spawnPowerShellInMxc(
   modelCommand = command,
   privateRead?: PrivateReadGrant,
 ): Promise<ToolExecutionResult> {
+  // Nothing has started, so a command is judged again; a parse only fails.
+  const routeEnded = "container shell route is no longer available";
   if (detectMxcShellCapability() === undefined) {
-    return mxcSpawnFailure("container shell route is no longer available");
+    if (parserResponse === undefined) throw new ConversationShellRouteChangedError();
+    return mxcSpawnFailure(routeEnded);
   }
   const launchedText = verified?.command ?? command;
   if (parserResponse === undefined) {
@@ -6334,7 +6345,7 @@ async function spawnPowerShellInMxc(
     observation = parserResponse === undefined ? startShellObservation(command, cwd, token) : undefined;
     assertController();
     assertManagedChildProcessAdmissionOpen(MXC_SHELL_LABEL);
-    if (detectMxcShellCapability() === undefined) throw new Error("Container shell route is no longer available");
+    if (detectMxcShellCapability() === undefined) throw parserResponse === undefined ? new ConversationShellRouteChangedError() : new Error(routeEnded);
     const [cmd, ...args] = launch.argv;
     if (cmd === undefined) throw new Error("Container launcher is missing");
     const launcherEnv = buildSafeChildEnv({});
