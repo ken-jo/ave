@@ -1824,6 +1824,58 @@ describe("SessionRepository", () => {
       if (phase === "recover") expect(readFileSync(target, "utf8")).toBe("interrupted");
     });
 
+    it.runIf(process.platform === "win32").each(["replacement", "owner loss", "refused", "inline", "stream"])(
+      "publishes a compact snapshot only through the original writer (%s)", async phase => {
+        const folder = join(dir, "sessions", ".checkpoints", id);
+        mkdirSync(folder, { recursive: true });
+        const path = join(folder, "3.jsonl");
+        const prior = '{"before":true}\n';
+        if (phase !== "stream") writeFileSync(path, prior);
+        const epoch = vi.spyOn(core, "profileEpoch", "get").mockReturnValue(1);
+        const row = phase === "stream" ? { ...first, content: "a".repeat(1024 * 1024) } : first;
+        class Store extends WindowsSessionRepository {
+          protected override async prepareSessionMessagesForDisk(session: string, messages: unknown[]) {
+            const result = await super.prepareSessionMessagesForDisk(session, messages);
+            if (phase === "replacement") {
+              renameSync(path, join(folder, "before.jsonl"));
+              writeFileSync(path, "other");
+            }
+            if (phase === "owner loss") epoch.mockReturnValue(2);
+            return result;
+          }
+        }
+        const store = new Store({ aveDir: dir });
+        const replace = mockSessionWrites().mockImplementation(async (message, grant, _signal, _limit, before, upload) => {
+          before?.();
+          const [kind, sid, root, sessions, session, checkpoints, child, num, old, size, hash, ...body] = message.split("\n");
+          expect(kind).toBe(phase === "stream" ? "snapshot-stream-v1" : "snapshot-v1");
+          expect([sid, root, sessions, checkpoints, child].every(Boolean)).toBe(true);
+          expect([session, num, !!old]).toEqual([id, "3", phase !== "stream"]);
+          const lines = upload ?? body.join("\n");
+          expect(JSON.parse(lines)).toMatchObject(row);
+          expect(size).toBe(String(Buffer.byteLength(lines)));
+          expect(hash).toBe(createHash("sha256").update(lines).digest("base64"));
+          if (phase === "refused") throw new Error("refused");
+          grant();
+          writeFileSync(path, lines);
+          return "C";
+        });
+        try {
+          const result = store.saveCheckpointSnapshot(id, 3, [row]);
+          if (phase === "inline" || phase === "stream") {
+            await result;
+            expect(JSON.parse(readFileSync(path, "utf8"))).toMatchObject(row);
+          } else {
+            await expect(result).rejects.toThrow();
+            expect(readFileSync(path, "utf8")).toBe(phase === "replacement" ? "other" : prior);
+          }
+          expect(replace).toHaveBeenCalledTimes(phase === "replacement" || phase === "owner loss" ? 0 : 1);
+        } finally {
+          store.closeSearchIndex();
+        }
+      },
+    );
+
     it.runIf(process.platform === "win32")("preserves the bound snapshot when the core refuses retirement", async () => {
       const folder = join(dir, "sessions", ".checkpoints", id);
       mkdirSync(folder, { recursive: true });

@@ -746,24 +746,32 @@ export async function applyBoundaryToSession(
     acceptReplay?: () => void,
   ): Promise<void> {
     const sessionId = self.sessionId;
-    self.unusableSummary = undefined;
-    self.compactionHold = undefined;
-    queueMemoryHarvest(self, sessionId, messagesBefore, result.newHistory);
+    const sessions = self.deps.memoryManager.sessions;
+    const owner = sessions.turnOwnerSignal;
+    const compactNum = result.boundary?.compactNum ?? self.compactNum + 1;
     // The rewrite below drops the first request from the transcript; an untitled conversation keeps the title it gave.
     try {
       await self.deps.memoryManager.sessions.keepTranscriptTitle(sessionId, messagesBefore);
     } catch (titleErr) {
       log.warn(`applyBoundaryToSession: conversation title was not kept — ${(titleErr as Error).message}`);
     }
+    abortSignal?.throwIfAborted();
+    owner?.throwIfAborted();
+    try {
+      await sessions.saveCheckpointSnapshot(sessionId, compactNum, messagesBefore);
+    } catch (snapshotErr) {
+      // An unconfirmed writer must never authorize dropping the original rows.
+      // The local store retains its existing best-effort snapshot behavior.
+      if (owner) throw snapshotErr;
+      log.warn(`applyBoundaryToSession: saveCheckpointSnapshot failed — ${(snapshotErr as Error).message}`);
+    }
+    abortSignal?.throwIfAborted();
+    owner?.throwIfAborted();
+    self.unusableSummary = undefined;
+    self.compactionHold = undefined;
+    queueMemoryHarvest(self, sessionId, messagesBefore, result.newHistory);
+    acceptReplay?.();
     if (result.boundary === null) {
-      const compactNum = self.compactNum + 1;
-      try {
-        await self.deps.memoryManager.sessions.saveCheckpointSnapshot(sessionId, compactNum, messagesBefore);
-      } catch (snapshotErr) {
-        log.warn(`applyBoundaryToSession: saveCheckpointSnapshot failed — ${(snapshotErr as Error).message}`);
-      }
-      abortSignal?.throwIfAborted();
-      acceptReplay?.();
       self.compactNum += 1;
       const ownAddresses = carriedOwnAddressMeta(messagesBefore, sessionId);
       let truncated = contentTruncatedHistoryWithContextCarrier({
@@ -830,18 +838,6 @@ export async function applyBoundaryToSession(
       return;
     }
 
-    // Snapshot failure is non-fatal to compaction; branching reports the missing snapshot when used.
-    try {
-      await self.deps.memoryManager.sessions.saveCheckpointSnapshot(
-        sessionId,
-        result.boundary.compactNum,
-        messagesBefore,
-      );
-    } catch (snapshotErr) {
-      log.warn(`applyBoundaryToSession: saveCheckpointSnapshot failed — ${(snapshotErr as Error).message}`);
-    }
-    abortSignal?.throwIfAborted();
-    acceptReplay?.();
     self.compactNum = result.boundary.compactNum;
 
     const preamble = renderBoundaryAsPreamble(result.boundary);

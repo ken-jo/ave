@@ -2191,9 +2191,10 @@ export class SessionRepository {
     const targetPath = join(sessionSnapshotDir, `${compactNum}.jsonl`);
     await withFileLock(targetPath, async () => {
       if (isLargeSessionFile(targetPath)) throw new Error("Cannot replace a large session checkpoint");
+      const publish = this.bindCheckpointSnapshot(sessionId, compactNum, targetPath);
       const prepared = await this.prepareSessionMessagesForDisk(sessionId, messages);
       const lines = prepared.messages.map((m) => JSON.stringify(m)).join("\n") + "\n";
-      await this.writeCheckpointSnapshotLocked(targetPath, lines);
+      await publish(lines);
       const transcript = join(this.sessionsDir, `${sessionId}.jsonl`);
       const owned = this.ownedTranscript(transcript);
       if (owned && owned.size >= LARGE_SESSION_BYTES && this.continuesLargeTranscript(transcript, messages)) {
@@ -2202,11 +2203,11 @@ export class SessionRepository {
       // Release unpublished artifact pins only after durable checkpoint ownership commits.
       const unpublished = this.unpublishedOutputCaptures.get(sessionId);
       for (const id of prepared.keepCaptureIds) unpublished?.delete(id);
-    });
+    }, { createTarget: false });
   }
 
-  protected async writeCheckpointSnapshotLocked(targetPath: string, lines: string): Promise<void> {
-    writeFileSync(targetPath, lines, "utf-8");
+  protected bindCheckpointSnapshot(_id: string, _number: number, path: string): (lines: string) => Promise<void> {
+    return async lines => writeFileSync(path, lines, "utf-8");
   }
 
   loadCheckpointSnapshot(sessionId: string, compactNum: number): unknown[] | null {

@@ -557,6 +557,48 @@ export function bindWindowsSessionDeletion(home: string, sessionId: string) {
   return () => publish(transcript, "", () => message);
 }
 
+/** Capture the complete destination under its lock before preparing any
+ * message artifacts. Only the writer of that generation can publish it. */
+export function bindWindowsCheckpointSnapshot(home: string, id: string, number: number, path: string, writable: () => void) {
+  const authority = bindSessionAuthority(home);
+  if (!authority) return;
+  const epoch = authority.core.profileEpoch;
+  const scope = sessionPublisher(authority, () => {
+    if (epoch === undefined || epoch !== authority.core.profileEpoch) throw new Error("Checkpoint owner changed");
+    writable();
+  });
+  const { seal, publish } = scope;
+  const sessions = join(home, "sessions");
+  const checkpoints = join(sessions, ".checkpoints");
+  const folder = join(checkpoints, id);
+  if (!isValidSessionId(id) || !Number.isSafeInteger(number) || number < 1 || path !== join(folder, `${number}.jsonl`)) {
+    throw new Error("Invalid checkpoint destination");
+  }
+  const destination = () => {
+    scope.current();
+    const parents = checkpointParents(sessions, checkpoints, folder);
+    return [parents[0], id, parents[1], parents[2], number, regularIdentity(path) ?? ""].join("\n");
+  };
+  const expected = destination();
+  return (lines: string) => {
+    const bytes = Buffer.byteLength(lines);
+    const stream = bytes > 1024 * 1024;
+    if (!lines.endsWith("\n")) throw new Error("Invalid checkpoint framing");
+    const header = [stream ? "snapshot-stream-v1" : "snapshot-v1", seal.sid, seal.rootIdentity, expected,
+      bytes, createHash("sha256").update(lines).digest("base64")].join("\n");
+    return publish(path, lines, () => {
+      if (expected !== destination()) throw new Error("Checkpoint changed during preparation");
+      return stream ? header : `${header}\n${lines}`;
+    }, stream);
+  };
+}
+
+function checkpointParents(sessions: string, checkpoints: string, folder: string): string[] {
+  const identities = [sessions, checkpoints, folder].map(path => journalDirectory(path));
+  if (identities.some(item => !item)) throw new Error("Unverified checkpoint identity");
+  return identities;
+}
+
 /** Seal the exact target before any asynchronous metadata write. A retry
  * cannot adopt a different snapshot or an updated recovery record. */
 export function bindWindowsCheckpointRetirement(home: string, sessionId: string, writable: () => void) {
@@ -566,11 +608,7 @@ export function bindWindowsCheckpointRetirement(home: string, sessionId: string,
   const sessions = join(home, "sessions");
   const checkpoints = join(sessions, ".checkpoints");
   const folder = join(checkpoints, sessionId);
-  const parents = () => {
-    const identities = [sessions, checkpoints, folder].map(path => journalDirectory(path));
-    if (identities.some(item => !item)) throw new Error("Unverified checkpoint identity");
-    return identities;
-  };
+  const parents = () => checkpointParents(sessions, checkpoints, folder);
   const publishMarker: ArchiveMarkerWriter = (target, marker) => {
     current();
     const number = marker.compactNum;
