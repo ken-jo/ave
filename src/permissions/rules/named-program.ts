@@ -2,7 +2,7 @@ import { analyzeShell } from "../../shared/shell-analysis.js";
 import { cmdRunText, cmdTextPrograms } from "../../shared/windows-native-command-operands.js";
 import { shellQuote } from "../../lib/shell-resolver.js";
 import { canonicalPowerShellName } from "./powershell-command-policy.js";
-import { decodeLiteralOperand, isEncodedPowerShellParameter } from "./powershell-encoded-command.js";
+import { decodeLiteralOperand, isEncodedPowerShellParameter, powerShellTextPosition } from "./powershell-encoded-command.js";
 import { readCommandLineText } from "./project-work.js";
 import { SHELLS } from "./shell-prefix-values.js";
 
@@ -28,6 +28,8 @@ interface TextReading {
   readonly depth: number;
   /** The commands of a PowerShell text, or undefined where it cannot be read. */
   readonly readPowerShell: (text: string, depth: number) => readonly StartedCommand[] | undefined;
+  /** Reads `powershell "text"` and `-cwa text` too: set for saved rules, as other checks judge such a line by its own words. */
+  readonly bareText?: boolean;
 }
 
 // Commands whose argument is itself the program or the code to run.
@@ -94,14 +96,16 @@ function startedFromWords(name: string, stage: readonly StageWord[], reading: Te
   };
   if (name === "invoke-expression") return args.length === 0 ? [] : [...text(after(/^-c/iu) ?? args)];
   if (name === "powershell" || name === "pwsh") {
-    const flag = args.findIndex((word) => word.known === "fixed" && isEncodedPowerShellParameter(word.text)), command = at(/^[-/]c(?:o[a-z]*)?$/iu);
+    const flag = args.findIndex((word) => word.known === "fixed" && isEncodedPowerShellParameter(word.text)), command = at(reading.bareText ? /^[-/]c(?:o[a-z]*|wa)?$/iu : /^[-/]c(?:o[a-z]*)?$/iu);
     const encoded = flag < 0 || command >= 0 && command < flag ? undefined : args[flag + 1];
     if (encoded) {
       // PowerShell takes no base64 without its padding.
       const decoded = encoded.known === "fixed" && encoded.text.replace(/\s/gu, "").length % 4 === 0 ? decodeLiteralOperand(encoded.text) : null;
       return decoded === null ? [unreadStart(encoded.text)] : [...text([{ known: "fixed", text: decoded }])];
     }
-    const given = command < 0 ? [] : args.slice(command + 1);
+    // Windows PowerShell takes a bare word as the text, pwsh as a file.
+    const bare = reading.bareText && name === "powershell" ? powerShellTextPosition(args.map((word) => word.known === "fixed" ? word.text : "")) : -1;
+    const given = bare >= 0 ? args.slice(bare) : command < 0 ? [] : args.slice(command + 1);
     // `-` stands for the text on standard input.
     return given.length === 0 ? [] : given.length === 1 && given[0]?.text === "-" ? [unreadStart("-")] : [...text(given)];
   }

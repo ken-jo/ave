@@ -1845,8 +1845,8 @@ function namePowerShellStage(words: readonly PsToken[], called: boolean, piped: 
 }
 
 /** The program of a stage whose words another reader took from the line, Bash for one, and the commands it starts. */
-export function nameShownStage(stage: readonly StageWord[], source: string, depth = 0, texts?: ParsedPowerShellCommand[]): NamedStage {
-  return nameStage(stage, { source, depth, readPowerShell: (text, inner) => {
+export function nameShownStage(stage: readonly StageWord[], source: string, depth = 0, texts?: ParsedPowerShellCommand[], bareText = false): NamedStage {
+  return nameStage(stage, { source, depth, bareText, readPowerShell: (text, inner) => {
     const read = parsePowerShellCommand(text);
     texts?.push(read);
     return powerShellStartedCommands(read, inner, `${source}\n${text}`, texts);

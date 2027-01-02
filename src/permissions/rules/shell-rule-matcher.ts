@@ -442,7 +442,7 @@ function startedByOtherShells(shown: readonly ShellRuleCommand[], values: readon
     if (!stages.some((stage) => fits(stage, words))) stages.push(words);
   }
   for (const stage of stages) {
-    const named = nameShownStage(stage, source);
+    const named = nameShownStage(stage, source, 0, undefined, true);
     if (named.kind !== "program") continue;
     if (named.more) found.unread.push({ argv: [undefined], word: stage.find(({ known }) => known === "open")?.written ?? "" });
     for (const { words, unread } of named.started) {

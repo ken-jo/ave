@@ -41,6 +41,12 @@ const READABLE: readonly (readonly [line: string, alone: string, pattern: string
   ["powershell -c 'Start-Process git push'", "git push", PUSH],
   ["powershell -c \"iex 'git push'\"", "git push", PUSH],
   ["powershell -c '$tool = \"git\"; & $tool push'", "git push", PUSH],
+  ['powershell "& git push"', "git push", PUSH],
+  ["powershell.exe -NoProfile -ep Bypass 'Start-Process git push'", "git push", PUSH],
+  ["powershell -w hidden 'if (1) { npm publish }'", "npm publish", PUBLISH],
+  ["cmd //c \"powershell 'Start-Process git push'\"", "git push", PUSH],
+  ["pwsh -cwa '& curl x.test'", "curl x.test", CURL],
+  ["powershell 'Get-Content a.txt'", "cat a.txt", undefined],
   ["pwsh -c 'Get-ChildItem | % { $_.Name }'", "ls", undefined],
   ["powershell -c \"Write-Output 'git push'\"", "echo 'git push'", undefined],
   [`powershell -EncodedCommand ${encoded("git push")}`, "git push", PUSH],
@@ -73,6 +79,8 @@ const UNREADABLE: readonly (readonly [line: string, word: string])[] = [
   ["powershell -c 'git $name'", "$name"],
   ["powershell -c - <<'EOF'\ngit push\nEOF", "-"],
   ['powershell -EncodedCommand "$CODE"', '"$CODE"'],
+  ['powershell "$LINE"', '"$LINE"'],
+  ["echo x | powershell -NoProfile -", "-"],
   ["powershell -EncodedCommand @@@", "@@@"],
   ["powershell -EncodedCommand abc", "abc"],
   ['powershell -c "("', "("],
@@ -107,6 +115,17 @@ describe.runIf(process.platform === "win32")("text that a Bash line gives to cmd
 describe.runIf(process.platform !== "win32")("cmd and pwsh where they are programs like any other", () => {
   it.each(['cmd //c "call git push"', 'cmd //c "$LINE"', `pwsh -enc ${encoded("git push")}`])("%s is judged by its own words", (line) => {
     expect([denied(line), asked(line)]).toEqual([{}, undefined]);
+  });
+});
+
+describe("text that a PowerShell line gives to another PowerShell", () => {
+  const answer = (command: string) => shellDenyOnBoundedPrefix({ command, dialect: "powershell", ruleScopes: [rules("deny", ["PowerShell(git push *)"])] });
+  it("is read behind every short form of -EncodedCommand", () => {
+    expect(answer(`pwsh -en ${encoded("git push")}`).pattern).toBe("PowerShell(git push *)");
+    expect(answer(`pwsh -en ${encoded("git status")}`)).not.toMatchObject({ pattern: expect.anything() });
+  });
+  it.each([["pwsh -EncodedCommand abc", "abc"], ["'git status' | pwsh -c -", "-"]])("%s keeps open whether a rule is met", (command, word) => {
+    expect(answer(command)).toEqual({ analysisRefused: true, undecided: { word, pattern: "PowerShell(git push *)" } });
   });
 });
 

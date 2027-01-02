@@ -7,7 +7,19 @@ const DISPLAY_ENCODED_PARAMETER_RE = /^(?:[-–—―]+|\/)(?:e|ec|en|enc|enco|e
 export function isEncodedPowerShellParameter(value: string): boolean { return DISPLAY_ENCODED_PARAMETER_RE.test(value); }
 
 const DISPLAY_SCRIPT_PARAMETER_RE = /^(?:[-–—―]+|\/)(?:c|co|com|comm|comma|comman|command|commandwithargs|cwa|f|fi|fil|file)(?::.*)?$/i;
-const DISPLAY_VALUE_PARAMETER_RE = /^(?:[-–—―]+|\/)(?:workingdirectory|configurationname|configurationfile|custompipename|executionpolicy|inputformat|outputformat|settingsfile|version|windowstyle)$/i;
+const VALUE_PARAMETERS = ["workingdirectory", "configurationname", "configurationfile", "custompipename", "executionpolicy", "inputformat", "outputformat", "settingsfile", "version", "windowstyle"];
+const DISPLAY_VALUE_PARAMETER_RE = new RegExp(`^(?:[-–—―]+|/)(?:${VALUE_PARAMETERS.join("|")})$`, "i");
+
+/** Where `powershell "text"` has its text: behind the switches and their values, or -1 where a script parameter or nothing stands first. */
+export function powerShellTextPosition(args: readonly string[]): number {
+  for (let index = 0; index < args.length; index += 1) {
+    const word = args[index] ?? "", name = /^(?:[-–—―]+|\/)([a-z]+)$/iu.exec(word)?.[1]?.toLowerCase();
+    if (name === undefined) return index;
+    if (isEncodedPowerShellParameter(word) || DISPLAY_SCRIPT_PARAMETER_RE.test(word)) return -1;
+    if (name === "ep" || name === "wd" || VALUE_PARAMETERS.some((value) => value.startsWith(name))) index += 1;
+  }
+  return -1;
+}
 
 // Reject the complement of the positive literal alphabet before reading option prefixes.
 const UNPROVEN_ARGUMENT_CHARACTER_RE = /[^\p{L}\p{N}\p{P}\p{S} ]/u;
