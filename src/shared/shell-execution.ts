@@ -129,8 +129,11 @@ export function withHostCdFaults(facts: ShellExecutionFacts | undefined, route: 
   return { ...(facts ?? { dialect: "bash", environment: {} }), hostCdFaults: true, ...(route === "host-unasked" ? { hostCdFaultWrites: true as const } : {}) };
 }
 /** A variable's text, or for a loop variable the file pattern whose files it holds; every other write to it ends that. */
+const NO_VARIABLES: ReadonlyMap<string, string | undefined> = new Map();
 class ShellVariables extends Map<string, string | undefined> {
   #patterns: Map<string, readonly ShellWordPart[]> | undefined;
+  /** What the command started with. States are told apart by what they changed, so a large environment costs nothing there. */
+  #inherited: ReadonlyMap<string, string | undefined> = NO_VARIABLES;
   constructor(entries: Iterable<readonly [string, string | undefined]> = []) {
     // The base class would call `set` before the field exists.
     super();
@@ -148,11 +151,33 @@ class ShellVariables extends Map<string, string | undefined> {
   copy(): ShellVariables {
     const copy = new ShellVariables(this);
     if (this.#patterns) copy.#patterns = new Map(this.#patterns);
+    copy.#inherited = this.#inherited;
     return copy;
   }
-  key(): unknown[] { return [[...this].sort(), [...this.#patterns ?? []]]; }
+  asInherited(): void { this.#inherited = new Map(this); }
+  key(): unknown[] {
+    const changed = [...this].filter(([name, value]) => !this.#inherited.has(name) || this.#inherited.get(name) !== value).sort();
+    return [changed, [...this.#inherited.keys()].filter((name) => !this.has(name)), [...this.#patterns ?? []]];
+  }
+}
+/** What is left to spend on reading the line. Every state of one reading holds the same object. */
+interface ReadingWork { left: number }
+/**
+ * Bounds one reading of a line. A unit is about one character compared or written; the other costs are set against it by time.
+ * A plain install script of 500 lines uses 5.7 million units, and the longest variable text seen in real scripts has 1,700 characters.
+ */
+const READING_WORK_LIMIT = 10_000_000;
+/** Linux takes no longer argument. */
+const EXPANDED_TEXT_LIMIT = 131_072;
+const STEP_WORK = 100;
+const ENTRY_WORK = 4;
+const COMMAND_WORK = 2_500;
+function spend(work: ReadingWork, amount: number): void {
+  work.left -= amount;
+  if (work.left < 0) decline("execution-step limit exceeded");
 }
 interface ShellState {
+  work: ReadingWork;
   cwd: string | null;
   variables: ShellVariables;
   arrays: Map<string, readonly (string | undefined)[] | undefined>;
@@ -195,7 +220,9 @@ export function assertStableShellEnvironmentVariable(
   }
 }
 function stateKey(state: ShellState): string {
-  return JSON.stringify([state.cwd, state.dialect, state.unicodeEscapes, state.prefixAssignmentRhs, state.inputRedirect?.source, state.variables.key(), [...state.arrays].sort(), [...state.exported].sort(), [...state.readonlyVariables].sort(), [...state.unsetVariables].sort(), [...state.functions].map(([name, body]) => [name, body.source]), state.errexit, state.cdFault !== undefined, state.faultWritesOnly, state.removed]);
+  const key = JSON.stringify([state.cwd, state.dialect, state.unicodeEscapes, state.prefixAssignmentRhs, state.inputRedirect?.source, state.variables.key(), [...state.arrays].sort(), [...state.exported].sort(), [...state.readonlyVariables].sort(), [...state.unsetVariables].sort(), [...state.functions].map(([name, body]) => [name, body.source]), state.errexit, state.cdFault !== undefined, state.faultWritesOnly, state.removed]);
+  spend(state.work, key.length);
+  return key;
 }
 /** Commands that put no existing repository, and no link to one, where a removed folder was. */
 const LEAVES_REMOVED_FOLDERS: ReadonlySet<string> = new Set(["rm", "mkdir", "git", "touch", "chmod", "chown", "ls", "cat", "head", "tail", "wc", "grep", "date", "sleep",
@@ -204,6 +231,7 @@ function decline(reason: string, word?: ShellWord): never {
   throw new ShellExecutionError(reason, word?.source.raw);
 }
 function cloneState(state: ShellState): ShellState {
+  spend(state.work, ENTRY_WORK * (state.variables.size + state.arrays.size + state.exported.size + state.functions.size + state.readonlyVariables.size + state.unsetVariables.size));
   return { ...state, variables: state.variables.copy(), arrays: new Map(state.arrays), exported: new Set(state.exported), functions: new Map(state.functions), readonlyVariables: new Set(state.readonlyVariables), unsetVariables: new Set(state.unsetVariables) };
 }
 function standardInputRedirect(redirects: readonly ShellRedirect[], inherited?: ShellRedirect): ShellRedirect | undefined {
@@ -212,6 +240,8 @@ function standardInputRedirect(redirects: readonly ShellRedirect[], inherited?: 
   return input;
 }
 function uniqueResults(results: readonly StateResult[]): StateResult[] {
+  // One way on needs no comparison, and telling states apart reads all of them.
+  if (results.length < 2) return [...results];
   const unique = new Map<string, StateResult>();
   for (const result of results) {
     const state = result.state;
@@ -264,8 +294,9 @@ function inspectShellExecutionInDecision(command: string, cwd: string, facts: Sh
   const guest = facts.guestPosixPaths === true;
   const initialCwd = guest ? typeof facts.guestCwd === "string" && /^\/(?!\/)/u.test(facts.guestCwd) && !facts.guestCwd.includes("\0")
     ? posix.normalize(facts.guestCwd) : null : cwd;
-  const initial: ShellState = { cwd: initialCwd, dialect: "bash", unicodeEscapes: facts.unicodeEscapes, prefixAssignmentRhs: facts.prefixAssignmentRhs, variables: new ShellVariables(Object.entries(facts.environment)), arrays: new Map(), exported: new Set(Object.keys(facts.environment)), functions: new Map(), readonlyVariables: new Set(), unsetVariables: new Set(), backquote: false, fromPipe: false, activeFunctions: [] };
+  const initial: ShellState = { work: { left: READING_WORK_LIMIT }, cwd: initialCwd, dialect: "bash", unicodeEscapes: facts.unicodeEscapes, prefixAssignmentRhs: facts.prefixAssignmentRhs, variables: new ShellVariables(Object.entries(facts.environment)), arrays: new Map(), exported: new Set(Object.keys(facts.environment)), functions: new Map(), readonlyVariables: new Set(), unsetVariables: new Set(), backquote: false, fromPipe: false, activeFunctions: [] };
   initial.variables.set("PWD", initialCwd ?? undefined);
+  initial.variables.asInherited();
   // Filesystem effects cross process scopes; after possible mutation, pre-execution stat cannot prove a later chdir outcome. Keep this flag analysis-local.
   let filesystemMayChange = false;
   // Counts the commands, in any branch or subshell, that could fill a removed folder again; a removal counts only while it stands still.
@@ -289,7 +320,6 @@ function inspectShellExecutionInDecision(command: string, cwd: string, facts: Sh
     const rest = pathRelative(parent, path);
     return rest === "" || !isAbsolute(rest) && rest !== ".." && !rest.startsWith(`..${sep}`);
   };
-  let steps = 0;
   let nextExecutionBoundary = 0;
   const failedCommandRedirects = new WeakMap<ShellExecutionError, CommandRedirectObservation>();
   // A process or function boundary keeps the errexit-suppressing condition context of its caller.
@@ -360,6 +390,8 @@ function inspectShellExecutionInDecision(command: string, cwd: string, facts: Sh
       } else if (part.kind === "pattern") return undefined;
       else decline(part.reason, word);
     }
+    spend(state.work, output.length);
+    if (output.length > EXPANDED_TEXT_LIMIT && word.parts.some((part) => part.kind !== "literal")) decline("execution-step limit exceeded", word);
     return output;
   };
   /** A word that differs from plain text only by a file pattern: its variables are read, its pattern signs stay. */
@@ -371,7 +403,8 @@ function inspectShellExecutionInDecision(command: string, cwd: string, facts: Sh
       if (part.kind === "pattern" || part.kind === "literal") { parts.push(part); continue; }
       const files = patternOf(part);
       if (files) {
-        parts.push(...files.map((file) => file.kind === "pattern" && part.kind === "parameter" && part.quoted ? { ...file, single: true as const } : file));
+        spend(state.work, STEP_WORK * files.length);
+        for (const file of files) parts.push(file.kind === "pattern" && part.kind === "parameter" && part.quoted ? { ...file, single: true as const } : file);
         continue;
       }
       const value = expandWord({ ...word, parts: [part] }, state);
@@ -390,6 +423,7 @@ function inspectShellExecutionInDecision(command: string, cwd: string, facts: Sh
       inspector.word?.(word);
       const elements = state.arrays.get(part.name);
       if (elements && elements.every((value) => value !== undefined && (part.quoted || !/[ \t\n*?\[\]]/.test(value)))) {
+        spend(state.work, elements.reduce((length, value) => length + (value?.length ?? 0) + STEP_WORK, 0));
         return elements.map((value) => literalWord(value!, word.source));
       }
       return [word];
@@ -470,6 +504,7 @@ function inspectShellExecutionInDecision(command: string, cwd: string, facts: Sh
     }
   };
   const inspectNested = (text: string, state: ShellState, depth: number, origin?: ShellWord["source"]): void => {
+    spend(state.work, text.length);
     const key = `${state.dialect}\0${text}`;
     let nested = origin === undefined ? undefined : nestedAnalyses.get(origin)?.get(key);
     if (nested === undefined) {
@@ -588,6 +623,7 @@ function inspectShellExecutionInDecision(command: string, cwd: string, facts: Sh
       const levels = count > BigInt(context.loopDepth) ? context.loopDepth : Number(count);
       breakControl = { kind: "break", levels, boundary: context.boundary };
     }
+    spend(state.work, COMMAND_WORK);
     inspector.command({
       original: node, node: resolvedNode, effective, argv, cwd: commandState.cwd,
       environment: Object.freeze(Object.fromEntries(commandState.variables)), builtin: shellBuiltin,
@@ -829,7 +865,7 @@ function inspectShellExecutionInDecision(command: string, cwd: string, facts: Sh
       : results;
   };
   const walk = (node: ShellStatement, state: ShellState, depth: number, context: ExecutionContext): StateResult[] => {
-    if (++steps > SHELL_ANALYSIS_LIMITS.nodes) decline("execution-step limit exceeded");
+    spend(state.work, STEP_WORK);
     if (depth > SHELL_ANALYSIS_LIMITS.depth) decline("execution analysis depth exceeded");
     try {
     switch (node.kind) {

@@ -2139,7 +2139,7 @@ function readFilePattern(signs: readonly { char: string; sign: boolean }[], powe
     name += sign ? "_" : char;
     const group = sign && char === "[";
     if (group) closer = bracketEnd(start + offset + 1);
-    expression += !sign ? char.replace(/[\\^$.*+?()[\]{}|]/gu, "\\$&") : char === "?" || group && closer >= 0 ? "." : ".*";
+    expression += !sign ? char.replace(/[\\^$.*+?()[\]{}|]/gu, "\\$&") : char === "?" || group && closer >= 0 ? "." : expression.endsWith(".*") ? "" : ".*";
     if (group && closer < 0) closer = lastCloser;
   }
   const pattern = new RegExp(`^${expression}$`, powerShell ? "siu" : "su");
