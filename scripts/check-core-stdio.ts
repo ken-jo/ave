@@ -493,8 +493,7 @@ async function exerciseSessionControl(image: string, sha256: string) {
     assert(ticket);
     assert.equal(await service.remoteTurn("cancel", "1".repeat(64), ticket, initial), null);
     assert.equal(await service.remoteTurn("cancel", digest, ticket, initial), ticket);
-    const first = children[0];
-    assert(first && first.kill("SIGKILL"));
+    assert(children[0]?.kill("SIGKILL"));
     await waitUntil(() => initial.aborted);
     assert(await service.profileRestored());
     const next = service.profileSignal;
