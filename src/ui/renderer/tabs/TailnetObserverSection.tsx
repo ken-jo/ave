@@ -453,26 +453,12 @@ export function TailnetObserverSection({ api, onHostStateChanged }: TailnetObser
           </span>
           <Switch
             checked={draft.pairedSharingEnabled}
-            onCheckedChange={(next: boolean) => patch({ pairedSharingEnabled: next })}
+            onCheckedChange={(next: boolean) => patch({ pairedSharingEnabled: next, controllerEnabled: next })}
             disabled={busy}
             aria-label={t("tailnetObserver.pairedSharingLabel")}
             data-testid="tailnet-observer-paired-sharing"
           />
         </div>
-
-        <div className="flex items-center justify-between gap-4">
-          <span className="min-w-0 text-body-sm font-medium">
-            {t("tailnetObserver.controllerLabel")}
-          </span>
-          <Switch
-            checked={draft.controllerEnabled}
-            onCheckedChange={(next: boolean) => patch({ controllerEnabled: next })}
-            disabled={busy}
-            aria-label={t("tailnetObserver.controllerLabel")}
-            data-testid="tailnet-observer-controller"
-          />
-        </div>
-        <p className="text-micro text-muted-foreground">{t("tailnetObserver.controllerHint")}</p>
 
         <div className="flex items-center justify-between gap-4">
           <span className="min-w-0 text-body-sm font-medium">{t("tailnetObserver.webLabel")}</span>

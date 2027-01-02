@@ -24,6 +24,7 @@ import {
   type TailscaleEnvironment,
 } from "./tailnet-surface-server.js";
 import {
+  isTailnetWatchOnly,
   DEFAULT_TAILNET_OBSERVER_PORT,
   type TailnetGuidedSetupResult,
   type TailnetObserverApplyStatus,
@@ -159,13 +160,13 @@ function guidedErrorCode(err: unknown): string {
   return /^[a-z0-9-]+$/.test(code) ? code : "tailnet-observer-write-failed";
 }
 
-// Guided setup enables paired sharing and web access with identity authorization; remote control remains off until separately chosen.
-function recommendedConfig(port: number): TailnetObserverConfigView {
+// A phone that finishes guided setup can send messages and answer cards. A computer set up while that was off keeps it off until the owner turns it on.
+function recommendedConfig(port: number, file: TailnetObserverConfigFile | null): TailnetObserverConfigView {
   return Object.freeze({
     enabled: true,
     authorization: { kind: "tailnet-identity" as const },
     port,
-    controllerEnabled: false,
+    controllerEnabled: !isTailnetWatchOnly(savedView(file, port)),
     pairedSharingEnabled: true,
     webEnabled: true,
     webOrigin: "",
@@ -316,7 +317,7 @@ export function createTailnetObserverConfigService(
         });
         if (port === null) return guidedFailure("tailnet-guided-setup-port-unavailable");
         await saveAndRestart(
-          proposalToFile(recommendedConfig(port), tailnetWebOriginFor(environment.dnsName)),
+          proposalToFile(recommendedConfig(port, file), tailnetWebOriginFor(environment.dnsName)),
           "guided",
         );
       } catch (err) {

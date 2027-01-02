@@ -11,7 +11,7 @@ type StepStatus = "done" | "current" | "waiting" | "blocked";
 type StepReason =
   | "checking" | "observer-unavailable" | "tailnet-not-ready" | "setup-required" | "web-unavailable"
   | "sharing-unavailable" | "identity" | "create-code" | "enter-code" | "paired"
-  | "own-device" | "await-visit" | "approve" | "no-active-pairing" | "create-share" | "no-devices";
+  | "own-device" | "await-visit" | "approve" | "no-active-pairing" | "create-share" | "share-again" | "no-devices";
 type Step = { readonly status: StepStatus; readonly reason?: StepReason };
 
 /** Summarizes progress for display. Controls use the original host snapshots. */
@@ -27,7 +27,10 @@ export function projectTailnetPairingSteps(input: {
   const pending = pairings.filter(pairing => pairing.state === "pending");
   const active = pairings.filter(pairing => pairing.state === "active");
   const shares = sharing?.shares.filter(share => !isTailnetShareOver(share.expiresAt, now)) ?? [];
-  const sharingCurrentConversation = shares.some(share => share.isCurrentConversation);
+  const currentShares = shares.filter(share => share.isCurrentConversation);
+  const sharingCurrentConversation = currentShares.length > 0;
+  // A share from a setup that let phones only watch. Sharing again replaces it, which helps once this computer lets phones act.
+  const watchOnlyShare = observer?.effective.controllerEnabled === true && currentShares.some(share => share.permission === "observe");
   const hasInvitation = sharing?.invitations.some(invitation => invitation.expiresAt > now) ?? false;
   const done: Step = { status: "done" };
   const setup: Step = origin !== null ? done
@@ -52,7 +55,8 @@ export function projectTailnetPairingSteps(input: {
     : ownDevice ? { status: "done", reason: "own-device" }
     : active.length > 0 ? done
     : { status: "waiting", reason: origin === null ? "web-unavailable" : "await-visit" });
-  const share: Step = sharingStatus ?? (sharingCurrentConversation ? done
+  const share: Step = sharingStatus ?? (watchOnlyShare && active.length > 0 ? { status: "current", reason: "share-again" }
+    : sharingCurrentConversation ? done
     : active.length === 0 ? { status: "waiting", reason: "no-active-pairing" }
     : { status: "current", reason: "create-share" });
   const devices: Step = sharingStatus ?? (active.length > 0 && shares.length > 0 ? done
