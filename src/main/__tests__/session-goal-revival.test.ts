@@ -161,6 +161,38 @@ describe("session goal revival", () => {
     for (const kind of kinds) h.observe({ kind, ...(category ? { failure: { category, summary: "x" } } : {}) } as never);
   };
 
+  it.each([false, true])("defers a locked goal without losing its pending pause (failed turn: %s)", async failed => {
+    const h = harness();
+    await h.goals.set(SESSION, "ship it");
+    if (failed) play(h, ["turn.started", "turn.error"], "network");
+    vi.spyOn(h.goals, "get").mockImplementationOnce(() => { throw new Error("metadata locked"); });
+    await h.settle();
+    expect(h.turns).toHaveLength(0);
+    expect(h.disk.get(SESSION)?.round).toBe(0);
+    await h.settle();
+    expect(h.turns).toHaveLength(failed ? 0 : 1);
+    expect(h.goals.get(SESSION)).toMatchObject(failed
+      ? { status: "paused", pausedBecause: "error", round: 0 }
+      : { status: "running", round: 1 });
+  });
+
+  it("finishes an interrupted turn's pause when the goal becomes readable", async () => {
+    const h = harness();
+    await h.goals.set(SESSION, "ship it");
+    play(h, ["turn.started"]);
+    h.observe({ kind: "turn.completed", interrupted: true });
+    vi.spyOn(h.goals, "get").mockImplementationOnce(() => { throw new Error("metadata locked"); });
+    vi.spyOn(h.goals, "pause").mockRejectedValueOnce(new Error("write still locked"));
+    await h.settle();
+    await h.settle();
+    await h.settle();
+    expect(h.turns).toHaveLength(0);
+    expect(h.goals.get(SESSION)).toMatchObject({ status: "paused", round: 0 });
+    await h.goals.resume(SESSION);
+    await h.revive();
+    expect(h.turns).toHaveLength(1);
+  });
+
   it.each([
     ["an error", "provider", "error"], ["a rejected key", "auth", "error"], ["a usage limit", "rate-limit", "usage-limit"],
   ])("pauses after a continued turn that ends in %s, and keeps its rounds", async (_name, category, pausedBecause) => {

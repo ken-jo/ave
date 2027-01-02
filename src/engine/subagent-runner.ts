@@ -4116,7 +4116,7 @@ export class SubAgentRunner {
       }
     }
 
-    const read = this.deps.subAgentMemoryManager.sessions.readChildResumeMetadata(resumeId);
+    const read = this.deps.subAgentMemoryManager.sessions.readSessionMetadataStrict(resumeId);
     if ("failure" in read) {
       log.warn({ sessionId: resumeId, reason: read.failure }, "Sub-agent resume metadata read failed");
       if (read.failure === "locked" || read.failure === "unreadable") {

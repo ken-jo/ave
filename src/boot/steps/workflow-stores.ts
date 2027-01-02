@@ -81,13 +81,21 @@ export async function setupWorkflowStores(
       messages: liveLoop?.getHistory().getMessages() ?? store.sessions.loadSession(sessionId),
     }, t);
   });
+  // Only confirmed absence may initialize the sidecar cache. A failed read
+  // must abort a read-modify-write and leave the next access free to retry.
+  const loadSidecar = (sessionId: string) => {
+    const read = sessionOwner(sessionId).sessions.readSessionMetadataStrict(sessionId);
+    if ("metadata" in read) return read.metadata;
+    if (read.failure === "missing") return null;
+    throw new Error(`Cannot read session metadata: ${read.failure}`);
+  };
   const sessionTasksStore = new SessionTasksStore({
-    load: (sessionId) => sessionOwner(sessionId).sessions.loadSessionMetadata(sessionId)?.tasks ?? [],
+    load: (sessionId) => loadSidecar(sessionId)?.tasks ?? [],
     save: (sessionId, items) => sessionOwner(sessionId).sessions.saveSessionTasks(sessionId, items),
   });
   // Keep goals and tasks in the same owner-resolved session sidecar.
   const sessionGoalStore = new SessionGoalStore({
-    load: (sessionId) => sessionOwner(sessionId).sessions.loadSessionMetadata(sessionId)?.goal ?? null,
+    load: (sessionId) => loadSidecar(sessionId)?.goal ?? null,
     save: (sessionId, goal) => sessionOwner(sessionId).sessions.saveSessionGoal(sessionId, goal),
   });
   const skillStore = new SkillStore({

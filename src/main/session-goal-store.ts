@@ -17,12 +17,16 @@ export async function stopTurnAndGoal(
   stop: () => boolean,
   settled?: () => Promise<void>,
 ): Promise<boolean> {
-  const running = goals?.get(sessionId)?.status === "running";
-  const admission = running ? activity.beginSessionTransitionAdmission() : null;
+  // Stop must still interrupt and settle the turn if the goal cannot be read
+  // or paused. Keep admission closed until both operations have settled.
+  const admission = goals ? activity.beginSessionTransitionAdmission() : null;
   try {
     const stopped = stop();
-    if (running && stopped) await goals.pause(sessionId);
-    await settled?.();
+    try {
+      if (stopped && goals?.get(sessionId)?.status === "running") await goals.pause(sessionId);
+    } finally {
+      await settled?.();
+    }
     return stopped;
   } finally {
     admission?.release();
