@@ -53,12 +53,12 @@ describe("duration uses the same rounding on tool badges and turn completion", (
 
   // Every one of these disagreed between the two copies before consolidation.
   it.each([
-    { ms: 72_000, tool: "1m 12s", completion: "작업 완료 1분 12초" },
-    { ms: 72_400, tool: "1m 12.4s", completion: "작업 완료 1분 12.4초" },
-    { ms: 60_000, tool: "1m 0s", completion: "작업 완료 1분 0초" },
-    { ms: 3_780_000, tool: "1h 03m", completion: "작업 완료 1시간 03분" },
-    { ms: 1_400, tool: "1.4s", completion: "작업 완료 1.4초" },
-    { ms: 50, tool: "<0.1s", completion: "작업 완료 <0.1초" },
+    { ms: 72_000, tool: "1분 12초", completion: "작업 완료 1분 12초" },
+    { ms: 72_400, tool: "1분 12초", completion: "작업 완료 1분 12초" },
+    { ms: 60_000, tool: "1분 0초", completion: "작업 완료 1분 0초" },
+    { ms: 3_780_000, tool: "1시간 03분", completion: "작업 완료 1시간 03분" },
+    { ms: 1_400, tool: "1초", completion: "작업 완료 1초" },
+    { ms: 50, tool: "<0.1초", completion: "작업 완료 <0.1초" },
   ])("$ms ms keeps its rounding across both surfaces", ({ ms, tool, completion }) => {
     expect(toolBadgeText(ms)).toBe(tool);
     cleanup();

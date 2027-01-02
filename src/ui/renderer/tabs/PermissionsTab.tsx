@@ -24,7 +24,7 @@ import {
   SelectValue,
 } from "../../../components/ui/select.js";
 import type { UserApprovalScope, UserApprovalVerdict } from "../../../shared/permissions-events.js";
-import { EXEC_MODE_OPTIONS } from "../constants.js";
+import { EXEC_MODE_OPTIONS, SOURCE_BADGE } from "../constants.js";
 import { NoticeLiveRegion, NoticeToast } from "../components/StatusBar.js";
 import { useInlineNotice } from "../hooks/use-status-bar.js";
 import {
@@ -1437,7 +1437,7 @@ export function PermissionsTab({
                 </div>
                 <div>
                   <p className="text-tiny text-muted-foreground">{t("permissionsTab.rulesColSource")}</p>
-                  <code className="break-all font-mono">{exactDenyDraft.source}</code>
+                  <span className="break-all">{SOURCE_BADGE[exactDenyDraft.source] ?? exactDenyDraft.source}</span>
                 </div>
               </div>
               <details className="group mt-3 overflow-hidden rounded-md border bg-background">
@@ -1767,7 +1767,7 @@ export function PermissionsTab({
                         {rule.scope === "project" ? t("permissionsTab.scopeProject") : t("permissionsTab.scopeUser")}
                         {rule.projectCwd ? <p className="text-tiny text-muted-foreground">{rule.projectCwd}</p> : null}
                       </td>
-                      <td className="px-3 py-2 text-muted-foreground">{rule.source ?? t("permissionsTab.sourceAll")}</td>
+                      <td className="px-3 py-2 text-muted-foreground">{rule.source ? SOURCE_BADGE[rule.source] ?? rule.source : t("permissionsTab.sourceAll")}</td>
                       <td className="px-3 py-2"><Button type="button" variant="ghost" size="sm" disabled={rulesBusy}
                         onClick={() => void handleRemoveRule(rule)} aria-label={t("permissionsTab.revokeNamedRule", { pattern: rule.pattern })}>
                         {t("permissionsTab.revokeButton")}
@@ -1787,7 +1787,7 @@ export function PermissionsTab({
                         {approval.scope === "session" ? t("permissionsTab.scopeSession") : approval.scope === "run" ? t("permissionsTab.scopeRun") : approval.scope === "global" ? t("permissionsTab.scopeGlobal") : t("permissionsTab.scopePersistent")}
                         <p className="text-tiny text-muted-foreground">{approval.scope === "session" || approval.scope === "run" ? approval.sessionId : approval.scope === "global" ? t("permissionsTab.scopeGlobalTarget") : approval.projectCwd}</p>
                       </td>
-                      <td className="px-3 py-2 text-muted-foreground">{approval.source ?? t("permissionsTab.sourceAll")}</td>
+                      <td className="px-3 py-2 text-muted-foreground">{approval.source ? SOURCE_BADGE[approval.source] ?? approval.source : t("permissionsTab.sourceAll")}</td>
                       <td className="px-3 py-2"><Button type="button" variant="ghost" size="sm" disabled={approvalsBusy}
                         onClick={() => void handleRevokeApproval(approval.key, approval.toolName ?? approval.key.slice(0, 12))}>
                         {t("permissionsTab.revokeButton")}

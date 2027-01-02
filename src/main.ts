@@ -311,7 +311,7 @@ async function main() {
     deleteConversations, isConversationHeldByTurn, setPluginEnabledState, uninstallPluginAndBroadcast,
     previewWorkspaceRootRemoval, removeWorkspaceRoot, startCore,
     maybeStartRemoteA2AReceiverServer, stopRemoteA2AReceiverServer, loadTailnetObserverConfig, createTailnetObserverConfigService,
-    createOwnComputers, createRemoteEnvironments, createRemoteEnvironmentViews, ngrokComputerHost, createTailnetPairedSharingRuntime, watchPairingEnds, createTailnetSharingOwnerService, nudgeTelegramBridgeServer,
+    createOwnComputers, createRemoteEnvironments, createRemoteEnvironmentViews, ngrokComputerHost, createTailnetPairedSharingRuntime, createTailnetSharing, nudgeTelegramBridgeServer,
     stopTelegramBridgeServer, createTelegramConnectionStore, createNetworkOnlineSource, createTelegramConnectionService,
     reconcileTelegramActorKey, startTelegramConnectionActivation, telegramConversationDigest, telegramConversationDigestFor,
   } = await desktop.connections().catch((cause: unknown) => {
@@ -339,42 +339,26 @@ async function main() {
   // owner controls and the Tailnet listener. A failed OS-encrypted setup never
   // falls back to a second runtime or a plaintext identity secret.
   const getCurrentConversationId = () => services.conversationLoop.getSessionId();
-  let tailnetPairedSharingRuntime:
-    | Awaited<ReturnType<typeof createTailnetPairedSharingRuntime>>
-    | undefined;
   let ownComputers: Awaited<ReturnType<typeof createOwnComputers>> | undefined;
   // Before the hooks that createOwnComputers registers: a job that a closing way ends must not make room for one that waits.
   registerShutdownHook("own-computer-jobs", () => ownComputers?.close());
-  let tailnetPairedSharingBootstrapUnavailable = false;
-  let tailnetSharingOwnerService:
-    | ReturnType<typeof createTailnetSharingOwnerService>
-    | undefined;
+  const tailnetSharing = createTailnetSharing({
+    createRuntime: () => createTailnetPairedSharingRuntime({ encryption: desktopSecretEncryption, getCurrentConversationId }),
+    getCurrentConversationId,
+    pairingsEnded: () => services.conversationLoop.permissionManager?.announceEndedConnections(),
+    handOver: async (authorizer) => await ownComputers?.followSharing(authorizer),
+  });
   try {
     const { config: tailnetConfig } = await loadTailnetObserverConfig();
     if (isAppQuitRequested()) return;
-    if (tailnetConfig?.pairedSharingEnabled) {
-      tailnetPairedSharingRuntime = await createTailnetPairedSharingRuntime({
-        encryption: desktopSecretEncryption,
-        getCurrentConversationId,
-      });
-      if (isAppQuitRequested()) return;
-      watchPairingEnds(tailnetPairedSharingRuntime.store, () => services.conversationLoop.permissionManager?.announceEndedConnections());
-      tailnetSharingOwnerService = createTailnetSharingOwnerService({
-        runtime: tailnetPairedSharingRuntime,
-        getCurrentConversationId,
-      });
-    }
+    if (tailnetConfig?.pairedSharingEnabled) await tailnetSharing.start();
   } catch (err) {
-    tailnetPairedSharingBootstrapUnavailable = true;
-    log.error(
-      { err },
-      "tailnet paired sharing failed to initialize; owner controls and listener stay unavailable",
-    );
+    log.error({ err }, "tailnet paired sharing failed to initialize; owner controls and listener stay unavailable");
   }
   if (isAppQuitRequested()) return;
 
   // Without Tailscale it offers the way through the tunnel only. Its own failure takes nothing else down.
-  ownComputers = await createOwnComputers({ authorizer: tailnetPairedSharingRuntime?.authorizer, encryption: desktopSecretEncryption, jobRunner: () => services.getSubAgentRunner?.(), tunnelHost: ngrokComputerHost,
+  ownComputers = await createOwnComputers({ authorizer: tailnetSharing.runtime()?.authorizer, encryption: desktopSecretEncryption, jobRunner: () => services.getSubAgentRunner?.(), tunnelHost: ngrokComputerHost,
     async keepConversation(id, title) {
       const { sessions } = services.memoryManager;
       if (sessions.hasSessionTranscript(id)) return;
@@ -478,10 +462,10 @@ async function main() {
     getAppWindows,
     conversationSurfaceRuntime,
     conversationCommandPort,
-    tailnetSharingOwnerService,
+    tailnetSharing,
     telegramConnectionService,
     createTailnetObserverConfigService({
-      pairedSharingBootstrapFailed: () => tailnetPairedSharingBootstrapUnavailable,
+      sharing: tailnetSharing,
     }),
     ownComputers,
   );
@@ -548,11 +532,13 @@ async function main() {
   // controller capability; it never exposes Local API/A2A or configures Serve.
   try {
     const observer = await core.startTailnetSurface({
-      tailnetPairedSharingRuntime: tailnetPairedSharingBootstrapUnavailable
-        ? null : tailnetPairedSharingRuntime,
-      ownComputers: ownComputers?.receiver,
-      ownComputerJobs: ownComputers?.answerJobs,
-      remoteEnvironment: ownComputers?.remoteEnvironment,
+      // Read at each start of the listener: the person may switch the phone connection off and on in one run.
+      connections: () => ({
+        tailnetPairedSharingRuntime: tailnetSharing.runtime(),
+        ownComputers: ownComputers?.receiver,
+        ownComputerJobs: ownComputers?.answerJobs,
+        remoteEnvironment: ownComputers?.remoteEnvironment,
+      }),
       // An own-device pairing the owner never clicked to approve is still a
       // grant, so it lands in the same audit log every other one does.
       log: (message) => log.info(message),

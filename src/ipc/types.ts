@@ -4,7 +4,7 @@ import type { AppServices } from "../boot/types.js";
 import type { ConversationSurfaceRuntime } from "../engine/conversation-surface-runtime.js";
 import type { ConversationCommandPort, TailnetConversationCommandActor } from "../main/conversation-command-port.js";
 import type { OwnComputers } from "../main/own-computers.js";
-import type { TailnetSharingOwnerService } from "../main/tailnet-sharing-owner-service.js";
+import type { TailnetSharing } from "../main/tailnet-sharing-host.js";
 import type { TelegramConnectionService } from "../main/telegram-connection-service.js";
 import type { TailnetObserverConfigService } from "../main/tailnet-observer-config-service.js";
 
@@ -16,7 +16,7 @@ export type IpcDeps = AppServices & {
   // Production surfaces share one command entrypoint; only focused domain tests may omit it.
   conversationCommandPort?: ConversationCommandPort;
   // The pairing/share facade exists only when its immutable boot gate is enabled.
-  tailnetSharingOwnerService?: TailnetSharingOwnerService;
+  tailnetSharing?: Pick<TailnetSharing, "owner" | "subscribe">;
   ownComputers?: OwnComputers;
   /** Set for the conversations of a paired computer: a message there needs this user's authority. */
   remoteUser?: TailnetConversationCommandActor;
