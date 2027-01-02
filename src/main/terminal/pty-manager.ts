@@ -9,6 +9,7 @@ import { accessSync, constants, realpathSync, statSync } from "node:fs";
 import { basename, isAbsolute } from "node:path";
 import type { IPty } from "node-pty";
 import { createLogger } from "../../lib/logger.js";
+import { launchSearchPath } from "../program-search-path.js";
 import { buildUserTerminalEnv } from "../../tools/safe-env.js";
 import { canonicalizePathForMatch } from "../../permissions/sensitive-paths.js";
 import { errorMessage } from "../../shared/error-message.js";
@@ -384,7 +385,7 @@ async function spawnManualTerminal(options: SpawnTerminalOptions, owner: Termina
     if (!statSync(launch.command).isFile()) throw new Error("terminal interpreter is not a file");
     accessSync(launch.command, process.platform === "win32" ? constants.F_OK : constants.X_OK);
     // The user's own shell inherits the application's environment (ZDOTDIR included), not the agent allowlist.
-    integration = prepareHostShellIntegration(launch, buildUserTerminalEnv({ TERM: "xterm-256color", COLORTERM: "truecolor" }));
+    integration = prepareHostShellIntegration(launch, buildUserTerminalEnv({ TERM: "xterm-256color", COLORTERM: "truecolor", ...launchSearchPath() }));
     const native = await loadPty();
     owner.abort.signal.throwIfAborted();
     pty = native.spawn(integration.command, integration.args, {
