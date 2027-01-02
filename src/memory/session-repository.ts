@@ -1351,6 +1351,11 @@ export class SessionRepository {
     await withFileLock(targetPath, () => this.saveSessionLocked(sessionId, targetPath, messages.slice(), undefined, hint), { createTarget: false });
   }
 
+  /** A store without a separate runtime has no additional turn lifetime. */
+  get turnOwnerSignal(): AbortSignal | undefined {
+    return undefined;
+  }
+
   /** True once for each stretch in which this conversation's saves fail. Only a store with a core of its own reports it. */
   claimUnsavedNotice(_sessionId: string): boolean {
     return false;

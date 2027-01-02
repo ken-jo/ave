@@ -32,6 +32,7 @@ import { openWindowsConfigurationHandles, windowsConfigurationDirectoryEntries, 
 const OWNERSHIP_KEY = Symbol.for("ave.configuration-ownership");
 interface ConfigurationOwnership {
   owner: { hasSingleInstanceLock(): boolean; hasProfileReader?(): boolean } | undefined;
+  turnScope?: AbortController;
   busyHomes: Map<string, number>;
   queues: Map<string, SerialQueue>;
 }
@@ -48,8 +49,12 @@ export class AveHomeConfigurationNotOwnerError extends Error {
 }
 
 export function setAveHomeConfigurationOwner(owner: ConfigurationOwnership["owner"]): void {
-  if (ownership.owner !== owner) revokeWindowsConfigurationRenames();
+  if (ownership.owner === owner) return;
+  revokeWindowsConfigurationRenames();
+  const prior = ownership.turnScope;
+  ownership.turnScope = undefined;
   ownership.owner = owner;
+  prior?.abort(new AveHomeConfigurationNotOwnerError());
 }
 
 export function isAveHomeConfigurationOwner(): boolean {
@@ -276,6 +281,21 @@ export async function withRestoredSessionOwner<T>(home: string, id: string, run:
       return run();
     }
   });
+}
+
+/** Main, side and child conversations all use the primary profile's runtime.
+ * No selected owner is different from an owner still entering or restoring. */
+export function windowsTurnOwnerSignal(): AbortSignal | undefined {
+  const core = windowsQueryCore();
+  if (!core) return;
+  try {
+    const scope = bindSessionAuthority(aveHome());
+    if (scope?.core === core) {
+      const lifetime = ownership.turnScope ??= new AbortController();
+      return AbortSignal.any([core.profileSignal, lifetime.signal]);
+    }
+  } catch { /* Refuse this turn without waiting for a replacement. */ }
+  return AbortSignal.abort(new Error("Profile owner unavailable"));
 }
 
 /** Whether the Rust core is the only writer of this home's conversations. */

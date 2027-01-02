@@ -7,6 +7,7 @@ import type { CoreWindowsQueryParams } from "../../core-protocol/messages.js";
 import { recordCoreTransport } from "../../lib/core-lifecycle.js";
 import { readDevelopmentOnlyEnvVar } from "../../shared/development-env-policy.js";
 import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
+import { HostExitAbortError } from "../../shared/host-exit-abort.js";
 import type { CoreProcess } from "../core-process.js";
 import { getHostResources } from "../host-resources.js";
 
@@ -45,11 +46,28 @@ export class WindowsQueryCore {
   constructor(private readonly binary: string, private readonly digest: string, private readonly home?: string, private readonly shared = false) {}
 
   #profileEpoch?: number;
+  #profileLifetime?: AbortController;
   #resumeFailed = false;
   #restoring?: Promise<boolean>;
   get profileEpoch(): number | undefined { return this.#profileEpoch; }
   get ownsProfile(): boolean {
     return !this.#closed && this.#profileEpoch !== undefined && this.#core?.state === "ready" && this.#core.epoch === this.#profileEpoch;
+  }
+
+  // A replacement transport alone does not own the profile. Both new and
+  // resumed profiles get a fresh lifetime only after confirmation returns.
+  get profileSignal(): AbortSignal {
+    return this.ownsProfile && this.#profileLifetime
+      ? this.#profileLifetime.signal
+      : AbortSignal.abort(new Error("Profile owner unavailable"));
+  }
+
+  #confirmProfile(core: CoreProcess, epoch: number): void {
+    if (this.#closed || this.#core !== core || core.state !== "ready" || core.epoch !== epoch) {
+      throw new Error("Profile owner lost");
+    }
+    this.#profileEpoch = epoch;
+    this.#profileLifetime = new AbortController();
   }
 
   async acquireProfile(attachReader: () => void): Promise<void> {
@@ -60,8 +78,7 @@ export class WindowsQueryCore {
     await core.windowsProfile(epoch, "reserve");
     attachReader();
     await core.windowsProfile(epoch, "confirm");
-    this.#profileEpoch = epoch;
-    if (!this.ownsProfile) throw new Error("Profile owner lost");
+    this.#confirmProfile(core, epoch);
   }
 
   // The host's read guard outlives the core, so no other client can have written
@@ -81,7 +98,7 @@ export class WindowsQueryCore {
         }
       }
       await core.windowsProfile(epoch, "confirm");
-      this.#profileEpoch = epoch;
+      this.#confirmProfile(core, epoch);
     } catch {
       // Another loss brings another replacement, which tries again.
       this.#resumeFailed = core.state === "ready" && core.epoch === epoch;
@@ -168,7 +185,12 @@ export class WindowsQueryCore {
       (file, args, options) => withVerifiedWindowsExecutable(file, this.digest, path =>
         spawn(path, args, { ...options, cwd: dirname(path), shell: false })),
       this.home && Buffer.from(this.home, "utf16le").toString("hex"), this.shared, () => { void this.#resume(core); },
-      (event, epoch) => recordCoreTransport(event, epoch, this.shared));
+      (event, epoch) => {
+        if ((event === "lost" || event === "timeout") && epoch === this.#profileEpoch) {
+          this.#profileLifetime?.abort(new Error("Profile owner lost"));
+        }
+        recordCoreTransport(event, epoch, this.shared);
+      });
     this.#core = core;
     await core.start();
     return core;
@@ -304,6 +326,7 @@ export class WindowsQueryCore {
 
   shutdown(): Promise<void> | undefined {
     this.#closed = true;
+    this.#profileLifetime?.abort(new HostExitAbortError());
     return this.#core?.shutdown();
   }
 }

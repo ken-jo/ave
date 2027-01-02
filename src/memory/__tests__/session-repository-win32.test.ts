@@ -249,6 +249,26 @@ describe("SessionRepository", () => {
       vi.unstubAllEnvs();
     });
 
+    it.runIf(process.platform === "win32")("binds a turn to the confirmed profile and the exact host that admitted it", () => {
+      const firstOwner = new AbortController();
+      const replacement = new AbortController();
+      const signal = vi.spyOn(core, "profileSignal", "get").mockReturnValue(firstOwner.signal);
+      const active = repository.turnOwnerSignal;
+      expect(active?.aborted).toBe(false);
+      firstOwner.abort();
+      expect(active?.aborted).toBe(true);
+      vi.spyOn(core, "ownsProfile", "get").mockReturnValue(false);
+      signal.mockReturnValue(replacement.signal);
+      expect(repository.turnOwnerSignal?.aborted).toBe(true);
+      vi.spyOn(core, "ownsProfile", "get").mockReturnValue(true);
+      const next = repository.turnOwnerSignal;
+      expect(next?.aborted).toBe(false);
+      setAveHomeConfigurationOwner(undefined);
+      expect(next?.aborted).toBe(true);
+      expect(repository.turnOwnerSignal?.aborted).toBe(true);
+      expect(replacement.signal.aborted).toBe(false);
+    });
+
     it.runIf(process.platform === "win32")("checks the complete catalog and binds the shared ranking to its owner", async () => {
       const ids = ["a", "b", "c"].map(c => `${c.repeat(8)}-1111-2222-3333-444444444444`);
       const rows = ids.map(leaf => {

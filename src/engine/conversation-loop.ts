@@ -1337,6 +1337,11 @@ export class ConversationLoop {
     if (this.projectWorkRevoked) {
       return { text: "", toolCalls: [], route: "general", stopReason: "interrupted", projectWorkRevoked: true };
     }
+    // Bind before policy admission. A replacement can accept the next turn,
+    // but cannot inherit this turn's approval, tool calls or provider stream.
+    const owner = this.deps.memoryManager.sessions?.turnOwnerSignal;
+    if (owner?.aborted) return { text: "", toolCalls: [], route: "general", stopReason: "interrupted" };
+    if (owner) abortSignal = abortSignal ? AbortSignal.any([abortSignal, owner]) : owner;
     const sessionEpoch = this.sessionEpoch;
     const runWithPolicy = () => turnExtensionPolicyContext.run(
       resolveTurnExtensionPolicy(options?.remoteControllerAuthority, this.deps.headless === true, {

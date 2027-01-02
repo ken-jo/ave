@@ -182,19 +182,27 @@ describe("private core lifetime", () => {
       owner.replaceConfiguration("message", () => {}, new AbortController().signal, limit);
     try {
       expect(await owner.profileRestored()).toBe(false);
-      await owner.acquireProfile(() => {});
+      expect(owner.profileSignal.aborted).toBe(true);
+      await owner.acquireProfile(() => expect(owner.profileSignal.aborted).toBe(true));
+      const activeTurn = owner.profileSignal;
+      expect(activeTurn.aborted).toBe(false);
       await expect(save()).resolves.toBe("C");
       children[0].exit(1);
+      expect(activeTurn.aborted).toBe(true);
       expect(owner.ownsProfile).toBe(false);
       await setImmediate();
       // A replacement that does not hold the profile yet gets no write.
       expect(children).toHaveLength(2);
+      expect(owner.profileSignal.aborted).toBe(true);
       await expect(save()).rejects.toThrow("owner changed");
       expect(children[1].methods).not.toContain("core/windowsConfiguration");
       const recovery = owner.profileRestored();
       expect(owner.profileRestored()).toBe(recovery);
       expect(await recovery).toBe(true);
       expect(owner.profileEpoch).toBe(2);
+      expect(owner.profileSignal).not.toBe(activeTurn);
+      expect(owner.profileSignal.aborted).toBe(false);
+      expect(activeTurn.aborted).toBe(true);
       await expect(save(() => performance.now() + 5000)).resolves.toBe("C");
       expect(children[1].methods.filter(method => method === "core/windowsProfile")).toHaveLength(4);
       // The person's session is only given up when restarts themselves run out.
@@ -202,7 +210,23 @@ describe("private core lifetime", () => {
         children[i].exit(1);
         await setImmediate();
         expect(await owner.profileRestored()).toBe(i < 3);
+        expect(owner.profileSignal.aborted).toBe(i === 3);
       }
+    } finally {
+      await owner.shutdown();
+      verified.launch = undefined;
+    }
+  });
+
+  it("marks a normal shutdown separately from a lost profile", async () => {
+    const owner = new WindowsQueryCore(process.execPath, "", "C:\\test");
+    verified.launch = fixture(false, true).launch;
+    try {
+      await owner.acquireProfile(() => {});
+      const active = owner.profileSignal;
+      await owner.shutdown();
+      expect(active.reason).toMatchObject({ name: "HostExitAbortError" });
+      expect(owner.profileSignal.aborted).toBe(true);
     } finally {
       await owner.shutdown();
       verified.launch = undefined;
