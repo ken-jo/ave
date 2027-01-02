@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { seedableSettingsFile } from "../../__tests__/support/settings-file.js";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -37,7 +38,7 @@ describe("removed workspace mode settings", () => {
   });
 
   it.each(["chat", "work", "action"])("removes the saved %s value on disk once and preserves other preferences", async (appMode) => {
-    const settingsPath = join(userDataPath, "ave-settings.json");
+    const settingsPath = seedableSettingsFile();
     const current = new SettingsService({ encryption, userDataPath }).getAll();
     const saved = {
       ...current,
@@ -72,7 +73,7 @@ describe("removed workspace mode settings", () => {
     expect(service.get("system")).not.toHaveProperty("appMode");
     expect(service.getAll().appliedMigrations).toContain(REMOVAL_MIGRATION);
     await service.patch({ system: { appMode: "action", closeBehavior: "quit" } } as never);
-    const onDisk = JSON.parse(readFileSync(join(userDataPath, "ave-settings.json"), "utf-8"));
+    const onDisk = JSON.parse(readFileSync(seedableSettingsFile(), "utf-8"));
     expect(onDisk.system).not.toHaveProperty("appMode");
     expect(onDisk.system.closeBehavior).toBe("quit");
   });

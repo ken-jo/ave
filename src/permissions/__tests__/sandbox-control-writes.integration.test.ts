@@ -3,7 +3,6 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync,
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { settingsFilePath } from "../../data/settings-store.js";
 import { shellQuote } from "../../lib/shell-resolver.js";
 import { getLocale, setLocale } from "../../i18n/index.js";
 import { initializeRequiredPosixShell, runNativePosixShell, shouldSkipNativeSandboxTests } from "../../__tests__/support/native-sandbox.js";
@@ -16,6 +15,7 @@ import { projectRulesDirectory } from "../rules/project-rule-files.js";
 import { egressGrantFilePath } from "../egress-grants.js";
 import { userApprovalFilePath } from "../user-approval-store.js";
 import { userPolicyPath } from "../policy-store.js";
+import { settingsFilePath } from "../../data/settings-file-path.js";
 
 const CONTROL_ENTRIES = [
   ".bashrc", ".zshrc", ".profile", ".bash_profile", ".zprofile", ".gitconfig",
@@ -218,7 +218,7 @@ describe.skipIf(shouldSkipNativeSandboxTests())("sandbox control-file write boun
   });
 
   it("blocks settings, global/project rules, saved grants and policy writes from an ancestor grant", async () => {
-    const targets = [settingsFilePath(userData), permissionSettingsPath(), permissionsFilePath(),
+    const targets = [settingsFilePath(), permissionSettingsPath(), permissionsFilePath(),
       join(projectRulesDirectory(join(root, "ave")), "project.json"),
       userApprovalFilePath(), egressGrantFilePath(), userPolicyPath()];
     for (const target of targets) {

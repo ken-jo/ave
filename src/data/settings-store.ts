@@ -10,14 +10,14 @@ import {
   DEFAULT_CORP_CA_COMMON_NAME,
   normalizeCorpCaCommonName,
 } from "../shared/corp-ca-common-name.js";
-import { existsSync, lstatSync, readdirSync, readFileSync, type BigIntStats } from "node:fs";
+import { lstatSync, readdirSync, readFileSync, type BigIntStats } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { basename, dirname, join, resolve } from "node:path";
-import { readFile } from "node:fs/promises";
+import { lstat, readFile } from "node:fs/promises";
 import { isDeepStrictEqual } from "node:util";
 import { UUID_PATTERN } from "../shared/uuid.js";
-import { aveHome } from "../shared/ave-home.js";
-import { prepareAppSettingsDirectory, replaceAveHomeAuthorityFileIfAsync } from "../shared/ave-home-authority.js";
+import { aveHome, AveHomeConfigurationRefusedWriteError, isAveHomeConfigurationRefused } from "../shared/ave-home.js";
+import { bindAveHomeAuthority, prepareAppSettingsDirectory, replaceAveHomeAuthorityFileIfAsync } from "../shared/ave-home-authority.js";
 import { readAveHomeInputSync } from "../shared/ave-home-trust.js";
 import { writeAuthorityFileAtomicAtPath } from "../main/storage/feature-namespace.js";
 import { ContentLedger, clearRepairedIdentities, collectRecoveryIdentities, absentLedgerInventory, contentInventoryAccounted, ledgerSettingsNames, hasSettingsRepairIntent, recordLegacySettingsSupersession, settingsRepairProof, settingsSelectionsResolve, updateRecoveryIdentities } from "../marketplace/content/ledger.js";
@@ -114,7 +114,7 @@ import { createLogger } from "../lib/logger.js";
 import type { MainLayoutSnapshot } from "../shared/main-layout.js";
 import { SecretDocumentStore, type SecretDocumentIdentity, type SecretEncryption, type SecretPolicy } from "./secret-document-store.js";
 import { DEFAULT_UNANSWERED_CARD_CLOSE_MINUTES, isUnansweredCardCloseMinutes, unansweredCardCloseCarriedOver, type UnansweredCardCloseMinutes } from "../shared/unanswered-card-close.js";
-import { settingsFilePath } from "./settings-file-path.js";
+import { readSettingsFileSync, secretsFilePath, settingsFilePath } from "./settings-file-path.js";
 import { DEFAULT_SETTINGS } from "./settings-defaults.js";
 import { isAddressSearchEngine, type AddressSearchEngine } from "../shared/browser-address.js";
 import { ACCESSIBILITY_SIGNAL_SETTING_KEYS, isAccessibilitySignalMode, type AccessibilitySignalMode } from "../shared/accessibility-signals.js";
@@ -1119,8 +1119,8 @@ export class SettingsService {
     this.managedMarketplace = isWindows() || options.sealLegacyMarketplace === true;
     const dir = resolve(options.userDataPath);
     prepareAppSettingsDirectory(dir);
-    this.settingsPath = settingsFilePath(options.userDataPath);
-    this.secretsPath = resolve(dir, "ave-secrets.json");
+    this.settingsPath = settingsFilePath();
+    this.secretsPath = secretsFilePath(dir);
     this.secretStore = new SecretDocumentStore({
       path: this.secretsPath,
       policy: options.secretPolicy ?? "packaged",
@@ -1179,7 +1179,10 @@ export class SettingsService {
     if (this.readFailure === undefined) return true;
     this.startUnread = true;
     // Asks without blocking; the load itself runs once.
-    try { await readFile(this.settingsPath); } catch { return false; }
+    try {
+      if (!(await lstat(this.settingsPath)).isFile()) return false;
+      await readFile(this.settingsPath);
+    } catch { return false; }
     if (stopped()) return false;
     const { readFailure, settings: before } = this;
     this.readFailure = undefined;
@@ -2157,6 +2160,8 @@ export class SettingsService {
   }
 
   async deletePluginConfig(pluginId: string): Promise<void> {
+    // Defaults hold no options of any extension: "nothing to delete" would leave the saved ones for good.
+    this.assertRead();
     const safePluginId = sanitizePluginConfigPluginId(pluginId);
     if (!(safePluginId in this.settings.pluginConfigs)) return;
     const next = { ...this.settings.pluginConfigs };
@@ -2375,7 +2380,6 @@ export class SettingsService {
       };
       return { settings: defaults, writeBack: retained, mainLayout: { kind: "unknown", reason: "no-file" }, marketplaceSelection: recovery ? "unavailable" : "missing" } as const;
     };
-    if (!managed && !existsSync(this.settingsPath)) return missing();
     let raw: string | Buffer | undefined;
     const unreadable = (corruptDocument = false) => {
       this.settingsSource = undefined;
@@ -2392,7 +2396,8 @@ export class SettingsService {
     };
     try {
       if (managed) recoveryDirectory = lstatSync(dirname(this.settingsPath), { bigint: true, throwIfNoEntry: false });
-      raw = managed ? readFileSync(this.settingsPath) : readFileSync(this.settingsPath, "utf-8");
+      const bytes = readSettingsFileSync(this.settingsPath);
+      raw = managed ? bytes : bytes.toString("utf8");
       let rawParsed: unknown;
       try {
         rawParsed = JSON.parse(raw.toString()) as unknown;
@@ -2703,7 +2708,7 @@ export class SettingsService {
       return loaded;
     } catch (error) {
       if (error instanceof LlmProviderSettingsError) throw error;
-      if (managed && raw === undefined && (error as NodeJS.ErrnoException).code === "ENOENT") return missing();
+      if (raw === undefined && (error as NodeJS.ErrnoException).code === "ENOENT") return missing();
       this.readFailure = error;
       return unreadable();
     }
@@ -2818,7 +2823,7 @@ export class SettingsService {
             }
           }
           if (recovery?.needsBackup && recovery.bytes) {
-            if (!this.settingsRecoverySourceMatches(recovery.bytes)) throw new Error("Settings changed during recovery");
+            if (!this.settingsRecoverySourceMatches(recovery.bytes)) this.refuseRecoverySource();
             // A readable file is held for marketplace content recovery, not because it is damaged.
             const backup = `${this.settingsPath}.${recovery.source === "readable" ? "recovery" : "corrupt"}-${randomUUID()}.bak`;
             await writeAuthorityFileAtomicAtPath(backup, recovery.bytes, {
@@ -2923,6 +2928,13 @@ export class SettingsService {
     }
   }
 
+  /** The file of a refused home cannot be proved unchanged either: then the refusal is the answer, with what to do about it. */
+  private refuseRecoverySource(): never {
+    bindAveHomeAuthority(this.settingsPath)();
+    if (isAveHomeConfigurationRefused(aveHome())) throw new AveHomeConfigurationRefusedWriteError(this.settingsPath);
+    throw new Error("Settings changed during recovery");
+  }
+
   private async saveSettings(
     settings: AppSettings, recovery: SettingsRecovery | undefined, identities: ReadonlyMap<string, string | null>,
     hold: SettingsRecovery["absentLedger"], publish?: () => void, validatedContent = false, validatePublication?: () => void,
@@ -2992,7 +3004,7 @@ export class SettingsService {
             receiptCurrent = await recordLegacySettingsSupersession(marketplaceLedgerPath(), this.settingsPath,
               Object.fromEntries(selectionChanges), identity, stagePath, beforeDiscard);
           }, committed);
-        if (!replaced) throw new Error("Settings changed during recovery");
+        if (!replaced) this.refuseRecoverySource();
       } catch (error) {
         if (!isCommittedAtomicWriteError(error)) throw error;
         if (!this.settingsRecoverySourceMatches(bytes) || !verify(selectionChanges.map(([key]) => key))) {

@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import { setWindowSize, buildE2eBaseSettings, buildIsolatedElectronEnv, launchElectron } from "./seeded-electron";
 import { TEST_IDS, testIdSelector } from "../../../src/shared/test-ids.js";
 import { makeTestT } from "./i18n.js";
+import { e2eSettingsFile } from "./settings-file.js";
 
 const t = makeTestT("ko");
 
@@ -41,7 +42,7 @@ test.describe("chat layout overflow", () => {
     userDataDir = mkdtempSync(resolve(tmpdir(), "ave-chat-layout-user-data-"));
     tempHome = mkdtempSync(resolve(tmpdir(), "ave-chat-layout-home-"));
     writeFileSync(
-      resolve(userDataDir, "ave-settings.json"),
+      e2eSettingsFile(resolve(tempHome, ".ave")),
       JSON.stringify(buildE2eBaseSettings(true), null, 2) + "\n",
       "utf-8",
     );

@@ -1,7 +1,7 @@
 import { type BigIntStats, type Stats, closeSync, constants, fstatSync, lstatSync, openSync, readdirSync, readSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { FilesystemPathEntry } from "./sandbox-config-types.js";
-import { settingsFilePath } from "../data/settings-store.js";
+import { secretsFilePath } from "../data/settings-file-path.js";
 import { AVE_HOME_CONFIGURATION_DIRECTORY, aveHome, aveHomeConfigurationDirectory } from "../shared/ave-home.js";
 import { inspectPhysicalFilesystemPath, resolvePhysicalFilesystemPath } from "../shared/shell-filesystem-path.js";
 import { routeLocality, withLocalityDecision } from "../shared/local-path-io.js";
@@ -914,7 +914,7 @@ export function buildMandatorySandboxWritePolicy(
     permissionsFilePath(),
     sandboxQuarantineRoot(),
     dirname(projectRulesDirectory(aveHome())),
-    ...(userDataDir === undefined ? [] : [settingsFilePath(userDataDir)]),
+    ...(userDataDir === undefined ? [] : [secretsFilePath(userDataDir)]),
   ]);
   const budget = gitMetadataBudget();
   const mandatoryPaths = new Set(paths);

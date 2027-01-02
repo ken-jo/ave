@@ -1,5 +1,5 @@
 /** Give each test file its own home within the per-run root, removed at teardown. */
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { getBuiltinModule } from "node:process";
 import { afterAll, afterEach, beforeEach, expect, vi } from "vitest";
@@ -37,3 +37,7 @@ if (runHome === undefined) {
   );
 }
 process.env.AVE_HOME = mkdtempSync(join(runHome, "f-"));
+
+// The settings file is one per home and a home is one per test file, so what one test saved ends with that test.
+const settingsFile = join(process.env.AVE_HOME, "config", "ave-settings.json");
+afterEach(() => { rmSync(settingsFile, { recursive: true, force: true }); });

@@ -58,7 +58,7 @@ vi.mock("../app-icon.js", () => ({ resolveAppIconPath: () => "/tmp/app-icon.png"
 import { applyRuntimeAppIcon, runEarlyBootEnv } from "../early-boot-env.js";
 import { buildPersistentBrowserUserAgent } from "../browser-user-agent.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
-import { writeSettingsFile as writeSettings } from "./support/settings-file.js";
+import { writeSettingsFile } from "../../__tests__/support/settings-file.js";
 
 
 describe("runEarlyBootEnv", () => {
@@ -88,7 +88,7 @@ describe("runEarlyBootEnv", () => {
     mockedElectron.app.getPath.mockReturnValue(userDataPath);
     // A settings file written by an older build, still carrying the removed manual host-resolver map. Anything that reads settings at boot will find a
     // syntactically valid map here — so the guard test below fails loudly if a reader and `appendSwitch` are ever reinstated.
-    writeSettings(userDataPath, {
+    writeSettingsFile({
         llm: { provider: "openai", hostResolverMap: "10.0.0.10 internal-endpoint.example.com" },
       });
     // The WSL/ozone branch is the one command-line path that is exercised on every platform this suite runs on, so it doubles as proof that the
@@ -151,6 +151,8 @@ describe("runEarlyBootEnv", () => {
     marker.state = installed ? "present" : "absent";
     setProcessPlatform("win32");
     vi.stubEnv("AVE_HOME", home);
+    // The normal profile reads the settings below the home of the account: a made-up one here.
+    for (const name of ["HOME", "USERPROFILE"]) vi.stubEnv(name, userDataPath);
     mockedElectron.app.commandLine.hasSwitch.mockImplementation((name) => name === "user-data-dir" && userDataDir);
     mockedElectron.app.isPackaged = true;
     try {
@@ -249,30 +251,14 @@ describe("runEarlyBootEnv", () => {
     expect(mockedElectron.app.disableHardwareAcceleration).toHaveBeenCalledOnce();
 
     vi.clearAllMocks();
-    writeSettings(userDataPath, { system: { hardwareAcceleration: true } });
+    writeSettingsFile({ system: { hardwareAcceleration: true } });
 
     runEarlyBootEnv();
     expect(mockedElectron.app.disableHardwareAcceleration).not.toHaveBeenCalled();
   });
 
-  it("reads the profile only after setName, so it finds the real settings file", () => {
-    // `getPath("userData")` resolves off the app name. Reading it before `setName("Ave")` would point at the package-name directory, where the user's choice
-    // does not exist — the toggle would silently do nothing.
-    const order: string[] = [];
-    mockedElectron.app.setName.mockImplementation(() => { order.push("setName"); });
-    mockedElectron.app.getPath.mockImplementation(() => {
-      order.push("getPath");
-      return userDataPath;
-    });
-
-    runEarlyBootEnv();
-
-    expect(order.indexOf("setName")).toBeGreaterThanOrEqual(0);
-    expect(order.indexOf("getPath")).toBeGreaterThan(order.indexOf("setName"));
-  });
-
   it("lets AVE_KEEP_GPU=1 override a persisted off", () => {
-    writeSettings(userDataPath, { system: { hardwareAcceleration: false } });
+    writeSettingsFile({ system: { hardwareAcceleration: false } });
     vi.stubEnv("AVE_KEEP_GPU", "1");
 
     runEarlyBootEnv();

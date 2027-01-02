@@ -53,7 +53,7 @@ Extension confinement is a separate switch and is off by default. With it on, a 
 | Setting | Default | Purpose |
 |---|---|---|
 | `--disable-gpu`, `--disable-software-rasterizer`, `--disable-gpu-compositing`, `--no-sandbox` | Added unless `AVE_KEEP_GPU=1` | Avoids the "GPU process isn't usable" crash on machines with restricted GPU drivers. |
-| `--user-data-dir` | `%APPDATA%\Electron-Ave-Run`, or `AVE_USER_DATA_DIR` | Separate profile for source runs. |
+| `--user-data-dir` | `%APPDATA%\Electron-Ave-Run`, or `AVE_USER_DATA_DIR` | Separate keys and browser data for source runs. Settings and conversations come from `AVE_HOME`. |
 | `PYTHONIOENCODING`, `PYTHONUTF8`, `LANG`, `LC_ALL` | `utf-8`, `1`, `en_US.UTF-8` | UTF-8 output from Python and other children. |
 | `chcp 65001` | Electron starts through `cmd.exe` in the same console | Console output stays UTF-8. |
 
@@ -69,7 +69,7 @@ Overrides:
 |---|---|
 | `AVE_KEEP_GPU=1` | Skip the GPU and Chromium-sandbox flags (machines with a working GPU). |
 | `AVE_EXTRA_ELECTRON_FLAGS="--a --b"` | Append flags while keeping the defaults. |
-| `AVE_USER_DATA_DIR` | Use another profile directory. |
+| `AVE_USER_DATA_DIR` | Use another profile directory for keys and browser data. Settings belong to `AVE_HOME`: a run with its own `--user-data-dir` also needs its own `AVE_HOME`. |
 | `AVE_DEBUG=1` | Print the final args to stderr (`[run-electron] args=...`). |
 
 For one session:

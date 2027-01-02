@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openInlineSettings } from "./inline-settings.js";
 import { buildE2eBaseSettings, buildIsolatedElectronEnv, MAIN_ENTRY, launchElectron } from "./seeded-electron.js";
+import { e2eSettingsFile } from "./settings-file.js";
 
 test("recorded run metrics appear on schedule chips, details and completed board cards", async ({}, testInfo) => {
   const root = mkdtempSync(join(tmpdir(), "routine-metrics-e2e-"));
@@ -12,7 +13,7 @@ test("recorded run metrics appear on schedule chips, details and completed board
   const aveHome = join(root, "profile");
   mkdirSync(userData, { recursive: true });
   mkdirSync(join(aveHome, "routine"), { recursive: true });
-  writeFileSync(join(userData, "ave-settings.json"), JSON.stringify(buildE2eBaseSettings(true, "ko")));
+  writeFileSync(e2eSettingsFile(aveHome), JSON.stringify(buildE2eBaseSettings(true, "ko")));
   const today = new Date();
   today.setHours(9, 0, 0, 0);
   const firedAt = today.toISOString();

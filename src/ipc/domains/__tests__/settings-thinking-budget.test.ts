@@ -1,6 +1,6 @@
-import { useConfigurationOwner } from "../../../__tests__/support/configuration-owner.js";
+import { usePreparedConfigurationHome } from "../../../__tests__/support/configuration-owner.js";
 
-useConfigurationOwner();
+usePreparedConfigurationHome();
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { mkdtempSync } from "node:fs";

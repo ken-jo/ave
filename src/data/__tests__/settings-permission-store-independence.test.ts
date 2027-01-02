@@ -1,19 +1,14 @@
-import { useTempPaths as configureTempPaths } from "../../__tests__/test-helpers.js";
-import { useConfigurationOwner as configureTestOwner } from "../../__tests__/support/configuration-owner.js";
+import { usePreparedConfigurationHome as configurePreparedHome } from "../../__tests__/support/configuration-owner.js";
 
-configureTestOwner();
-const freshHome = configureTempPaths("permission-settings-home-", ".ave");
-beforeEach(() => vi.stubEnv("AVE_HOME", freshHome()));
-afterEach(() => vi.unstubAllEnvs());
+configurePreparedHome();
 
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { mkdtempSync, readFileSync } from "node:fs";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { createSettingsService } from "../../__tests__/support/settings-service.js";
+import { aveHome, AveHomeConfigurationRefusedWriteError, setAveHomeConfigurationRefusedAtBoot } from "../../shared/ave-home.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
-import { aveHome, ensureAveHomePrivate } from "../../shared/ave-home.js";
-import { migrateAveHomeConfiguration } from "../../shared/ave-home-configuration.js";
 import { withAveHomeConfigurationWrite } from "../../shared/ave-home-configuration-access.js";
 import { writeUtf8FileAtomicSync } from "../../lib/atomic-file.js";
 import { permissionSettingsPath, writePermissionSettings, setJudgeSettingsPersist } from "../../permissions/permission-settings-store.js";
@@ -21,11 +16,21 @@ import { permissionSettingsPath, writePermissionSettings, setJudgeSettingsPersis
 let userDataPath: string;
 beforeEach(() => {
   userDataPath = mkdtempSync(join(tmpdir(), "settings-permission-independence-"));
-  const privacy = ensureAveHomePrivate(aveHome());
-  expect(privacy.enforcement).not.toBe("none");
-  migrateAveHomeConfiguration(aveHome(), privacy);
 });
 afterEach(async () => { await cleanupTmpDir(userDataPath); });
+
+// Only Windows ties a settings save to the rights of the home.
+it.runIf(process.platform === "win32").each(["{}", "{broken"])("says why a save is refused while the home is refused, and keeps the file: %s", async (raw) => {
+  const path = createSettingsService(userDataPath).getSettingsFilePath();
+  writeFileSync(path, raw);
+  const files = readdirSync(dirname(path)).sort();
+  setAveHomeConfigurationRefusedAtBoot(aveHome());
+  const attempt = createSettingsService(userDataPath).patch({ permissions: { unansweredCardCloseMinutes: 10 } });
+  await expect(attempt).rejects.toBeInstanceOf(AveHomeConfigurationRefusedWriteError);
+  await expect(attempt).rejects.toMatchObject({ reason: "permissions" });
+  expect(readFileSync(path, "utf8")).toBe(raw);
+  expect(readdirSync(dirname(path)).sort()).toEqual(files);
+});
 
 describe("application and permission settings store ownership", () => {
   it("preserves reviewer, judge model and directory choices across unrelated app settings saves", async () => {

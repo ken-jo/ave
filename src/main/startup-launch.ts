@@ -51,7 +51,7 @@ function defaultDeps(): StartupLaunchDeps {
       const services = getServices();
       return services
         ? services.settingsService.getAll().system.launchMinimized ?? false
-        : readPersistedSystemBooleanSync(app.getPath("userData"), "launchMinimized") ?? false;
+        : readPersistedSystemBooleanSync("launchMinimized") ?? false;
     },
   };
 }

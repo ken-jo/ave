@@ -8,6 +8,7 @@ import {
   MAIN_ENTRY, buildE2eBaseSettings, buildE2eSecrets, buildIsolatedElectronEnv, buildLlmSettings, builtMainExists, launchElectron,
   launchSeededElectron, teardownSeededElectron,
 } from "./seeded-electron.js";
+import { e2eSettingsFile } from "./settings-file.js";
 
 /** A loopback model that answers every request with `answer` and records the tool names each request offered. */
 async function startOfferRecorder(answer: string): Promise<{ server: Server; baseUrl: string; offers: string[][] }> {
@@ -86,7 +87,7 @@ test("a pane chat bound to its terminal is offered terminal_run", async () => {
     mkdirSync(join(featureHome, "side-chat", "sessions"), { recursive: true });
     mkdirSync(join(featureHome, "workspace"), { recursive: true });
     const terminal = { kind: "terminal", tabId, ordinal: 1, cwd: null, url: null, projectRoot: realpathSync(join(featureHome, "workspace")) };
-    writeFileSync(join(userData, "ave-settings.json"), JSON.stringify(settingsFor(model.baseUrl, {
+    writeFileSync(e2eSettingsFile(featureHome), JSON.stringify(settingsFor(model.baseUrl, {
       version: 2, tree: { kind: "leaf", chatGroupId: "main" }, focusedId: "main",
       surfaces: { main: terminal }, openSurfaces: [terminal], panelOpenIds: [], thumbnailOpenIds: [], sideTabs: {},
     })));

@@ -5,14 +5,14 @@ import { readdir, rm } from "node:fs/promises";
 import * as fsPromises from "node:fs/promises";
 import { existsSync, promises as fs, readFileSync } from "node:fs";
 import * as homeTrust from "../../../shared/ave-home-trust.js";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { setAppRelaunchRequested } from "../../../main/app-relaunch-state.js";
 import { hasMarketplaceInstallInFlight } from "../../app/install-lifecycle.js";
 import * as storeModule from "../store.js";
 import * as ledgerModule from "../ledger.js";
 import { EMPTY_MARKETPLACE_POLICY } from "../../sources/policy.js";
-import { SettingsService, settingsFilePath, type AppSettings } from "../../../data/settings-store.js";
+import { SettingsService, type AppSettings } from "../../../data/settings-store.js";
 import { persistRouteModelList } from "../../../engine/llm/model-list.js";
 import { resolveMainActiveChatModel } from "../../../engine/turn/active-chat-model.js";
 import { buildProvider } from "../../../engine/turn/provider.js";
@@ -32,6 +32,7 @@ import { ToolRegistry } from "../../../tools/registry.js";
 import { AgentPluginHookRuntime } from "../agent-plugin-hook-runtime.js";
 import { AgentPluginMcpRuntime } from "../agent-plugin-mcp-runtime.js";
 import { boundBundledCredential, bundledCredentialDeclaration, bundledCredentialKey } from "../../../mcp/bundled-credential.js";
+import { seedableSettingsFile } from "../../../__tests__/support/settings-file.js";
 
 const { ContentStore, stageLocalAgentPlugin } = storeModule;
 const { ContentLedger } = ledgerModule;
@@ -47,7 +48,7 @@ const SETTINGS_INTERNALS = ["options", "load", "readAgain", "readFailure", "star
   "secretStore", "settings", "saved", "unsaved", "saving", "withheldSecretKeys", "restoringSecretKeys", "invalidatingSecretKeys",
   "reenteredSecretKeys", "writtenReentries", "patchSettings", "replaceMarketplaceProviderPresets", "commitPresetKeyInvalidation",
   "deleteMarketplaceProviderPresetSecretsAtomically", "enteredForApplied", "deleteMarketplaceProviderPresetSecrets",
-  "isRetiredLlmCredential", "unusedProviderKeys", "providerContentCredentialKey", "pendingMarketplaceContent", "visibleMarketplace", "preservePendingMarketplaceContent", "isMarketplaceSelectionUnavailable", "assertSavedSettingsReadable", "assertMarketplaceContentRecovered", "secretReadable", "deleteWithheldSecrets", "loadSettings", "commit", "drain", "applyAdmittedWrites", "saveSettings", "mainLayoutAsLoaded", "loadedMarker", "marketplaceSelection", "contentRepair", "settingsRecovery", "settingsRecoverySourceMatches"];
+  "isRetiredLlmCredential", "unusedProviderKeys", "providerContentCredentialKey", "pendingMarketplaceContent", "visibleMarketplace", "preservePendingMarketplaceContent", "isMarketplaceSelectionUnavailable", "assertSavedSettingsReadable", "assertMarketplaceContentRecovered", "secretReadable", "deleteWithheldSecrets", "loadSettings", "commit", "drain", "applyAdmittedWrites", "saveSettings", "mainLayoutAsLoaded", "loadedMarker", "marketplaceSelection", "contentRepair", "settingsRecovery", "settingsRecoverySourceMatches", "refuseRecoverySource"];
 
 function settingsMutators(service: SettingsService): Record<string, () => Promise<unknown>> {
   const marketplace = { ...service.get("marketplace"), installedProviderPresets: [] };
@@ -80,7 +81,7 @@ describe("installed content mutation admission", () => {
       const { entry } = await runtime.store.install(stagedProvider());
       const credential = marketplaceProviderPresetSecretKey(PROVIDER_PRESET.providerId);
       await settings.setSecret(credential, "fixture-selected-key");
-      const settingsPath = settingsFilePath(mutationFixture.root);
+      const settingsPath = seedableSettingsFile();
       const savedSettings = readFileSync(settingsPath, "utf8");
       const ledgerPath = join(packageRoot, "ledger.json");
       const savedLedger = readFileSync(ledgerPath, "utf8");
@@ -139,7 +140,7 @@ describe("installed content mutation admission", () => {
     const { entry } = await installed.store.install(stagedProvider());
     const credential = marketplaceProviderPresetSecretKey(PROVIDER_PRESET.providerId);
     await settings.setSecret(credential, "fixture-selected-key");
-    const settingsPath = settingsFilePath(mutationFixture.root);
+    const settingsPath = seedableSettingsFile();
     const original = readFileSync(settingsPath);
     const ledgerPath = join(packageRoot, "ledger.json");
     const ledger = readFileSync(ledgerPath);
@@ -177,9 +178,9 @@ describe("installed content mutation admission", () => {
     await expect(reopened.installMarketplaceProviderPreset(PROVIDER_PRESET)).rejects.toThrow("recovery");
     expect(readFileSync(ledgerPath)).toEqual(ledger);
     expect(existsSync(installed.store.packageDir(entry))).toBe(true);
-    const backups = (await readdir(mutationFixture.root)).filter((name) => name.startsWith("ave-settings.json.corrupt-") && name.endsWith(".bak"));
+    const backups = (await readdir(dirname(seedableSettingsFile()))).filter((name) => name.startsWith("ave-settings.json.corrupt-") && name.endsWith(".bak"));
     expect(backups).toHaveLength(1);
-    expect(backups.map((backup) => readFileSync(join(mutationFixture.root, backup)))).toEqual([corrupt]);
+    expect(backups.map((backup) => readFileSync(join(dirname(seedableSettingsFile()), backup)))).toEqual([corrupt]);
 
     await fs.writeFile(settingsPath, original);
     await expect(reopened.patch({ features: { onboardingCompleted: false } })).rejects.toThrow("Settings changed during recovery");
@@ -302,7 +303,7 @@ describe("installed content mutation admission", () => {
       });
       const { entry } = await first.install(stagedProvider());
       const ledgerBytes = readFileSync(ledgerPath, "utf8");
-      const settingsBytes = readFileSync(settingsFilePath(mutationFixture.root), "utf8");
+      const settingsBytes = readFileSync(seedableSettingsFile(), "utf8");
       const getSelection = (): ledgerModule.MarketplaceContentSelection => failure === "unmatched selector"
         ? { status: "verified", selections: { [`provider:${entry.name}`]: "10000000-1000-4000-8000-100000000099" } }
         : settings.getSavedMarketplaceContentSelection();
@@ -332,7 +333,7 @@ describe("installed content mutation admission", () => {
           expect(ledgerWrite).not.toHaveBeenCalled();
           expect(outcome.map(({ status }) => status)).toEqual(["rejected", "rejected"]);
           expect(readFileSync(ledgerPath, "utf8")).toBe(ledgerBytes);
-          expect(readFileSync(settingsFilePath(mutationFixture.root), "utf8")).toBe(settingsBytes);
+          expect(readFileSync(seedableSettingsFile(), "utf8")).toBe(settingsBytes);
           expect(existsSync(first.packageDir(entry))).toBe(true);
         } finally {
           ledgerWrite.mockRestore();
@@ -354,7 +355,7 @@ describe("installed content mutation admission", () => {
       root: packageRoot, activation, settingsSelections: () => settings.getSavedMarketplaceContentSelection(),
     });
     const { entry } = await active.install(stagedProvider());
-    const settingsBytes = readFileSync(settingsFilePath(mutationFixture.root), "utf8");
+    const settingsBytes = readFileSync(seedableSettingsFile(), "utf8");
     const read = homeTrust.readAveHomeInputSync;
     const install = settings.installMarketplaceProviderPreset.bind(settings);
     const pending = vi.spyOn(homeTrust, "readAveHomeInputSync");
@@ -367,7 +368,7 @@ describe("installed content mutation admission", () => {
     });
     try {
       await expect(active.install(stagedProvider({ ...PROVIDER_PRESET, label: "Replacement" }, "2.0.0", "b"))).rejects.toThrow();
-      expect(readFileSync(settingsFilePath(mutationFixture.root), "utf8")).toBe(settingsBytes);
+      expect(readFileSync(seedableSettingsFile(), "utf8")).toBe(settingsBytes);
       expect(active.list()).toEqual([entry]);
       expect(existsSync(active.packageDir(entry))).toBe(true);
     } finally {
@@ -378,7 +379,7 @@ describe("installed content mutation admission", () => {
 
   it.runIf(process.platform === "win32")("preserves malformed marketplace selectors through an unrelated save attempt", async () => {
     await bootFixture();
-    const path = settingsFilePath(mutationFixture.root);
+    const path = seedableSettingsFile();
     const original = JSON.stringify({ marketplace: { contentSelections: { [`provider:${PROVIDER_PRESET.providerId}`]: true } } });
     await fs.writeFile(path, original);
     const settings = new SettingsService({ userDataPath: mutationFixture.root, encryption: unavailableSecretEncryption, secretPolicy: "development" });
@@ -463,7 +464,7 @@ describe("installed content mutation admission", () => {
     const ledgerPath = join(mutationFixture.root, "packages", "ledger.json");
     await writeFileAtomicAtPath(ledgerPath, JSON.stringify({ version: 1, packages: [candidate], pendingInstall: { installId, previous: prior } }));
     const makeSettings = () => new SettingsService({ userDataPath: mutationFixture.root, encryption: unavailableSecretEncryption, secretPolicy: "development" });
-    await writeFileAtomicAtPath(settingsFilePath(mutationFixture.root), JSON.stringify({ marketplace: { installedMessagingConnections: [{
+    await writeFileAtomicAtPath(seedableSettingsFile(), JSON.stringify({ marketplace: { installedMessagingConnections: [{
       connectionId: prior.name, label: "Unverified candidate", summary: "Fixture", pairing: "one-time-code",
       credentials: [{ key: "token", label: "Token", secret: true }],
     }] } }));
@@ -476,7 +477,7 @@ describe("installed content mutation admission", () => {
     for (const entry of [prior, candidate]) expect(existsSync(mutationFixture.store.packageDir(entry))).toBe(true);
     await settings.patch({ marketplace: { installedMessagingConnections: [] } });
     expect(makeSettings().get("marketplace").installedMessagingConnections).toEqual([]);
-    expect(JSON.parse(readFileSync(settingsFilePath(mutationFixture.root), "utf8")).marketplace.installedMessagingConnections).toHaveLength(1);
+    expect(JSON.parse(readFileSync(seedableSettingsFile(), "utf8")).marketplace.installedMessagingConnections).toHaveLength(1);
   });
 
   it.runIf(process.platform === "win32")("retains the live hook and encrypted predecessor key through a refused agent plugin selection", async () => {
@@ -572,13 +573,13 @@ describe("installed content mutation admission", () => {
   it("refuses every settings installed package mutator without changing memory or disk", async () => {
     const service = new SettingsService({ userDataPath: mutationFixture.root, encryption: unavailableSecretEncryption, secretPolicy: "development" });
     await service.installMarketplaceProviderPreset(PROVIDER_PRESET);
-    const before = readFileSync(settingsFilePath(mutationFixture.root), "utf8");
+    const before = readFileSync(seedableSettingsFile(), "utf8");
     const snapshot = service.getAll();
     setAppRelaunchRequested(true);
     for (const mutate of Object.values(settingsMutators(service))) {
       await expect(mutate()).rejects.toMatchObject({ code: "relaunch-in-progress" });
       expect(service.getAll()).toEqual(snapshot);
-      expect(readFileSync(settingsFilePath(mutationFixture.root), "utf8")).toBe(before);
+      expect(readFileSync(seedableSettingsFile(), "utf8")).toBe(before);
     }
   });
 
@@ -638,7 +639,7 @@ describe("installed content mutation admission", () => {
       cleanup.mockRestore();
       await settings.setSecret(key, "current-fixture-key");
       await settings.patch({ llm: { provider: "openai-compatible", marketplaceProviderPresetId: preset.providerId } });
-      const path = settingsFilePath(mutationFixture.root);
+      const path = seedableSettingsFile();
       const original = readFileSync(path, "utf8");
       const changed = JSON.parse(original) as AppSettings;
       const marketplace = changed.marketplace;
@@ -690,7 +691,7 @@ describe("installed content mutation admission", () => {
       provider: "openai-compatible", marketplaceProviderPresetId: presetId,
       vendors: { openai: { model: "own-model" }, "openai-compatible": { presetModels: { [presetId]: "chosen" } } },
     } });
-    const path = settingsFilePath(mutationFixture.root);
+    const path = seedableSettingsFile();
     const changed = JSON.parse(readFileSync(path, "utf8")) as AppSettings;
     changed.marketplace.installedProviderPresets = [{ ...PROVIDER_PRESET, baseUrl: "https://other.example.test/v1" }];
     await fs.writeFile(path, JSON.stringify(changed));
@@ -750,7 +751,7 @@ describe("installed content mutation admission", () => {
     });
     const settings = makeSettings();
     await settings.patch({ marketplace: { updateCheckIntervalMs: 0 } });
-    const path = settingsFilePath(mutationFixture.root);
+    const path = seedableSettingsFile();
     const older = JSON.parse(readFileSync(path, "utf8")) as AppSettings;
     const store = await open(settings);
     const { entry } = await store.install(stagedProvider());
@@ -780,7 +781,7 @@ describe("installed content mutation admission", () => {
       await bootFixture();
       const packageRoot = join(mutationFixture.root, "packages");
       const ledgerPath = join(packageRoot, "ledger.json");
-      const path = settingsFilePath(mutationFixture.root);
+      const path = seedableSettingsFile();
       const name = PROVIDER_PRESET.providerId;
       const selectionKey = `provider:${name}`;
       const key = marketplaceProviderPresetSecretKey(name);
@@ -835,8 +836,8 @@ describe("installed content mutation admission", () => {
       await repair();
       expect(existsSync(conflict)).toBe(action === "reinstall");
 
-      const backups = (await readdir(mutationFixture.root)).filter((file) => file.endsWith(".bak"));
-      expect(backups.map((file) => readFileSync(join(mutationFixture.root, file)))).toEqual([original]);
+      const backups = (await readdir(dirname(seedableSettingsFile()))).filter((file) => file.endsWith(".bak"));
+      expect(backups.map((file) => readFileSync(join(dirname(seedableSettingsFile()), file)))).toEqual([original]);
       const { settings, content } = await reopen();
       expect(settings.get("features")?.onboardingCompleted).toBe(true);
       expect(content.hasVerifiedInventory()).toBe(true);

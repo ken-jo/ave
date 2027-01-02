@@ -11,7 +11,8 @@ import { renderApp } from "./render-app.js";
 type Missing = Extract<ActiveChatModel, { kind: "none" }>["reason"];
 
 async function openWindow(reason: Missing, hasApiKey = false) {
-  const settings = { ...fakeAppSettings(), activeChatModel: { kind: "none" as const, reason } };
+  const settings = { ...fakeAppSettings(), activeChatModel: reason === "settings-not-read"
+    ? { kind: "none" as const, reason, path: UNREAD } : { kind: "none" as const, reason } };
   const app = await renderApp({ settings, hasApiKey });
   const find = (id: string) => document.querySelector<HTMLElement>(`[data-testid="${id}"]`);
   const field = () => app.container.querySelector("textarea") as HTMLTextAreaElement;
@@ -22,6 +23,8 @@ async function openWindow(reason: Missing, hasApiKey = false) {
   };
   return { ...app, find, field, box, enter };
 }
+
+const UNREAD = "/home/example/.ave/config/ave-settings.json";
 
 describe("what the composer says is missing", () => {
   it("says the provider is withheld and why, and opens the installed providers", async () => {
@@ -86,6 +89,18 @@ describe("what the composer says is missing", () => {
     fireEvent.click(pressed);
     await waitFor(() => expect(find("composer-api-key-popover")).toBeNull());
     expect(document.activeElement).not.toBe(trigger);
+  });
+
+  it("names the settings file that cannot be read, and nothing the person would have to set up", async () => {
+    const { api, find, field, box, enter } = await openWindow("settings-not-read");
+    await waitFor(() => expect(find("settings-not-read")?.textContent).toBe(t("be_conversationLoop.settingsNotRead", { path: UNREAD })));
+    expect(box()).toBe(t("homePrivacy.settingsNotReadTitle"));
+    expect(find("iab-status-model")?.textContent).toBe(t("homePrivacy.settingsNotReadTitle"));
+    expect(find("iab-status-model-setup")).toBeNull();
+    expect(find("composer-api-key-chip-slot")).toBeNull();
+    enter("Keep this.");
+    expect(field().value).toBe("Keep this.");
+    expect(api.chatSend).not.toHaveBeenCalled();
   });
 
   it("asks for a key where a key is what is missing", async () => {

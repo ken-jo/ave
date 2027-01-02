@@ -3,13 +3,13 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
-import { settingsFilePath } from "../../data/settings-file-path.js";
 import { settingsWereRead, unreadSettingsPath, whenSettingsRead } from "../../data/settings-read-state.js";
 import { MAIN_LAYOUT_VERSION, type MainLayoutSnapshot } from "../../shared/main-layout.js";
 import { createWebSearchTool } from "../../tools/web-search.js";
 import { openSettings, retryUnreadSettings } from "../open-settings.js";
 import { holdUntilSettingsAreRead } from "../steps/network-fetch-setup.js";
 import { unavailableSecretEncryption } from "../../__tests__/support/host-runtime.js";
+import { seedableSettingsFile } from "../../__tests__/support/settings-file.js";
 
 const reads = vi.hoisted(() => ({ path: "", code: "EBUSY", failures: 0, failed: 0 }));
 vi.mock("node:fs", async (importOriginal) => {
@@ -29,7 +29,7 @@ let root: string;
 beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), "ave-settings-locked-"));
   vi.stubEnv("AVE_HOME", join(root, "home"));
-  const path = settingsFilePath(join(root, "data"));
+  const path = seedableSettingsFile();
   mkdirSync(dirname(path), { recursive: true });
   writeFileSync(path, JSON.stringify({ features: { suggestedRepliesEnabled: false } }));
   Object.assign(reads, { path, code: "EBUSY", failures: 0, failed: 0 });

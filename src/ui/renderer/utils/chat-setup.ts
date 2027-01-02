@@ -1,10 +1,14 @@
-import type { ActiveChatModel } from "../../../shared/active-chat-model.js";
+import type { ActiveChatModel, SettingsNotRead } from "../../../shared/active-chat-model.js";
 import { requestInstalledPackages } from "../tabs/git-marketplace/update-review-request.js";
 
-export type ChatSetup = "provider-withheld" | "model" | "key";
+export type ChatSetup = "provider-withheld" | "model" | "key" | SettingsNotRead;
+
+/** Nothing the person can choose helps then: the composer says which file to check. */
+export const settingsNotRead = (setup: ChatSetup | null): SettingsNotRead | null => typeof setup === "object" ? setup : null;
 
 /** What the composer says is missing. Main ranks the reasons (`resolveMainActiveChatModel`); the key is what remains. */
 export function chatSetup(active: ActiveChatModel | null | undefined, hasApiKey: boolean | null | undefined): ChatSetup | null {
+  if (active?.kind === "none" && active.reason === "settings-not-read") return active;
   if (active?.kind === "none" && active.reason === "provider-withheld") return "provider-withheld";
   if (active?.kind === "none" && active.reason === "no-model-selected") return "model";
   return hasApiKey === false ? "key" : null;
@@ -18,6 +22,7 @@ export function openChatSetup(
   setup: ChatSetup | null,
   { onChooseModel, onOpenSettings }: { onChooseModel?: () => void; onOpenSettings: (tab?: string) => void },
 ): void {
+  if (settingsNotRead(setup)) return;
   if (setup === "provider-withheld") {
     requestInstalledPackages("provider");
     onOpenSettings("marketplace");

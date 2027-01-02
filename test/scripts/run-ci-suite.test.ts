@@ -890,7 +890,7 @@ describe("the must-run set", () => {
   const NOT_TREE_SCANNERS: Record<string, string> = {
     "src/marketplace/git/__tests__/repo.test.ts": "runs ls-tree on the temporary bare repository it creates",
     "src/memory/__tests__/project-agents-md.test.ts": "runs ls-files on the temporary project repository it creates",
-    "src/engine/__tests__/conversation-loop-work-after-reading.test.ts": "`git grep` is a shell command a made-up turn asks for, never runs",
+    "src/engine/__tests__/conversation-loop-work-after-reading-allow-reading.test.ts": "`git grep` is a shell command a made-up turn asks for, never runs",
     "src/permissions/__tests__/risk-classifier.test.ts": "`git grep` is a shell command it classifies, never runs",
     "src/permissions/__tests__/shell-sandbox-rules.test.ts": "`git grep` is a shell command it judges, never runs",
     "src/shared/__tests__/shell-recursive-traversal.test.ts": "`git grep` is an argv it classifies as walking, never runs",

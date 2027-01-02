@@ -1,7 +1,7 @@
-import { useConfigurationOwner } from "../../../__tests__/support/configuration-owner.js";
+import { usePreparedConfigurationHome } from "../../../__tests__/support/configuration-owner.js";
 
 // biome-ignore lint/correctness/useHookAtTopLevel: This helper registers the module-wide configuration fixture.
-useConfigurationOwner();
+usePreparedConfigurationHome();
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mkdtempSync } from "node:fs";

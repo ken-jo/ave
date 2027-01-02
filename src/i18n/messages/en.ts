@@ -3161,7 +3161,7 @@ export const en = {
   "formatIpcError.tourStartFailed": "Could not open the guide in this window. Try again.",
   "formatIpcError.writeFailed": "Failed to save settings.",
   "formatIpcError.settingsUnreadable": "Your settings file could not be read, so projects cannot be listed or added. The file was left untouched — repair or restore ~/.ave/config/settings.json.",
-  "formatIpcError.settingsNotRead": "Your message was not sent: Ave cannot read its settings file ~/.ave/config/settings.json. Check whether another program holds the file; Ave tries again every 30 seconds.",
+  "formatIpcError.settingsNotRead": "Your message was not sent: Ave cannot read its settings file ~/.ave/config/ave-settings.json. Check whether another program holds the file; Ave tries again every 30 seconds.",
   "formatIpcError.aveHomePermissionsUnverified": "Ave couldn’t verify that its home folder is private. Restart Ave to repair its permissions. If the problem continues, see Settings → Permissions, then try adding the project again.",
   "formatIpcError.settingsPendingRemovalsMalformed": "Some project-removal entries in your settings file could not be read. They were kept as they are and skipped, so those removals will not finish until ~/.ave/config/settings.json is repaired.",
   "formatIpcError.rateLimited": "Too many requests. Please try again in a moment.",

@@ -1,6 +1,6 @@
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir, userInfo } from "node:os";
-import { join, sep, resolve } from "node:path";
+import { dirname, join, sep, resolve } from "node:path";
 import { beforeAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { BashAstValidator } from "../../main/bash-ast-validator.js";
 import { expandLeadingTilde, expandShellTildePaths } from "../../shared/home-tilde.js";
@@ -97,7 +97,11 @@ describe.skipIf(process.platform !== "win32")("home policy with an absent HOME",
           for (const entry of SENSITIVE_PATH_ENTRIES.filter((entry) => entry.anchor !== "root"
             && !(directory && entry.anchor === "ave-home" && entry.kind === "file"))) {
             const path = join(root, ...(entry.anchor === "ave-home" ? [".ave"] : []), ...entry.segments);
-            expect(denied).toContain(path + (entry.kind === "dir" ? sep : ""));
+            // A file closed by the row of its folder is not named again: an absent file would get a placeholder.
+            if (entry.closedByFolder) {
+              expect(denied).toContain(dirname(path) + sep);
+              expect(denied).not.toContain(path);
+            } else expect(denied).toContain(path + (entry.kind === "dir" ? sep : ""));
           }
           expect(denied).toContain(join(root, "AppData", "Roaming", "Ave") + sep);
         }
@@ -164,7 +168,10 @@ describe.skipIf(process.platform !== "win32")("home policy with an absent HOME",
       for (const entry of SENSITIVE_PATH_ENTRIES) {
         const path = entry.anchor === "root" ? "/" + entry.segments.join("/")
           : join(entry.anchor === "ave-home" ? join(home, ".ave") : home, ...entry.segments);
-        expect(denied).toContain(path + (entry.kind === "dir" ? sep : ""));
+        if (entry.closedByFolder) {
+          expect(denied).toContain(dirname(path) + sep);
+          expect(denied).not.toContain(path);
+        } else expect(denied).toContain(path + (entry.kind === "dir" ? sep : ""));
         expect(denied).not.toContain(path + (entry.kind === "dir" ? "" : sep));
       }
     }
@@ -217,7 +224,7 @@ describe("independent home anchors", () => {
       for (const root of [home, shellHome, passwd]) {
         // The read floor denies each Ave home as one directory instead of its file rows.
         if (floor === "read") expect(denied).toContain(join(root, ".ave"));
-        for (const entry of SENSITIVE_PATH_ENTRIES.filter((entry) => entry.anchor !== "root"
+        for (const entry of SENSITIVE_PATH_ENTRIES.filter((entry) => entry.anchor !== "root" && !entry.closedByFolder
           && !(floor === "read" && entry.anchor === "ave-home" && entry.kind === "file"))) {
           expect(denied).toContain(join(root, ...(entry.anchor === "ave-home" ? [".ave"] : []), ...entry.segments));
         }
