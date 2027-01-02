@@ -1,5 +1,6 @@
 import { NO_APPROVER_MESSAGE } from "../../permissions/decision-pipeline.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { unregisterHostResources } from "../../__tests__/support/source-host-resources.js";
 
 const filesystem = vi.hoisted(() => ({
   active: false,
@@ -241,7 +242,9 @@ describe("native Windows file permission targets", () => {
     expect(scopeQueries).toEqual([ORIGINAL_PLATFORM === "win32" && homeDrive !== "D:" ? [homeDrive] : [], []]);
   });
 
-  it("queries the policy home drive once for a standalone multi-target scope check", () => {
+  it("queries the policy home drive once for a standalone multi-target scope check", async () => {
+    // The app's own script runtime may stand on a further drive, which the write check then asks for as well.
+    const restoreResources = await unregisterHostResources();
     const query = vi.fn(() => LOCAL_DRIVE);
     setWindowsDriveQueryForTest(query);
     expect(PermissionManager.checkPathScope({
@@ -250,6 +253,7 @@ describe("native Windows file permission targets", () => {
       })),
       allowedDirectories: ["d:/fixture/project"], effect: "write", blockReadsOutsideWorkingDirectories: true,
     })).toEqual({ sensitiveHit: null, outOfAllowed: null, readOutsideScope: null, outsidePaths: [] });
+    restoreResources();
     const homeDrive = win32.parse(root).root.slice(0, 2).toUpperCase();
     expect(query.mock.calls).toEqual(ORIGINAL_PLATFORM === "win32" ? [[homeDrive]] : []);
   });
