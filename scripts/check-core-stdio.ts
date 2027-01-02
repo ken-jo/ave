@@ -3,7 +3,7 @@ import { strict as assert } from "node:assert";
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
 import { createHash, randomBytes } from "node:crypto";
-import { copyFile, mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, readFile, rename, rm } from "node:fs/promises";
 import { isAbsolute, join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { windowsHandleMetadata } from "../src/shared/verified-file-identity.js";
@@ -226,9 +226,9 @@ async function checkWindowsSharing(recovery = false) {
       assert(info);
       return `${info.volumeSerial}:${info.fileId}`;
     }
-    async function prepare({ core, home }: ReturnType<typeof client>, body: string, expected: "ready" | "refused" = "ready") {
+    async function prepare({ core, home }: ReturnType<typeof client>, body: string, expected: "ready" | "refused" = "ready", kind: "active-v1" | "search-repair-v1" = "active-v1") {
       const transaction = randomBytes(16).toString("hex");
-      const message = ["active-v1", sid, identity(home), identity(join(home, "sessions")), "",
+      const message = [kind, sid, identity(home), identity(join(home, "sessions")), "",
         Buffer.byteLength(body), createHash("sha256").update(body).digest("base64"), body].join("\n");
       const reply = await core.windowsConfiguration(core.epoch, { operation: "prepare", transaction, message, deadlineMs });
       assert.equal(reply.status, expected);
@@ -285,6 +285,25 @@ async function checkWindowsSharing(recovery = false) {
       ]);
       assert.equal(response, changed ? "changed" : "same");
     }
+    // A successful comparison is not permission to clear a marker after
+    // somebody replaces the index. Recheck the marker against a fresh match.
+    const marker = join(first.home, "sessions", ".search-repair.json");
+    const db = join(first.home, "search", "index.db");
+    const previous = join(first.home, "search", "previous.db");
+    const repair = await prepare(first, "true\n", "ready", "search-repair-v1");
+    assert.equal((await grant(core, core.epoch, repair)).status, "C");
+    const info = windowsHandleMetadata(marker, true);
+    assert(info?.changeTime);
+    const clear = { op: "clear", stamp: `${info.volumeSerial}:${info.fileId}:${info.changeTime}` };
+    await rename(db, previous);
+    await copyFile(previous, db);
+    assert.equal(await index(clear), "refused");
+    assert.equal(await readFile(marker, "utf8"), "true\n");
+    await rm(db);
+    await rename(previous, db);
+    assert.equal(await index({ op: "matches", row }), "same");
+    assert.equal(await index(clear), "ok");
+    await assert.rejects(readFile(marker), { code: "ENOENT" });
     const pending = await prepare(first, document("interrupted"));
     const independent = document("survivor");
     const commit = await prepare(survivor, independent);
@@ -292,8 +311,9 @@ async function checkWindowsSharing(recovery = false) {
     assert(child.stdin);
     child.stdin.cork();
     const rejected = assert.rejects(first.core.ping(), { code: "peer-lost" });
+    const lostComparison = assert.rejects(index({ op: "matches", row }), { code: "peer-lost" });
     assert(child.kill());
-    await rejected;
+    await Promise.all([rejected, lostComparison]);
     await waitUntil(() => first.core.state === "ready" && first.core.epoch === 2);
     await assert.rejects(grant(first.core, 1, pending), { code: "channel-closed" });
     const intruder = client(first.home);

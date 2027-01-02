@@ -160,7 +160,7 @@ fn serve(mut connection: Connection) -> io::Result<()> {
         &mut output,
         key,
         || connection.peer_alive(),
-        Some(Connection::next_byte),
+        Some(Connection::read_or_complete),
     )?;
     output.write_all(&[0])?;
     crate::protocol::send(&mut output, receipt)

@@ -315,14 +315,44 @@ pub(crate) fn serve_client(
 }
 
 #[cfg(windows)]
-type NextByte<R> = fn(&mut R, std::os::windows::io::BorrowedHandle<'_>) -> io::Result<Option<u8>>;
+type ReadOrComplete<R> =
+    fn(&mut R, &mut [u8], std::os::windows::io::BorrowedHandle<'_>) -> io::Result<Option<usize>>;
+
+#[cfg(windows)]
+struct Fill<F>(F);
+
+#[cfg(windows)]
+impl<F: FnMut(&mut [u8]) -> io::Result<usize>> Read for Fill<F> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        (self.0)(buf)
+    }
+}
+
+#[cfg(windows)]
+fn read_packet(
+    input: &mut impl BufRead,
+    buf: &mut Vec<u8>,
+    upload: Option<&mut crate::windows_configuration::Configuration>,
+) -> io::Result<bool> {
+    // Binary parts are ordered on the authenticated owner's private pipe.
+    // They cannot grant or publish. The seal checks live admission again.
+    if let Some(config) = upload
+        && input.fill_buf()?.first() == Some(&0)
+    {
+        input.consume(1);
+        config.receive_part(input)?;
+        return Ok(false);
+    }
+    read(input, buf)?;
+    Ok(true)
+}
 
 pub(crate) fn dispatch<R: BufRead>(
     mut input: R,
     mut out: impl Write,
     key: [u8; 32],
     live: impl Fn() -> bool,
-    #[cfg(windows)] next_byte: Option<NextByte<R>>,
+    #[cfg(windows)] read_or_complete: Option<ReadOrComplete<R>>,
 ) -> io::Result<Value> {
     let mut buf = Vec::new();
     read(&mut input, &mut buf)?;
@@ -352,11 +382,13 @@ pub(crate) fn dispatch<R: BufRead>(
     #[cfg(windows)]
     let mut index = crate::session_search::IndexWriter::default();
     #[cfg(windows)]
-    if next_byte.is_some() {
+    if read_or_complete.is_some() {
         index.enable_deferred_comparisons();
     }
     #[cfg(windows)]
     let mut pending: Option<Id> = None;
+    #[cfg(windows)]
+    let mut ahead = std::collections::VecDeque::new();
     buf.fill(0);
     read(&mut input, &mut buf)?;
     let frame = parse(&buf)?;
@@ -376,44 +408,62 @@ pub(crate) fn dispatch<R: BufRead>(
 
     loop {
         #[cfg(windows)]
-        let first = if let Some(id) = pending.as_ref() {
+        let json = if pending.is_some() {
             use std::os::windows::io::AsHandle;
-            let worker = index.comparison().ok_or(InvalidData)?;
-            let byte = if worker.is_finished() {
-                None
-            } else {
-                next_byte.ok_or(InvalidData)?(&mut input, worker.as_handle())?
-            };
-            if byte.is_none() {
-                let response = index.finish_comparison();
+            let wait = read_or_complete.ok_or(InvalidData)?;
+            // Wait on every refill, including in the middle of a JSON or
+            // binary frame. A stalled sender cannot hold up a finished probe.
+            let mut respond = |index: &mut crate::session_search::IndexWriter,
+                               id: &Id|
+             -> io::Result<()> {
+                let (response, _pin) = index.checked_reply(&units);
                 if !live() || !attached || !profile.as_ref().is_some_and(|owner| owner.valid()) {
                     return Err(InvalidData.into());
                 }
                 send(
                     &mut out,
                     json!({"jsonrpc":"2.0","id":id,"result":{"response":response}}),
-                )?;
+                )
+            };
+            if index.comparison().ok_or(InvalidData)?.is_finished() {
+                respond(&mut index, pending.as_ref().ok_or(InvalidData)?)?;
                 pending = None;
                 continue;
             }
-            byte
+            let fill = Fill(|bytes: &mut [u8]| {
+                if let Some(id) = pending.as_ref() {
+                    let worker = index.comparison().ok_or(InvalidData)?;
+                    if !worker.is_finished()
+                        && let Some(n) = wait(&mut input, bytes, worker.as_handle())?
+                    {
+                        return Ok(n);
+                    }
+                    respond(&mut index, id)?;
+                    pending = None;
+                }
+                input.read(bytes)
+            });
+            let mut reader = io::BufReader::new(fill);
+            let is_json = read_packet(
+                &mut (&mut ahead).chain(&mut reader),
+                &mut buf,
+                attached.then_some(&mut config),
+            )?;
+            ahead.extend(reader.buffer());
+            is_json
         } else {
-            None
+            read_packet(
+                &mut (&mut ahead).chain(input.by_ref()),
+                &mut buf,
+                attached.then_some(&mut config),
+            )?
         };
         #[cfg(windows)]
-        let mut packet = first.as_slice().chain(input.by_ref());
-        #[cfg(not(windows))]
-        let mut packet = input.by_ref();
-        // The only non-JSON input is an ordered upload part on the confirmed
-        // owner's private pipe. It cannot grant or publish. The next control
-        // frame (including the explicit seal) checks live admission again.
-        #[cfg(windows)]
-        if attached && packet.fill_buf()?.first() == Some(&0) {
-            packet.consume(1);
-            config.receive_part(&mut packet)?;
+        if !json {
             continue;
         }
-        read(&mut packet, &mut buf)?;
+        #[cfg(not(windows))]
+        read(&mut input, &mut buf)?;
         let frame = parse(&buf)?;
         if !live() {
             return Err(io::ErrorKind::BrokenPipe.into());

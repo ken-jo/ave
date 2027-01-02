@@ -431,7 +431,7 @@ impl Connection {
                         return Err(error);
                     }
                     if completed != 0 {
-                        // Input won the cancellation race. Preserve the byte.
+                        // Input won the cancellation race. Preserve every byte.
                         return Ok(count as usize);
                     }
                     let error = io::Error::last_os_error();
@@ -465,23 +465,22 @@ impl Connection {
         Ok(count as usize)
     }
 
-    pub(crate) fn next_byte(
+    pub(crate) fn read_or_complete(
         input: &mut std::io::BufReader<Self>,
+        bytes: &mut [u8],
         worker: std::os::windows::io::BorrowedHandle<'_>,
-    ) -> io::Result<Option<u8>> {
-        if let Some(&byte) = input.buffer().first() {
-            std::io::BufRead::consume(input, 1);
-            return Ok(Some(byte));
+    ) -> io::Result<Option<usize>> {
+        if !input.buffer().is_empty() {
+            return input.read(bytes).map(Some);
         }
-        let mut byte = [0u8];
         // SAFETY: transfer reaps the read even when the worker finishes first.
         match input
             .get_mut()
-            .transfer(1, INFINITE, Some(worker), |h, len, op| unsafe {
-                ReadFile(h, byte.as_mut_ptr(), len, null_mut(), op)
+            .transfer(bytes.len(), INFINITE, Some(worker), |h, len, op| unsafe {
+                ReadFile(h, bytes.as_mut_ptr(), len, null_mut(), op)
             }) {
-            Ok(1) => Ok(Some(byte[0])),
-            Ok(_) => Err(ErrorKind::UnexpectedEof.into()),
+            Ok(0) => Err(ErrorKind::UnexpectedEof.into()),
+            Ok(n) => Ok(Some(n)),
             Err(error) if error.kind() == ErrorKind::Interrupted => Ok(None),
             Err(error) => Err(error),
         }
@@ -662,7 +661,7 @@ impl Drop for Listener {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::{BufRead, BufReader};
+    use std::io::BufReader;
     use std::process::Command;
     use std::thread;
     use std::time::{Duration, Instant};
@@ -671,37 +670,43 @@ mod tests {
 
     fn check_prefetch(connection: &Connection, output: &mut Connection) -> io::Result<()> {
         let mut input = BufReader::new(connection.try_clone()?);
-        // The peer cannot write until prompted. A completed worker must
-        // interrupt this read and leave the same pipe usable.
+        let mut byte = [0xff];
         let worker = thread::spawn(|| {});
-        assert_eq!(Connection::next_byte(&mut input, worker.as_handle())?, None);
+        assert_eq!(
+            Connection::read_or_complete(&mut input, &mut byte, worker.as_handle())?,
+            None
+        );
         worker.join().unwrap();
 
-        // A live worker must not hold up input. Once prefetched, even a
-        // binary frame marker belongs to the reader, not the next read.
+        // The peer splits the first reply and waits for the completion
+        // acknowledgement before sending the rest of the frame.
         let idle = event()?;
         output.write_all(&[0])?;
         assert_eq!(
-            Connection::next_byte(&mut input, idle.as_handle())?,
-            Some(0)
+            Connection::read_or_complete(&mut input, &mut byte, idle.as_handle())?,
+            Some(1)
         );
-        assert_eq!(input.fill_buf()?.first(), Some(&0));
+        assert_eq!(byte, [0]);
         let ready = thread::spawn(|| {});
         assert_eq!(
-            Connection::next_byte(&mut input, ready.as_handle())?,
-            Some(0)
+            Connection::read_or_complete(&mut input, &mut byte, ready.as_handle())?,
+            None
         );
         ready.join().unwrap();
+        output.write_all(b"!")?;
+        input.read_exact(&mut byte)?;
+        assert_eq!(byte, [0]);
 
-        // Race a worker exit against each reply. Either winner is valid,
-        // but the first byte must be delivered exactly once, in order.
+        // Race a worker exit against each reply. A partial completion must
+        // never lose or duplicate a byte.
         for n in 1..FRAMES {
             let mut prompt = output.try_clone()?;
             let worker = thread::spawn(move || prompt.write_all(&[n]));
-            let first = Connection::next_byte(&mut input, worker.as_handle())?;
-            worker.join().unwrap()?;
             let mut frame = [0xff; 2];
-            first.as_slice().chain(&mut input).read_exact(&mut frame)?;
+            let count = Connection::read_or_complete(&mut input, &mut frame, worker.as_handle())?
+                .unwrap_or(0);
+            worker.join().unwrap()?;
+            input.read_exact(&mut frame[count..])?;
             assert_eq!(frame, [n, 0]);
         }
         Ok(())
@@ -720,7 +725,14 @@ mod tests {
                     let mut prompt = [0];
                     assert_eq!(reader.read_timeout(&mut prompt, 10_000).unwrap(), 1);
                     assert_eq!(prompt, [n]);
-                    reader.write_all(&[n, 0]).unwrap();
+                    if n == 0 {
+                        reader.write_all(&[0]).unwrap();
+                        assert_eq!(reader.read_timeout(&mut prompt, 10_000).unwrap(), 1);
+                        assert_eq!(prompt, [b'!']);
+                        reader.write_all(&[0]).unwrap();
+                    } else {
+                        reader.write_all(&[n, 0]).unwrap();
+                    }
                 }
                 let mut bytes = [0; 4];
                 assert_eq!(reader.read_timeout(&mut bytes[..1], 10_000).unwrap(), 1);

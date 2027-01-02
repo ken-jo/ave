@@ -145,7 +145,12 @@ fn check(home: &Path, path: &[u16]) -> Option<&'static str> {
 
 // A large transcript is projected as a gap. Repeated appends often leave
 // this exact row unchanged. Check both tables on the pinned generation.
-fn matches(home: &Path, path: &[u16], row: &Row, stop: &AtomicBool) -> Option<bool> {
+pub(crate) enum Comparison {
+    Same(String),
+    Changed,
+}
+
+fn matches(home: &Path, path: &[u16], row: &Row, stop: &AtomicBool) -> Option<Comparison> {
     if !valid_session_id(&row.session_id) {
         return None;
     }
@@ -175,7 +180,12 @@ fn matches(home: &Path, path: &[u16], row: &Row, stop: &AtomicBool) -> Option<bo
     if stop.load(Ordering::Relaxed) || (found.is_none() && Instant::now() < deadline.end) {
         return None;
     }
-    pin.valid().then_some(found.is_some() && count == 1 && same)
+    pin.valid().then_some(())?;
+    Some(if found.is_some() && count == 1 && same {
+        Comparison::Same(pin.generation()?)
+    } else {
+        Comparison::Changed
+    })
 }
 
 // SAFETY: a connection belongs to exactly one batch. The batch moves between
@@ -372,12 +382,13 @@ pub(crate) struct IndexWriter {
     // The shared pipe can wait for input and this thread simultaneously.
     // A standalone stdio client retains its ordinary single-call behavior.
     defer_comparisons: bool,
-    comparison: Option<(Arc<AtomicBool>, JoinHandle<Option<bool>>)>,
+    comparison: Option<(Arc<AtomicBool>, JoinHandle<Option<Comparison>>)>,
     active: Option<Batch>,
     step: Option<Step>,
     // Told to stop, but still inside one uninterruptible call.
     ending: Option<Step>,
     published: bool,
+    compared_generation: Option<String>,
     #[cfg(test)]
     delay: Duration,
 }
@@ -397,23 +408,51 @@ impl IndexWriter {
         self.defer_comparisons = true;
     }
 
-    pub(crate) fn comparison(&self) -> Option<&JoinHandle<Option<bool>>> {
+    pub(crate) fn comparison(&self) -> Option<&JoinHandle<Option<Comparison>>> {
         self.comparison.as_ref().map(|(_, thread)| thread)
     }
 
-    pub(crate) fn finish_comparison(&mut self) -> &'static str {
+    fn record(&mut self, comparison: Option<Comparison>) -> &'static str {
         self.published = false;
-        match self
-            .comparison
-            .take()
-            .and_then(|(_, thread)| thread.join().ok().flatten())
-        {
-            Some(true) => {
+        self.compared_generation = None;
+        match comparison {
+            Some(Comparison::Same(generation)) => {
                 self.published = true;
+                self.compared_generation = Some(generation);
                 "same"
             }
-            Some(false) => "changed",
+            Some(Comparison::Changed) => "changed",
             None => "refused",
+        }
+    }
+
+    pub(crate) fn finish_comparison(&mut self) -> &'static str {
+        let result = self
+            .comparison
+            .take()
+            .and_then(|(_, thread)| thread.join().ok().flatten());
+        self.record(result)
+    }
+
+    // Do not keep a file lock while waiting for another client command.
+    // Instead pin the generation for each use of a positive comparison.
+    fn pin_comparison<'a>(&self, path: &'a [u16]) -> Option<Option<SearchIndexPin<'a>>> {
+        let Some(generation) = &self.compared_generation else {
+            return Some(None);
+        };
+        let pin = SearchIndexPin::acquire(path)?;
+        (pin.generation()?.as_str() == generation).then_some(Some(pin))
+    }
+
+    // A replaced index invalidates just this result, not the client's other calls.
+    pub(crate) fn checked_reply<'a>(
+        &mut self,
+        path: &'a [u16],
+    ) -> (&'static str, Option<SearchIndexPin<'a>>) {
+        let reply = self.finish_comparison();
+        match self.pin_comparison(path) {
+            Some(pin) => (reply, pin),
+            None => (self.record(None), None),
         }
     }
 
@@ -424,6 +463,7 @@ impl IndexWriter {
         }
         self.active = None;
         self.published = false;
+        self.compared_generation = None;
         if let Some(step) = self.step.take() {
             step.stop.store(true, Ordering::Relaxed);
             self.ending = Some(step);
@@ -515,10 +555,15 @@ impl IndexWriter {
                     return None;
                 }
                 let path: Vec<u16> = home.as_os_str().encode_wide().collect();
+                if !matches!(command, Command::Clear { .. }) {
+                    self.compared_generation = None;
+                }
                 let published = std::mem::take(&mut self.published);
                 match command {
                     Command::Clear { stamp } => {
                         published.then_some(())?;
+                        let _pin = self.pin_comparison(&path)?;
+                        self.compared_generation = None;
                         SearchStage::clear_marker(&path, &stamp, live)?;
                     }
                     Command::Matches { row } => {
@@ -533,8 +578,12 @@ impl IndexWriter {
                             self.comparison = Some((stop, thread));
                             return Some("deferred");
                         }
-                        self.published = matches(home, &path, &row, &AtomicBool::new(false))?;
-                        return Some(if self.published { "same" } else { "changed" });
+                        return Some(self.record(matches(
+                            home,
+                            &path,
+                            &row,
+                            &AtomicBool::new(false),
+                        )));
                     }
                     Command::Check => return Some(check(home, &path).unwrap_or("repair")),
                     Command::Discard => {
@@ -809,13 +858,14 @@ mod tests {
         let mut writer = IndexWriter::default();
         writer.enable_deferred_comparisons();
         for (result, reply) in [
-            (Some(true), "same"),
-            (Some(false), "changed"),
+            (Some(Comparison::Same("original".into())), "same"),
+            (Some(Comparison::Changed), "changed"),
             (None, "refused"),
         ] {
             writer.comparison = Some((Arc::default(), thread::spawn(move || result)));
             assert_eq!(writer.finish_comparison(), reply);
             assert_eq!(writer.published, reply == "same");
+            assert_eq!(writer.pin_comparison(&[]).is_none(), reply == "same");
             assert!(writer.comparison().is_none());
             assert_eq!(writer.finish_comparison(), "refused");
             assert!(!writer.published);
@@ -835,7 +885,7 @@ mod tests {
                     thread::sleep(Duration::from_millis(1));
                 }
                 // Even an answer racing cancellation must be discarded.
-                Some(true)
+                Some(Comparison::Same("cancelled".into()))
             });
             writer.comparison = Some((stop.clone(), worker));
             if disconnect {
