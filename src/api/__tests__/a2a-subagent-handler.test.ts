@@ -1746,12 +1746,10 @@ describe("A2ASubAgentHandler", () => {
       summary: "sub-agent resume: agent mailbox read failed", error: "private detail",
       ...(beforeTurn ? { continuationNotStarted: true as const } : {}),
     });
-    const waiting = taskFrom(await handler.handle(A2AJsonRpcMethod.SEND_MESSAGE, {
-      message: userMessage("wire-start"),
-    }));
-    const request = { message: userMessage("wire-retry", {
+    const waiting = taskFrom(await handler.handle(A2AJsonRpcMethod.SEND_MESSAGE, sendParams(userMessage("wire-start"))));
+    const request = sendParams(userMessage("wire-retry", {
       taskId: TASK_ID, contextId: waiting.contextId, parts: [{ text: "continue" }],
-    }) };
+    }));
     const failed = taskFrom(await handler.handle(A2AJsonRpcMethod.SEND_MESSAGE, request));
     expect(failed.status).toMatchObject({
       state: A2ATaskState.FAILED,
