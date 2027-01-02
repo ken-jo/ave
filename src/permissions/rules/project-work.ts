@@ -140,11 +140,6 @@ function startsOf(argv: readonly string[], start: number): number[] {
   return [...after(verbs), ...after(["run"]).filter(index => program(index, new Set())), ...wordsAfterOptions(argv, start + 1).filter(index => program(index, MANAGER_WORDS))];
 }
 
-/** `pwsh -File a.ps1 words`: the words belong to the script. Behind `-c`, or behind a command, `-f` is an option of that command. */
-function runsScriptFile(args: readonly string[]): boolean {
-  return args[0]?.startsWith("-") === true && /^-f/iu.test(args.find(word => /^-(?:f(?:ile)?|c\w*)$/iu.test(word)) ?? "");
-}
-
 const NO_COMMAND = /^(?:[\d.]+[smhd]?$|\w+=|\/{1,2}[A-Za-z]$)/u;
 
 function leavesItsWords(text: Input | "none"): boolean {
@@ -163,7 +158,7 @@ function wrappedStarts(argv: readonly string[], start: number, parameters: Set<n
   }
   if (name === "arch") return [placeBehindOptions(argv, start + 1, "", ["-arch", "-d", "-e"])].filter(at => at < argv.length);
   // The words behind a script file belong to the script. Those behind a text are its parameters, which it can use only through a `$`.
-  if (!carriesCommand(name) || name === "ssh" || OTHER_SHELLS.has(name) && runsScriptFile(argv.slice(start + 1))) return [];
+  if (!carriesCommand(name) || name === "ssh") return [];
   if (SHELLS.includes(name) && !OTHER_SHELLS.has(name)) {
     // Among the parameters of a text no word is surely a script file: `sh -c 'ssh h "$@"' sh rm a`.
     const text = textForShell([name, ...argv.slice(start + 1)], "unread");
@@ -521,8 +516,6 @@ export interface CommandLineText {
   actsElsewhere: boolean;
   /** Hands shell text to another shell: `bash -c`, `eval`, `npx -c`, a shell that reads its standard input. */
   handsOnShellText: boolean;
-  /** PowerShell or cmd with the text it gets, which this reader does not take apart: `pwsh -c '…'`, `cmd /c "…"`. */
-  otherShells: readonly (readonly string[])[];
 }
 
 /** The commands that a program starts from its own language: `sed` with `e`, `sqlite3` with `.shell`. The path reading knows the same programs. */
@@ -533,7 +526,6 @@ function languageTexts(argv: readonly string[]): string[] {
 /** The reading by the grammar of each runner and shell. */
 function readStartedCommands(program: ShellStatement | WorkPlan): CommandLineText {
   const commands: (readonly string[])[] = [], handedOn: (readonly string[])[] = [], carried: (readonly string[])[] = [];
-  const otherShells: (readonly string[])[] = [];
   // `unshown`: the programs and the shell texts that the line does not show.
   let elsewhere = false, handsOn = false, unshown = 0;
   // The same text in the same place says the same, however many parameters lead to it: it is read once. Kept is what it adds to `unshown`.
@@ -575,8 +567,6 @@ function readStartedCommands(program: ShellStatement | WorkPlan): CommandLineTex
         if (runs && (depth > 0 || parameters || find >= 0 && index >= find)) handedOn.push(started);
         if (runs && (depth > 0 || parameters || index > 0)) carried.push(started);
         elsewhere ||= actsElsewhere(started);
-        // A script file is not read, nor is encoded text.
-        if (OTHER_SHELLS.has(name) && name !== "busybox" && !runsScriptFile(args) && !args.some(word => /^[-/]e(?:c|nc.*)?$/iu.test(word))) otherShells.push(started);
         const given = textForShell(started, input);
         const text = given === "none" ? undefined : given;
         const own = textForRunner(started), call = packageCall(started)?.text;
@@ -605,7 +595,7 @@ function readStartedCommands(program: ShellStatement | WorkPlan): CommandLineTex
     }
   };
   visit(program, 0, undefined, true);
-  return { commands, handedOn, carried, actsElsewhere: elsewhere, handsOnShellText: handsOn, otherShells };
+  return { commands, handedOn, carried, actsElsewhere: elsewhere, handsOnShellText: handsOn };
 }
 
 const DATA_RUNNERS = new Set(["flock", "timeout", "nice", "nohup", "stdbuf", "setsid", "time", "caffeinate"]);
@@ -644,7 +634,7 @@ export function readCommandLineText(program: ShellStatement | WorkPlan): Command
   if (keepsItsWords(program)) return read;
   const held = readCommandLineFloor(program);
   return { commands: [...read.commands, ...held.commands], handedOn: [...read.handedOn, ...held.handedOn], carried: [...read.carried, ...held.handedOn],
-    actsElsewhere: read.actsElsewhere || held.actsElsewhere, handsOnShellText: read.handsOnShellText || held.handsOnShellText, otherShells: read.otherShells };
+    actsElsewhere: read.actsElsewhere || held.actsElsewhere, handsOnShellText: read.handsOnShellText || held.handsOnShellText };
 }
 
 /** Print names or their own words, never what a file holds. */

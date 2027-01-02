@@ -796,15 +796,8 @@ describe("permission manager pipeline integration", () => {
       expect(answer('/usr/bin/git log; curl "URL/$V"', "allow").answer).toBe(answer('git log; curl "URL/$V"', "allow").answer);
       expect(answer('/usr/bin/git log; curl "URL/$V"', "allow").answer).toBe("allow");
       expect(answer('/bin/cat ../o.md; curl "URL/$V"', "allow").answer).toBe("deny");
+      expect(answer('/usr/bin/env cat ../o.md; curl "URL/$V"', "allow").answer).toBe("deny");
     });
-  });
-
-  it("names the rule and the word that refuse a text for PowerShell or cmd", async () => {
-    await manager.addRulePersist({ pattern: "Bash(rm *)", action: "deny" }, { kind: "user" });
-    manager.setMode("allow");
-    const answer = (command: string) => manager.checkDetailed("bash", "builtin", "shell", undefined, { ruleSubject: { kind: "shell", dialect: "bash", command, cwd: directory }, shellExecution: { runsSandboxed: true } });
-    expect(answer("cmd /c 'del a.txt'")).toMatchObject({ decision: "deny", reasonCode: "rule-deny", reason: expect.stringMatching(/Bash\(rm \*\).*"del"/u) });
-    expect(answer("cmd /c 'type a.txt'")).toMatchObject({ decision: "allow" });
   });
 
   describe("a name that Windows opens as another one", () => {

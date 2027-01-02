@@ -11,10 +11,8 @@ import { isShellFloorLiteralData } from "./shell-floor-policy.js";
 import { literalShellBodies } from "../../shared/shell-literal-bodies.js";
 import { isDestructiveShellArgv, noReusableRuleReason, MAX_LITERAL_COMMAND_LENGTH, SHELLS } from "./shell-prefix-values.js";
 import { errorMessage } from "../../shared/error-message.js";
-import { otherShellCommands } from "./powershell-exfiltration.js";
 import { readCommandLineText } from "./project-work.js";
 import { literalRuleWord, type RuleSpecifier } from "./rule-specifier.js";
-import { canonicalPowerShellName } from "./powershell-command-policy.js";
 import { literalShellWord } from "./shell-exfiltration.js";
 import { inspectShellCommand, shellScanOrdinaryAsk, shellScanProofBlocker } from "./literal-shell-inspection.js";
 import { encodedPowerShellExecutionReason } from "./powershell-encoded-command.js";
@@ -335,33 +333,16 @@ export type ShellRuleEvaluation = {
   analysisComplete: boolean;
   reason: string;
 } & (
-  | { decision: "deny"; pattern: string; /** What in a text for another shell may start the denied command. */ maybe?: string; askMatch?: never }
+  | { decision: "deny"; pattern: string; askMatch?: never }
   | { decision: "ask"; askMatch: string }
   | { decision: "allow"; patterns: readonly string[]; askMatch?: never }
   | { decision: null; askMatch?: never }
 );
 
-/** What PowerShell or cmd starts there that a deny rule may name, or undefined where it cannot be. A null word is one that the text leaves open. */
-function mayStartDenied(argv: readonly (string | null)[], rule: ShellRuleInput, tokens: readonly (string | undefined)[]): string | undefined {
-  const same = (word: string) => canonicalPowerShellName(baseProgram(word)).toLowerCase();
-  const [head, ...rest] = tokens, words = argv.map((word) => word ?? undefined), [name] = words;
-  if (name === undefined) return "";
-  if (matchesBashRuleForRestriction(rule.spec, words, tokens, new Map())) return name;
-  if (head === undefined || same(name) !== same(head)) return undefined;
-  // A cmdlet such as `rm` spells its options in its own way, so there only the operands count.
-  const cmdlet = same(head).includes("-"), plain = (word: string | undefined) => !cmdlet || !word?.startsWith("-");
-  const named = rest.filter(plain);
-  return [1, globalOptionsEnd([head, ...words.slice(1)], 0, new Map())].some((start) => {
-    const given = words.slice(start).filter(plain);
-    return given.length >= named.length && (rule.spec.wildcard || cmdlet || given.length === named.length)
-      && named.every((token, index) => token === undefined || given[index] === undefined || given[index] === token);
-  }) ? name : undefined;
-}
-
 /** The commands that the line hands on, in shell text or behind a carrier such as `npx`, as the judgement of project work reads them.
  * For deny rules only (owner decision 2026-12-25); ask and allow rules judge the command as written. */
-function handedOnCommands({ carried }: ReturnType<typeof readCommandLineText>): readonly ShellRuleCommand[] {
-  return carried.map((argv) => ({ argv, rawWords: argv, raw: argv.join(" "), allowBlockers: [] }));
+function handedOnCommands(program: ShellStatement): readonly ShellRuleCommand[] {
+  return readCommandLineText(program).carried.map((argv) => ({ argv, rawWords: argv, raw: argv.join(" "), allowBlockers: [] }));
 }
 
 /** These commands and those in the fixed text they give a nested shell. For deny rules only (owner decision 2026-12-25); ask and allow rules judge the command as written. */
@@ -412,13 +393,8 @@ export function evaluateShellRules(input: ShellCommandInput, rules: ShellRuleSet
       });
     });
     const analysisComplete = shape.ok && shape.hidden.length === 0;
-    const read = rules.deny.length > 0 && parsed.analysis.ok ? readCommandLineText(parsed.analysis.program) : undefined;
-    const deny = rules.deny.length > 0 ? matching(rules.deny, [...withNestedShellText(visible), ...(read ? handedOnCommands(read) : [])]) : undefined;
+    const deny = rules.deny.length > 0 ? matching(rules.deny, [...withNestedShellText(visible), ...(parsed.analysis.ok ? handedOnCommands(parsed.analysis.program) : [])]) : undefined;
     if (deny) return { decision: "deny", analysisComplete, pattern: deny.pattern, reason: `deny rule ${deny.pattern}` };
-    for (const shell of read?.otherShells ?? []) for (const started of otherShellCommands(shell)) for (const rule of rules.deny) {
-      const word = mayStartDenied(started, rule, rule.spec.tokens.map((raw) => literalRuleWord(raw, "bash")));
-      if (word !== undefined) return { decision: "deny", analysisComplete, pattern: rule.pattern, maybe: word || shell.slice(1).join(" ").slice(0, 80), reason: `deny rule ${rule.pattern}` };
-    }
     const ask = matching(rules.ask, visible);
     if (ask) return { decision: "ask", analysisComplete, askMatch: ask.pattern, reason: `ask rule ${ask.pattern}` };
     if (!analysisComplete) {
