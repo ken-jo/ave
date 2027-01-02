@@ -471,18 +471,15 @@ describe("CI test selection fallbacks", () => {
 
   describe("CI scheduling scope", () => {
     const paths = [
-      "config/ci-vitest-sequencer.ts", "config/vitest.analysis.config.ts", "scripts/plan-windows-tests.ts",
+      "config/ci-vitest-sequencer.ts", "config/windows-test-times.json", "scripts/plan-windows-tests.ts",
       "test/scripts/plan-windows-tests.test.ts", "test/scripts/run-ci-suite.test.ts", "docs/guides/ci-scheduler-example.md",
     ];
-    const before = 'import { CiVitestSequencer } from "./ci-vitest-sequencer.js";\n    sequence: process.env.AVE_CI_WEIGHTED_SHARDS === "1" ? { sequencer: CiVitestSequencer } : undefined,';
-    const after = before.replace("CiVitestSequencer } from", "CiVitestSequencer, WindowsBatchSequencer } from")
-      .replace("sequence: ", "sequence: process.env.AVE_WINDOWS_TEST_PLAN && process.env.AVE_WINDOWS_TEST_SHARD\n      ? { sequencer: WindowsBatchSequencer }\n      : ");
     const diff = (files: string[]) => files.map(path => `:100644 100644 aaaa bbbb M\0${path}\0`).join("");
     const pr = { baseRef: "main", headRef: "perf/timings" };
     const eventName = "pull_request";
 
     it("runs the scheduler and mandatory checks once and validates the same diff at each selector", () => {
-      withGitOutputs(["head first second\n", diff(paths), trackedTests.join("\0"), before, after], () => {
+      withGitOutputs(["head first second\n", diff(paths), trackedTests.join("\0")], () => {
         const plan = readPlanFile(JSON.stringify(planCiSuite(eventName, pr)));
         expect(plan).toMatchObject({ mode: "affected", schedulingOnly: true });
         expect(plan.tests).toEqual(expect.arrayContaining([...expandMustRunTests(mustRunDocument, trackedTests, paths),
@@ -512,12 +509,7 @@ describe("CI test selection fallbacks", () => {
     });
 
     it("does not exempt changes to collection, setup or application code", () => {
-      for (const suffix of ['\n    exclude: ["src/**"],', '\n    setupFiles: [],', ""]) {
-        withGitOutputs(["head first second\n", diff(paths), trackedTests.join("\0"), before, suffix ? after + suffix : before], () => {
-          expect(planCiSuite(eventName, pr).mode).toBe("full");
-        });
-      }
-      for (const other of ["src/main.ts", "package.json", ".github/workflows/ci.yml", "scripts/run-ci-suite.mjs", "README.md"]) {
+      for (const other of ["config/vitest.analysis.config.ts", "src/main.ts", "package.json", ".github/workflows/ci.yml", "scripts/run-ci-suite.mjs", "README.md"]) {
         withGitOutputs(["head first second\n", diff([...paths, other]), trackedTests.join("\0")], () => {
           expect(planCiSuite(eventName, pr).mode).toBe("full");
         });

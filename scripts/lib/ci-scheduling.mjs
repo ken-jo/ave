@@ -2,7 +2,6 @@ import { isDocumentationPath } from "../hooks/pre-push-markdown-policy.mjs";
 
 // Only scheduling inputs belong here. Changes to the workflow, selection gates,
 // test setup or product code must go through the normal impact analysis.
-const analysis = "config/vitest.analysis.config.ts";
 const inputs = new Set([
   "config/ci-vitest-sequencer.ts",
   "config/linux-test-times.json",
@@ -25,28 +24,13 @@ const checks = [
 
 function schedulingPaths(paths) {
   return paths.some(path => inputs.has(path))
-    && paths.every(path => inputs.has(path) || path === analysis || checks.includes(path) || isDocumentationPath(path));
+    && paths.every(path => inputs.has(path) || checks.includes(path) || isDocumentationPath(path));
 }
 
-// Only the sequencer import and the root choice of Windows ordering may differ.
-// Keep include/exclude, project definitions, plugins and every setup byte in the comparison.
-function withoutWindowsOrdering(text) {
-  return text.replace(/^import \{ CiVitestSequencer, WindowsBatchSequencer \} from "\.\/ci-vitest-sequencer\.js";$/mu,
-    'import { CiVitestSequencer } from "./ci-vitest-sequencer.js";')
-    .replace(/^ {4}sequence: process\.env\.AVE_WINDOWS_TEST_PLAN && process\.env\.AVE_WINDOWS_TEST_SHARD\s*\? \{ sequencer: WindowsBatchSequencer \}\s*: process\.env\.AVE_CI_WEIGHTED_SHARDS/mu,
-      "    sequence: process.env.AVE_CI_WEIGHTED_SHARDS");
-}
-
-export function schedulingPlan({ baseRef, changes, trackedTests, mustRunTests, readConfig }) {
+export function schedulingPlan({ baseRef, changes, trackedTests, mustRunTests }) {
   if (baseRef !== "main" || !changes.every(entry => entry.status === "M" && entry.oldMode === "100644" && entry.newMode === "100644")) return null;
   const paths = changes.map(entry => entry.path);
   if (!schedulingPaths(paths) || checks.some(test => !trackedTests.includes(test))) return null;
-  if (paths.includes(analysis)) {
-    try {
-      const [before, after] = readConfig(analysis);
-      if (!before || !after || before === after || withoutWindowsOrdering(before) !== withoutWindowsOrdering(after)) return null;
-    } catch { return null; }
-  }
   return {
     mode: "affected", tracedEvent: "pull_request", schedulingOnly: true,
     reason: "CI scheduling only, with scheduler tests and mandatory checks",

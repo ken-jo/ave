@@ -389,10 +389,7 @@ export function planCiSuite(eventName, { headRef, baseRef } = {}) {
     };
   }
   const mustRunTests = expandMustRunTests(mustRunDocument, trackedTests, changes.entries.map(({ path }) => path));
-  const scheduling = schedulingPlan({
-    baseRef, changes: changes.entries, trackedTests, mustRunTests,
-    readConfig: path => [git(["show", `${changes.base}:${path}`]), git(["show", `HEAD:${path}`])],
-  });
+  const scheduling = schedulingPlan({ baseRef, changes: changes.entries, trackedTests, mustRunTests });
   if (scheduling) return scheduling;
   const textCache = new Map();
   const { traced, ...plan } = selectCiTests({

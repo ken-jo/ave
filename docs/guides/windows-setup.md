@@ -198,7 +198,7 @@ The planner refreshes file durations automatically from the latest two successfu
 
 The matrix lists the longest estimated shards first. Runner availability determines their actual start times. Within each command Vitest follows the planned file order while keeping the serial permission measurements last. A single slow file still sets a lower bound for its shard.
 
-For pull requests into main, changes confined to CI timing data, collection of that data and scheduling can use one affected suite plan. It retains the mandatory checks and the scheduler, runner and selection tests. The planner still builds and validates the Windows inventory. A Vitest configuration change qualifies only alongside a scheduling input and only for the Windows sequencer wiring. Changes to test setup, collection, dependencies or the workflow retain normal verification. Main pushes and scheduled runs still run the full suite.
+For pull requests into main, changes confined to CI timing data, collection of that data and scheduling can use one affected suite plan. It retains the mandatory checks and the scheduler, runner and selection tests. The planner still builds and validates the Windows inventory. The sequencer module owns execution order. Changes to the shared Vitest configuration, test setup, collection, dependencies or the workflow retain normal verification. Main pushes and scheduled runs still run the full suite.
 
 Changes to hook discovery or boot wiring run the conversation resume and hook listing checks on Windows even when the test names and bodies contain no Windows marker.
 
