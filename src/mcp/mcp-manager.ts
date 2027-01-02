@@ -287,9 +287,7 @@ export class McpManager {
   private bundledDegraded = new Map<string, readonly BundledMcpDegradedState[]>();
   private readonly bundledBaseTools = new WeakMap<Tool, Tool>();
   private readonly bundledToolSnapshots = new Map<string, readonly Tool[]>();
-  private generationAccess: PluginRuntimeGenerationAccess | undefined;
-  /** Longest owner-prefix lease routing takes precedence over the plugin lifecycle. */
-  private readonly generationLeaseSources = new Map<string, (pluginId: string, activationId: string) => Promise<{ release(): void }>>();
+  private generationAccess: Pick<PluginRuntimeGenerationAccess, "acquireExact"> | undefined;
   private readonly configPath: string;
   private readonly configLockPath: string;
   private readonly configFiles: ReturnType<typeof bindAveHomeFiles>;
@@ -323,27 +321,12 @@ export class McpManager {
     this.admitConfigEffect = bindAveHomeAuthority(this.configPath);
   }
 
-  setPluginGenerationAccess(access: PluginRuntimeGenerationAccess): void {
+  setPluginGenerationAccess(access: Pick<PluginRuntimeGenerationAccess, "acquireExact">): void {
     this.generationAccess = access;
-  }
-
-  /** Agent plugins supply their own generation leases because the plugin lifecycle does not own them. */
-  registerGenerationLeaseSource(prefix: string, acquireExact: (pluginId: string, activationId: string) => Promise<{ release(): void }>): void {
-    if (!prefix || this.generationLeaseSources.has(prefix)) throw new Error(`bundled MCP lease source ${prefix} is already registered`);
-    this.generationLeaseSources.set(prefix, acquireExact);
   }
 
   /** Registered tools and all other bundled calls share the exact-generation lease acquisition path. */
   private async acquireOwnerLease(owner: { pluginId: string; activationId: string }): Promise<{ switchedOff?: AbortSignal; release(): void }> {
-    let source: ((pluginId: string, activationId: string) => Promise<{ release(): void }>) | undefined;
-    let matched = -1;
-    for (const [prefix, acquire] of this.generationLeaseSources) {
-      if (owner.pluginId.startsWith(prefix) && prefix.length > matched) {
-        source = acquire;
-        matched = prefix.length;
-      }
-    }
-    if (source) return source(owner.pluginId, owner.activationId);
     const access = this.generationAccess;
     if (!access) throw new Error("plugin generation access is not configured for bundled MCP");
     return access.acquireExact(owner.pluginId, owner.activationId);

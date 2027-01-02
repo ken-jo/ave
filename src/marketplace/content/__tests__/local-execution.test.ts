@@ -18,6 +18,8 @@ import { LocalContent } from "../local-content.js";
 import { AgentProfileStore } from "../../../main/agent-profile-store.js";
 import { PersonaPromptStore } from "../../../main/persona-prompt-store.js";
 import { SkillStore } from "../../../main/skill-store.js";
+import { PermissionManager } from "../../../permissions/permission-manager.js";
+import { ToolExecutor } from "../../../tools/executor.js";
 import { AGENT_PLUGINS_SCHEMA_URL } from "../../../plugins/public-contract.js";
 import { agentPluginComponentDigests } from "../../../plugins/contribution-approval-digest.js";
 import { parseSourcePattern } from "../../net/source-url.js";
@@ -129,7 +131,7 @@ it("drains old MCP calls and rejects stale calls and revoked workspace dispatch"
   await entered.promise;
   await env.runtime.replace(candidate("changed hook definition"), reloadSignal);
   expect(await readdir(generationRoot())).toHaveLength(2);
-  await expect(tool.execute({}, context)).rejects.toThrow(/retired/u);
+  await expect(tool.execute({}, context)).rejects.toThrow(/retired|is not active/u);
   finish.resolve({ output: "previous", isError: false });
   await expect(call).resolves.toMatchObject({ output: "previous" });
   await vi.waitFor(async () => expect(await readdir(generationRoot())).toHaveLength(1));
@@ -763,4 +765,25 @@ it("cancels the attended one-start retry during handshake", async () => {
   expect(calls.disconnect).toHaveBeenCalledOnce();
   expect(env.manager.listServers()).toEqual([]);
   expect(env.tools.getModelVisibleTools(env.workspace)).toEqual([]);
+});
+
+it("runs a linked package's MCP tool through the runner, and refuses it once its definition is replaced", async () => {
+  const item = candidate("fixture");
+  await env.runtime.replace(item, reloadSignal);
+  await env.runtime.approve(currentReview().previewId, [{ name: "review", digest: MCP_DIGEST }], env.workspace, reloadSignal);
+  const [tool] = env.tools.getModelVisibleTools(env.workspace);
+  if (!tool) throw new Error("Expected project MCP tool");
+  calls.call.mockResolvedValue({ output: "answered", isError: false });
+  const permissions = new PermissionManager(join(env.root, "permissions.json"));
+  permissions.setMode("allow");
+  // The runner asks the extension lifecycle for a marked generation; a linked package is bound to its workspace instead.
+  const executor = new ToolExecutor(env.tools, undefined, permissions);
+  const call = async () => (await executor.executeAll([{ id: "call-1", name: tool.name, input: {} }],
+    { sessionId: "session-1", permissionContext: { trustOrigin: "user-keyboard" }, executionCwd: env.workspace }))[0];
+  expect(await call()).toMatchObject({ content: expect.stringContaining("answered") });
+  await env.runtime.replace(candidate("changed hook definition"), reloadSignal);
+  const find = vi.spyOn(env.tools, "findByName").mockReturnValue(tool);
+  expect(await call()).toMatchObject({ is_error: true });
+  expect(calls.call).toHaveBeenCalledOnce();
+  find.mockRestore();
 });

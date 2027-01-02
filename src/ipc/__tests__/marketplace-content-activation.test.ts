@@ -1,4 +1,5 @@
 import { useConfigurationOwner } from "../../__tests__/support/configuration-owner.js";
+import { wirePackageGenerations } from "../../__tests__/support/package-generations.js";
 import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 
 useConfigurationOwner();
@@ -165,7 +166,7 @@ describe("createContentActivation", () => {
     });
     const disconnect = vi.spyOn(McpClient.prototype, "disconnect");
     const skills = vi.fn((_packages: unknown) => () => undefined);
-    const hostDeps = { ...deps, mcpManager: manager, pluginBundleLifecycle: { listRoutineTemplates: () => [] },
+    const hostDeps = { ...deps, mcpManager: manager, pluginBundleLifecycle: wirePackageGenerations(manager),
       skillStore: { setInstalledPackages: vi.fn(), prepareInstalledAgentPlugins: skills } } as unknown as IpcDeps;
     const token = `t${"1".repeat(32)}`;
     const loaded = loadInstalledContent(hostDeps, token, join(userDataPath, "packages"));
@@ -355,10 +356,10 @@ describe("createContentActivation", () => {
     const digest = "a".repeat(64);
     const dataDirForPackage = async () => userDataPath;
     const hookManager = new ScriptHookManager();
-    const hooks = new AgentPluginHookRuntime(hookManager, { trust: new PluginHookTrustStore(), dataDirForPackage });
+    const hooks = new AgentPluginHookRuntime(hookManager, wirePackageGenerations(hookManager), { trust: new PluginHookTrustStore(), dataDirForPackage });
     const mcpManager = new McpManager(new McpGovernance(), new ToolRegistry(),
       async () => { throw new Error("Unexpected MCP request"); }, undefined, undefined, undefined, settingsService);
-    const mcp = new AgentPluginMcpRuntime(mcpManager, { dataDirForPackage });
+    const mcp = new AgentPluginMcpRuntime(mcpManager, wirePackageGenerations(mcpManager), { dataDirForPackage });
     const preparing = deferred<void>();
     const release = deferred<void>();
     const failure = new Error("MCP preparation failed");
@@ -413,8 +414,8 @@ describe("createContentActivation", () => {
       return prepared;
     });
     const dataDirForPackage = async () => userDataPath;
-    const hooks = new AgentPluginHookRuntime(hookManager, { trust: new PluginHookTrustStore(), dataDirForPackage });
-    const mcp = new AgentPluginMcpRuntime(mcpManager, { dataDirForPackage });
+    const hooks = new AgentPluginHookRuntime(hookManager, wirePackageGenerations(hookManager), { trust: new PluginHookTrustStore(), dataDirForPackage });
+    const mcp = new AgentPluginMcpRuntime(mcpManager, wirePackageGenerations(mcpManager), { dataDirForPackage });
     const activation = createContentActivation(deps, mcp, hooks);
     const approval = activation.approveComponents(selected, {
       kind: "agent-plugin", mcpSubjects: { notes: "mcp.json#notes" }, files: [],
@@ -446,7 +447,7 @@ describe("createContentActivation", () => {
     const pin = "c".repeat(40);
     const dataDirForPackage = async () => userDataPath;
     const hookManager = new ScriptHookManager();
-    const hooks = new AgentPluginHookRuntime(hookManager, { trust: new PluginHookTrustStore(), dataDirForPackage });
+    const hooks = new AgentPluginHookRuntime(hookManager, wirePackageGenerations(hookManager), { trust: new PluginHookTrustStore(), dataDirForPackage });
     const secrets = {
       getSecret: settingsService.getSecret.bind(settingsService),
       setSecret: settingsService.setSecret.bind(settingsService),
@@ -456,7 +457,8 @@ describe("createContentActivation", () => {
     const manager = new McpManager(new McpGovernance(), new ToolRegistry(),
       async () => { throw new Error("Unexpected MCP request"); }, join(userDataPath, "mcp.json"), undefined, undefined, settingsService,
       { secrets, redirectCatchers: new AuthRedirectCatchers(), openAuthorizationUrl: async () => {} });
-    const mcp = new AgentPluginMcpRuntime(manager, { trust: new PluginMcpTrustStore(), dataDirForPackage });
+    const generations = wirePackageGenerations(manager);
+    const mcp = new AgentPluginMcpRuntime(manager, generations, { trust: new PluginMcpTrustStore(), dataDirForPackage });
     const root = join(userDataPath, "packages");
     const store = await ContentStore.open({ root, activation: createContentActivation(deps, mcp, hooks) });
     const stage = (version: string): StagedContent => {
@@ -514,7 +516,7 @@ describe("createContentActivation", () => {
       expect(JSON.parse(readFileSync(join(root, "ledger.json"), "utf8"))).toEqual(process.platform === "win32"
         ? { version: 3, packages: [predecessor], selectionPublication: "write-through" } : { version: 1, packages: [predecessor] });
       expect(manager.listServers()).toEqual(previousServers);
-      mcp.acquireExact(previous.pluginId, previous.generationId).release();
+      (await generations.acquireExact(previous.pluginId, previous.generationId)).release();
     } finally {
       await manager.disconnectAll();
       vi.restoreAllMocks();

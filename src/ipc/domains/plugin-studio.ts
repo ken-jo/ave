@@ -113,7 +113,8 @@ export function registerPluginStudioHandlers(
     }
     local ??= FilePolicySource.open().then(async (policy) => {
       if (deps.mcpManager && deps.scriptHookManager) {
-        executable ??= new LocalExecution(deps.mcpManager, deps.scriptHookManager, conversationSurfaceRuntime.publication, workspace);
+        if (!deps.pluginBundleLifecycle) throw new Error("local content requires the extension generation lifecycle");
+        executable ??= new LocalExecution(deps.mcpManager, deps.scriptHookManager, deps.pluginBundleLifecycle, conversationSurfaceRuntime.publication, workspace);
       }
       const extensions = deps.pluginRuntime && deps.pluginMarketplace
         ? await LocalExtensionExecution.open(deps.pluginMarketplace, deps.pluginRuntime, conversationSurfaceRuntime.publication, workspace,
