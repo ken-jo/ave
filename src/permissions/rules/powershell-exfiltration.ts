@@ -116,6 +116,8 @@ interface PsWord {
   adjacent?: true;
   // The whole value of the option before it (`--call='…'`).
   optionValue?: true;
+  // The `2` of `2>&1`: it names a stream and is no argument.
+  stream?: true;
   // `$(…)` bodies inside the word or an expandable string.
   nested: PsPipeline[][];
   reason?: (typeof TOKEN_REASONS)[keyof typeof TOKEN_REASONS];
@@ -126,6 +128,8 @@ interface PsGroup {
   raw: string;
   open: "(" | "$(" | "@(" | "{" | "@{";
   body: PsPipeline[];
+  // A block with something glued to its `}` or a member call inside: it may start a program its body does not name.
+  unread?: true;
 }
 
 type PsToken = PsWord | PsGroup;
@@ -180,6 +184,7 @@ class Lexer {
   private index = 0;
   private depth = 0;
   private grammarRecords = 0;
+  private memberCalls = 0;
   // Complete command tokens remain usable for positive effects after refusal.
   readonly readable: PsCommand[] = [];
   private nullRedirects: boolean | undefined;
@@ -267,6 +272,8 @@ class Lexer {
       if (char === ">") {
         if (this.skipNullRedirect(tokens)) continue;
         this.analysis.facts.set("unproven-redirection", true);
+        const stream = tokens.at(-1);
+        if (stream?.kind === "word" && tokens.length > 1 && /^[1-6*]$/u.test(stream.raw) && src[this.index - 1] === stream.raw) stream.stream = true;
         this.index += next === ">" ? 2 : 1;
         // Stream merges name another stream, not a filesystem target.
         if (src[this.index] === "&" && /^[1-6](?:$|[\s;|)}])/.test(src.slice(this.index + 1))) {
@@ -312,6 +319,7 @@ class Lexer {
       }
       const open = groupOpenAt(src, this.index);
       if (open) {
+        if (this.callsMember(open, tokens.at(-1))) this.memberCalls += 1;
         pushToken(this.parseGroup(open));
         continue;
       }
@@ -348,8 +356,16 @@ class Lexer {
     return this.rootPartial.length === 0 ? undefined : { tokens: [...this.rootPartial] };
   }
 
+  // `$x.Invoke(`, `$x.${name}(`, `$x.Invoke{`: an argument list is glued to the member. `if(`, `[Parameter(`, `]param(` and `[int](` call none.
+  private callsMember(open: PsGroup["open"], before: PsToken | undefined): boolean {
+    if (open !== "(" && open !== "{" || /[\s;|&({,=+*/%<>!?.:-]/u.test(this.source[this.index - 1] ?? " ")) return false;
+    if (before?.kind !== "word") return open === "(";
+    return !/^(?:\]?[\w-]*|\[[\w.]+|(?:\[[\w.,\s[\]]+\])+)$/u.test(before.raw);
+  }
+
   private parseGroup(open: PsGroup["open"]): PsGroup {
     const start = this.index;
+    const calls = this.memberCalls;
     const firstSpan = this.nullRedirectSpans.length;
     this.index += open.length;
     const body = this.parseBody(GROUP_CLOSER[open]).map((pipeline) => ({ ...pipeline, container: open }));
@@ -358,7 +374,8 @@ class Lexer {
     let raw = "";
     let from = start;
     for (const span of this.nullRedirectSpans.slice(firstSpan)) { raw += this.source.slice(from, span.start); from = span.end; }
-    return { kind: "group", raw: raw + this.source.slice(from, this.index), open, body };
+    const unread = open === "{" && (this.memberCalls > calls || !/[\s;|&)}>]/u.test(this.source[this.index] ?? " "));
+    return { kind: "group", raw: raw + this.source.slice(from, this.index), open, body, ...(unread ? { unread } : {}) };
   }
 
   private parseSingleQuoted(): PsWord {
@@ -1490,6 +1507,26 @@ function lex(command: string, context: PowerShellAnalysisContext): LexedPowerShe
   }
 }
 
+/** The line as read. A redirection to a file or a stream leaves it read: only its target is judged elsewhere. */
+function linePipelines(syntax: LexedPowerShell): readonly PsPipeline[] | undefined {
+  return syntax.pipelines ?? (syntax.reason === UNSUPPORTED_REDIRECTION ? syntax.permissionPipelines : undefined);
+}
+
+/** Every pipeline of the line, those of a redirected line, of blocks, subexpressions and redirection targets included. Undefined when the line cannot be read. */
+function allPipelines(parsed: ParsedPowerShellCommand): readonly PsPipeline[] | undefined {
+  const line = linePipelines(parsed.syntax);
+  if (parsed.analysisLimited || line === undefined) return undefined;
+  const all: PsPipeline[] = [];
+  const inside = (token: PsToken): void => token.kind === "word" ? token.nested.forEach(visit) : visit(token.body);
+  const visit = (pipelines: readonly PsPipeline[]): void => pipelines.forEach((pipeline) => {
+    all.push(pipeline);
+    for (const { tokens } of pipeline.stages) tokens.forEach(inside);
+  });
+  visit(line);
+  for (const { target } of (parsed.facts.get("filesystem-redirections") as PsRedirection[] | undefined) ?? []) inside(target);
+  return all;
+}
+
 export interface ParsedPowerShellCommand {
   readonly command: string;
   readonly syntax: LexedPowerShell;
@@ -1513,7 +1550,7 @@ export function parsePowerShellCommand(command: string, resolver?: VerifiedArgvR
     // The one fallback: a command is read by name only when the lexer proves every name and bare word as the native
     // parser reads them. A lexer refusal, or an unproven reading, is the analysis limit in every mode and on every
     // route. Only a redirection the lexer does not model keeps its read pipelines; its target reaches the path floors.
-    const read = syntax.pipelines ?? (syntax.reason === UNSUPPORTED_REDIRECTION ? syntax.permissionPipelines : undefined);
+    const read = linePipelines(syntax);
     if (read === undefined || unprovenPowerShellReading(read, context.facts.get("filesystem-redirections") as PsRedirection[] | undefined)) {
       analysisLimited = true;
     }
@@ -1558,8 +1595,8 @@ export function readPowerShellTextCommands(command: string): {
   assigned?: readonly string[];
 } | undefined {
   const { analysisLimited, syntax } = parsePowerShellCommand(command);
-  const redirected = syntax.pipelines === null && syntax.reason === UNSUPPORTED_REDIRECTION;
-  const pipelines = redirected ? syntax.permissionPipelines : syntax.pipelines;
+  const redirected = syntax.pipelines === null;
+  const pipelines = linePipelines(syntax);
   if (analysisLimited || !pipelines) return undefined;
   const commands: PowerShellTextWord[][] = [];
   const visit = (body: readonly PsPipeline[]): void => {
@@ -1666,46 +1703,39 @@ function startedFromWords(name: string, argv: readonly string[], depth: number):
  * cannot name. A bare `$x`, a value or a method call is no command. Undefined when the text itself cannot be read.
  */
 export function powerShellStartedCommands(parsed: ParsedPowerShellCommand, depth = 0): (string | null)[][] | undefined {
-  if (parsed.analysisLimited || parsed.syntax.pipelines === null) return undefined;
+  const pipelines = allPipelines(parsed);
+  if (pipelines === undefined) return undefined;
   const started: (string | null)[][] = [];
   // The reader takes the `&` of `$a = & $x` for a background sign and leaves `$x` alone, so there a word it cannot read may be the program.
   const split = parsed.facts.get("unproven-background") === true;
-  const visit = (pipelines: readonly PsPipeline[]): void => {
-    for (const pipeline of pipelines) for (const [index, { tokens: all }] of pipeline.stages.entries()) {
-      // An assignment in front (`$a = & $x`) is not part of the command.
-      const command = stageCommand(pipeline, index);
-      if (command === null) started.push([null]);
-      const given = command?.tokens ?? [];
-      // `[CmdletBinding()] param(…) git push`: the command follows the declaration on the same line.
-      const param = given.findIndex((token, at) => token.kind === "word" && !token.quoted && given[at + 1]?.raw.startsWith("(") === true &&
-        (at === 0 ? /^param$/iu : /(?:^|\])param$/iu).test(token.raw) && (at === 0 || given[0]?.raw.startsWith("[") === true));
-      const tokens = param < 0 ? given : given.slice(param + 2);
-      const called = tokens[0]?.raw === "&" || tokens[0]?.raw === ".";
-      const words = called ? tokens.slice(1) : tokens;
-      const argv = words.map((token) => literalWordValue(token) ?? null);
-      // `& { … }` names no program, its commands are read below. `& { … }.ToString()` may name one, and a member call inside (`$x.Invoke()`) may start one.
-      const block = words[0]?.kind === "group" && words[0].open === "{" && !/^(?:\.|::|\[)/u.test(words[1]?.raw ?? "") &&
-        !/(?:\.|::)\s*[^;|\n]*[\w"'`)\]]\(/u.test(words[0].raw);
-      if (param >= 0 && !called && argv.length > 0 && !(typeof argv[0] === "string" && words[0]?.kind === "word" && !words[0].quoted)) started.push([null]);
-      if (argv.length > 0 && !block && (called || split && index === 0 && argv[0] === null || typeof argv[0] === "string" && words[0]?.kind === "word" && !words[0].quoted)) {
-        started.push(argv);
-        const name = canonicalName(argv[0] ?? "").replace(/\.exe$/u, "");
-        // `pwsh -File x.ps1 $a` names its program; `iex $x` and `$x | iex` do not.
-        const named = argv.findIndex((word, index) => index > 1 && word !== null && /^-f(?:ile(?:path)?)?$/iu.test(argv[index - 1] ?? ""));
-        const unread = argv.indexOf(null);
-        // `'text' | iex` hands on the text.
-        const before = index > 0 ? pipeline.stages[index - 1]?.tokens : undefined;
-        const piped = before?.length === 1 && before[0]?.kind === "word" && before[0].quoted ? literalWordValue(before[0]) : undefined;
-        if (STARTS_ITS_ARGUMENT.has(name) && (unread > 0 && (named < 0 || unread < named) || name === "invoke-expression" && argv.length === 1 && piped === undefined)) started.push([null]);
-        else if (argv.every((word) => word !== null)) started.push(...startedFromWords(name, name === "invoke-expression" && argv.length === 1 ? [...argv, piped ?? ""] : argv, depth));
-      }
-      for (const token of all) {
-        if (token.kind === "word") token.nested.forEach(visit);
-        else visit(token.body);
-      }
+  for (const pipeline of pipelines) for (const index of pipeline.stages.keys()) {
+    // An assignment in front (`$a = & $x`) is not part of the command.
+    const command = stageCommand(pipeline, index);
+    if (command === null) started.push([null]);
+    const given = (command?.tokens ?? []).filter((token) => token.kind === "group" || token.stream !== true);
+    // `[CmdletBinding()] param(…) git push`: the command follows the declaration on the same line.
+    const param = given.findIndex((token, at) => token.kind === "word" && !token.quoted && given[at + 1]?.raw.startsWith("(") === true &&
+      (at === 0 ? /^param$/iu : /(?:^|\])param$/iu).test(token.raw) && (at === 0 || given[0]?.raw.startsWith("[") === true));
+    const tokens = param < 0 ? given : given.slice(param + 2);
+    const called = tokens[0]?.raw === "&" || tokens[0]?.raw === ".";
+    const words = called ? tokens.slice(1) : tokens;
+    const argv = words.map((token) => literalWordValue(token) ?? null);
+    // `& { … }` names no program of its own: its commands are read below.
+    const block = words[0]?.kind === "group" && words[0].open === "{" && !words[0].unread;
+    if (param >= 0 && !called && argv.length > 0 && !(typeof argv[0] === "string" && words[0]?.kind === "word" && !words[0].quoted)) started.push([null]);
+    if (argv.length > 0 && !block && (called || split && index === 0 && argv[0] === null || typeof argv[0] === "string" && words[0]?.kind === "word" && !words[0].quoted)) {
+      started.push(argv);
+      const name = canonicalName(argv[0] ?? "").replace(/\.exe$/u, "");
+      // `pwsh -File x.ps1 $a` names its program; `iex $x` and `$x | iex` do not.
+      const named = argv.findIndex((word, index) => index > 1 && word !== null && /^-f(?:ile(?:path)?)?$/iu.test(argv[index - 1] ?? ""));
+      const unread = argv.indexOf(null);
+      // `'text' | iex` hands on the text.
+      const before = index > 0 ? pipeline.stages[index - 1]?.tokens : undefined;
+      const piped = before?.length === 1 && before[0]?.kind === "word" && before[0].quoted ? literalWordValue(before[0]) : undefined;
+      if (STARTS_ITS_ARGUMENT.has(name) && (unread > 0 && (named < 0 || unread < named) || name === "invoke-expression" && argv.length === 1 && piped === undefined)) started.push([null]);
+      else if (argv.every((word) => word !== null)) started.push(...startedFromWords(name, name === "invoke-expression" && argv.length === 1 ? [...argv, piped ?? ""] : argv, depth));
     }
-  };
-  visit(parsed.syntax.pipelines);
+  }
   return started;
 }
 
