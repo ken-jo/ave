@@ -1622,8 +1622,8 @@ const STARTS_ITS_ARGUMENT = new Set(["invoke-expression", "start-process", "powe
 
 const MAX_STARTED_TEXTS = 8;
 
-/** A command the text starts: a word Ave cannot read is null, and `unread` is that word as written. */
-export interface StartedCommand { readonly words: readonly (string | null)[]; readonly unread?: string }
+/** A command the text starts: a word Ave cannot read is null, and `unread` is that word as written. `written` holds every word as written, and `piped` tells that it stands behind a pipe. */
+export interface StartedCommand { readonly words: readonly (string | null)[]; readonly unread?: string; readonly written?: readonly string[]; readonly piped?: true }
 
 const unreadStart = (written: string): StartedCommand => ({ words: [null], unread: written });
 
@@ -1722,7 +1722,7 @@ export function powerShellStartedCommands(parsed: ParsedPowerShellCommand, depth
       const program = startedProgramAt(name, argv);
       if (argv[program] === null) argv[program] = nameBehindFolder(words[program]) ?? null;
       const missing = words[argv.indexOf(null)]?.raw;
-      started.push(missing === undefined ? { words: argv } : { words: argv, unread: missing });
+      started.push({ words: argv, written: words.map(({ raw }) => raw), ...missing === undefined ? {} : { unread: missing }, ...index > 0 ? { piped: true as const } : {} });
       // `pwsh -File x.ps1 $a` names its program; `iex $x` and `$x | iex` do not.
       const named = argv.findIndex((word, index) => index > 1 && word !== null && /^-f(?:ile(?:path)?)?$/iu.test(argv[index - 1] ?? ""));
       const unread = argv.indexOf(null);

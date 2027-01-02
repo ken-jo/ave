@@ -67,7 +67,7 @@ import { getActiveWorkloadBrokerProjection, isWorkloadBrokerActive } from "../wo
 import { analyzeShellForRules } from "./rules/shell-rule-matcher.js";
 import { isPlainProjectPath, isPlainTouch, judgeTouches, liesIn, namesProtected, type TouchFindings } from "./touches.js";
 import { readsSecretOfHistory } from "./rules/git-history-secrets.js";
-import { discardsFiles, fileAmong, hasTransfer, isLocalGit, isPlainTransfer, namesKeptFile, onlyRunsAndTransfers, planAnswers, planBashWork, plansConnection, readCommandLineText, readsOnlyNamedFiles, workStaysInProject } from "./rules/project-work.js";
+import { discardsFiles, fileAmong, hasTransfer, isLocalGit, isPlainTransfer, namesKeptFile, onlyRunsAndTransfers, planAnswers, planBashWork, plansConnection, readCommandLineText, readsOnlyNamedFiles, searchesUnnamedText, workStaysInProject } from "./rules/project-work.js";
 import { isDestructiveShellArgv, noReusableRuleReason, MAX_LITERAL_COMMAND_LENGTH } from "./rules/shell-prefix-values.js";
 import { isStagedTurnSource } from "../shared/staged-origins.js";
 import { PERMISSION_REVIEWER_FRAMEWORK_VERSION } from "../shared/permission-reviewer-framework.js";
@@ -2462,16 +2462,22 @@ export class PermissionManager {
       && this.namesNoSecret(request, context) && !(request.paths ?? []).some((path) => namesProtected(path));
   }
 
-  /** After content from outside a search may open files that nobody named. Who allowed the commands on the command line allowed the searches of git too. */
+  /** After content from outside a search may open files that nobody named. Who allowed the commands on the command line allowed the searches of git and of text too. */
   private searchesUnnamedFiles(request: PermissionDecisionRequest, context: PermissionCheckContext): boolean {
     const subject = context.ruleSubject;
     if (subject?.kind !== "shell") return false;
     if (subject.dialect === "powershell" && searchesListedFiles(subject.command)) return true;
     if (context.start?.commandLineAllow === true) return false;
-    const text = subject.dialect === "bash" ? analyzeShell(subject.command) : undefined;
-    const commands = text === undefined ? powerShellStartedCommands(parsePowerShellCommand(subject.command))?.map(({ words }) => words.map((word) => word ?? "")) : text.ok ? readCommandLineText(text.program).commands : [];
     const isFile = fileAmong(request.paths ?? []);
-    return commands?.some((argv) => searchesWithGit(argv, isFile)) === true;
+    const searches = (argv: readonly string[], fed: boolean) => searchesWithGit(argv, isFile) || searchesUnnamedText(argv, fed, isFile);
+    if (subject.dialect === "powershell") {
+      return powerShellStartedCommands(parsePowerShellCommand(subject.command))
+        ?.some(({ words, written, piped }) => searches(words.map((word, at) => word ?? (written?.[at] === "," ? "," : "")), piped === true)) === true;
+    }
+    const text = analyzeShell(subject.command);
+    if (!text.ok) return false;
+    const { commands, unfed } = readCommandLineText(text.program);
+    return commands.some((argv) => searches(argv, !unfed.has(argv)));
   }
 
   /** The request runs without a card. With a person here it would in Default as well: after content from outside no mode answers more for
