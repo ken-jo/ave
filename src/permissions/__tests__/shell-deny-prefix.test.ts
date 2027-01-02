@@ -207,3 +207,49 @@ describe.each([
     );
   });
 });
+
+describe("rules and the commands a text starts", () => {
+  const push = "git push origin";
+  const SHOWN = {
+    bash: [push, `f() { ${push}; }; f`, `if true; then ${push}; fi`, `(${push})`, `for x in a; do ${push}; done`, `echo "$(${push})"`],
+    powershell: [push, `function f { ${push} }; f`, `if (1) { ${push} }`, `try { ${push} } catch {}`, `$(${push})`, `& { ${push} }`, `$p = { ${push} }; & $p`, `1 | ForEach-Object { ${push} }`,
+      `foreach ($x in 1) { ${push} }`, `iex '${push}'`, `'${push}' | iex`, `cmd /c ${push}`, `powershell -Command '${push}'`, `Start-Process git -ArgumentList push,origin`],
+  } as const;
+  const HIDDEN = ["& $program origin", "git $verb origin", "iex $text", "powershell -Command $text"];
+  const decide = async (dialect: "bash" | "powershell", command: string, mode: ExecutionMode, headless: boolean, rule?: { pattern: string; action: "allow" | "ask" | "deny" }) => {
+    const manager = new PermissionManager(join(cwd, "permissions.json"));
+    manager.setMode(mode);
+    if (rule !== undefined) manager.setRules([rule]);
+    return manager.checkDetailed(dialect, "builtin", "shell", null, {
+      ruleSubject: { kind: "shell", dialect, command, cwd }, shellExecution: { runsSandboxed: true }, headless }).decision;
+  };
+  const rows = (["bash", "powershell"] as const).flatMap((dialect) => SHOWN[dialect].map((command) => ({ dialect, command, pattern: `${dialect === "bash" ? "Bash" : "PowerShell"}(git push *)` })));
+
+  it.each(rows)("meets $command in $dialect with an ask and with a deny", async ({ dialect, command, pattern }) => {
+    for (const mode of ["strict", "auto", "allow"] as const) {
+      expect(await decide(dialect, command, mode, false, { pattern, action: "ask" }), mode).toBe("ask");
+      for (const headless of [false, true]) expect(await decide(dialect, command, mode, headless, { pattern, action: "deny" }), mode).toBe("deny");
+    }
+  });
+
+  it.each(HIDDEN)("asks for %s where an ask may meet it, and refuses it where a deny may", async (command) => {
+    expect(await decide("powershell", command, "allow", false, { pattern: "PowerShell(git push *)", action: "ask" })).toBe("ask");
+    expect(await decide("powershell", command, "allow", false, { pattern: "PowerShell(git push *)", action: "deny" })).toBe("deny");
+  });
+
+  it.each([...SHOWN.powershell.slice(1), ...HIDDEN])("gives %s nothing from an allow that names only the inner command", async (command) => {
+    const parsed = parsePowerShellCommand(command);
+    expect(evaluatePowerShellSubject({ command: parsed, cwd }, [{ pattern: "PowerShell(git push *)", action: "allow" }]).decision).toBeNull();
+    for (const mode of ["strict", "auto", "allow"] as const) {
+      expect(await decide("powershell", command, mode, false, { pattern: "PowerShell(git push *)", action: "allow" }), mode).toBe(await decide("powershell", command, mode, false));
+    }
+  });
+
+  it.each(SHOWN.powershell)("leaves %s alone where the rule names another command", async (command) => {
+    for (const action of ["ask", "deny"] as const) {
+      const other = await decide("powershell", command, "allow", false, { pattern: "PowerShell(git fetch *)", action });
+      // `& $p` and the list handed to Start-Process name no program Ave can read, so any rule may meet them.
+      expect(other).toBe(/& \$p$|^Start-Process/u.test(command) ? action : await decide("powershell", command, "allow", false));
+    }
+  });
+});

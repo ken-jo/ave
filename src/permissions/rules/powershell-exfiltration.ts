@@ -1585,7 +1585,9 @@ export function powerShellStartedCommands(parsed: ParsedPowerShellCommand, depth
       const called = tokens[0]?.raw === "&" || tokens[0]?.raw === ".";
       const words = called ? tokens.slice(1) : tokens;
       const argv = words.map((token) => literalWordValue(token) ?? null);
-      if (argv.length > 0 && (called || split && index === 0 && argv[0] === null || typeof argv[0] === "string" && words[0]?.kind === "word" && !words[0].quoted)) {
+      // `& { … }` names no program: its commands are read below.
+      const block = words[0]?.kind === "group" && words[0].open === "{";
+      if (argv.length > 0 && !block && (called || split && index === 0 && argv[0] === null || typeof argv[0] === "string" && words[0]?.kind === "word" && !words[0].quoted)) {
         const missing = words[argv.indexOf(null)]?.raw;
         started.push(missing === undefined ? { words: argv } : { words: argv, unread: missing });
         const name = canonicalName(argv[0] ?? "").replace(/\.exe$/u, "");
