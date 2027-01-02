@@ -24,6 +24,7 @@ import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { assertBoundAtomicWrite, syncExistingFile, type syncExistingFileSync, writeUtf8FileAtomic, writeUtf8FileAtomicSync } from "../../lib/atomic-file.js";
 import { windowsHandleMetadata } from "../../shared/verified-file-identity.js";
 import { turnInflightPath, writeTurnInflightRecord } from "../session-turn-journal.js";
+import { metadataIfReadable } from "../session-metadata-read.js";
 
 withSourceHostResources();
 
@@ -1845,12 +1846,12 @@ describe("SessionRepository", () => {
       .toBe(`${JSON.stringify(first)}\n${JSON.stringify(second)}\n`);
     const reopened = new WindowsSessionRepository({ aveDir: dir });
     expect(reopened.loadSession(sessionId)).toEqual([first, second]);
-    expect(reopened.loadSessionMetadata(sessionId)).toMatchObject({ sessionKind: "main", title: "Saved conversation" });
+    expect(metadataIfReadable(reopened.readSessionMetadataStrict(sessionId))).toMatchObject({ sessionKind: "main", title: "Saved conversation" });
     expect(reopened.listSessions()).toMatchObject([{ id: sessionId, title: "Saved conversation" }]);
 
     await reopened.deleteSession(sessionId);
     expect(repository.loadSession(sessionId)).toBeNull();
-    expect(repository.loadSessionMetadata(sessionId)).toBeNull();
+    expect(metadataIfReadable(repository.readSessionMetadataStrict(sessionId))).toBeNull();
     expect(repository.listSessions()).toEqual([]);
     reopened.closeSearchIndex();
   });

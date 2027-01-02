@@ -8,6 +8,7 @@ import { WindowsSessionRepository } from "../session-repository-win32.js";
 import { liveTurnJournals, SessionRepository } from "../session-repository.js";
 import * as journal from "../session-turn-journal.js";
 import * as atomic from "../../lib/atomic-file.js";
+import { metadataIfReadable } from "../session-metadata-read.js";
 
 const ID = "aaaaaaaa-1111-4222-8333-444444444444";
 const OTHER = "bbbbbbbb-1111-4222-8333-444444444444";
@@ -621,7 +622,7 @@ describe("conversation search while conversations change", () => {
       lock.release();
     }
     await write;
-    const saved = repository.loadSessionMetadata(OTHER);
+    const saved = metadataIfReadable(repository.readSessionMetadataStrict(OTHER));
     expect(saved?.title).toBe("new");
     expect(saved?.projectRoot).toBeUndefined();
     await repository.searchIndexIdle();
@@ -643,10 +644,10 @@ describe("conversation search while conversations change", () => {
       lock.release();
     }
     await expect(removal).rejects.toThrow("Session source changed during replacement");
-    expect(repository.loadSessionMetadata(OTHER)?.title).toBe("replacement");
+    expect(metadataIfReadable(repository.readSessionMetadataStrict(OTHER))?.title).toBe("replacement");
     expect(await repository.detachSessionsFromProject(PROJECT)).toBe(1);
-    expect(repository.loadSessionMetadata(OTHER)?.title).toBe("replacement");
-    expect(repository.loadSessionMetadata(OTHER)?.projectRoot).toBeUndefined();
+    expect(metadataIfReadable(repository.readSessionMetadataStrict(OTHER))?.title).toBe("replacement");
+    expect(metadataIfReadable(repository.readSessionMetadataStrict(OTHER))?.projectRoot).toBeUndefined();
   });
 
   it("does not overwrite a checkpoint replaced while waiting for a retry", async () => {

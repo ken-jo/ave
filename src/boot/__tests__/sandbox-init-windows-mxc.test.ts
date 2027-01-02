@@ -198,6 +198,7 @@ import {
   setSandboxStatusChangeListener,
   unmarkMcpServerWrapped,
 } from "../../permissions/sandbox-capability.js";
+import { metadataIfReadable } from "../../memory/session-metadata-read.js";
 
 const ORIGINAL_PLATFORM = process.platform;
 // Boot-path checks precede the shell start probe.
@@ -377,7 +378,7 @@ it.each([
         expect(await isolated.searchSessionsWithCurrentPolicy("detachment evidence", { projectRoot: root })).toHaveLength(0);
         expect(await isolated.searchSessionsWithCurrentPolicy("detachment evidence")).toHaveLength(1);
       }
-      expect(isolated.loadSessionMetadata(sessionId)?.projectRoot).toBeUndefined();
+      expect(metadataIfReadable(isolated.readSessionMetadataStrict(sessionId))?.projectRoot).toBeUndefined();
     } finally {
       openIndex.mockRestore();
       rebuildIndex.mockRestore();

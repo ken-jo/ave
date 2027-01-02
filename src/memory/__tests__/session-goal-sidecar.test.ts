@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { MemoryManager } from "../memory-manager.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { isSessionGoal, type SessionGoal } from "../../shared/session-goal.js";
+import { metadataIfReadable } from "../session-metadata-read.js";
 
 const SESSION = "bbbbbbbb-1111-2222-3333-444444444444";
 
@@ -35,13 +36,13 @@ describe("session goal sidecar", () => {
   it("brings the goal back with its spent rounds after a restart", async () => {
     await mm.sessions.saveSessionGoal(SESSION, GOAL);
     const restarted = new MemoryManager({ aveDir: dir });
-    expect(restarted.sessions.loadSessionMetadata(SESSION)?.goal).toEqual(GOAL);
+    expect(metadataIfReadable(restarted.sessions.readSessionMetadataStrict(SESSION))?.goal).toEqual(GOAL);
   });
 
   it("brings back why Ave paused it, and refuses a reason it does not know", async () => {
     const paused: SessionGoal = { ...GOAL, status: "paused", pausedBecause: "usage-limit" };
     await mm.sessions.saveSessionGoal(SESSION, paused);
-    expect(new MemoryManager({ aveDir: dir }).sessions.loadSessionMetadata(SESSION)?.goal).toEqual(paused);
+    expect(metadataIfReadable(new MemoryManager({ aveDir: dir }).sessions.readSessionMetadataStrict(SESSION))?.goal).toEqual(paused);
     expect(isSessionGoal({ ...paused, pausedBecause: "bored" })).toBe(false);
   });
 
@@ -53,7 +54,7 @@ describe("session goal sidecar", () => {
       title: "대화",
     });
     await mm.sessions.saveSessionGoal(SESSION, GOAL);
-    const meta = new MemoryManager({ aveDir: dir }).sessions.loadSessionMetadata(SESSION);
+    const meta = metadataIfReadable(new MemoryManager({ aveDir: dir }).sessions.readSessionMetadataStrict(SESSION));
     expect(meta).toMatchObject({
       projectRoot: "/ws/alpha",
       projectName: "alpha",
@@ -65,7 +66,7 @@ describe("session goal sidecar", () => {
   it("removes the goal rather than storing a tombstone", async () => {
     await mm.sessions.saveSessionGoal(SESSION, GOAL);
     await mm.sessions.saveSessionGoal(SESSION, null);
-    expect(new MemoryManager({ aveDir: dir }).sessions.loadSessionMetadata(SESSION)?.goal).toBeUndefined();
+    expect(metadataIfReadable(new MemoryManager({ aveDir: dir }).sessions.readSessionMetadataStrict(SESSION))?.goal).toBeUndefined();
   });
 
   it("drops a malformed goal instead of reading a budget nobody can account for", async () => {
@@ -73,7 +74,7 @@ describe("session goal sidecar", () => {
       sessionKind: "main",
       goal: { text: "x", status: "running", round: -1, ceiling: 50 } as never,
     });
-    expect(new MemoryManager({ aveDir: dir }).sessions.loadSessionMetadata(SESSION)?.goal).toBeUndefined();
+    expect(metadataIfReadable(new MemoryManager({ aveDir: dir }).sessions.readSessionMetadataStrict(SESSION))?.goal).toBeUndefined();
   });
 
   it("refuses to write a goal against an invalid session id", async () => {

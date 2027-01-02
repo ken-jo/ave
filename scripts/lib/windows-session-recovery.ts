@@ -12,6 +12,7 @@ import { dirname, join, relative, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { windowsPeImageDigest } from "./windows-path-kind-image-digest.mjs";
+import { metadataIfReadable } from "../../src/memory/session-metadata-read.js";
 
 const points = ["session-marker-v1", "session-delete-v1", "metadata-prepared", "metadata-committed", "metadata-stream-prepared", "metadata-stream-committed"] as const;
 const entry = fileURLToPath(import.meta.url);
@@ -150,7 +151,7 @@ async function host() {
   assert.equal(stage, "recover");
   if (metadata) {
     checkMetadata(home, point);
-    assert.equal(repo.loadSessionMetadata(id)?.title, point.endsWith("-committed") ? "after" : "before");
+    assert.equal(metadataIfReadable(repo.readSessionMetadataStrict(id))?.title, point.endsWith("-committed") ? "after" : "before");
     await owner.shutdown();
     process.exit(0);
   }

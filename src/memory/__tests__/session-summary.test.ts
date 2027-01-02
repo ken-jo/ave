@@ -8,6 +8,7 @@ import { handleChatSessions } from "../../ipc/handlers/chat.js";
 import * as jsonl from "../../lib/jsonl-record-file.js";
 import { type Checkpoint, SessionRepository } from "../session-repository.js";
 import * as journal from "../session-turn-journal.js";
+import { storedMetadata } from "../../__tests__/support/stored-metadata.js";
 
 const ID = "aaaaaaaa-1111-4222-8333-444444444444";
 const OTHER = "bbbbbbbb-1111-4222-8333-444444444444";
@@ -69,10 +70,10 @@ it("rechecks bounded page order when a candidate changes during metadata reads",
     const modified = new Date(time.getTime() - 1000 * i);
     utimesSync(path(id), modified, modified);
   }
-  vi.spyOn(sessions, "loadSessionMetadata").mockImplementationOnce(() => {
+  vi.spyOn(sessions, "readSessionMetadataStrict").mockImplementationOnce(() => {
     const newer = new Date(time.getTime() + 1000);
     utimesSync(path(OTHER), newer, newer);
-    return null;
+    return storedMetadata(null);
   });
   const page = sessions.listSessionsPage({ limit: 2 });
   expect(page.map(row => row.id)).toEqual([OTHER, ID]);

@@ -15,6 +15,7 @@ import type { ToolRegistry } from "../../tools/registry.js";
 import type { ToolExecutor } from "../../tools/executor.js";
 import { captureReplayRootDigest, issueReplayRootBinding } from "./replay-root-binding.js";
 import type { RecentlyDeniedReplayResolver } from "./recently-denied.js";
+import { metadataIfReadable } from "../../memory/session-metadata-read.js";
 
 const INPUT_BYTES_LIMIT = 1024 * 1024;
 const DIGEST_PATTERN = /^[a-f0-9]{64}$/;
@@ -79,7 +80,7 @@ export function makeRecentlyDeniedInvocationRef(
 }
 
 export interface RecentlyDeniedReplayDeps {
-  memoryManager: { sessions: Pick<MemoryManager["sessions"], "loadSession" | "loadSessionMetadata"> };
+  memoryManager: { sessions: Pick<MemoryManager["sessions"], "loadSession" | "readSessionMetadataStrict"> };
   toolRegistry: Pick<ToolRegistry, "findByName">;
   executeAll: ToolExecutor["executeAll"];
 }
@@ -94,7 +95,8 @@ export function createRecentlyDeniedReplayResolver(deps: RecentlyDeniedReplayDep
     let input: Record<string, unknown>;
     let cwd: string;
     try {
-      const root = deps.memoryManager.sessions.loadSessionMetadata(entry.sessionId)?.projectRoot;
+      const metadata = metadataIfReadable(deps.memoryManager.sessions.readSessionMetadataStrict(entry.sessionId));
+      const root = metadata?.projectRoot;
       if (typeof root !== "string" || !isAbsolute(root)) return unavailable;
       cwd = root;
       const messages = deps.memoryManager.sessions.loadSession(entry.sessionId);

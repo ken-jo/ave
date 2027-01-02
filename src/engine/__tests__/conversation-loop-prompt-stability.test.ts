@@ -36,6 +36,7 @@ import { RoutineEngine } from "../../routines/routine-engine.js";
 import { compactBuiltinHelp } from "../../tools/compact-builtin-help.js";
 import { createDynamicTool } from "../../tools/base.js";
 import { patchLoopProvider } from "./support/subagent-loop-fixtures.js";
+import { metadataIfReadable } from "../../memory/session-metadata-read.js";
 
 const offlineFetch: typeof fetch = async () => Response.error();
 
@@ -239,7 +240,7 @@ describe("session tool help", () => {
       expect(metadata.mock.invocationCallOrder[0]).toBeLessThan(firstSave);
       expect(metadata.mock.calls[0]?.[2]?.hint).toBe("before-journal");
       expect(metadata.mock.calls[0]?.[1]({ toolHelp: "compact" })).toBeUndefined();
-      expect(sessions.loadSessionMetadata(id)?.toolHelp).toBe(toolHelp);
+      expect(metadataIfReadable(sessions.readSessionMetadataStrict(id))?.toolHelp).toBe(toolHelp);
       expect(loop.resolveToolScope("")).toMatchObject({ compactTools: true, resultRead: true, referenceCatalog: true });
       expect(loop.resolveToolScope("").fileBatches === true).toBe(fileBatches);
       await loop.runTurn("second", undefined, undefined, userKeyboardTurn());
@@ -307,12 +308,12 @@ describe("session tool help", () => {
       const id = loop.getSessionId();
       await loop.pickSubAgentModels(false);
       const saved = { sessionKind: "main", toolHelp: "compact-file-batches", subAgentsOnHard: true };
-      expect(sessions.loadSessionMetadata(id)).toMatchObject(saved);
+      expect(metadataIfReadable(sessions.readSessionMetadataStrict(id))).toMatchObject(saved);
       const writes = vi.spyOn(sessions, "updateSessionMetadata");
       await loop.runTurn("first", undefined, undefined, userKeyboardTurn());
       expect(provider.requests).toHaveLength(1);
       expect(writes.mock.calls.some(([, , options]) => options?.hint === "before-journal")).toBe(false);
-      expect(sessions.loadSessionMetadata(id)).toMatchObject(saved);
+      expect(metadataIfReadable(sessions.readSessionMetadataStrict(id))).toMatchObject(saved);
     } finally {
       hasProviderSpy.mockRestore();
       refreshProviderSpy.mockRestore();
@@ -374,7 +375,7 @@ describe("session tool help", () => {
       expect(loop.resolveToolScope("").resultRead).toBeUndefined();
       expect(loop.resolveToolScope("").referenceCatalog).toBeUndefined();
       expect(loop.resolveToolScope("").fileBatches).toBeUndefined();
-      expect(memoryManager.sessions.loadSessionMetadata(id)?.toolHelp).toBeUndefined();
+      expect(metadataIfReadable(memoryManager.sessions.readSessionMetadataStrict(id))?.toolHelp).toBeUndefined();
       for (const kind of ["routine", "subagent", "main"] as const) {
         await loop.newConversation(kind);
         expect(loop.resolveToolScope("").compactTools === true).toBe(kind === "main");

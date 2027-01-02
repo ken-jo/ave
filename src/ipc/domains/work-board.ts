@@ -166,22 +166,25 @@ function isAuthorizedInvalidRow(row: unknown): boolean {
 }
 
 // The project an unreadable run record's own start names, never the row id it holds: the card's root for Create and run (none:
-// unscoped), the approved scope of its schedule attachment. Undefined when that cannot be read.
-async function runRecordOwner(entry: unknown, attachments: IpcDeps["workflowTemplateStore"]): Promise<{ projectRoot?: string } | undefined> {
+// unscoped), the approved scope of its schedule attachment. Undefined when it names none, "unread" when the schedules cannot be read now.
+async function runRecordOwner(entry: unknown, attachments: IpcDeps["workflowTemplateStore"]): Promise<{ projectRoot?: string } | "unread" | undefined> {
   const source = typeof entry === "object" && entry !== null ? (entry as { runStartedBy?: unknown }).runStartedBy : undefined;
   if (typeof source !== "object" || source === null) return undefined;
   const { kind, projectRoot, attachmentId } = source as { kind?: unknown; projectRoot?: unknown; attachmentId?: unknown };
   if (kind === "local-create-and-run" || kind === "tailnet-create-and-run") return projectRoot === undefined ? {} : typeof projectRoot === "string" && projectRoot !== "" ? { projectRoot } : undefined;
   if (kind !== "schedule-attachment" || typeof attachmentId !== "string" || !attachments) return undefined;
-  const scope = (await attachments.getAttachment(attachmentId).catch(() => null))?.approvedScope;
+  const attachment = await attachments.getAttachment(attachmentId).catch(() => "unread" as const);
+  if (attachment === "unread") return attachment;
+  const scope = attachment?.approvedScope;
   return scope?.kind === "all" ? {} : scope?.kind === "project" ? { projectRoot: scope.projectRoot } : undefined;
 }
 
 // A run record that does not read is checked by the project its own start names and by every board row that names its run or could be
 // the row it names.
-async function runRecordVerdict(entry: unknown, rows: readonly unknown[], attachments: IpcDeps["workflowTemplateStore"]): Promise<boolean | "work-board-run-owner-unknown"> {
+async function runRecordVerdict(entry: unknown, rows: readonly unknown[], attachments: IpcDeps["workflowTemplateStore"]): Promise<boolean | "work-board-run-owner-unknown" | "work-board-run-owner-unread"> {
   const owner = await runRecordOwner(entry, attachments);
   if (owner === undefined) return "work-board-run-owner-unknown";
+  if (owner === "unread") return "work-board-run-owner-unread";
   return isAuthorizedInvalidRow(owner) && isAuthorizedInvalidRow(entry) && rows.every(isAuthorizedInvalidRow);
 }
 
