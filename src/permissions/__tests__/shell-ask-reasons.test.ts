@@ -179,7 +179,7 @@ describe("what a paired page may allow of a shell command", () => {
   it.each([
     ["bash", "cp a.json ~/.ave/settings.json"],
     ["bash", 'cp a.json "$HOME/.ave/settings.json"'],
-    ["bash", "cp a.json ${AVE_HOME}/settings.json"],
+    ["bash", `cp a.json $${"{AVE_HOME}"}/settings.json`],
     ["bash", "echo x > .mcp*.json"],
     ["bash", "echo x > .m*.json"],
     ["powershell", "Copy-Item a $env:USERPROFILE\\.ave\\settings.json"],
