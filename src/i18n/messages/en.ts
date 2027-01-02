@@ -6365,6 +6365,7 @@ export const en = {
   "schedulePanel.itemRemoved": "This schedule was deleted, so its details closed.",
 
   // sessionGoalPanel
+  "sessionGoalPanel.readFailed": "Could not load the goal",
   "sessionGoalPanel.panelTitle": "Session goal: {goal} ({state})",
   "sessionGoalPanel.stateRunning": "in progress",
   "sessionGoalPanel.statePaused": "paused",
@@ -6385,6 +6386,7 @@ export const en = {
   "sessionTasksPanel.statusPending": "Pending",
   "sessionTasksPanel.statusInProgress": "In Progress",
   "sessionTasksPanel.statusCompleted": "Completed",
+  "sessionTasksPanel.readFailed": "Could not load tasks",
   "sessionTasksPanel.panelTitle": "Tasks",
   "sessionTasksPanel.dismissTitle": "Close completed tasks",
 

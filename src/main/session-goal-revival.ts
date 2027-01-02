@@ -2,6 +2,7 @@
 import { turnExtensionPolicyContext } from "../shared/turn-extension-policy.js";
 import { canReviveSessionGoal, type SessionGoal, type SessionGoalPauseReason } from "../shared/session-goal.js";
 import type { SessionGoalStore } from "./session-goal-store.js";
+import type { ConversationActivityCoordinator } from "../engine/conversation-activity-coordinator.js";
 import type { PlatformConversationEvent } from "../engine/conversation-platform-protocol.js";
 import type { TurnFailureCategory } from "../shared/turn-failure-categories.js";
 import { createLogger } from "../lib/logger.js";
@@ -10,6 +11,7 @@ const log = createLogger("ave");
 
 export interface SessionGoalRevivalDeps {
   goals: SessionGoalStore;
+  activity: ConversationActivityCoordinator;
   // The session this group's conversation loop is holding right now.
   currentSessionId: () => string;
   // False once this group can no longer own a turn — it was released, or the window that renders it is gone. A goal must not resurrect a conversation nobody is looking at.
@@ -67,9 +69,15 @@ export function createSessionGoalRevival(deps: SessionGoalRevivalDeps): SessionG
     return idle.rounds >= IDLE_ROUNDS ? "no-progress" : undefined;
   };
 
-  const eligible = (sessionId: string): SessionGoal | null => {
+  const eligible = (sessionId: string): SessionGoal | null | undefined => {
     if (sessionId.length === 0 || !deps.isAttached()) return null;
-    const goal = deps.goals.get(sessionId);
+    let goal: SessionGoal | null;
+    try {
+      goal = deps.goals.get(sessionId);
+    } catch {
+      log.warn("Session goal unavailable, deferring revival");
+      return undefined;
+    }
     if (goal === null || !canReviveSessionGoal(goal)) return null;
     return goal;
   };
@@ -79,7 +87,7 @@ export function createSessionGoalRevival(deps: SessionGoalRevivalDeps): SessionG
     // closed it, or told the goal to stop — and each of those has to win over a revival that was decided a moment earlier.
     if (deps.currentSessionId() !== sessionId) return;
     if (deps.hasActiveTurn()) return;
-    if (eligible(sessionId) === null) return;
+    if (!eligible(sessionId)) return;
     // Spent BEFORE the turn runs: a revival that fails still consumed its round.
     const spent = await deps.goals.recordRevival(sessionId);
     // Like the next message of the chat, it takes over nothing from the run that has just ended.
@@ -108,8 +116,20 @@ export function createSessionGoalRevival(deps: SessionGoalRevivalDeps): SessionG
     reviveIfDue: () => {
       if (pausing || deps.isBusy() || deps.hasActiveTurn()) return;
       const sessionId = deps.currentSessionId();
+      if (deps.isAttached() && deps.goals.hasPendingStop(sessionId, deps.activity)) {
+        turn = undefined;
+        idle = { sessionId, rounds: 0 };
+        pausing = true;
+        void deps.goals.pauseAfterStop(sessionId, deps.activity).catch(() => {
+          log.warn("Session goal still unavailable after Stop");
+        }).finally(() => { pausing = false; });
+        return;
+      }
+      const goal = eligible(sessionId);
+      // A transient failure must not consume a pending pause from the ended turn.
+      if (goal === undefined) return;
       const reason = reasonToPause(sessionId);
-      if (eligible(sessionId) === null) return;
+      if (goal === null) return;
       if (reason !== undefined) {
         idle = { sessionId, rounds: 0 };
         pausing = true;
