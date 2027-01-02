@@ -44,7 +44,7 @@ withSourceHostResources();
 const OWNER_ID = "123456789";
 const STRANGER_ID = "987654321";
 const SHARED_CONVERSATION = "shared-conversation";
-const TOOL_IDENTIFIER = "builtin:list_files";
+const TOOL_IDENTIFIER = "list_files";
 
 // Renderer stand-in that records the dock payloads the gate sends.
 function deskDock() {

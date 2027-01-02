@@ -346,19 +346,20 @@ function formatStartedAt(startedAt: number): string {
   return new Date(startedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
 }
 
-function toolCallSourceLabel(call: ToolCallActivityItem): string {
+/** Where a call's tool comes from; an own tool needs no word for it. */
+function toolCallSourceLabel(call: ToolCallActivityItem): string | null {
   if (call.pluginId) return `plugin:${call.pluginId}`;
   if (call.mcpServerId) return `mcp:${call.mcpServerId}`;
-  return call.source;
+  return call.source === "builtin" ? null : call.source;
 }
 
 function ToolCallRow({ call }: { call: ToolCallActivityItem }) {
-  const { t } = useTranslation();
+  const { locale, t } = useTranslation();
   const label = statusLabel(call.status, t);
   const meta = [
     toolCallSourceLabel(call),
     call.startedAt != null ? formatStartedAt(call.startedAt) : null,
-    call.durationMs != null ? formatDuration(call.durationMs) : null,
+    call.durationMs != null ? formatDuration(call.durationMs, locale) : null,
   ].filter((part): part is string => Boolean(part));
   return (
     <li

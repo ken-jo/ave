@@ -5152,7 +5152,6 @@ export const en = {
   "permissionReviewStatusCard.approvalRequiredPlain": "Approval required",
   "permissionReviewStatusCard.approvalRequired": "Approval required · {level}",
   "permissionReviewStatusCard.sourcePlugin": "Extension",
-  "permissionReviewStatusCard.sourceBuiltin": "Built-in",
   "permissionReviewStatusCard.sourceUnknown": "Unknown source",
   "permissionReviewStatusCard.purposeLabel": "Purpose:",
 
@@ -6357,9 +6356,6 @@ export const en = {
   "savedToast.saved": "Saved",
 
   // schedulePanel
-  "schedulePanel.durationHour": "h",
-  "schedulePanel.durationMinute": "m",
-  "schedulePanel.durationSecond": "s",
   "schedulePanel.runMetrics": "{duration} · {tokens} tokens",
   "schedulePanel.add": "Add schedule",
   "schedulePanel.addShort": "Add",
@@ -7645,9 +7641,6 @@ export const en = {
   "terminalObservation.backgroundRunning": "Running in background",
   "terminalObservation.stopUnconfirmed": "Stop not confirmed",
   "terminalObservation.holdsHostGit": "Host Git waits while this command runs",
-  "terminalObservation.running": "Agent running",
-  "terminalObservation.completed": "Agent execution finished",
-  "terminalObservation.notRun": "Agent command did not run",
   "terminalObservation.error": "Agent terminal activity could not be displayed",
   "terminalObservation.resyncRequired": "Agent terminal activity needs to reconnect",
   "terminalObservation.status.running": "Running",

@@ -1,43 +1,17 @@
 /** Keep duration and byte rounding shared; callers decide when missing values should hide labels. */
 
-export interface DurationFormatUnits {
-  hour: string;
-  minute: string;
-  second: string;
-}
-
-export const KOREAN_DURATION_UNITS: DurationFormatUnits = {
-  hour: "시간",
-  minute: "분",
-  second: "초",
-};
-
-const COMPACT_DURATION_UNITS: DurationFormatUnits = {
-  hour: "h",
-  minute: "m",
-  second: "s",
-};
-
-/** Clamp invalid durations to zero; callers hide unavailable values. Localize unit labels without duplicating rounding. */
-export function formatDuration(ms: number, units: DurationFormatUnits = COMPACT_DURATION_UNITS): string {
-  if (!Number.isFinite(ms) || ms <= 0) return `0${units.second}`;
-  if (ms < 100) return `<0.1${units.second}`;
-  if (ms < 60_000) {
-    return `${(ms / 1000).toFixed(1)}${units.second}`;
-  }
-  if (ms < 3_600_000) {
-    const totalSec = ms / 1000;
-    const minutes = Math.floor(totalSec / 60);
-    const seconds = totalSec - minutes * 60;
-    if (Math.abs(seconds - Math.round(seconds)) < 0.05) {
-      return `${minutes}${units.minute} ${Math.round(seconds)}${units.second}`;
-    }
-    return `${minutes}${units.minute} ${seconds.toFixed(1)}${units.second}`;
-  }
-  const totalMin = ms / 60_000;
-  const hours = Math.floor(totalMin / 60);
-  const minutes = Math.round(totalMin - hours * 60);
-  return `${hours}${units.hour} ${String(minutes).padStart(2, "0")}${units.minute}`;
+/** How long something took, or has run so far, in the words of `locale`. Whole seconds from one second on, always rounded down, so a
+ * running clock and the final time of the same work never disagree. Invalid durations read as zero; callers hide unavailable values. */
+export function formatDuration(ms: number, locale: string): string {
+  const [h, m, s] = locale.startsWith("ko") ? ["시간", "분", "초"] : ["h", "m", "s"];
+  if (!Number.isFinite(ms) || ms <= 0) return `0${s}`;
+  if (ms < 100) return `<0.1${s}`;
+  if (ms < 1_000) return `${Math.floor(ms / 100) / 10}${s}`;
+  const seconds = Math.floor(ms / 1_000);
+  if (seconds < 60) return `${seconds}${s}`;
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 60) return `${minutes}${m} ${seconds % 60}${s}`;
+  return `${Math.floor(minutes / 60)}${h} ${String(minutes % 60).padStart(2, "0")}${m}`;
 }
 
 /** Use binary byte units, one decimal above bytes, and zero for invalid counts. */

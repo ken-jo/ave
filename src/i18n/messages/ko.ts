@@ -5154,7 +5154,6 @@ export const ko: Record<MessageCatalogKey, string> = {
   "permissionReviewStatusCard.approvalRequiredPlain": "승인 필요",
   "permissionReviewStatusCard.approvalRequired": "승인 필요 · {level}",
   "permissionReviewStatusCard.sourcePlugin": "익스텐션",
-  "permissionReviewStatusCard.sourceBuiltin": "내장",
   "permissionReviewStatusCard.sourceUnknown": "출처 미확인",
   "permissionReviewStatusCard.purposeLabel": "목적:",
 
@@ -6359,9 +6358,6 @@ export const ko: Record<MessageCatalogKey, string> = {
   "savedToast.saved": "저장되었습니다",
 
   // schedulePanel
-  "schedulePanel.durationHour": "시간",
-  "schedulePanel.durationMinute": "분",
-  "schedulePanel.durationSecond": "초",
   "schedulePanel.runMetrics": "{duration} · {tokens} 토큰",
   "schedulePanel.add": "스케줄 추가",
   "schedulePanel.addShort": "추가",
@@ -7647,9 +7643,6 @@ export const ko: Record<MessageCatalogKey, string> = {
   "terminalObservation.backgroundRunning": "백그라운드 실행 중",
   "terminalObservation.stopUnconfirmed": "중지 확인 실패",
   "terminalObservation.holdsHostGit": "명령 실행 중에는 호스트 Git 작업이 대기합니다",
-  "terminalObservation.running": "에이전트 실행 중",
-  "terminalObservation.completed": "에이전트 실행 완료",
-  "terminalObservation.notRun": "에이전트 명령 실행 안 됨",
   "terminalObservation.error": "에이전트 터미널 활동을 표시하지 못했습니다",
   "terminalObservation.resyncRequired": "에이전트 터미널 활동을 다시 연결해야 합니다",
   "terminalObservation.status.running": "실행 중",
