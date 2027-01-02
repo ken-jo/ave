@@ -28,7 +28,7 @@ function SessionBrowserCards({ browserWorkspace, browserTabs, sessionId, workspa
   const controlled = useAgentControlledTabIds();
   const tabs = selectSessionBrowserTabs(sessionId, workspaceTabs.tabs, state?.tabs ?? [], control, controlled);
   return <>
-    {failed && <p role="alert" className="text-destructive">{t("browserWorkspace.failed")}</p>}
+    {failed && <p role="alert" className="ave-mark-destructive">{t("browserWorkspace.failed")}</p>}
     <ul className="space-y-2">
       {tabs.map((tab) => <BrowserWorkspaceCard key={`${tab.tabId}:${tab.documentGeneration}`} api={browserWorkspace} tab={tab} visible={visible}
         mode={t(`browserWorkspace.mode.${control?.tabs.find((entry) => entry.rendererTabId === tab.tabId)?.mode ?? "human"}`)}

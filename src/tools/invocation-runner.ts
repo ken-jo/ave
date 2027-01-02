@@ -1877,7 +1877,8 @@ async function runToolInvocationAttempt(
     };
     const requestOutOfAllowedDirectoryAccess = async (
       // `realPath`: the resolved location in its on-disk spelling; `canonicalPath` is the case-folded matching form.
-      outOfAllowedTarget: { filePath: string; canonicalPath: string; realPath: string; outsideWrite?: true | undefined },
+      // `outsidePaths`: display data for the card, every path of the call that lies outside; a shell command's ask carries none.
+      outOfAllowedTarget: { filePath: string; canonicalPath: string; realPath: string; outsideWrite?: true | undefined; outsidePaths?: readonly string[] },
       dirLayerResult: PermissionCheckResult,
       requestSensitivePathPattern: string | null,
       reviewerPathFields: readonly string[],
@@ -2222,6 +2223,7 @@ async function runToolInvocationAttempt(
           }),
           outOfAllowedDir: {
             candidatePath: outOfAllowedTarget.filePath,
+            ...(outOfAllowedTarget.outsidePaths === undefined ? {} : { outsidePaths: outOfAllowedTarget.outsidePaths }),
             suggestedParent,
             currentAllowed: directoryScope,
             adjacencyWarnings: validation.adjacencyWarnings,
@@ -3278,7 +3280,8 @@ async function runToolInvocationAttempt(
       const { scopeTargets, pathScope } = currentFileScope;
       if (isWindows && pathScope.sensitiveHit) return await denyFileTargets(`sensitive path hard-block: ${pathScope.sensitiveHit.pattern}`);
       const outOfAllowed = pathScope.outOfAllowed;
-      const outOfAllowedTarget = outOfAllowed === null ? null : { ...outOfAllowed,
+      // `outsidePaths` is display data for the card alone: every path of this call that the one check above found outside.
+      const outOfAllowedTarget = outOfAllowed === null ? null : { ...outOfAllowed, outsidePaths: pathScope.outsidePaths,
         realPath: scopeTargets.find((target) => target.filePath === outOfAllowed.filePath)?.runtimePath ?? outOfAllowed.canonicalPath };
       if (!outOfAllowedTarget) {
         // The person allowed this work in this folder, or to this file, for the conversation; the later checks alone would ask about it again.

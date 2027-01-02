@@ -27,7 +27,7 @@ import { highlightText } from "../utils/html-preview.js";
 import { trustOriginLabel } from "../utils/trust-origin-label.js";
 import { isTurnStartEntry } from "../utils/classify-turn-entries.js";
 import { formatHhMm } from "../../../shared/format-time.js";
-import { TerminalObservationCommands, useTerminalObservation } from "./TerminalObservationContent.js";
+import { TerminalObservationCommands, TerminalObservationPending, useTerminalObservation } from "./TerminalObservationContent.js";
 import { BrowserToolPageLines, browserPageTrail } from "./BrowserToolPageLine.js";
 import { SafetyFilterSummary } from "./SafetyFilterNote.js";
 import { AssistantCard } from "./AssistantCard.js";
@@ -168,6 +168,12 @@ type ToolGroupEntry = Extract<ChatEntry, { kind: "tool_group" }>;
 // two revisions share a compact fingerprint. Weak keys never retain history.
 const revisions = new WeakMap<object, number>();
 let nextRevision = 0;
+/** The command a shell call carries, as its input names it; empty when it names none. */
+function shellCommandText(input: unknown): string {
+  const command = typeof input === "object" && input !== null ? (input as { command?: unknown }).command : undefined;
+  return typeof command === "string" ? command : "";
+}
+
 function objectRevision(value: object) {
   let revision = revisions.get(value);
   if (revision === undefined) {
@@ -194,7 +200,7 @@ const UserMessageAction = memo(function UserMessageAction({ index, invoke, label
   dialog?: boolean;
 }) {
   return (
-    <Button type="button" variant="ghost" size="icon-xs" disabled={dialog && use(TranscriptStreamingContext)} aria-haspopup={dialog ? "dialog" : undefined}
+    <Button type="button" variant="ghost" size="icon-sm" disabled={dialog && use(TranscriptStreamingContext)} aria-haspopup={dialog ? "dialog" : undefined}
       className="text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:ring-ring" title={label} onClick={() => void invoke(index)}>
       <Icon className="h-3 w-3" />
     </Button>
@@ -534,10 +540,16 @@ function renderTurn({
   // and a filtered group can disappear without reparenting any surviving row.
   const rendered: React.ReactElement[] = [];
   const pushTerminalCommands = (groups: ChatEntry[], key: string): void => {
-    if (terminalObservation.commands.length === 0) return;
-    const toolIds = new Set(groups.flatMap((entry) => entry.kind === "tool_group" ? entry.tools.flatMap((tool) => tool.toolUseId ? [tool.toolUseId] : []) : []));
+    const tools = groups.flatMap((entry) => entry.kind === "tool_group" ? entry.tools : []);
+    const toolIds = new Set(tools.flatMap((tool) => tool.toolUseId ? [tool.toolUseId] : []));
     const commands = terminalObservation.commands.filter((command) => toolIds.has(command.toolUseId));
-    if (commands.length > 0) rendered.push(<TerminalObservationCommands view={view} key={key} observation={terminalObservation} commands={commands} />);
+    if (commands.length > 0) {
+      rendered.push(<TerminalObservationCommands view={view} key={key} observation={terminalObservation} commands={commands} />);
+      return;
+    }
+    // A running shell call's commands arrive a moment after its row. Their place is kept from the start, so they move nothing when they come.
+    const starting = terminalObservation.sessionId ? tools.find((tool) => tool.status === "running" && (tool.name === "bash" || tool.name === "powershell")) : undefined;
+    if (starting) rendered.push(<TerminalObservationPending key={key} command={shellCommandText(starting.input)} />);
   };
   // Pages the agent opened, and what the safety filter held back, stay reachable below the turn's work, which folds away when the turn ends.
   const pushBrowserPages = (groups: ChatEntry[], key: string): void => {
@@ -642,7 +654,7 @@ function renderTurn({
         <span
           data-testid="failed-turn-mark"
           title={t("chatView.failedTurnTitle")}
-          className="mb-1 ml-1 inline-flex items-center rounded bg-destructive/(--opacity-subtle) px-1.5 py-0.5 text-micro text-destructive/(--opacity-near)"
+          className="mb-1 ml-1 inline-flex items-center rounded bg-destructive-wash px-1.5 py-0.5 text-micro ave-mark-destructive"
         >
           {t("chatView.failedTurnMark")}
         </span>
@@ -1311,11 +1323,11 @@ function SessionResumeDivider({ rowKey, preambleChars }: { rowKey?: string; prea
       data-testid="session-resume-divider"
       className="flex items-center gap-2 py-2 my-2"
     >
-      <span className="h-px flex-1 bg-success/(--opacity-muted)" />
-      <span className="text-tiny text-success/(--opacity-emphatic) font-medium">
+      <span className="h-px flex-1 bg-success-fill" />
+      <span className="text-tiny text-foreground font-medium">
         {t("sessionResumeDivider.resumeLabel", { preambleChars })}
       </span>
-      <span className="h-px flex-1 bg-success/(--opacity-muted)" />
+      <span className="h-px flex-1 bg-success-fill" />
     </div>
   );
 }
@@ -1496,8 +1508,8 @@ const STATUS_VARIANTS: Record<CompactStatus, Variant> = {
   },
   content_truncated: {
     label: "checkpointDivider.statusContentTruncated",
-    lineCls: "bg-warning/(--opacity-medium)",
-    textCls: "text-warning/(--opacity-near)",
+    lineCls: "bg-warning-fill",
+    textCls: "text-foreground",
   },
   noop: {
     label: "checkpointDivider.statusNoop",
@@ -1506,8 +1518,8 @@ const STATUS_VARIANTS: Record<CompactStatus, Variant> = {
   },
   reduced_insufficient_forced: {
     label: "checkpointDivider.statusReducedInsufficient",
-    lineCls: "bg-destructive/(--opacity-medium)",
-    textCls: "text-destructive/(--opacity-near)",
+    lineCls: "bg-destructive-fill",
+    textCls: "text-foreground",
   },
 };
 
@@ -1606,7 +1618,7 @@ export function CheckpointDivider({
         >
           {onEnterView !== undefined && compactNum !== undefined && (
             <Button
-              variant="secondary"
+              variant="outline"
               size="sm"
               type="button"
               data-testid="ck-btn-view"
@@ -1618,7 +1630,7 @@ export function CheckpointDivider({
           )}
           {onBranchFrom !== undefined && compactNum !== undefined && (
             <Button
-              variant="secondary"
+              variant="outline"
               size="sm"
               type="button"
               data-testid="ck-btn-fork"

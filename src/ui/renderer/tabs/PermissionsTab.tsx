@@ -619,10 +619,10 @@ export function PermissionsTab({
         <div
           role="alert"
           data-testid={`permissions-load-error-${scope}`}
-          className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-destructive/(--opacity-medium) bg-destructive/(--opacity-subtle) px-3 py-2 text-body-sm text-destructive"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-destructive-fill bg-destructive-wash px-3 py-2 text-body-sm text-foreground [&>svg]:text-destructive-fill"
         >
           <span className="min-w-0 break-words">{t("permissionsTab.errorLoadFailed")}</span>
-          <Button type="button" size="sm" variant="outline" onClick={() => void fetchAll()}>
+          <Button type="button" variant="outline" onClick={() => void fetchAll()}>
             {t("permissionsTab.refreshButton")}
           </Button>
         </div>
@@ -638,7 +638,7 @@ export function PermissionsTab({
   /** Beside a section whose last refresh failed after an earlier success: the values shown are the last ones loaded. */
   const panelStaleNotice = (scope: string, loads: readonly PanelLoad[]): ReactNode =>
     loads.some((load) => staleReads.has(load)) ? (
-      <p role="status" data-testid={`permissions-stale-${scope}`} className="text-dense text-warning">
+      <p role="status" data-testid={`permissions-stale-${scope}`} className="text-dense ave-mark-warning">
         {t("permissionsTab.sectionStale")}
       </p>
     ) : null;
@@ -1189,7 +1189,7 @@ export function PermissionsTab({
                 {t(hostPlatform() === "win32" ? "permissionsTab.osSandboxShellHintWindows" : "permissionsTab.osSandboxShellHint")}
               </p>
               {shellStatusError ? (
-                <p role="alert" data-testid="os-sandbox-shell-status-error" className="text-dense text-destructive">
+                <p role="alert" data-testid="os-sandbox-shell-status-error" className="text-dense ave-mark-destructive">
                   {t("permissionsTab.osSandboxShellStatusError")}
                 </p>
               ) : null}
@@ -1267,7 +1267,7 @@ export function PermissionsTab({
           {sandboxCapability && !sandboxCapability.available ? (
             <p
               data-testid="os-sandbox-unavailable"
-              className="rounded-md border border-warning/(--opacity-medium) bg-warning/(--opacity-soft) px-3 py-2 text-dense text-warning"
+              className="rounded-md border border-warning-fill bg-warning-wash px-3 py-2 text-dense text-foreground [&>svg]:text-warning-fill"
             >
               {t("permissionsTab.osSandboxUnavailable", { platform: sandboxCapability.platform })}
             </p>
@@ -1277,7 +1277,7 @@ export function PermissionsTab({
             <p
               role="alert"
               data-testid="os-sandbox-windows-homes-unavailable"
-              className="rounded-md border border-warning/(--opacity-medium) bg-warning/(--opacity-soft) px-3 py-2 text-dense text-warning"
+              className="rounded-md border border-warning-fill bg-warning-wash px-3 py-2 text-dense text-foreground [&>svg]:text-warning-fill"
             >
               {t("permissionsTab.osSandboxWindowsMxcReasonRuntimeRootUnproved")}
             </p>
@@ -1317,7 +1317,7 @@ export function PermissionsTab({
           {sandboxDegraded && sandboxBoot ? (
             <div
               data-testid="os-sandbox-boot-degraded"
-              className="space-y-1 rounded-md border border-warning/(--opacity-medium) bg-warning/(--opacity-soft) px-3 py-2 text-dense text-warning"
+              className="space-y-1 rounded-md border border-warning-fill bg-warning-wash px-3 py-2 text-dense text-foreground [&>svg]:text-warning-fill"
             >
               <p className="font-medium">{t("permissionsTab.osSandboxBootDegradedHeading")}</p>
               <p>{t("permissionsTab.osSandboxBootDegradedBody")}</p>
@@ -1395,7 +1395,7 @@ export function PermissionsTab({
                 </p>
               ) : null}
               <WindowsExtensionStatus substrate={windowsSubstrate} />
-              <Button type="button" size="sm" variant="outline" disabled={extensionTrustStatus === "saving"}
+              <Button type="button" variant="outline" disabled={extensionTrustStatus === "saving"}
                 onClick={async () => {
                   setExtensionTrustStatus("saving");
                   try {
@@ -1415,7 +1415,7 @@ export function PermissionsTab({
             <div
               data-testid="os-sandbox-windows-home-privacy-error"
               role="alert"
-              className="rounded-md border border-warning/(--opacity-medium) bg-warning/(--opacity-soft) px-3 py-2 text-dense text-warning"
+              className="rounded-md border border-warning-fill bg-warning-wash px-3 py-2 text-dense text-foreground [&>svg]:text-warning-fill"
             >
               {withHomePrivacyFix(t("permissionsTab.osSandboxWindowsHomePrivacyError", {
                 path: windowsHomePrivacyError.path,
@@ -1458,7 +1458,7 @@ export function PermissionsTab({
               title={t("permissionsTab.exactDenyDraftTitle")}
               description={t("permissionsTab.exactDenyDraftDescription")}
             >
-              <div className="rounded-md border border-destructive/(--opacity-muted) bg-destructive/(--opacity-faint) p-3" data-testid="exact-deny-draft">
+              <div className="rounded-md border border-destructive-fill bg-destructive-wash p-3" data-testid="exact-deny-draft">
               <div className="grid gap-2 text-micro sm:grid-cols-2">
                 <div>
                   <p className="text-tiny text-muted-foreground">{t("permissionsTab.approvalsColTool")}</p>
@@ -1484,7 +1484,6 @@ export function PermissionsTab({
                 <Button
                   type="button"
                   variant="outline"
-                  size="sm"
                   disabled={exactDenyBusy}
                   onClick={handleDiscardExactDeny}
                 >
@@ -1493,7 +1492,6 @@ export function PermissionsTab({
                 <Button
                   type="button"
                   variant="destructive"
-                  size="sm"
                   disabled={exactDenyBusy}
                   onClick={() => void handleSaveExactDeny()}
                   data-testid="save-exact-deny"
@@ -1512,10 +1510,10 @@ export function PermissionsTab({
         {panelLoad.hooks === "ready" && quarantinedHooks.length > 0 && (
           <div
             data-testid="hook-quarantine-notice"
-            className="rounded-md border border-warning/(--opacity-medium) bg-warning/(--opacity-soft) px-3 py-2 text-body-sm text-warning"
+            className="rounded-md border border-warning-fill bg-warning-wash px-3 py-2 text-body-sm text-foreground [&>svg]:text-warning-fill"
           >
             <div className="flex items-start gap-2">
-              <Badge variant="secondary" className="mt-0.5 text-tiny text-warning">
+              <Badge variant="secondary" className="mt-0.5 text-tiny ave-mark-warning">
                 {t("permissionsTab.hookQuarantineBadge", { count: quarantinedHooks.length })}
               </Badge>
               <div className="min-w-0 flex-1">
@@ -1525,12 +1523,12 @@ export function PermissionsTab({
                 </p>
                 <div className="mt-2 flex flex-wrap gap-1">
                   {quarantinedHooks.slice(0, 3).map((hook) => (
-                    <code key={hook.fileName} className="rounded border border-warning/(--opacity-medium) bg-background/(--opacity-stronger) px-1.5 py-0.5 font-mono text-tiny">
+                    <code key={hook.fileName} className="rounded border border-warning-fill bg-background/(--opacity-stronger) px-1.5 py-0.5 font-mono text-tiny">
                       {hook.fileName}
                     </code>
                   ))}
                   {quarantinedHooks.length > 3 && (
-                    <span className="text-tiny text-warning/(--opacity-intense)">
+                    <span className="text-tiny ave-mark-warning">
                       +{quarantinedHooks.length - 3}
                     </span>
                   )}
@@ -1538,8 +1536,6 @@ export function PermissionsTab({
               </div>
               <Button
                 variant="outline"
-                size="sm"
-                className="h-7 px-2 text-dense"
                 onClick={() => void fetchAll()}
               >
                 {t("permissionsTab.refreshButton")}
@@ -1575,7 +1571,7 @@ export function PermissionsTab({
 
         {reviewerModeInvalid ? (
           <div
-            className="rounded-md border border-warning/(--opacity-medium) bg-warning/(--opacity-soft) px-3 py-3 text-body-sm"
+            className="rounded-md border border-warning-fill bg-warning-wash px-3 py-3 text-body-sm"
             data-testid="reviewer-mode-fault"
             data-setting-id="permissions.reviewer.mode"
             id="reviewer-mode-fault"
@@ -1584,12 +1580,12 @@ export function PermissionsTab({
             <p className="font-medium">{t("permissionsTab.reviewerModeFaultTitle")}</p>
             <p className="mt-1 text-micro text-muted-foreground">{t("permissionsTab.reviewerModeFaultDescription")}</p>
             <div className="mt-2 flex flex-wrap gap-2">
-              <Button type="button" size="sm" disabled={reviewerRecoveryBusy || modeBusy}
+              <Button type="button" disabled={reviewerRecoveryBusy || modeBusy}
                 data-testid="reviewer-mode-repair-llm"
                 onClick={() => void handleReviewerModeRecovery("llm")}>
                 {t("permissionsTab.reviewerModeRepairLlm")}
               </Button>
-              <Button type="button" size="sm" variant="outline" disabled={reviewerRecoveryBusy || modeBusy}
+              <Button type="button" variant="outline" disabled={reviewerRecoveryBusy || modeBusy}
                 data-testid="reviewer-mode-repair-disabled"
                 onClick={() => void handleReviewerModeRecovery("disabled")}>
                 {t("permissionsTab.reviewerModeRepairDisabled")}
@@ -1711,7 +1707,7 @@ export function PermissionsTab({
               onChange={() => setOwnerAwayError(null)}
               onBlur={(event) => void handleOwnerAwayAutoSkip(event.currentTarget.value === "" ? Number.NaN : Number(event.currentTarget.value))}
             />
-            {ownerAwayError ? <p role="alert" id="owner-away-error" data-testid="owner-away-error" className="text-micro text-destructive">{ownerAwayError}</p> : null}
+            {ownerAwayError ? <p role="alert" id="owner-away-error" data-testid="owner-away-error" className="text-micro ave-mark-destructive">{ownerAwayError}</p> : null}
           </div>
           <div className="space-y-1.5" data-setting-row="permissions.unansweredCardCloseMinutes">
             <Label htmlFor="unanswered-card-close">{t("permissionsTab.unansweredCardCloseLabel")}</Label>
@@ -1734,7 +1730,7 @@ export function PermissionsTab({
             {unansweredCardCloseError ? <p role="alert" id="unanswered-card-close-error" data-testid="unanswered-card-close-error" className="text-micro">{unansweredCardCloseError}</p> : null}
           </div>
           {policyManaged && (
-            <p className="rounded-md border border-warning/(--opacity-medium) bg-warning/(--opacity-soft) px-3 py-2 text-dense text-warning">
+            <p className="rounded-md border border-warning-fill bg-warning-wash px-3 py-2 text-dense text-foreground [&>svg]:text-warning-fill">
               {policyAdminReason
                 ? t("permissionsTab.invalidAdminPolicy", { reason: policyAdminReason })
                 : (policySource === "admin" || policySource === "merged") && policyAdminPath
@@ -1777,7 +1773,7 @@ export function PermissionsTab({
           {panelLoadNotice("rules", ["rules"]) ?? (
           <>
           {ruleLoadErrors.length > 0 || approvalLoadError ? (
-            <div role="alert" data-testid="permissions-rule-load-error" className="text-micro text-destructive">
+            <div role="alert" data-testid="permissions-rule-load-error" className="text-micro ave-mark-destructive">
               {t("permissionsTab.unifiedRulesLoadError")}
               {ruleLoadErrors.map((failure, index) => <p key={`${failure.filePath}:${index}`} className="break-all">{failure.filePath}</p>)}
               {approvalLoadError ? <p>{t("permissionsTab.savedApprovalsFile")}</p> : null}
@@ -1804,7 +1800,7 @@ export function PermissionsTab({
                           <Badge variant="outline" className="ml-2 font-sans" data-testid="permissions-rule-broad">{t("permissionsTab.ruleBroad")}</Badge>
                         ) : null}
                         {rule.invalidReason !== undefined ? (
-                          <p data-testid="permissions-rule-invalid" className="break-normal whitespace-normal font-sans text-tiny text-destructive">
+                          <p data-testid="permissions-rule-invalid" className="break-normal whitespace-normal font-sans text-tiny ave-mark-destructive">
                             {rule.invalidReason === "retired-host-terminal" ? t("permissionsTab.ruleRetiredHostTerminal") : t("permissionsTab.ruleInvalidWildcardNotAllowlisted")}
                           </p>
                         ) : rule.action === "allow" && rule.pattern.startsWith("Bash(") ? (
@@ -1851,7 +1847,7 @@ export function PermissionsTab({
           )}
           <div className="flex items-center gap-2">
             <Input
-              className="h-8 flex-1 text-micro"
+              className="flex-1"
               placeholder={t("permissionsTab.patternInputPlaceholder")}
               data-testid="permissions-rule-pattern-input"
               data-settings-transient
@@ -1878,17 +1874,17 @@ export function PermissionsTab({
                 <SelectItem value="ask">{t("permissionsTab.actionAsk")}</SelectItem>
               </SelectContent>
             </Select>
-            <Button size="sm" className="h-8" data-testid="permissions-rule-add" onClick={() => void handleAddRule()} disabled={rulesBusy || ruleWarningPending || !newPattern.trim()}>
+            <Button data-testid="permissions-rule-add" onClick={() => void handleAddRule()} disabled={rulesBusy || ruleWarningPending || !newPattern.trim()}>
               {t("permissionsTab.addButton")}
             </Button>
           </div>
-          {ruleInputError ? <p role="alert" id="permission-rule-input-error" data-testid="permissions-rule-input-error" className="text-micro text-destructive">{ruleInputError}</p> : null}
+          {ruleInputError ? <p role="alert" id="permission-rule-input-error" data-testid="permissions-rule-input-error" className="text-micro ave-mark-destructive">{ruleInputError}</p> : null}
           {ruleWarningPending ? (
-            <div role="alert" data-testid="permissions-rule-warning" className="space-y-2 rounded-md border border-warning p-3 text-body-sm">
+            <div role="alert" data-testid="permissions-rule-warning" className="space-y-2 rounded-md border border-warning-fill p-3 text-body-sm">
               <p>{t(newPattern.trim() === "*" ? "permissionsTab.ruleAllowAllWarning" : "permissionsTab.ruleWildcardWarning")}</p>
               <div className="flex flex-wrap gap-2">
-                <Button size="sm" data-testid="permissions-rule-confirm" disabled={rulesBusy} onClick={() => void handleAddRule(true)}>{t("permissionsTab.ruleWarningConfirm")}</Button>
-                <Button size="sm" variant="outline" disabled={rulesBusy} onClick={() => setRuleWarningPending(false)}>{t("permissionsTab.ruleWarningCancel")}</Button>
+                <Button data-testid="permissions-rule-confirm" disabled={rulesBusy} onClick={() => void handleAddRule(true)}>{t("permissionsTab.ruleWarningConfirm")}</Button>
+                <Button variant="outline" disabled={rulesBusy} onClick={() => setRuleWarningPending(false)}>{t("permissionsTab.ruleWarningCancel")}</Button>
               </div>
             </div>
           ) : null}
@@ -1904,8 +1900,6 @@ export function PermissionsTab({
           actions={
             <Button
               variant="outline"
-              size="sm"
-              className="h-7 px-2 text-dense"
               onClick={() => void refreshDirectories()}
               disabled={dirsBusy}
             >
@@ -1938,7 +1932,7 @@ export function PermissionsTab({
                           type="button"
                           variant="ghost"
                           size="sm"
-                          className="h-6 px-2 text-tiny text-muted-foreground hover:text-destructive"
+                          className="text-muted-foreground"
                           disabled={dirsBusy}
                           onClick={() => void handleRemoveDirectory(dir)}
                         >
@@ -1953,7 +1947,7 @@ export function PermissionsTab({
           )}
           <div className="flex items-center gap-2">
             <Input
-              className="h-8 flex-1 text-micro"
+              className="flex-1"
               placeholder={t("permissionsTab.directoryInputPlaceholder")}
               data-settings-transient
               value={newDirectory}
@@ -1963,22 +1957,20 @@ export function PermissionsTab({
               }}
               onKeyDown={(e) => { if (e.key === "Enter" && newDirectory.trim()) void handleAddDirectory(); }}
             />
-            <Button type="button" size="sm" variant="outline" className="h-8" disabled={dirsBusy} onClick={() => void handlePickDirectory()} data-testid="permissions-directory-picker">{t("settingsEditor.pickFolder")}</Button>
-            <Button size="sm" className="h-8" onClick={() => void handleAddDirectory()} disabled={dirsBusy || !newDirectory.trim()}>
+            <Button type="button" variant="outline" disabled={dirsBusy} onClick={() => void handlePickDirectory()} data-testid="permissions-directory-picker">{t("settingsEditor.pickFolder")}</Button>
+            <Button onClick={() => void handleAddDirectory()} disabled={dirsBusy || !newDirectory.trim()}>
               {t("permissionsTab.addButton")}
             </Button>
           </div>
           {pendingDirectoryWarning && pendingDirectoryWarning.path === newDirectory.trim() && (
             <div
               data-testid="directory-warning-confirmation"
-              className="rounded-md border border-warning/(--opacity-medium) bg-warning/(--opacity-soft) px-3 py-2 text-body-sm text-warning"
+              className="rounded-md border border-warning-fill bg-warning-wash px-3 py-2 text-body-sm text-foreground [&>svg]:text-warning-fill"
             >
               <p className="font-medium">{t("permissionsTab.directoryWarningTitle")}</p>
               <p className="mt-1">{t("permissionsTab.directoryWarningBody")}</p>
               <div className="mt-2 flex gap-2">
                 <Button
-                  size="sm"
-                  className="h-7 px-2 text-dense"
                   onClick={() => void handleAddDirectory(true)}
                   disabled={dirsBusy}
                 >
@@ -1986,8 +1978,6 @@ export function PermissionsTab({
                 </Button>
                 <Button
                   variant="outline"
-                  size="sm"
-                  className="h-7 px-2 text-dense"
                   onClick={() => setPendingDirectoryWarning(null)}
                   disabled={dirsBusy}
                 >

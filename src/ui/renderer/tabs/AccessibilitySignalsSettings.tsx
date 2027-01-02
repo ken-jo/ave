@@ -86,12 +86,11 @@ export function AccessibilitySignalsSettings() {
               <div className="min-w-0 flex-1 space-y-0.5">
                 <p className="text-body-sm font-medium">{label}</p>
                 <p className="text-dense text-muted-foreground">{t(SIGNAL_LABEL_KEYS[id].hint)}</p>
-                {playFailed === id && <p role="alert" className="text-dense text-destructive">{t("accessibilitySignals.playFailed")}</p>}
+                {playFailed === id && <p role="alert" className="text-dense ave-mark-destructive">{t("accessibilitySignals.playFailed")}</p>}
               </div>
               <div className="flex shrink-0 flex-wrap items-center gap-3">
               <NativeSelect
                 data-setting-id={`system.${ACCESSIBILITY_SIGNAL_SETTING_KEYS[id]}`}
-                size="sm"
                 value={modes?.[id] ?? ""}
                 disabled={modes === null || saving}
                 aria-label={t("accessibilitySignals.modeAriaLabel", { signal: label })}
@@ -108,7 +107,7 @@ export function AccessibilitySignalsSettings() {
               <Button
                 type="button"
                 variant="outline"
-                size="sm"
+                className="gap-1.5"
                 aria-label={t("accessibilitySignals.playAriaLabel", { signal: label })}
                 data-testid={`accessibility-signal-play:${id}`}
                 onClick={() => handlePreview(id)}
@@ -120,7 +119,7 @@ export function AccessibilitySignalsSettings() {
             </div>
           );
         })}
-        {saveFailed && <p role="alert" className="text-dense text-destructive">{t("accessibilitySignals.saveFailed")}</p>}
+        {saveFailed && <p role="alert" className="text-dense ave-mark-destructive">{t("accessibilitySignals.saveFailed")}</p>}
       </div>
     </SettingsSection>
   );

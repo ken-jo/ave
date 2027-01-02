@@ -109,7 +109,7 @@ export function MarkdownCodeBlock({ node, children, ...rest }: ComponentPropsWit
           type="button"
           variant="ghost"
           size="sm"
-          className="h-5 gap-1 px-1.5 text-dense text-muted-foreground hover:text-foreground"
+          className="gap-1  text-muted-foreground hover:text-foreground"
           aria-label={label}
           title={label}
           data-testid="markdown-code-copy"

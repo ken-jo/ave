@@ -66,6 +66,42 @@ describe("symlink-escape card", () => {
   });
 });
 
+describe("an extension's own cards", () => {
+  it("words a one-off operation in the person's language, with the extension and the operation", () => {
+    renderApproval(fileRequest({
+      toolName: "acme_export", source: "plugin", sourcePluginId: "acme", approvalScope: "operation:export", reasonCode: "plugin-operation",
+      reason: "Plugin 'acme' requests one execution of 'export'", target: undefined, args: { format: "csv" },
+    }), vi.fn());
+    expect(screen.getByTestId("approval-ask-reason")).toHaveTextContent(t("toolApprovalDialog.reasonPluginOperation", { extension: "acme", operation: "export" }));
+    expect(screen.getByTestId("tool-approval-card").textContent).not.toContain("requests one execution of");
+  });
+
+  it("words a host-mediated effect with where it lands", () => {
+    renderApproval(fileRequest({
+      category: "agent-action", kind: "agent-action", toolName: "acme_save", toolCategory: "meta", source: "plugin", sourcePluginId: "acme",
+      approvalScope: "effect:file-write", reasonCode: "plugin-effect", target: undefined,
+      args: { effect: "file-write", methodPath: "storage.write", target: "notes/today.md" },
+      reason: 'Plugin "acme" is about to perform a host-mediated file-write: storage.write → notes/today.md',
+    }), vi.fn());
+    expect(screen.getByTestId("tool-approval-card").textContent).toContain(t("toolApprovalDialog.reasonPluginEffect", { extension: "acme", effect: "file-write", where: "storage.write → notes/today.md" }));
+    expect(screen.getByTestId("tool-approval-card").textContent).not.toContain("host-mediated");
+  });
+
+  it("shows the carried reason when a coded request lacks one of the names its sentence needs", () => {
+    renderApproval(fileRequest({
+      toolName: "acme_export", source: "plugin", reasonCode: "plugin-operation", target: undefined, args: { format: "csv" },
+      reason: "Plugin 'acme' requests one execution of 'export'",
+    }), vi.fn());
+    expect(screen.getByTestId("tool-approval-card").textContent).toContain("Plugin 'acme' requests one execution of 'export'");
+    expect(screen.getByTestId("tool-approval-card").textContent).not.toContain("''");
+  });
+
+  it("shows the reason a request carries when it has no code", () => {
+    renderApproval(fileRequest({ toolName: "bash", toolCategory: "shell", target: undefined, args: { command: "make" }, reason: "이 훅이 확인을 요청했습니다." }), vi.fn());
+    expect(screen.getByTestId("tool-approval-card").textContent).toContain("이 훅이 확인을 요청했습니다.");
+  });
+});
+
 describe("file ask reasons", () => {
   it("words a protected-path reason with the matched entry instead of showing the raw token", () => {
     renderApproval(fileRequest({ reason: ".git", reasonCode: "protected-path", reasonDetail: { protectedEntry: ".git" },

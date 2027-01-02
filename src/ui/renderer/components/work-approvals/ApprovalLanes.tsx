@@ -28,6 +28,7 @@ export function ApprovalLanes({ title, requests }: { title: string; requests: re
         <ApprovalLaneCard
           queue={lane.requests}
           conversationLabel={title}
+          conversationTitle={title}
           proposedChoice={surface.proposal?.requestId === head.id ? surface.proposal.choice : null}
           onDecide={(choice, pattern, extras) => { void surface.decide(head.id, choice, pattern, extras); }}
           onOpenPermanentDeny={surface.openPermanentDeny}

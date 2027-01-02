@@ -13,23 +13,23 @@ export type ToolbarStatusPillTone = "info" | "muted" | "success" | "warning" | "
 /** Full class strings per tone rather than an interpolated token name: the stylesheet build scans source text for
  * utilities, and a name assembled at runtime is not there to be found. */
 const TONE_CLASS: Record<ToolbarStatusPillTone, string> = {
-  info: "text-info border-info/(--opacity-medium) bg-info/(--opacity-subtle) hover:bg-info/(--opacity-light)",
+  info: "text-foreground [&>svg]:text-info-fill border-info-fill bg-info-wash hover:bg-accent",
   muted: "text-muted-foreground border-border bg-muted/(--opacity-medium)",
-  success: "text-success border-success/(--opacity-medium) bg-success/(--opacity-subtle) hover:bg-success/(--opacity-light)",
-  warning: "text-warning border-warning/(--opacity-medium) bg-warning/(--opacity-subtle) hover:bg-warning/(--opacity-light)",
+  success: "text-foreground [&>svg]:text-success-fill border-success-fill bg-success-wash hover:bg-accent",
+  warning: "text-foreground [&>svg]:text-warning-fill border-warning-fill bg-warning-wash hover:bg-accent",
   destructive:
-    "text-destructive border-destructive/(--opacity-medium) bg-destructive/(--opacity-subtle) hover:bg-destructive/(--opacity-light)",
+    "text-foreground [&>svg]:text-destructive-fill border-destructive-fill bg-destructive-wash hover:bg-accent",
 };
 
 /** Use aria-disabled to keep tooltip progress reachable by pointer and keyboard; explicitly suppress hover tint for inert
  * pills. */
 const TONE_INERT_CLASS: Record<ToolbarStatusPillTone, string> = {
-  info: "aria-disabled:hover:bg-info/(--opacity-subtle) aria-disabled:hover:text-info",
+  info: "aria-disabled:hover:bg-info-wash aria-disabled:hover:text-foreground",
   muted: "aria-disabled:hover:bg-muted/(--opacity-medium) aria-disabled:hover:text-muted-foreground",
-  success: "aria-disabled:hover:bg-success/(--opacity-subtle) aria-disabled:hover:text-success",
-  warning: "aria-disabled:hover:bg-warning/(--opacity-subtle) aria-disabled:hover:text-warning",
+  success: "aria-disabled:hover:bg-success-wash aria-disabled:hover:text-foreground",
+  warning: "aria-disabled:hover:bg-warning-wash aria-disabled:hover:text-foreground",
   destructive:
-    "aria-disabled:hover:bg-destructive/(--opacity-subtle) aria-disabled:hover:text-destructive",
+    "aria-disabled:hover:bg-destructive-wash aria-disabled:hover:text-foreground",
 };
 
 export interface ToolbarStatusPillProps {

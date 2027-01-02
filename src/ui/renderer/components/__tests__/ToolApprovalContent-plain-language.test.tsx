@@ -60,7 +60,8 @@ describe("approval card default view in plain words", () => {
     const details = detailsText();
     expect(details).toContain("builtin:bash");
     expect(details).toContain("이 컴퓨터의 격리된 환경");
-    expect(details).toContain(SESSION);
+    // The conversation is named by its title, on the card and in the details; its id is in the audit rows, not on the card.
+    expect(details).not.toContain(SESSION);
     // The host's own reason stays reachable for review: several sources share this code with different reasons.
     expect(details).toContain("another principal's request requires local allow-once approval");
     // The row can carry a model-chosen sub-agent title, so it is labelled as where the request came from, not as a host fact.

@@ -57,7 +57,7 @@ export function HookTrustReview({ rows, refresh, review = (request) => window.av
           <h3 className="font-semibold">{t("permissionsTab.hookReviewTitle")}</h3>
           <p className="mt-1 text-muted-foreground">{t("permissionsTab.hookReviewDescription")}</p>
         </div>
-        <Button size="sm" variant="outline" disabled={busy} onClick={() => void refresh()}>
+        <Button variant="outline" disabled={busy} onClick={() => void refresh()}>
           {t("permissionsTab.refreshButton")}
         </Button>
       </div>
@@ -85,19 +85,19 @@ export function HookTrustReview({ rows, refresh, review = (request) => window.av
               {row.hookSource === "project" && row.projectTrusted === false && (
                 <div className="space-y-2">
                   <p className="text-muted-foreground">{t("permissionsTab.hookProjectUntrusted")}</p>
-                  <Button size="sm" variant="outline" disabled={busy} data-testid="hook-trust-project"
+                  <Button variant="outline" disabled={busy} data-testid="hook-trust-project"
                     onClick={() => void handleReview(row, "trust-project")}>{t("permissionsTab.hookTrustProject")}</Button>
                 </div>
               )}
               {managed ? <p className="text-muted-foreground">{t("permissionsTab.hookReviewManaged")}</p> : (
                 <div className="flex flex-wrap gap-2">
                   {row.state !== "trusted" && row.state !== "removed" && (
-                    <Button size="sm" disabled={busy || row.projectTrusted === false} data-testid="hook-trust-accept" onClick={() => void handleReview(row, "accept")}>
+                    <Button disabled={busy || row.projectTrusted === false} data-testid="hook-trust-accept" onClick={() => void handleReview(row, "accept")}>
                       {t("permissionsTab.hookReviewTrust")}
                     </Button>
                   )}
                   {row.state !== "disabled" && row.state !== "removed" && (
-                    <Button size="sm" variant="outline" disabled={busy} data-testid="hook-trust-disable" onClick={() => void handleReview(row, "disable")}>
+                    <Button variant="outline" disabled={busy} data-testid="hook-trust-disable" onClick={() => void handleReview(row, "disable")}>
                       {t("permissionsTab.hookReviewDisable")}
                     </Button>
                   )}
@@ -107,7 +107,7 @@ export function HookTrustReview({ rows, refresh, review = (request) => window.av
           );
         })}
       </ul>
-      {error !== null && <p role="alert" className="text-destructive">{error}</p>}
+      {error !== null && <p role="alert" className="ave-mark-destructive">{error}</p>}
     </section>
   );
 }

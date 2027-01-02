@@ -4,12 +4,15 @@ import { cva, type VariantProps } from "class-variance-authority";
 import { cn } from "../../lib/utils.js";
 
 /**
- * Buttons press (docs/DESIGN.md, Depth; Motion row 1). The command, secondary and outline buttons stand on the convex
+ * Buttons press (docs/DESIGN.md, Depth; Motion row 1). The command and outline buttons stand on the convex
  * press plate (`.ave-press`): it sinks while held and springs back on release. A ghost button is flat until hovered.
- * Danger and caution actions stand on the same plate with their own 1px edge and label in the state colour: the state
- * lives in the edge and the label, never in a hover tint (a tint under the label takes it below 4.5:1). The filled
+ * Danger and caution actions stand on the same plate with their own 1px edge in the meaning's mark colour and the label
+ * in ink (docs/DESIGN.md, Meaning colours): the state lives in the edge and the word, never in a hover tint. The filled
  * destructive and link buttons keep their own look. Focus is the 2px foreground outline, drawn at once, never a ring:
  * a ring would ride the plate's shadow transition.
+ *
+ * The call site passes `variant` and `size` and nothing that changes the box (docs/DESIGN.md, Controls;
+ * scripts/check-control-tokens.mjs).
  */
 const buttonVariants = cva(
   "inline-flex items-center justify-center whitespace-nowrap rounded-md text-body-sm font-medium focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:pointer-events-none disabled:opacity-50 aria-disabled:opacity-50",
@@ -19,26 +22,28 @@ const buttonVariants = cva(
         default: "ave-press ave-press-primary text-primary-foreground",
         destructive: "bg-destructive text-destructive-foreground hover:opacity-90",
         outline: "ave-press text-foreground",
-        secondary: "ave-press text-secondary-foreground",
         ghost: "ave-press ave-press-ghost hover:text-accent-foreground",
-        danger: "ave-press border border-destructive text-destructive",
-        caution: "ave-press border border-warning text-warning",
+        danger: "ave-press border border-destructive-fill text-foreground [&>svg]:text-destructive-fill",
+        caution: "ave-press border border-warning-fill text-foreground [&>svg]:text-warning-fill",
         link: "text-primary underline-offset-4 hover:underline",
       },
+      // One ladder of three heights, in rem so it follows the font-size setting (docs/DESIGN.md, Controls). The icon sizes are the
+      // same boxes, square. The smallest keeps 24 CSS px at every font size: that is the least a pointer target may be.
+      // A glyph has one size per button size, whatever the call site wrote on the icon: 14px in the 28px and taller boxes, 12.25px in
+      // the 24.5px one. A drawing that is not a glyph (a progress ring) opts out with `data-own-size`.
       size: {
-        default: "h-10 px-4 py-2",
-        sm: "h-8 rounded-md px-3 text-micro",
-        compact: "h-6 gap-1 px-2 text-micro",
-        lg: "h-11 rounded-md px-8",
-        icon: "h-10 w-10",
-        "icon-xs": "h-6 w-6 rounded p-0.5",
-        // The composer action row's one control box: command, attach, the context ring, help and send/stop.
-        "icon-sm": "h-[26px] w-[26px] shrink-0 p-0",
+        // The labelled command of a page, a dialog or a card; as tall as a field.
+        default: "h-8 px-3 [&_svg:not([data-own-size])]:size-4",
+        // A control inside a dense row, a toolbar or a tool card.
+        sm: "h-7 min-h-[24px] px-2 text-micro [&_svg:not([data-own-size])]:size-3.5",
+        // The decision row of a card that parks a turn.
+        lg: "h-9 px-4 [&_svg:not([data-own-size])]:size-4",
+        icon: "size-8 shrink-0 p-0 [&_svg:not([data-own-size])]:size-4",
+        "icon-sm": "size-7 min-h-[24px] min-w-[24px] shrink-0 p-0 [&_svg:not([data-own-size])]:size-3.5",
       },
     },
-    compoundVariants: [
-      { variant: "secondary", size: "compact", className: "shrink-0 border border-ui-line disabled:border-dashed disabled:opacity-100" },
-    ],
+    // A link is a word in a line of text: it has no box of its own, whatever size it is given for its type step.
+    compoundVariants: [{ variant: "link", class: "h-auto min-h-0 p-0" }],
     defaultVariants: {
       variant: "default",
       size: "default",
@@ -49,7 +54,6 @@ const buttonVariants = cva(
 /** The census marks (docs/DESIGN.md, Depth roles) of each variant at rest; a ghost, danger or link button is flat. */
 const DEPTH: Record<NonNullable<VariantProps<typeof buttonVariants>["variant"]>, readonly [string, string] | null> = {
   default: ["primary", "control"],
-  secondary: ["raise", "control"],
   outline: ["raise", "control"],
   danger: ["raise", "control"],
   caution: ["raise", "control"],

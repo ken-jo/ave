@@ -37,7 +37,7 @@ export interface ToolbarStatusItem {
 
 const SEVERITY: Record<ToolbarStatusPillTone, number> = { destructive: 0, warning: 1, success: 2, info: 3, muted: 4 };
 const ICON_TONE: Record<ToolbarStatusPillTone, string> = {
-  destructive: "text-destructive", warning: "text-warning", success: "text-success", info: "text-info", muted: "text-muted-foreground",
+  destructive: "ave-mark-destructive", warning: "ave-mark-warning", success: "ave-mark-success", info: "ave-mark-info", muted: "text-muted-foreground",
 };
 
 /** The title band's one place for the app's own state: the most serious item in front, all of them in its list. */
@@ -109,7 +109,7 @@ function StatusRow({ item, lead, run }: { item: ToolbarStatusItem; lead: boolean
   const { detail, actions = [], dismiss } = item;
   const expanded = detail !== undefined && openedDetail === detail.text;
   const button = (action: ToolbarStatusItemAction, variant: "default" | "outline" | "ghost") => (
-    <Button key={action.testId} type="button" size="compact" variant={variant} className={action === dismiss ? "text-muted-foreground" : undefined}
+    <Button key={action.testId} type="button" size="sm" variant={variant} className={action === dismiss ? "text-muted-foreground" : undefined}
       disabled={action.disabled} aria-label={action.ariaLabel} title={action.title} data-testid={action.testId} onClick={() => run(action.onClick)}>{action.label}</Button>
   );
   return (
@@ -121,14 +121,14 @@ function StatusRow({ item, lead, run }: { item: ToolbarStatusItem; lead: boolean
         <p className="text-body-sm break-keep [overflow-wrap:anywhere]">{item.message}</p>
         {(actions.length > 0 || detail || dismiss) && <div className="flex flex-wrap gap-1.5">
           {actions.map((action) => button(action, lead ? "default" : "outline"))}
-          {detail && <Button type="button" size="compact" variant="outline" aria-expanded={expanded} data-testid="toolbar-status-details"
+          {detail && <Button type="button" size="sm" variant="outline" aria-expanded={expanded} data-testid="toolbar-status-details"
             onClick={() => setOpenedDetail(expanded ? null : detail.text)}>{t("toolbarStatus.details")}</Button>}
           {dismiss && button(dismiss, "ghost")}
         </div>}
         {detail && expanded && (detail.raw
           ? <div className="relative rounded-sm border bg-background">
               <pre className="max-h-40 overflow-y-auto whitespace-pre-wrap p-2 pt-7 font-mono text-micro [overflow-wrap:anywhere] select-text" data-testid="toolbar-status-detail">{detail.text}</pre>
-              <Button type="button" size="compact" variant="ghost" className="absolute right-0.5 top-0.5" data-testid="toolbar-status-copy"
+              <Button type="button" size="sm" variant="ghost" className="absolute right-0.5 top-0.5" data-testid="toolbar-status-copy"
                 onClick={() => copy(detail.text)}>{copied ? t("toolbarStatus.copied") : t("toolbarStatus.copy")}</Button>
             </div>
           : <p className="text-micro break-keep text-muted-foreground" data-testid="toolbar-status-detail">{detail.text}</p>)}

@@ -267,7 +267,6 @@ export function TailnetObserverSection({ api, onHostStateChanged }: TailnetObser
         title={t("tailnetObserver.sectionTitle")}
         actions={
           <Button
-            size="sm"
             variant="outline"
             onClick={() => void refresh()}
             data-testid="tailnet-observer-refresh"
@@ -276,7 +275,7 @@ export function TailnetObserverSection({ api, onHostStateChanged }: TailnetObser
           </Button>
         }
       >
-        <p className="text-body-sm text-destructive" data-testid="tailnet-observer-error">
+        <p className="text-body-sm ave-mark-destructive" data-testid="tailnet-observer-error">
           {feedback?.text ?? t("tailnetObserver.errorUnavailable")}
         </p>
       </SettingsSection>
@@ -297,7 +296,6 @@ export function TailnetObserverSection({ api, onHostStateChanged }: TailnetObser
       description={t("tailnetObserver.sectionDescription")}
       actions={
         <Button
-          size="sm"
           variant="outline"
           disabled={busy}
           onClick={() => void refresh()}
@@ -341,16 +339,15 @@ export function TailnetObserverSection({ api, onHostStateChanged }: TailnetObser
 
       {snapshot.configFileError !== null ? (
         <div
-          className="mt-2 rounded-md border border-destructive/(--opacity-medium) bg-destructive/(--opacity-subtle) px-3 py-2"
+          className="mt-2 rounded-md border border-destructive-fill bg-destructive-wash px-3 py-2"
           data-testid="tailnet-observer-config-file-error"
         >
-          <p className="text-micro text-destructive">{tailnetObserverErrorText(snapshot.configFileError, t)}</p>
+          <p className="text-micro ave-mark-destructive">{tailnetObserverErrorText(snapshot.configFileError, t)}</p>
           <p className="mt-1 text-dense text-muted-foreground">
             {t("tailnetObserver.configFileRecovery")}
           </p>
           <Button
             className="mt-2"
-            size="sm"
             variant="outline"
             disabled={busy}
             onClick={() => void save(RESET_CONFIG)}
@@ -362,13 +359,13 @@ export function TailnetObserverSection({ api, onHostStateChanged }: TailnetObser
       ) : null}
 
       {startErrorText !== null ? (
-        <p className="mt-2 text-micro text-destructive" role="alert" data-testid="tailnet-observer-start-error">
+        <p className="mt-2 text-micro ave-mark-destructive" role="alert" data-testid="tailnet-observer-start-error">
           {startErrorText}
         </p>
       ) : null}
 
       {snapshot.pairedSharingBootstrapFailed ? (
-        <p className="mt-2 text-micro text-destructive" data-testid="tailnet-observer-pairing-failed">
+        <p className="mt-2 text-micro ave-mark-destructive" data-testid="tailnet-observer-pairing-failed">
           {t("tailnetObserver.pairedSharingBootstrapFailed")}
         </p>
       ) : null}
@@ -496,7 +493,6 @@ export function TailnetObserverSection({ api, onHostStateChanged }: TailnetObser
 
       <div className="mt-4 flex flex-wrap items-center gap-3">
         <Button
-          size="sm"
           disabled={busy}
           onClick={() => void save(draft)}
           data-testid="tailnet-observer-apply"
@@ -524,7 +520,6 @@ export function TailnetObserverSection({ api, onHostStateChanged }: TailnetObser
           </code>
           <div className="mt-2 flex flex-wrap items-center gap-2">
             <Button
-              size="sm"
               disabled={busy}
               onClick={() => void configureServe()}
               data-testid="tailnet-observer-serve-run"
@@ -532,7 +527,6 @@ export function TailnetObserverSection({ api, onHostStateChanged }: TailnetObser
               {t("tailnetObserver.serveRun")}
             </Button>
             <Button
-              size="sm"
               variant="outline"
               onClick={() => copyToClipboard(snapshot.serveCommand ?? "")}
               data-testid="tailnet-observer-serve-copy"
@@ -547,7 +541,7 @@ export function TailnetObserverSection({ api, onHostStateChanged }: TailnetObser
           ) : null}
           {serveOutput !== null ? (
             <pre
-              className="mt-2 max-h-40 overflow-auto whitespace-pre-wrap rounded-md border border-destructive/(--opacity-medium) bg-destructive/(--opacity-subtle) px-3 py-2 text-dense text-destructive"
+              className="mt-2 max-h-40 overflow-auto whitespace-pre-wrap rounded-md border border-destructive-fill bg-destructive-wash px-3 py-2 text-dense text-foreground [&>svg]:text-destructive-fill"
               data-testid="tailnet-observer-serve-output"
             >
               {serveOutput}
@@ -558,7 +552,7 @@ export function TailnetObserverSection({ api, onHostStateChanged }: TailnetObser
 
       {feedback !== null ? (
         <p
-          className={`mt-3 text-micro ${feedback.tone === "error" ? "text-destructive" : "text-muted-foreground"}`}
+          className={`mt-3 text-micro ${feedback.tone === "error" ? "ave-mark-destructive" : "text-muted-foreground"}`}
           data-testid="tailnet-observer-feedback"
         >
           {feedback.text}

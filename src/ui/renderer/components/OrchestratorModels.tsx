@@ -198,7 +198,7 @@ export function OrchestratorModels({ api, settings, orchestrator, compact = fals
       </div>
       {children}
       </div>
-      {refusal === null ? null : <p role="alert" className="text-body-sm text-destructive" data-testid="agent-setup-refusal">{refusal}</p>}
+      {refusal === null ? null : <p role="alert" className="text-body-sm ave-mark-destructive" data-testid="agent-setup-refusal">{refusal}</p>}
     </div>
   );
 }

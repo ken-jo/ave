@@ -25,7 +25,7 @@ export function ToolPayloadBlock({ value, isError = false, result = false, sourc
     <pre
       ref={code}
       className={`max-w-full whitespace-pre-wrap break-words px-2 py-1.5 font-mono text-tiny leading-[1.35rem] [overflow-wrap:anywhere] ${
-        isError ? "text-destructive" : "text-muted-foreground"
+        isError ? "ave-mark-destructive" : "text-muted-foreground"
       }`}
       data-testid="tool-payload"
     >

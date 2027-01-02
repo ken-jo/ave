@@ -176,7 +176,7 @@ export function TextDocumentPreview({ target, sessionId, observe }: {
         ? <FileInfoCard name={pathParts(target.path).name} kindLabel={previewFormatLabel(target.path)}
           location={workspaceRelativePath(target.path, target.workspaceRoot)} reason={state.code}
           defaultAppAvailable={canOpenInDefaultApp(target.path)} />
-      : state.phase === "error" ? <div className="text-dense text-destructive" data-testid="chat-side-panel-file-error">{t(readErrorKey(state.code))}</div>
+      : state.phase === "error" ? <div className="text-dense ave-mark-destructive" data-testid="chat-side-panel-file-error">{t(readErrorKey(state.code))}</div>
       : state.image ? <img src={state.image.dataUrl} alt={target.title} referrerPolicy="no-referrer" className="max-h-(--preview-block-max-height) max-w-full rounded-md object-contain" data-testid="file-preview-image" />
       : sourceVisible ? <pre className="max-h-(--preview-block-max-height) overflow-auto border-t py-2 font-mono text-micro"
         data-testid={selected ? "file-preview-selected-range" : "document-text-lines"}>
