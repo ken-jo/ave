@@ -1,4 +1,5 @@
 import { contentRemovalViolations } from "./lib/content-removal-gate.mjs";
+import { storedReadViolations } from "./lib/stored-read-gate.mjs";
 import assert from "node:assert/strict";
 import { globSync, readFileSync } from "node:fs";
 import { dirname, posix, resolve } from "node:path";
@@ -320,6 +321,10 @@ for (const file of paths) {
   const source = sources.get(resolve(file));
   for (const violation of contentRemovalViolations(file, source)) {
     console.error(`${file}: use the content absence proof in place of ${violation}`);
+    process.exitCode = 1;
+  }
+  for (const violation of storedReadViolations(file, source)) {
+    console.error(`${file}: use knownMetadata, or keep the result and decide what "cannot be read" does, in place of ${violation}`);
     process.exitCode = 1;
   }
   if (authorityAdapters.has(file)) continue;
