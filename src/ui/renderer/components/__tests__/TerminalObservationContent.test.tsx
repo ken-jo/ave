@@ -95,6 +95,19 @@ describe("agent terminal observation view", () => {
     expect(screen.getByTestId("terminal-isolated-identity").textContent).toContain("격리 실행 폴더를 쓸 수 없음 · 다시 시작하면 대개 해결됩니다");
   });
 
+  it.each([
+    [{ unansweredHost: "service.example.test" }, "service.example.test 연결을 묻는 질문에 아무도 답하지 않았습니다."],
+    [{ unaskedHost: "service.example.test" }, "이 명령은 이미 답을 15분 동안 기다렸으므로 Ave가 service.example.test 연결을 묻지 않았습니다."],
+  ])("says in the person's language why nobody gave an answer, in place of the reason the command was given (%o)", async (without, sentence) => {
+    await open();
+    await emit(snapshot(1, [command({ decisions: [{ kind: "egress", host: "other.example.test", port: 443, ...without,
+      decision: "deny", basis: "prompt", scope: null, reason: "nobody answered the question about service.example.test", attribution: "command", ts: Date.now() }] })]));
+    fireEvent.click(within(screen.getByTestId("terminal-observation-command-row")).getByText("bun test"));
+    const decisions = screen.getByTestId("terminal-observation-decisions").textContent;
+    expect(decisions).toContain(sentence);
+    expect(decisions).not.toContain("nobody answered");
+  });
+
   it("renders a bounded read-only command list with cwd, output and scoped decisions", async () => {
     await open();
     await emit(snapshot(1, [command({ outputTruncated: true, decisions: [{ kind: "egress", host: "service.example.test", port: 443,

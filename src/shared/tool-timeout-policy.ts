@@ -11,6 +11,12 @@ export function resolveShellTimeoutMs(timeoutSeconds: number): number {
   return Math.min(MAX_TIMER_DELAY_MS - TOOL_TIMEOUT_POLICY.shellCeilingGraceMs, Math.ceil(timeoutSeconds * 1000));
 }
 
+/** The limit a container is started with. It cannot wait for a person, so it stays behind the host's clock by what questions may add. */
+export function containerLimitBehindQuestions(limitMs: number, mayAsk: boolean): number {
+  if (limitMs === 0 || !mayAsk) return limitMs;
+  return Math.min(MAX_TIMER_DELAY_MS - TOOL_TIMEOUT_POLICY.shellCeilingGraceMs, limitMs + TOOL_TIMEOUT_POLICY.commandQuestionWaitMs);
+}
+
 export const TOOL_TIMEOUT_POLICY = {
   shellDefaultMs: 120_000,
   projectGitQueryMs: 2_000,
@@ -208,6 +214,8 @@ export const TOOL_TIMEOUT_POLICY = {
   skillMemoryReviewMs: 60_000,
   rationaleScopeReviewMs: 15_000,
   approvalGateUserWaitMs: 5 * 60 * 1000,
+  // How long the connection questions of one command may stay open, added up. After that it asks nothing more and works on.
+  commandQuestionWaitMs: 15 * 60 * 1000,
   // On shutdown-cleanup expiry, kill tracked children and exit; AVE_SHUTDOWN_CLEANUP_TIMEOUT_MS may override.
   // Shutdown must outlast background broker cleanup; an exhausted reserve leaves cleanup unproven and external workload release authoritative.
   shutdownCleanupMs: 60_000,

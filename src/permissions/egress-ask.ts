@@ -75,6 +75,8 @@ export type EgressApprovalAnswer =
   | { readonly allow: true; readonly scope: EgressGrantScope; readonly oneConnection?: true; readonly coversUnchecked?: true }
   | { readonly allow: false; readonly outcome: "controller-revoked" }
   | { readonly allow: false; readonly outcome?: never; readonly reason: string; readonly humanDenied?: true; readonly settledRefusal?: true;
+      // The card was shown and ran out: the invocation gets no further card. "wait-used-up": no card was shown.
+      readonly unanswered?: "person" | "owner-away" | "wait-used-up";
       readonly recheckRefusal?: { readonly kind: "recheck-failed" }
         | { readonly kind: "denied"; readonly rule?: NetworkPermissionEvaluation["rule"] } };
 
@@ -146,6 +148,10 @@ interface Decision {
   readonly reason: string | null;
   // A name-phase allow: the resolved phase decides, and nothing is audited yet.
   readonly provisional?: true;
+  // The host whose card nobody answered. This refusal follows from it.
+  readonly unansweredHost?: string;
+  // The host not asked about, because the command had no time left to wait for answers.
+  readonly unaskedHost?: string;
   // Names nobody: no record, observation or audit row carries the key or owner.
   readonly unattributed?: true;
   readonly onAllow?: () => Decision | undefined;
@@ -169,6 +175,8 @@ interface HeldAnswer {
 interface LiveInvocation {
   readonly signal: AbortSignal | undefined;
   readonly generation: number;
+  /** What stands for this invocation alone, and only while it lives. */
+  readonly identity: object;
   readonly live: () => boolean;
 }
 
@@ -246,6 +254,9 @@ export function createEgressAskCallback(deps: EgressAskDeps): SandboxAskCallback
   const generations = new WeakMap<object, number>();
   let generationCount = 0;
 
+  // After a card that nobody answered, its refusal also answers every later question of the same invocation.
+  const unansweredRefusals = new WeakMap<object, AskAnswer>();
+
   // Answers given by name, per (invocation, destination), one per connection that asked, waiting for that connection's resolved phase.
   const heldAnswers = new Map<string, HeldAnswer[]>();
   let heldCount = 0;
@@ -275,7 +286,7 @@ export function createEgressAskCallback(deps: EgressAskDeps): SandboxAskCallback
 
   const ask = async (
     token: string,
-    generation: number,
+    { generation, identity }: LiveInvocation,
     owner: ShellEgressOwner,
     destination: EgressDestination,
     network: Exclude<EgressDestinationNetwork, "reserved">,
@@ -287,7 +298,9 @@ export function createEgressAskCallback(deps: EgressAskDeps): SandboxAskCallback
     const key = `${token}\n${generation}\n${destination.host}\n${destination.port}\n${network}\n${strength}\n${evaluation?.policyEpoch ?? ""}\n${evaluation?.approvalIdentity ?? ""}`;
     let pending = pendingAsks.get(key);
     if (pending === undefined) {
-      const entry = { answer: startAsk(token, owner, destination, network, strength, evaluation, byName).finally(() => pendingAsks.delete(key)), onceTaken: false, uncheckedTaken: false };
+      const unanswered = unansweredRefusals.get(identity);
+      if (unanswered !== undefined) return unanswered;
+      const entry = { answer: startAsk(token, identity, owner, destination, network, strength, evaluation, byName).finally(() => pendingAsks.delete(key)), onceTaken: false, uncheckedTaken: false };
       pendingAsks.set(key, entry);
       pending = entry;
     }
@@ -307,6 +320,7 @@ export function createEgressAskCallback(deps: EgressAskDeps): SandboxAskCallback
 
   const startAsk = async (
     token: string,
+    identity: object,
     owner: ShellEgressOwner,
     destination: EgressDestination,
     network: Exclude<EgressDestinationNetwork, "reserved">,
@@ -351,7 +365,13 @@ export function createEgressAskCallback(deps: EgressAskDeps): SandboxAskCallback
       const decision = recheck?.kind === "denied"
         ? networkDenial({ permission: { reason: answer.reason }, rule: recheck.rule })
         : deny(recheck?.kind === "recheck-failed" ? "policy" : "prompt", answer.reason);
-      return { allow: false, decision, ...(answer.humanDenied || answer.settledRefusal ? { settledRefusal: true as const } : {}) };
+      const refusal: AskAnswer = { allow: false,
+        decision: answer.unanswered === "person" ? { ...decision, unansweredHost: destination.host }
+          : answer.unanswered === "wait-used-up" ? { ...decision, unaskedHost: destination.host } : decision,
+        ...(answer.humanDenied || answer.settledRefusal ? { settledRefusal: true as const } : {}) };
+      if (answer.unanswered === "person" || answer.unanswered === "owner-away") unansweredRefusals.set(identity, refusal);
+      if (answer.unanswered === "person" || answer.unanswered === "wait-used-up") owner.context.onUnanswered?.(destination.host, answer.unanswered);
+      return refusal;
     }
     // A scope the card did not offer is the requester's bug, not a grant.
     if (!scopes.includes(answer.scope)) throw new Error(`egress grant: scope ${answer.scope} was not offered`);
@@ -445,6 +465,7 @@ export function createEgressAskCallback(deps: EgressAskDeps): SandboxAskCallback
     const invocation: LiveInvocation = {
       signal,
       generation,
+      identity,
       live: () => deps.ownerOf(token) === owner && deps.abortSignalOf(token) === signal && signal?.aborted !== true,
     };
     verified.key = token;
@@ -557,7 +578,7 @@ export function createEgressAskCallback(deps: EgressAskDeps): SandboxAskCallback
           }
           return resolved(allow(evaluation.rule?.decision === "allow" ? "rule" : "policy", null));
         }
-        const answer = await ask(token, invocation.generation, owner, destination, network, strength, evaluation, !resolvedPhase);
+        const answer = await ask(token, invocation, owner, destination, network, strength, evaluation, !resolvedPhase);
         if (answer !== ASK_AGAIN && !answer.allow && answer.settledRefusal) return answer.decision;
         const afterAnswer = invocationRefusal(verified);
         if (afterAnswer) return afterAnswer;
@@ -619,6 +640,8 @@ export function createEgressAskCallback(deps: EgressAskDeps): SandboxAskCallback
     observeAgentTerminalEgressDecision(key, {
       host: String(host), port: isValidEgressPort(port) ? port : null, decision: decision.allow ? "allow" : "deny",
       basis: decision.basis, scope: decision.scope, reason: decision.reason,
+      ...(decision.unansweredHost === undefined ? {} : { unansweredHost: decision.unansweredHost }),
+      ...(decision.unaskedHost === undefined ? {} : { unaskedHost: decision.unaskedHost }),
     });
     try {
       deps.audit({

@@ -13,6 +13,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { ConversationLoop, type ConversationLoopDeps } from "../conversation-loop.js";
 import { MemoryManager } from "../../memory/memory-manager.js";
+import type { SessionMetadata } from "../../memory/session-repository.js";
 import { openFeatureNamespace } from "../../main/storage/feature-namespace.js";
 import { ToolRegistry } from "../../tools/registry.js";
 import { createDynamicTool } from "../../tools/base.js";
@@ -23,7 +24,7 @@ import { OpenDocumentTool, ReadDocumentTool, ReadFileTool, WriteFileTool } from 
 import { sessionAuthorityWithheld } from "../../shared/turn-extension-policy.js";
 import { BROWSER_TOOL } from "../../shared/browser-tools.js";
 import { workBoardOriginSessionId } from "../../shared/work-board-types.js";
-import { makeSubagentLoopDeps as buildLoopDeps, patchLoopProvider } from "./support/subagent-loop-fixtures.js";
+import { makeChildMetadataStore, makeSubagentLoopDeps as buildLoopDeps, patchLoopProvider } from "./support/subagent-loop-fixtures.js";
 import {
   SubAgentRunner,
   resolveSubAgentModel,
@@ -105,14 +106,17 @@ class ScriptedProvider implements LLMProvider {
 }
 
 // Use an isolated child store so behavioral fixtures cannot write main-session history.
-function fakeSubAgentMemoryManager(memory: Partial<PromptMemorySource> = {}) {
+function fakeSubAgentMemoryManager(
+  memory: Partial<PromptMemorySource> = {},
+  beforeSave?: (id: string, meta: SessionMetadata) => Promise<void>,
+) {
   return {
     // Prompt fixtures must implement the child store reader contract.
     ...makePromptMemorySource(memory),
     sessions: {
       ...makeTurnJournalStore(),
       saveSession: () => Promise.resolve(),
-      saveSessionMetadata: () => Promise.resolve(),
+      ...makeChildMetadataStore(beforeSave),
       listSessions: () => [],
       listSessionsPage: () => [],
     },
@@ -234,7 +238,7 @@ describe("SubAgentRunner checkpoint child lifetime", () => {
     ["spawn", "finished", "a helper of the conversation"], ["resume", "finished", "a helper of the conversation"],
   ] as const)("refuses a restore during %s until the child is %s, and later turns stay restorable only beside %s", async (entry, outcome, helper) => {
     const conversationAnswers = helper === undefined ? undefined
-      : { onlyFileReads: true, sessionIds: () => ["conversation"], folders: () => [], directories: () => [], allowFolder: () => {} };
+      : { sessionIds: () => ["conversation"], folders: () => [], directories: () => [], allowFolder: () => {} };
     const root = await realpath(mkdtempSync(join(tmpdir(), "ave-runner-checkpoint-")));
     vi.stubEnv("AVE_HOME", join(root, "state"));
     const sessionId = "a1bdc27a-c758-4a74-8955-5e9188412366";
@@ -509,7 +513,7 @@ it.each(["attended", "scheduled"] as const)("uses the bound stage folder for %s 
     await runner.spawn({
       title: "Gather stage", instructions: "Read the input", toolScope: exactToolScope(["read_file", "write_file"]),
       originSessionId, projectRoot: stage,
-      ...(lane === "scheduled" ? { unattendedStage: { runKey: "scheduled-run", stageId: "gather" } } : {}),
+      ...(lane === "scheduled" ? { unattendedStage: { runKey: "scheduled-run", stageId: "gather" } } : { attended: true as const }),
     }, { onLinked: ({ childSessionId }) => {
       sessionId = childSessionId;
       bindStageWorkspace(childSessionId, stage);
@@ -1244,14 +1248,10 @@ describe("SubAgentRunner — projected terminal status", () => {
   it("projects a structurally returned blocked turn as rejected/error", async () => {
     const toolRegistry = new ToolRegistry();
     const saveSessionMetadata = vi.fn(async () => undefined);
-    const sessionMemory = fakeSubAgentMemoryManager();
     const runner = new SubAgentRunner({
       parentDeps: buildLoopDeps(toolRegistry),
       toolRegistry,
-      subAgentMemoryManager: {
-        ...sessionMemory,
-        sessions: { ...sessionMemory.sessions, saveSessionMetadata },
-      },
+      subAgentMemoryManager: fakeSubAgentMemoryManager({}, saveSessionMetadata),
     });
     const hasProviderSpy = vi
       .spyOn(
@@ -1315,14 +1315,10 @@ describe("SubAgentRunner — projected terminal status", () => {
     async (stopReason) => {
       const toolRegistry = new ToolRegistry();
       const saveSessionMetadata = vi.fn(async () => undefined);
-      const sessionMemory = fakeSubAgentMemoryManager();
       const runner = new SubAgentRunner({
         parentDeps: buildLoopDeps(toolRegistry),
         toolRegistry,
-        subAgentMemoryManager: {
-          ...sessionMemory,
-          sessions: { ...sessionMemory.sessions, saveSessionMetadata },
-        },
+        subAgentMemoryManager: fakeSubAgentMemoryManager({}, saveSessionMetadata),
       });
       const hasProviderSpy = vi
         .spyOn(
@@ -1397,14 +1393,10 @@ describe("SubAgentRunner — projected terminal status", () => {
       messageId: "canceled-message",
     }));
     const toolRegistry = new ToolRegistry();
-    const sessionMemory = fakeSubAgentMemoryManager();
     const runner = new SubAgentRunner({
       parentDeps: buildLoopDeps(toolRegistry),
       toolRegistry,
-      subAgentMemoryManager: {
-        ...sessionMemory,
-        sessions: { ...sessionMemory.sessions, saveSessionMetadata },
-      },
+      subAgentMemoryManager: fakeSubAgentMemoryManager({}, saveSessionMetadata),
       messageBus: { deliverToParent } as never,
     });
     const hasProviderSpy = vi
@@ -1545,14 +1537,10 @@ describe("SubAgentRunner — projected terminal status", () => {
       messageId: "failed-final-save-message",
     }));
     const toolRegistry = new ToolRegistry();
-    const sessionMemory = fakeSubAgentMemoryManager();
     const runner = new SubAgentRunner({
       parentDeps: buildLoopDeps(toolRegistry),
       toolRegistry,
-      subAgentMemoryManager: {
-        ...sessionMemory,
-        sessions: { ...sessionMemory.sessions, saveSessionMetadata },
-      },
+      subAgentMemoryManager: fakeSubAgentMemoryManager({}, saveSessionMetadata),
       messageBus: { deliverToParent } as never,
     });
     const hasProviderSpy = vi
@@ -2071,6 +2059,7 @@ describe("SubAgentRunner — sourceTools allowlist", () => {
 
     try {
       await runner.spawn({
+        attended: true,
         title: "team schedule",
         instructions: "오늘 팀 스케줄 조회",
         toolScope: exactToolScope([scheduleToolName]),
@@ -2703,6 +2692,85 @@ describe("SubAgentRunner — resume metadata + subagent SessionKind (PR-B)", () 
     };
   }
 
+  it.each([
+    ["spawn", "end_turn", "corrupt"], ["resume", "end_turn", "corrupt"],
+    ["spawn", "round-cap", "corrupt"], ["resume", "round-cap", "corrupt"],
+    ["spawn", "interrupted", "corrupt"],
+    ["spawn", "end_turn", "reassigned"], ["resume", "end_turn", "reassigned"],
+  ] as const)("handles local %s ending in %s with %s metadata", async (entry, stopReason, change) => {
+    const home = join(tmpHome, "subagent");
+    const memory = new MemoryManager({ aveDir: home });
+    const toolRegistry = new ToolRegistry();
+    toolRegistry.register(createDynamicTool({
+      name: "noop", description: "no-op", source: "builtin", category: "read",
+      jsonSchema: { type: "object", properties: {} }, execute: async () => ({ output: "ok", isError: false }),
+    }));
+    const runner = new SubAgentRunner({
+      parentDeps: buildLoopDeps(toolRegistry), toolRegistry, subAgentMemoryManager: memory,
+    });
+    const input = {
+      title: "child", instructions: "work", toolScope: exactToolScope(["noop"]),
+      originSessionId: "a1bdc27a-c758-4a74-8955-5e9188412366",
+    };
+    const replacementParent = "2eb454b8-ed84-4261-8f58-4f486ee05f13";
+    let replacement = "private-metadata-fragment {";
+    const onError = vi.fn();
+    const onTerminal = vi.fn();
+    const callbacks = { onError, onTerminal };
+    vi.spyOn(ConversationLoop.prototype, "hasProvider").mockReturnValue(true);
+    vi.spyOn(ConversationLoop.prototype, "refreshProvider").mockImplementation(async () => {});
+    const turn = vi.spyOn(ConversationLoop.prototype, "runTurn");
+    try {
+      let childId: string | undefined;
+      if (entry === "resume") {
+        turn.mockResolvedValueOnce({ text: "paused", toolCalls: [], route: "default", stopReason: "round-cap" });
+        const waiting = await runner.spawn(input);
+        expect(waiting.incomplete).toBe(true);
+        childId = waiting.childSessionId;
+        await memory.sessions.saveSession(childId, [{ role: "user", content: "work" }]);
+      }
+      turn.mockImplementationOnce(async (_prompt, _callbacks, _signal, options) => {
+        const id = options?.sessionIdOverride;
+        if (!id) throw new Error("missing child session");
+        const path = join(home, "sessions", `${id}.meta.json`);
+        if (change === "reassigned") {
+          replacement = JSON.stringify({ ...JSON.parse(await readFile(path, "utf8")), originSessionId: replacementParent });
+        }
+        await writeFile(path, replacement);
+        return { text: "answer", toolCalls: [], route: "default", stopReason };
+      });
+      const result = childId
+        ? await runner.resume(childId, "continue", input.title, callbacks, input.originSessionId)
+        : await runner.spawn(input, callbacks);
+      const status = runner.getRunStatus(result.childSessionId, input.originSessionId);
+      expect(onTerminal).toHaveBeenCalledTimes(1);
+      expect(JSON.stringify([result, status, onTerminal.mock.calls, onError.mock.calls])).not.toContain("private-metadata");
+      if (change === "reassigned") {
+        expect(result).toMatchObject({ ok: false, error: "sub-agent binding changed before persistence" });
+        expect(status?.status).toBe("error");
+      } else if (stopReason === "end_turn") {
+        expect(result).toMatchObject({ ok: true, summary: "answer", stopReason });
+        expect(status).toMatchObject({ status: "done", summary: "answer" });
+        expect(onTerminal).toHaveBeenCalledWith(expect.objectContaining({ ok: true, summary: "answer" }));
+        expect(onError).not.toHaveBeenCalled();
+      } else {
+        expect(result.ok).toBe(false);
+        expect(result.suspension).toBeUndefined();
+        expect(result.error).toBe(stopReason === "interrupted"
+          ? "sub-agent run interrupted"
+          : "sub-agent session metadata is damaged; the run state could not be saved");
+      }
+      expect(runner.getRunStatus(result.childSessionId, replacementParent)).toBeNull();
+      if (change === "corrupt") {
+        await expect(runner.resolveSubAgentAddress(input.originSessionId, result.childSessionId, "report")).resolves.toBeNull();
+      }
+      expect(await readFile(join(home, "sessions", `${result.childSessionId}.meta.json`), "utf8")).toBe(replacement);
+    } finally {
+      memory.sessions.closeSearchIndex();
+      vi.restoreAllMocks();
+    }
+  });
+
   it("persists routing metadata before provider validation so failed runs remain addressable", async () => {
     const subAgentMemoryManager = new MemoryManager({
       aveDir: openFeatureNamespace("subagent", undefined, { role: "ordinary" }).dir,
@@ -3210,14 +3278,10 @@ describe("SubAgentRunner workspace lifecycle", () => {
           ? { projectRoot, projectName, isDefault: false }
           : null,
     });
-    const sessionMemory = fakeSubAgentMemoryManager();
     const runner = new SubAgentRunner({
       parentDeps,
       toolRegistry,
-      subAgentMemoryManager: {
-        ...sessionMemory,
-        sessions: { ...sessionMemory.sessions, saveSessionMetadata },
-      },
+      subAgentMemoryManager: fakeSubAgentMemoryManager({}, saveSessionMetadata),
     });
     const hasProviderSpy = vi
       .spyOn(
@@ -3498,17 +3562,12 @@ describe("SubAgentRunner completion mailbox single-shot", () => {
 
     const namespace = createInMemoryMailboxNamespace();
     const mailbox = new SubAgentMessageMailbox(namespace.handle);
-    const storedMetadata = new Map<string, Record<string, unknown>>();
     const sessionMemory = fakeSubAgentMemoryManager();
     const subAgentMemoryManager = {
       ...sessionMemory,
       sessions: {
         ...sessionMemory.sessions,
-        saveSessionMetadata: vi.fn(async (id: string, meta: Record<string, unknown>) => {
-          storedMetadata.set(id, { ...meta });
-        }),
-        loadSessionMetadata: vi.fn((id: string) => storedMetadata.get(id) ?? null),
-        hasSessionMetadataFile: vi.fn((id: string) => storedMetadata.has(id)),
+        hasSessionMetadataFile: (id: string) => sessionMemory.sessions.loadSessionMetadata(id) !== null,
         listSubAgentSessionsForOrigin: vi.fn(() => []),
       },
     } as unknown as ConstructorParameters<
@@ -3780,6 +3839,14 @@ describe("SubAgentRunner activity ordering", () => {
         timeline.push(`metadata:${metadata.subAgentTaskState}`);
         await saveMetadata(id, metadata);
       });
+      const update = memory.sessions.updateSessionMetadata.bind(memory.sessions);
+      vi.spyOn(memory.sessions, "updateSessionMetadata").mockImplementation((id, edit, options) =>
+        update(id, current => {
+          const next = edit(current);
+          timeline.push(`metadata:${next?.subAgentTaskState}`);
+          return next;
+        }, options),
+      );
       runTurn.mockImplementation(async (_prompt, callbacks, signal, options) => {
         timeline.push("run");
         expect(signal?.aborted).toBe(false);
