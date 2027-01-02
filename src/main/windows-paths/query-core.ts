@@ -72,15 +72,6 @@ export class WindowsQueryCore extends SessionCore {
     return result;
   }
 
-  async decidePolicy(evidence: string): Promise<string> {
-    const core = this.core;
-    const epoch = this.profileEpoch;
-    if (!core || epoch === undefined || !this.ownsProfile) throw new Error("Policy owner unavailable");
-    const decision = await core.windowsPolicy(epoch, evidence);
-    if (!this.ownsProfile || this.profileEpoch !== epoch) throw new Error("Policy owner changed");
-    return decision;
-  }
-
   jobImage(): { binary: string; digest: string } {
     if (this.closed || (this.profileEpoch !== undefined && !this.ownsProfile)) throw new Error("Windows execution owner stopped");
     return { binary: this.binary, digest: this.digest };

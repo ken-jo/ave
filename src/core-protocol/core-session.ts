@@ -115,6 +115,7 @@ export class CoreSession {
   #windowsRemoteTurn = false;
   #windowsTurn = false;
   #sessionControl = false;
+  #sessionPolicy = false;
 
   constructor(transport: CoreTransport, onClosed?: (reason: CoreCloseReason) => void) {
     this.#channel = new CoreFrameChannel(transport, "main");
@@ -209,7 +210,12 @@ export class CoreSession {
         if (offered !== undefined && typeof offered !== "boolean" || (offered === true) !== (control === true)) {
           throw new CoreProtocolError("frame-malformed", "Unexpected session control capability");
         }
+        const policy = result.capabilities.sessionPolicy;
+        if (policy !== undefined && (policy !== true || offered !== true)) {
+          throw new CoreProtocolError("frame-malformed", "Unexpected session policy capability");
+        }
         this.#sessionControl = offered === true;
+        this.#sessionPolicy = policy === true;
         this.#windowsQuery = result.capabilities.windowsQuery === true;
         this.#windowsConfiguration = configuration === true;
         this.#windowsProfile = this.#windowsConfiguration && result.capabilities.windowsProfile === true;
@@ -365,8 +371,17 @@ export class CoreSession {
     });
   }
 
-  async windowsPolicy(evidence: string, deadlineMs: number): Promise<string> {
-    if (!this.#windowsProfile || this.#state !== "ready") throw new CoreProtocolError("channel-closed", "Policy owner unavailable");
+  windowsPolicy(evidence: string, deadlineMs: number): Promise<string> {
+    return this.#policy("core/windowsPolicy", evidence, deadlineMs);
+  }
+
+  sessionPolicy(evidence: string, deadlineMs: number): Promise<string> {
+    return this.#policy("core/sessionPolicy", evidence, deadlineMs);
+  }
+
+  async #policy(method: "core/windowsPolicy" | "core/sessionPolicy", evidence: string, deadlineMs: number): Promise<string> {
+    const enabled = method === "core/sessionPolicy" ? this.#sessionControl && this.#sessionPolicy : this.#windowsProfile;
+    if (!enabled || this.#state !== "ready") throw new CoreProtocolError("channel-closed", "Policy owner unavailable");
     if (typeof evidence !== "string" || !evidence || evidence.length > 2048 || new TextEncoder().encode(evidence).length > 2048) {
       throw new CoreProtocolError("frame-malformed", "Invalid policy evidence");
     }
@@ -377,7 +392,7 @@ export class CoreSession {
     }
     const expected = facts.projections ? 5 : 1;
     const id = this.#nextId++;
-    return this.#exchange(id, coreRequest("main", id, "core/windowsPolicy", { evidence, deadlineMs }), deadlineMs, reply => {
+    return this.#exchange(id, coreRequest("main", id, method, { evidence, deadlineMs }), deadlineMs, reply => {
       const result = reply.kind === "result" ? reply.frame.result : undefined;
       if (record(result) && Object.keys(result).length === 1 && typeof result.decision === "string" && result.decision.length <= 324) {
         if (result.decision === "invalid-evidence") return result.decision;

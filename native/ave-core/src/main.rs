@@ -5,7 +5,6 @@
 #[cfg(windows)]
 mod journal;
 mod owner;
-#[cfg(any(windows, test))]
 mod policy;
 mod protocol;
 mod session_control;
