@@ -3112,12 +3112,13 @@ export class PermissionManager {
     const staysInProject = (plan = workPlan) => context.invocationCwd !== undefined && conversationCwd !== undefined && plan !== undefined && inProject !== undefined &&
       (plan === powerShellPaths?.code ? powerShellPaths?.commandPaths : (shellPaths ?? powerShellPaths)?.paths)?.every(path => isPlainProjectPath(path, inProject)) === true &&
       workStaysInProject(plan, conversationCwd, context.invocationCwd, workDialect);
-    const confinedCommand = nativeShell && context.nativeToolLaunch && isConfinedHostShellExecution(hostPlan, context.disposableSubstrate) &&
+    const confinedCall = nativeShell && context.nativeToolLaunch && isConfinedHostShellExecution(hostPlan, context.disposableSubstrate) &&
       shellExecution.runsSandboxed && !context.shellEscalated && !context.outsideDirectory && command !== undefined && subject?.command === command && floor === undefined;
-    const confinedRootCommand = confinedCommand && !turnPolicy?.unattendedStage && !isStagedTurnSource(overlayTriggerOrigin) &&
-      context.sessionId !== undefined && approvalConversationRoot(context.sessionId) === context.sessionId;
-    const isolatedRootCommand = confinedRootCommand &&
+    const confinedCommand = confinedCall && !turnPolicy?.unattendedStage && !isStagedTurnSource(overlayTriggerOrigin) && context.sessionId !== undefined;
+    const confinedRootCommand = confinedCommand && context.sessionId !== undefined && approvalConversationRoot(context.sessionId) === context.sessionId;
+    const isolatedCommand = confinedCommand &&
       (context.trustOrigin === "file-content" ? keepsIsolatedCommands(context.content, context.start, this.modeFor(context) === "allow") : context.trustOrigin !== undefined && isUntaintedToolTrustOrigin(context.trustOrigin));
+    const isolatedRootCommand = isolatedCommand && confinedRootCommand;
     // Owner decision 2026-12-31: "명령줄에서 허용으로 실행한 작업은 앞에 사람이 없어도 격리된 명령을 묻지 않고 실행한다." The answer is the one Allow mode gives
     // with a person there. What a text hides is held by the isolation, as in a script file; what it names is judged here and by the floors above.
     const shellRestricted = ruleScopes.flat().some(rule => rule.action !== "allow" && /^(?:Bash|PowerShell)\(/u.test(rule.pattern));
@@ -3137,7 +3138,7 @@ export class PermissionManager {
       shellPaths?.unmappedFile !== true && unattendedTextStaysHere();
     // Owner answer 2027-01-02 ("실행하기"): the switch of a schedule also runs its project's builds, tests and scripts with nobody there, where the isolation
     // closes secret files to them. A command that itself writes, copies or moves files is none of these.
-    const scheduleCommand = confinedCommand && plainCommand && approvalUnavailable && isolationClosesSecretFiles(hostPlan?.platform) &&
+    const scheduleCommand = confinedCall && plainCommand && approvalUnavailable && isolationClosesSecretFiles(hostPlan?.platform) &&
       context.invocationCwd !== undefined && scheduleSwitch?.(context.invocationCwd) === true;
     const scheduleProgram = scheduleCommand && workPlan !== undefined && shellSignals?.unregisteredProgramOnly === true && staysInProject() && unattendedTextStaysHere();
     // The isolation lets a program write in the whole workspace, so a stage with narrower write paths runs none.
@@ -3151,7 +3152,8 @@ export class PermissionManager {
         && (name === "mkdir" || context.floorSetAside !== true || onlyFileReads(context.content))) ? {} : undefined;
     const scheduleWork = scheduleProgram && buildRefused === undefined;
     // Isolated project work: unknown programs, and files moved or copied, inside the project (owner decisions 2026-12-25 and 2026-12-31).
-    const containedProjectWork = commandLineWork || scheduleWork || isolatedRootCommand && (attendedCommand || literalCommandHere && (isOwnComputerJob(context.remoteControllerAuthority) || isOwnersConnection(context.remoteControllerAuthority))) && !routineTurn && !approvalUnavailable &&
+    // A helper of the person's conversation follows its rules; the helpers of schedules, templates and other computers do not speak for the person.
+    const containedProjectWork = commandLineWork || scheduleWork || (isolatedRootCommand || isolatedCommand && context.content?.speaks === "person") && (attendedCommand || literalCommandHere && (isOwnComputerJob(context.remoteControllerAuthority) || isOwnersConnection(context.remoteControllerAuthority))) && !routineTurn && !approvalUnavailable &&
       // With a person here Allow answers project work after content from outside as Default does; the command-line run has its own conditions above.
       (this.modeFor(context) !== "allow" || context.floorSetAside === true && context.start?.commandLineAllow !== true) &&
       workPlan !== undefined &&
