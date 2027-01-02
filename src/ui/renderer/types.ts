@@ -1292,8 +1292,8 @@ export type AvePreloadApi = {
   onNotificationToast?: (h: (payload: NotificationToastPayload) => void) => () => void;
   onNotificationClicked?: (h: (payload: NotificationClickPayload) => void) => () => void;
   notifyClick?: (payload: NotificationClickPayload) => Promise<{ ok: boolean }>;
-  /** False when there is no such file any more. */
-  revealNoticeFile?: (id: string) => Promise<boolean>;
+  /** `gone` when the file is no longer there; `null` for a notice that has none. */
+  revealNoticeFile?: (id: string) => Promise<"shown" | "gone" | null>;
 
   /**
    * Dev tools bridge — only useful in non-production NODE_ENV. Renderer

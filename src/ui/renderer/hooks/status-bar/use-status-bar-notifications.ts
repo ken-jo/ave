@@ -27,8 +27,10 @@ export function useStatusBarNotifications({ api, receiveToast, pushToast }: Opti
       // Main owns the body cap; the extra code point is the "…" it appends to a cut body.
       const title = sanitizeToastField(p.title, NOTIFICATION_BODY_MAX_CHARS);
       const reveal = (): void => {
-        const failed = () => { pushToast({ severity: "error", message: translate.current("folderView.revealFailed") }); };
-        void api.revealNoticeFile?.(p.id).then((shown) => { if (!shown) failed(); }, failed);
+        void api.revealNoticeFile?.(p.id).then(
+          (answer) => { if (answer === "gone") pushToast({ severity: "info", message: translate.current("notificationCenter.copyGone") }); },
+          () => { pushToast({ severity: "error", message: translate.current("folderView.revealFailed") }); },
+        );
       };
       receiveToast(`notification:${p.id}`, {
         createdAt: p.createdAt,

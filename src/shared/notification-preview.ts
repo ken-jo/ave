@@ -25,14 +25,13 @@ export function truncateBody(body: string): string {
   return cap(body, "…");
 }
 
-const plainLine = (body: string): string => stripMarkdown(body).replace(/\s+/g, " ").trim();
-
-export function notificationBodyPreview(body: string): string {
-  return truncateBody(plainLine(body));
+/** The short line, and the same line for the inbox where the short one lost its end. A long answer is parsed once. */
+export function notificationTexts(body: string): { preview: string; detail?: string } {
+  const line = stripMarkdown(body).replace(/\s+/g, " ").trim();
+  const preview = truncateBody(line);
+  return preview === stripControlChars(line) ? { preview } : { preview, detail: cap(line, "…", NOTIFICATION_DETAIL_MAX_CHARS) };
 }
 
-/** The same line for the inbox, only where the preview lost its end. */
-export function notificationDetail(body: string): string | undefined {
-  const line = plainLine(body);
-  return notificationBodyPreview(body) === stripControlChars(line) ? undefined : cap(line, "…", NOTIFICATION_DETAIL_MAX_CHARS);
+export function notificationBodyPreview(body: string): string {
+  return notificationTexts(body).preview;
 }

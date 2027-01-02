@@ -15,7 +15,7 @@ import type { HookCommandAuthorizer } from "../../hooks/hook-command-policy.js";
 import { collectHookMatcherDiagnostics } from "../../hooks/hook-matcher-diagnostics.js";
 import type { NotificationService } from "../../main/notification-service.js";
 import { isEntryMissing } from "../../lib/entry-state.js";
-import { dirname, join, sep } from "node:path";
+import { dirname, join } from "node:path";
 import { defaultHooksDir, defaultLockfilePath, setHookTrustListener } from "../../hooks/hook-discovery.js";
 import { getAdminPolicyPath } from "../../permissions/policy-store.js";
 import { loadHookRuntimePolicy, type HookRuntimePolicy } from "../../hooks/hook-source-policy.js";
@@ -53,30 +53,41 @@ export async function wireHookSystem(
 ): Promise<HookSystemBootResult> {
   const policy = deps.policy ?? await loadHookRuntimePolicy();
   const { notificationService } = deps;
-  setHookTrustListener(notificationService && ((event) => void postNotice(notificationService, {
-    kind: "system", sticky: true, bypassFocusGate: true,
-    ...(event.kind === "unconfirmed"
-      ? { title: t("be_hooks.unconfirmedTitle"), body: t("be_hooks.unconfirmedBody") }
-      : event.kind === "extension-switched-off"
-      ? { title: t("be_hooks.extensionSwitchedOffTitle", { name: event.extension }), body: t("be_hooks.extensionSwitchedOffBody", {
-        hooks: event.hooks.map((hook) => hook.name ? shortHookName(hook.name) : t("hookEvent.named", { when: t(`hookEvent.${hook.event}`) })).join(", "),
-        version: event.version,
-      }) }
-      : { title: t("be_hooks.switchedOffTitle", { name: shortHookName(event.fileName) }), body: t("be_hooks.switchedOffBody") }),
-  })));
+  const diagnostics = collectHookMatcherDiagnostics(deps.hooksDir, deps.disabledDir);
+  // A faulty hook that this start also switches off gets one notice, not two that contradict each other.
+  const faulty = new Set(diagnostics.faults.filter(({ effect }) => effect !== "part").map(({ fileName }) => fileName));
+  const switchedOff = new Set<string>();
+  let starting = true;
+  setHookTrustListener(notificationService && ((event) => {
+    if (starting && event.kind === "switched-off") {
+      if (faulty.has(event.fileName)) return;
+      switchedOff.add(event.fileName);
+    }
+    void postNotice(notificationService, {
+      kind: "system", sticky: true, bypassFocusGate: true,
+      ...(event.kind === "unconfirmed"
+        ? { title: t("be_hooks.unconfirmedTitle"), body: t("be_hooks.unconfirmedBody") }
+        : event.kind === "extension-switched-off"
+        ? { title: t("be_hooks.extensionSwitchedOffTitle", { name: event.extension }), body: t("be_hooks.extensionSwitchedOffBody", {
+          hooks: event.hooks.map((hook) => hook.name ? shortHookName(hook.name) : t("hookEvent.named", { when: t(`hookEvent.${hook.event}`) })).join(", "),
+          version: event.version,
+        }) }
+        : { title: t("be_hooks.switchedOffTitle", { name: shortHookName(event.fileName) }), body: t("be_hooks.switchedOffBody") }),
+    });
+  }));
   if (notificationService && policy.unreadable) void postNotice(notificationService, {
     kind: "system", sticky: true, bypassFocusGate: true, title: t("be_hooks.administratorUnreadableTitle"), body: policy.unreadable,
   });
   if (notificationService && policy.leftOut) void postNotice(notificationService, {
     kind: "system", sticky: true, bypassFocusGate: true, title: t("be_hooks.administratorLeftOutTitle"), body: policy.leftOut.join(", "),
   });
-  const diagnostics = collectHookMatcherDiagnostics(deps.hooksDir, deps.disabledDir);
   const trust = await runHookTrustWorkflow({
     hooksDir: deps.hooksDir,
     lockfilePath: deps.lockfilePath,
     disabledDir: deps.disabledDir,
     promptDispatcher: deps.promptDispatcher,
   });
+  starting = false;
   const manager = new ScriptHookManager();
   manager.setCommandAuthorizer(deps.authorizeCommand ?? (async () => ({
     decision: "deny", reason: "hook command policy is not wired",
@@ -95,14 +106,19 @@ export async function wireHookSystem(
       lockfilePath: deps.lockfilePath ?? defaultLockfilePath(), sourceId: "system", promptDispatcher: deps.promptDispatcher });
     sources.push({ id: "system", kind: "system", hooksDir: systemDir, disabledDir: systemDisabled });
   }
-  registerHookSourceController(manager, policy, sources, deps.lockfilePath ?? defaultLockfilePath());
+  const { userHooksOff } = registerHookSourceController(manager, policy, sources, deps.lockfilePath ?? defaultLockfilePath());
   manager.setMatcherGuards(diagnostics.guards);
-  for (const notice of diagnostics.notices) {
-    log.warn("%s", notice);
-    if (!deps.notificationService) continue;
-    // The file name and the fault come first: the folder would fill the short line of a system notification.
-    await deliverNotice(deps.notificationService, {
-      kind: "system", title: t("be_hooks.faultyTitle"), body: notice.replace(`${userDir}${sep}`, ""), sticky: true,
+  // The log has the exact fault; the person reads what it means for them.
+  for (const notice of diagnostics.notices) log.warn("%s", notice);
+  if (notificationService) for (const { fileName, effect } of diagnostics.faults) {
+    if (effect === "part" && switchedOff.has(fileName)) continue;
+    const name = shortHookName(fileName);
+    // While all of the person's own hooks are off, none of them refuses a call or runs in part.
+    const does = userHooksOff ? "off" : effect;
+    await deliverNotice(notificationService, {
+      kind: "system", sticky: true,
+      title: does === "refuses" ? t("be_hooks.faultyRefusesTitle", { name }) : does === "part" ? t("be_hooks.faultyPartTitle", { name }) : t("be_hooks.faultyOffTitle", { name }),
+      body: does === "refuses" ? t("be_hooks.faultyRefusesBody") : t("be_hooks.faultyBody"),
     });
   }
   log.info(

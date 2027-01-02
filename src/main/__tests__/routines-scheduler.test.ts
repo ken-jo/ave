@@ -243,7 +243,7 @@ describe("RoutinesScheduler — storage recovery", () => {
         expect(current.listActive()).toEqual([]);
         expect(current.list()).toEqual([]);
         expect(fired).not.toHaveBeenCalled();
-        expect(notified.mock.calls).toEqual([["routines"]]);
+        expect(notified.mock.calls).toEqual([["routines", undefined]]);
         expect(readFileSync(path)).toEqual(original);
 
         locked.mockRestore();

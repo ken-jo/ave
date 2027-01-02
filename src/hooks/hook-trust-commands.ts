@@ -30,7 +30,7 @@ import type { HookConfigEntry } from "./hook-config.js";
 import type { MissingHookProgram } from "./script-hook-types.js";
 import type { ScriptHookManager } from "./script-hook-manager.js";
 import { collectHookMatcherDiagnostics } from "./hook-matcher-diagnostics.js";
-import { clearHookDisableCause, disabledHookOriginalName, LEGACY_HOOK_DISABLE_NOTICE, readHookDisableCause, writeHookDisableCause } from "./hook-disable-state.js";
+import { clearHookDisableCause, disabledHookOriginalName, writeHookDisableCause } from "./hook-disable-state.js";
 import type { HookSourceKind } from "./hook-source-policy.js";
 import { createHookTrustValidator } from "./hook-trust-validator.js";
 
@@ -262,7 +262,6 @@ export function listHookTrustState(
       const row = config
         ? withConfigSummary(rowFromHook(hook, "disabled"), config)
         : withScriptProgram(rowFromHook(hook, "disabled"), hook);
-      if (readHookDisableCause(hook.path) === "legacy") row.errors = [...(row.errors ?? []), LEGACY_HOOK_DISABLE_NOTICE];
       const previous = lockfile?.hooks.find((entry) => entry.sourceId === opts.sourceId && entry.fileName === disabledHookOriginalName(hook.fileName));
       row.hashState = previous ? previous.sha256 === hook.sha256 ? "trusted" : "changed" : "new";
       if (previous && previous.sha256 !== hook.sha256) {

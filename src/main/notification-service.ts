@@ -1,3 +1,6 @@
+import { lstatSync } from "node:fs";
+import { isAbsolute, join, relative, resolve, sep } from "node:path";
+import { aveHome } from "../shared/ave-home.js";
 import { surfaceForContents } from "./approval-surfaces.js";
 import type { SurfaceRef } from "../permissions/approval-surface-registry.js";
 import { logPermissionEvent } from "../lib/permission-log.js";
@@ -8,7 +11,7 @@ import { showMainWindowFromNotification } from "./main-window-presentation.js";
 import type { ActivationArguments, WebContents } from "electron";
 import { CHANNELS } from "../contract/app-contract.js";
 import { createLogger } from "../lib/logger.js";
-import { capTitle, notificationBodyPreview, notificationDetail, stripControlChars, truncateBody } from "../shared/notification-preview.js";
+import { capTitle, notificationTexts, stripControlChars, truncateBody } from "../shared/notification-preview.js";
 import { errorMessage } from "../shared/error-message.js";
 import { noticeOpensPlace, NOTIFICATION_BODY_MAX_CHARS, NOTIFICATION_HISTORY_LIMIT } from "../shared/notification-types.js";
 import type { NotificationKind, NotificationContextRef, NotificationToastPayload as ToastPayload } from "../shared/notification-types.js";
@@ -107,6 +110,25 @@ function unavailableNotificationFactory(): never {
   throw new Error("desktop-notification-unavailable");
 }
 
+/** There, below Ave's home, and reached without a link: each step is looked at itself and must be a folder, the last one a file or a folder. */
+function isPlainPathInHome(path: string): boolean {
+  const home = resolve(aveHome());
+  const inside = relative(home, resolve(path));
+  if (inside === "" || isAbsolute(inside)) return false;
+  const steps = inside.split(sep);
+  let at = home;
+  try {
+    return steps.every((step, index) => {
+      if (step === "..") return false;
+      at = join(at, step);
+      const entry = lstatSync(at);
+      return entry.isDirectory() || (index === steps.length - 1 && entry.isFile());
+    });
+  } catch {
+    return false;
+  }
+}
+
 export class NotificationService {
   private readonly getMainWindow: () => MainWindow | null;
 
@@ -186,9 +208,10 @@ export class NotificationService {
     if (dropped) this.historyFiles.delete(dropped.id);
   }
 
-  /** The file a recorded notice is about. The page names the notice, never a path. */
-  noticeFile(id: string): string | undefined {
-    return this.historyFiles.get(id);
+  /** The file a recorded notice is about: `null` when it can no longer be shown, `undefined` for a notice without one. */
+  noticeFile(id: string): string | null | undefined {
+    const file = this.historyFiles.get(id);
+    return file === undefined || isPlainPathInHome(file) ? file : null;
   }
 
   // Never let dependency, window, or delivery failures escape fire(); passive cues must not interrupt host lifecycle. Returns the window that received
@@ -238,7 +261,7 @@ export class NotificationService {
 
     // Every surface shows the body as a one-line plain preview: strip markup and fold line breaks before the visible-text cap.
     const cleanTitle = capTitle(opts.title);
-    const truncatedPlainBody = notificationBodyPreview(opts.body);
+    const { preview: truncatedPlainBody, detail: fullText } = notificationTexts(opts.body);
     // Critical bypass implies urgency unless the caller explicitly sets urgent:false.
     const urgent =
       opts.urgent ??
@@ -253,7 +276,9 @@ export class NotificationService {
     // The session ring survives renderer replacement; delivery does not remove records.
     let recorded = false;
     if (opts.kind !== "approval" && opts.kind !== "ask-user") {
-      const detail = noticeOpensPlace(opts) ? undefined : notificationDetail(opts.body);
+      // No button for a path it could not show.
+      const file = opts.file !== undefined && isPlainPathInHome(opts.file) ? opts.file : undefined;
+      const detail = noticeOpensPlace(opts) ? undefined : fullText;
       const payload: ToastPayload = {
         id: `main:${++this.historySequence}`,
         createdAt: Date.now(),
@@ -261,11 +286,11 @@ export class NotificationService {
         title: cleanTitle,
         body: truncatedPlainBody,
         ...(detail !== undefined ? { detail } : {}),
-        ...(opts.file !== undefined ? { hasFile: true as const } : {}),
+        ...(file !== undefined ? { hasFile: true as const } : {}),
         contextRef: opts.contextRef,
         ...(opts.sticky === true ? { sticky: true as const } : {}),
       };
-      if (opts.file !== undefined) this.historyFiles.set(payload.id, opts.file);
+      if (file !== undefined) this.historyFiles.set(payload.id, file);
       this.retainHistory(payload);
       if (!win || win.isDestroyed() || this.historySubscriber !== win.webContents) {
         recorded = true;

@@ -6,6 +6,7 @@ import { Badge } from "../../../components/ui/badge.js";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "../../../components/ui/tooltip.js";
 import { X } from "lucide-react";
 import { t } from "../../../i18n/runtime.js";
+import { noticeOpensPlace } from "../../../shared/notification-types.js";
 import { TruncatedText } from "./TruncatedText.js";
 import { useWebSurfaceOccluder } from "../preview/use-web-surface-occluder.js";
 import { requestWebSurfaceLayout } from "../preview/web-surfaces.js";
@@ -203,14 +204,14 @@ export function NoticeToast({
   wrap?: boolean;
   pendingCount?: number;
   onDismiss: (toast: ToastItem) => void;
-  /** Present for notices that carry notification metadata: "Details" restores the window and opens the source. */
+  /** "Details" restores the window and opens the source, for notices that have one. */
   onOpen?: (toast: ToastItem) => void;
   onSuppress?: (toast: ToastItem) => void;
   className?: string;
 }) {
   const linkClass =
     "shrink-0 text-body-sm font-medium text-foreground underline underline-offset-4 hover:text-primary focus:outline-none focus-visible:ring-1 focus-visible:ring-ring";
-  const openable = toast.notification !== undefined && typeof onOpen === "function";
+  const openable = toast.notification !== undefined && noticeOpensPlace(toast.notification) && typeof onOpen === "function";
   const toastElementRef = useWebSurfaceOccluder(toast.id);
   return (
     <div

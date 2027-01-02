@@ -1,3 +1,7 @@
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { findNoticeSentences } from "../../__tests__/support/notice-sentences.js";
 import { testSurface } from "../../__tests__/support/approval-surface.js";
 import { deliverNotice, postNotice } from "../../boot/desktop-loopback.js";
 import * as markdown from "../../shared/strip-markdown.js";
@@ -111,53 +115,31 @@ function makeActivationRegistrationStub(): {
   };
 }
 
-// Catalog templates only. User text, paths, plugin labels and answers are capped at delivery.
-// Existing long templates may shrink, but must not grow or expand to another locale.
-const noticeTemplates: Partial<Record<MessageCatalogKey, { en?: number; ko?: number }>> = {
-  "alerts.pluginNotificationTitle": {},
-  "alerts.pluginNotificationIdOnly": {},
-  "backgroundWork.restartFailedTitle": {},
-  "backgroundWork.restartFailedBody": {},
-  "be_approvalGate.notificationTitle": {},
-  "be_askUserQuestionGate.notificationTitle": {},
-  "be_boot.upgradeNotificationTitle": {},
-  "be_boot.upgradeNotificationBody": {},
-  "be_boot.routineNotificationFallbackTitle": {},
-  "be_conversationLoop.notificationTurnEndTitle": {},
-  "be_conversationLoop.notificationTurnFailedTitle": {},
-  "be_conversationLoop.notificationTurnFailedBody": {},
-  "be_conversationLoop.notificationUnsavedTitle": {},
-  "be_conversationLoop.notificationUnsavedBody": { en: 87 },
-  "be_shutdownRoutines.shutdownRoutineNotificationTitle": {},
-  "be_workBoard.legacyBoardKeptTitle": {},
-  "be_workBoard.legacyBoardKept": { en: 158 },
-  "extensionStart.notStartedTitle": {},
-  "homePrivacy.configurationPreservedTitle": {},
-  "homePrivacy.configurationPreserved": { en: 85 },
-  "homePrivacy.settingsUnreadableTitle": {},
-  "homePrivacy.settingsUnreadable": {},
-  "homePrivacy.boundaryRepairedTitle": {},
-  "homePrivacy.boundaryRepaired": {},
-  "homePrivacy.rootRepaired": {},
-  "homePrivacy.runtimeReset": {},
-  "homePrivacy.contentPendingTitle": {},
-  "homePrivacy.permissionsUnverifiedNotice": {},
-  "homePrivacy.helperUnavailableNotice": {},
-  "homePrivacy.contentPending": { en: 169, ko: 96 },
-  "homePrivacy.contentRefused": { en: 206, ko: 105 },
-  "homePrivacy.configurationRecovery": { en: 174, ko: 94 },
-  "rolesTab.agentsRefreshPendingReview": { en: 113 },
-  "mainPanels.terminalNotificationTitle": {},
-  "ptyTerminal.outputNotSavedTitle": {},
-  "ptyTerminal.outputNotSaved": {},
-  "ptyTerminal.closedOutputNotRemovedTitle": {},
-  "ptyTerminal.closedOutputNotRemoved": {},
-  "schedulePanel.chatDeletionFailedTitle": {},
-  "schedulePanel.chatDeletionFailed": {},
-  "startupTab.shortcutRegisterFailedTitle": {},
-  "startupTab.shortcutRegisterFailedBody": {},
-  "startupTab.launchRegisterFailedTitle": {},
-  "startupTab.launchRegisterFailedBody": { en: 92 },
+// Notice texts that are no sentence of the catalog: a person's or a model's own words, a name or a path, capped at delivery.
+// The value names the catalog sentences such a text can still hold.
+const ownWords: Record<string, MessageCatalogKey[]> = {
+  "src/alerts/service.ts: formatPluginNotificationTitle( (key, vars) => translate(this.deps.locale(), key, vars), pluginId, pluginDisplayName, rendered.title, )": ["alerts.pluginNotificationTitle", "alerts.pluginNotificationIdOnly"],
+  "src/alerts/service.ts: rendered.notificationBody": [],
+  "src/alerts/service.ts: rendered.title": [],
+  "src/boot/conversation.ts: postNotice(notificationService, cue)": [], // hands a notice on
+  "src/boot/desktop-loopback.ts: deliverNotice(service, cue)": [], // hands a notice on
+  "src/boot/steps/hook-system-wiring.ts: policy.leftOut.join(\", \")": [],
+  "src/boot/steps/hook-system-wiring.ts: policy.unreadable": [],
+  "src/boot/steps/routines-wiring.ts: routine.notificationBody": [],
+  "src/boot/steps/routines-wiring.ts: routine.notificationTitle": [],
+  "src/boot/steps/routines-wiring.ts: routine.title": [],
+  "src/engine/turn/run-turn.ts: result.text": [],
+  "src/ipc/domains/plugins.ts: appMessageSource(serverId)": [],
+  "src/ipc/domains/plugins.ts: body": [],
+  "src/ipc/domains/plugins.ts: title.trim()": [],
+  "src/main/ask-user-question-gate.ts: req.questions[0].question": [],
+  "src/main/shutdown-routines.ts: routine.notificationBody": [],
+  "src/main/shutdown-routines.ts: routine.notificationTitle": [],
+  "src/main/shutdown-routines.ts: routine.title": [],
+  "src/permissions/approval-gate.ts: this.notificationBody(fullReq)": [],
+  "src/tools/invocation-ledger.ts: lifecycle.fire(new LedgerDenial(reason ?? entry.denyReasons[0]?.reason ?? \"\"))": [], // no notice
+  "src/ui/renderer/preview/terminal-attention.ts: label(tabId)": ["mainPanels.terminalNotificationTitle"],
+  "src/ui/renderer/preview/terminal-attention.ts: message": [],
 };
 
 const damagedFile = (key: string): string => ["%USERPROFILE%", ".ave", ({
@@ -166,25 +148,37 @@ const damagedFile = (key: string): string => ["%USERPROFILE%", ".ave", ({
 }[/^storageRecovery\.([a-z]+)Damaged/u.exec(key)?.[1] ?? ""] ?? "unknown store ".repeat(9))].join("\\");
 
 describe("NotificationService — body truncation", () => {
+  const notices = findNoticeSentences();
+
+  it("knows where every notice in the source takes its text from", () => {
+    expect([...notices.unresolved].sort()).toEqual(Object.keys(ownWords).sort());
+  });
+
+  it("reports a notice text that it cannot follow", () => {
+    const directory = mkdtempSync(join(tmpdir(), "notice-sentences-"));
+    onTestFinished(() => rmSync(directory, { recursive: true, force: true }));
+    const path = join(directory, "new-notice.ts");
+    writeFileSync(path, `postNotice(s, { kind: "system", title: t("be_hooks.faultyOffTitle"), body: "Raw words" });
+      service.fire({ kind: "system", title: wording(), ...(a ? { body: t("be_hooks.faultyBody") } : { body: t(missing) }) }); postNotice(s, built);`);
+    const found = findNoticeSentences([path]);
+    expect([...found.titles, ...found.bodies]).toEqual(["be_hooks.faultyOffTitle", "be_hooks.faultyBody"]);
+    expect([...found.unresolved].map((entry) => entry.slice(entry.indexOf(": ") + 2))).toEqual(["\"Raw words\"", "wording()", "missing", "postNotice(s, built)"]);
+  });
+
   it("keeps bilingual notification titles and bodies within the preview limit", () => {
+    const keys = new Set([...notices.titles, ...notices.bodies, ...Object.values(ownWords).flat()] as MessageCatalogKey[]);
     for (const locale of ["en", "ko"] as const) {
       const catalog = locale === "en" ? en : ko;
-      for (const key of Object.keys(catalog) as MessageCatalogKey[]) {
+      for (const key of keys) {
         const recovery = key.startsWith("storageRecovery.");
         const hook = (key.startsWith("be_hooks.") || key.startsWith("be_permissionRules.notice")) && (key.endsWith("Title") || key.endsWith("Body"));
-        if (!recovery && !hook && !noticeTemplates[key]) continue;
         const damaged = recovery && /Damaged(?:Title)?$/u.test(key);
         const value = hook ? catalog[key].replace("{name}", "x".repeat(40))
           : damaged ? catalog[key].replace("{file}", damagedFile(key)) : catalog[key];
         const label = `${locale} ${key}`;
         const title = key.endsWith("Title") || key === "alerts.pluginNotificationIdOnly";
         const preview = title ? capTitle(value) : notificationBodyPreview(value);
-        const length = [...value].length;
-        if (length > NOTIFICATION_BODY_MAX_CHARS) {
-          expect(length, label).toBeLessThanOrEqual(noticeTemplates[key]?.[locale] ?? NOTIFICATION_BODY_MAX_CHARS);
-        } else {
-          expect(preview, label).toBe(value);
-        }
+        expect(preview, label).toBe(value);
         // A notice that names a file has both lines: each is capped by itself.
         if (damaged) continue;
         if (recovery && title) {
@@ -240,6 +234,84 @@ describe("NotificationService — body truncation", () => {
     expect(codepoints.length).toBe(81); // 80 + ellipsis
     // Emoji at position 79 (0-indexed) should be intact.
     expect(codepoints[79]).toBe(emoji);
+  });
+});
+
+describe("NotificationService — the file of a notice and its full text", () => {
+  const fixture = () => {
+    const root = mkdtempSync(join(tmpdir(), "notice-file-"));
+    onTestFinished(() => { vi.unstubAllEnvs(); rmSync(root, { recursive: true, force: true }); });
+    const home = join(root, "home");
+    mkdirSync(join(home, "store"), { recursive: true });
+    vi.stubEnv("AVE_HOME", home);
+    const win = makeMockWindow({ focused: true });
+    const service = createService(win, makeNotificationFactoryStub().factory);
+    const post = (file?: string, body = "Body") => {
+      service.fire({ kind: "system", title: "Title", body, bypassFocusGate: true, ...(file !== undefined ? { file } : {}) });
+      return win.webContents.send.mock.lastCall?.[1] as { id: string; hasFile?: true; body: string; detail?: string };
+    };
+    return { root, home, service, post };
+  };
+
+  it("keeps the path in main and knows when the file is gone", () => {
+    const { home, service, post } = fixture();
+    const copy = join(home, "store", "record.json.damaged.bak");
+    writeFileSync(copy, "{");
+    const payload = post(copy);
+    expect(payload.hasFile).toBe(true);
+    expect(JSON.stringify(payload)).not.toContain(home);
+    expect(service.noticeFile(payload.id)).toBe(copy);
+    expect(service.noticeFile("main:999")).toBeUndefined();
+    expect(service.noticeFile(post().id)).toBeUndefined();
+    rmSync(copy);
+    expect(service.noticeFile(payload.id)).toBeNull();
+  });
+
+  it("offers no file outside Ave's home, and none that is missing or the home itself", () => {
+    const { root, home, service, post } = fixture();
+    writeFileSync(join(root, "outside.json"), "{}");
+    for (const path of [join(root, "outside.json"), join(home, "..", "outside.json"), join(home, "store", "missing.json"), home]) {
+      const payload = post(path);
+      expect(payload.hasFile, path).toBeUndefined();
+      expect(service.noticeFile(payload.id), path).toBeUndefined();
+    }
+  });
+
+  it("follows no link, neither at the file nor at a folder above it", () => {
+    const { root, home, service, post } = fixture();
+    const folder = join(home, "store");
+    const copy = join(folder, "copy.json");
+    writeFileSync(copy, "{}");
+    const { id } = post(copy);
+    const outside = join(root, "outside");
+    mkdirSync(outside);
+    writeFileSync(join(outside, "copy.json"), "{}");
+    rmSync(folder, { recursive: true });
+    symlinkSync(outside, folder, process.platform === "win32" ? "junction" : "dir");
+    expect(service.noticeFile(id)).toBeNull();
+    if (process.platform === "win32") return;
+    rmSync(folder);
+    mkdirSync(folder);
+    symlinkSync(join(outside, "copy.json"), copy);
+    expect(service.noticeFile(id)).toBeNull();
+  });
+
+  it("forgets the file with its notice after fifty newer ones", () => {
+    const { home, service, post } = fixture();
+    const copy = join(home, "store", "copy.json");
+    writeFileSync(copy, "{}");
+    const { id } = post(copy);
+    for (let more = 0; more < 49; more += 1) post();
+    expect(service.noticeFile(id)).toBe(copy);
+    post();
+    expect(service.noticeFile(id)).toBeUndefined();
+  });
+
+  it("sends the full text only where the short one was cut, with an end", () => {
+    const { post } = fixture();
+    expect(post(undefined, "가".repeat(80)).detail).toBeUndefined();
+    expect(post(undefined, "가".repeat(81))).toMatchObject({ body: `${"가".repeat(80)}…`, detail: "가".repeat(81) });
+    expect(post(undefined, "가".repeat(700)).detail).toBe(`${"가".repeat(600)}…`);
   });
 });
 
