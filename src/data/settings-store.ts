@@ -1060,6 +1060,8 @@ export class SettingsService {
   private readonly managedMarketplace: boolean;
   /** The load found a recovery marker and did not settle it: a save under a hold stores one again. */
   private loadedMarker = false;
+  /** Why the file is there but could not be read. A damaged file is read, so it sets nothing here. */
+  private readFailure: unknown;
   private marketplaceSelection: MarketplaceContentSelection["status"];
   #committedMarketplaceSelectors: MarketplaceSettings["contentSelections"];
   private contentRepair = new Map<string, string | null>();
@@ -1143,6 +1145,11 @@ export class SettingsService {
     if (needsWriteBack) {
       void this.commit().catch(() => { /* best-effort — next load re-migrates */ });
     }
+  }
+
+  /** Fails with the read error while the values in memory are defaults because the file could not be read. */
+  assertRead(): void {
+    if (this.readFailure !== undefined) throw this.readFailure;
   }
 
   async migrateSecrets(): Promise<boolean> {
@@ -2640,6 +2647,7 @@ export class SettingsService {
     } catch (error) {
       if (error instanceof LlmProviderSettingsError) throw error;
       if (managed && raw === undefined && (error as NodeJS.ErrnoException).code === "ENOENT") return missing();
+      this.readFailure = error;
       return unreadable();
     }
   }

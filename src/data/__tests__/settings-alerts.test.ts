@@ -525,7 +525,7 @@ describe("SettingsService alerts and retired plugin configs", () => {
 
   it("is given the running version by the boot step that creates it", () => {
     const bootSource = readFileSync(new URL("../../boot/services.ts", import.meta.url), "utf8");
-    const construction = /new SettingsService\(\{[^}]*\}\)/.exec(bootSource)?.[0] ?? "";
+    const construction = /openSettings\(\{[^}]*\}\)/.exec(bootSource)?.[0] ?? "";
     expect(construction).toContain("appVersion: getAveAppVersion()");
   });
 

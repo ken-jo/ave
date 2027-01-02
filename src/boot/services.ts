@@ -4,7 +4,8 @@ import type { BootHost } from "./host-runtime.js";
 import { isAveHomeConfigurationOwner } from "../shared/ave-home-configuration-access.js";
 /** Create core services before loading plugins. */
 
-import { SettingsService } from "../data/settings-store.js";
+import type { SettingsService } from "../data/settings-store.js";
+import { openSettings } from "./open-settings.js";
 import { initPiiRedactionPolicy } from "../audit/dlp-filter.js";
 import { getIsPackaged } from "./dev-flags.js";
 import { installBootModelCatalog } from "../core/model-catalog/bundled.js";
@@ -129,7 +130,7 @@ export async function bootstrapCoreServices(mainWindow: MainWindow | null, host:
 
 
   // Seed fresh installs from supported OS language preferences; query only after app readiness.
-  const settingsService = new SettingsService({
+  const settingsService = await openSettings({
     userDataPath: host.userDataPath,
     sealLegacyMarketplace: true,
     systemLocale: host.systemLocale,
