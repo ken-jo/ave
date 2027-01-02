@@ -38,13 +38,17 @@ export async function windowsIndexIdle(): Promise<void> {
   while (pending) await pending;
 }
 
-export async function publishWindowsIndex(owner: SearchOwner, current: () => void, rebuild: boolean,
+export async function publishWindowsIndex(owner: SearchOwner, current: (phase?: "seal") => void, rebuild: boolean,
   changes: Iterable<Projection>, generation?: string): Promise<void> {
   const token = randomBytes(16).toString("hex");
   const send = async (op: string, body?: object) => {
     const message = JSON.stringify({ op, token, ...body });
     if (Buffer.byteLength(message) > 3 * 1024 * 1024) invalid();
-    current();
+    if (op === "seal") {
+      current("seal");
+      // Serialized through marker retirement. Never wait for a queued update.
+      if (!rebuild && generation === undefined) sealing = new Promise<void>(resolve => { finishSeal = resolve; });
+    } else current();
     if (await owner.update(message) !== "ok") invalid();
     current();
   };
@@ -80,9 +84,6 @@ export async function publishWindowsIndex(owner: SearchOwner, current: () => voi
       count++;
     }
     await flush();
-    // Only this transaction can be running. Include the caller's conditional
-    // marker retirement after commit, even when later work is already queued.
-    if (!rebuild && generation === undefined) sealing = new Promise<void>(resolve => { finishSeal = resolve; });
     await send("seal", { sequence, count });
     await send("commit");
   } catch (error) {

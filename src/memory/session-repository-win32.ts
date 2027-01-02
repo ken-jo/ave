@@ -509,8 +509,9 @@ export class WindowsSessionRepository extends SessionRepository {
     if (rebuild || this.pendingSearchWrites.size) {
       // The stage stays private until it is committed. A save that lands in the
       // meantime is owed to the next update and does not start this one over.
-      const live = () => {
+      const live = (phase?: "seal") => {
         owner.current();
+        if (phase === "seal" && this.searchClosed) throw new Error("Session search index closed");
         if (readPolicy() !== policy) throw new Error("Session search policy changed");
       };
       await this.publishOwed(owed => this.publishNativeRows(owner, live, rebuild, owed));
@@ -535,7 +536,7 @@ export class WindowsSessionRepository extends SessionRepository {
     }
   }
 
-  private async publishNativeRows(owner: SearchOwner, current: () => void, rebuild: boolean, owed: string[]): Promise<void> {
+  private async publishNativeRows(owner: SearchOwner, current: (phase?: "seal") => void, rebuild: boolean, owed: string[]): Promise<void> {
     // A crash before the final receipt must force recovery, even if the
     // directory already contained a valid older index when repair began.
     const publishing = this.persistSearchRepairIntent(owner);

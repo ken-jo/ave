@@ -610,6 +610,21 @@ describe("SessionRepository", () => {
       expect(repository.loadToolResultArtifact(id, toolUseId)).toBeNull();
     });
 
+    it.runIf(process.platform === "win32")("does not start a seal after closing during staging", async () => {
+      const marker = join(dir, "sessions", ".search-repair.json");
+      writeFileSync(marker, "true");
+      const commands: string[] = [];
+      vi.spyOn(core, "updateSessionIndex").mockImplementation(async request => {
+        const { op } = JSON.parse(request);
+        commands.push(op);
+        if (op === "begin") repository.closeSearchIndex();
+        return "ok";
+      });
+      await expect(repository.verifyOrRebuildSearchIndex()).rejects.toThrow("Session search index closed");
+      expect(commands).toEqual(["begin", "abort"]);
+      expect(readFileSync(marker, "utf8")).toBe("true");
+    });
+
     it.runIf(process.platform === "win32")("keeps the repair intent and abandons a sealed index when authorization changes", async () => {
       const marker = join(dir, "sessions", ".search-repair.json");
       writeFileSync(marker, "true");
