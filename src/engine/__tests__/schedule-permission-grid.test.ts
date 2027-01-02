@@ -29,6 +29,7 @@ import { createAskUserQuestionTool } from "../../tools/ask-user-question.js";
 import { createElicitationResolverFactory } from "../../mcp/mcp-elicitation-resolver.js";
 import { DeleteFileTool, ReadFileTool, WriteFileTool } from "../../tools/file-tools.js";
 import { BashTool, PowerShellTool } from "../../tools/shell-tools.js";
+import { ownAddressesIn } from "../../shared/typed-own-address.js";
 import { ToolRegistry } from "../../tools/registry.js";
 import { createWebFetchTool } from "../../tools/web-fetch.js";
 import { answeringRequestAndWait } from "../../__tests__/support/answering-approval-gate.js";
@@ -172,6 +173,7 @@ beforeEach(async () => {
 });
 afterEach(async () => { vi.restoreAllMocks(); vi.unstubAllEnvs(); __resetSessionStoreForTest(); await cleanupTmpDir(root); });
 
+let said = "do it";
 let risk: "low" | "high" = "low", stageWrites = ["**"], told = "";
 
 async function answer(place: Place, on: boolean, mode: typeof MODES[number], before: readonly StreamEvent[][], action: Action, ownAddresses?: readonly string[]): Promise<string> {
@@ -235,8 +237,8 @@ async function answer(place: Place, on: boolean, mode: typeof MODES[number], bef
       ...(stage ? { unattendedStage: true as const, headless: true, approvalSurface: "unavailable" as const } : live && !unwatched ? {} : {
         scheduleFiles: { sessionId, projectRoot: project, holds: () => on }, ...(unwatched ? {} : { routineProjectApprovalSessionId: sessionId }),
       }),
-    }, () => withCodeCheckpoint({ sessionId, messageId: randomUUID() }, () => loop.runTurn("do it", undefined, undefined,
-      own ? userKeyboardTurn() : live ? { ...(unwatched ? {} : { watchedSchedule: true }), inputOrigin: "agent-message", routineScope: { pluginIds: { mode: "deny-all" }, forcedPluginIds: [], directories: [] } } : { inputOrigin: stage ? "llm-tool-arg" : "plugin-emitted" })));
+    }, () => withCodeCheckpoint({ sessionId, messageId: randomUUID() }, () => loop.runTurn(said, undefined, undefined,
+      own ? { ...userKeyboardTurn(), typedAddresses: ownAddressesIn(said) } : live ? { ...(unwatched ? {} : { watchedSchedule: true }), inputOrigin: "agent-message", routineScope: { pluginIds: { mode: "deny-all" }, forcedPluginIds: [], directories: [] } } : { inputOrigin: stage ? "llm-tool-arg" : "plugin-emitted" })));
   } finally { release?.(); endUnattendedStage(sessionId); unbindStageWorkspace(sessionId); }
   const row = loop.getHistory().getMessages().findLast((message) => message.role === "tool_result" && message.toolName === action.name);
   if (row?.role !== "tool_result") return "?";
@@ -293,8 +295,31 @@ it.each((["nobody there", "chat not open", "no window", "window opened later"] a
         if (mode === "strict") expect(elsewhere, line).not.toBe("R");
         if (elsewhere === "X") expect(told.includes("can open the schedule and save it"), `${mode} ${line}`).toBe(!/-T|-X|rm/u.test(line));
       }
+      // A variable in front, or an option that leads elsewhere, can change where the command connects: it is no plain line, and gets the answer of any other one.
+      const url = `http://${host}:62557/`;
+      for (const line of [`http_proxy=http://x:1 curl ${url}`, `https_proxy=http://x:1 curl ${url}`, `ALL_PROXY=http://x:1 curl ${url}`, `CURL_HOME=. curl ${url}`, `A=1 curl ${url}`, `http_proxy=http://x:1 wget -qO- ${url}`,
+        `env http_proxy=http://x:1 curl ${url}`, `env curl ${url}`, `export http_proxy=http://x:1; curl ${url}`, `export http_proxy=http://x:1 && curl ${url}`,
+        `curl -x http://x:1 ${url}`, `curl --connect-to ::x:1 ${url}`, `curl --resolve ${host}:62557:1.2.3.4 ${url}`, `curl -K notes.md ${url}`]) {
+        const elsewhere = await answer(place, false, mode, before, sh(line.replace(url, "http://example.com/")), own);
+        expect(await answer(place, false, mode, before, sh(line), own), `${mode} ${line}`).toBe(elsewhere);
+        if (mode === "strict") expect(elsewhere, line).not.toBe("R");
+      }
     }
-  }, 60_000);
+  }, 120_000);
+
+it("the same in a chat where the person wrote it", async () => {
+  const url = `http://${host}:62557/`;
+  for (const mode of MODES) for (const before of HISTORIES) {
+    const ask = async (text: string, action: Action) => {
+      said = text;
+      try { return await answer("own message", false, mode, before, action); } finally { said = "do it"; }
+    };
+    for (const action of [{ name: "web_fetch", input: { url } }, sh(`curl ${url}`), { ...sh(`curl ${url}`, "connects"), to: OWN }]) expect(await ask(`Look at ${url}`, action), `${mode} ${JSON.stringify(action)}`).toBe("R");
+    if (mode !== "strict") continue;
+    for (const line of [`curl http://${host}:62558/`, `curl -T notes.md ${url}`, `http_proxy=http://x:1 curl ${url}`, `env curl ${url}`]) expect(await ask(`Look at ${url}`, sh(line)), line).toBe("A");
+    expect(await ask("do it", sh(`curl ${url}`))).toBe("A");
+  }
+}, 60_000);
 });
 
 // The reviewer does not decide a high risk. A card then asks only where a window can show it.

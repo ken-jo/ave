@@ -2978,7 +2978,7 @@ export class PermissionManager {
       const folders = projectFolders();
       return shellTouches.some((touch) => touch.effect === "read" && touch.startsProgram !== true && (!isPlainTouch(touch) || namesProtected(touch) || !liesIn(touch, folders)));
     };
-    const plainTransfer = nobodySends ? powerShellPaths?.onePlainTransfer ?? (ruleSubject?.dialect === "bash" && parsed?.analysis.ok ? onePlainTransfer(parsed.analysis.program) : undefined) : undefined;
+    const plainTransfer = nobodySends || context.isOwnAddress ? powerShellPaths?.onePlainTransfer ?? (ruleSubject?.dialect === "bash" && parsed?.analysis.ok ? onePlainTransfer(parsed.analysis.program) : undefined) : undefined;
     const sendsProjectFile = nobodySends && !brokerGuestRoute && Boolean(shellSignals?.exfiltration) && exfiltration?.reason === shellSignals?.exfiltration && shellSignals?.sensitive === null && !secretRead && analysisCwd !== undefined
       && plainTransfer?.does === "send" && ordinaryFilesOnly();
     // Owner answers 2027-01-02: "모드대로" for a new connection and "모드의 연결 규칙대로" for a file that is sent. How a command-line run was started decides its commands instead.
@@ -2987,7 +2987,7 @@ export class PermissionManager {
       // As for `web_fetch`: an address that carries a secret or hidden data is not opened.
       && URL.canParse(plainTransfer.address) && screenEgressRequest({ url: plainTransfer.address, allowPrivateNetwork: false }).outcome !== "screened";
     // One plain command that only gets an address of this computer or the home network runs where the user wrote that address.
-    const getsOwnAddress = nobodySends && !brokerGuestRoute && !secretRead && exfiltration === undefined && plainTransfer?.does === "fetch" && !plainTransfer.savesAnswer
+    const getsOwnAddress = shellExecution.runsSandboxed && !context.shellEscalated && !brokerGuestRoute && !secretRead && exfiltration === undefined && plainTransfer?.does === "fetch" && !plainTransfer.savesAnswer
       && isOwnNetworkHostname(URL.parse(plainTransfer.address)?.hostname ?? "")
       ? context.isOwnAddress?.(plainTransfer.address) ? "written" as const : "other" as const : undefined;
     if (getsOwnAddress === "written" && floor?.code === "other-principal") floor = undefined;

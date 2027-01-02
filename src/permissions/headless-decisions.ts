@@ -37,7 +37,9 @@ export function isNativeShellRequest(tool: PermissionDecisionRequest["tool"]): b
 
 export function decideContainedShell(request: PermissionDecisionRequest): PermissionPipelineDecision | undefined {
   const shell = request.shell;
-  if (!shell?.sandboxed || shell.escalated || shell.unproven || shell.destructive) return undefined;
+  if (!shell?.sandboxed || shell.escalated) return undefined;
+  if (shell.getsOwnAddress === "written") return { outcome: "sandbox-auto", reasonCode: "sandboxed-shell", reason: "The command only gets an address that the user wrote." };
+  if (shell.unproven || shell.destructive) return undefined;
   if (shell.readOnlyProven) return { outcome: "allow", reasonCode: "read-only-shell", reason: "The sandboxed shell action is proven read-only." };
   if (modeRunsInFolderWork(request) || shell.projectWork) return { outcome: "sandbox-auto", reasonCode: "sandboxed-shell", reason: "The sandbox confines this shell action." };
   return undefined;
@@ -52,8 +54,6 @@ export function answersTransferByMode(request: PermissionDecisionRequest): boole
 }
 
 export function decideHeadlessContainedShell(request: PermissionDecisionRequest): PermissionPipelineDecision {
-  const { shell } = request;
-  const decision = !nothingHoldsShell(request) ? undefined : shell?.getsOwnAddress === "written" && shell.sandboxed && !shell.escalated
-    ? { outcome: "sandbox-auto" as const, reasonCode: "sandboxed-shell", reason: "The command only gets an address that the user wrote." } : decideContainedShell(request);
+  const decision = nothingHoldsShell(request) ? decideContainedShell(request) : undefined;
   return decision ?? { outcome: "deny", reasonCode: "no-approver", reason: NO_APPROVER_MESSAGE };
 }
