@@ -28,6 +28,7 @@ import { expandLeadingTilde, expandShellTildePaths } from "../shared/home-tilde.
 import { classifySqliteArgumentSlots } from "./shell-sqlite-arguments.js";
 import { CURL_OPTION_TABLE, WGET_OPTION_TABLE, WGETRC_COMMAND_TABLE, type ShellOptionTable } from "./shell-option-tables.js";
 import { isShellExecutionAnalysisLimit } from "../permissions/rules/shell-floor-policy.js";
+import { inspectLiteralShellArgv } from "../permissions/rules/shell-exfiltration.js";
 import { MAX_SHELL_ANALYSIS_TOKENS } from "../shared/shell-analysis-limits.js";
 import { POWERSHELL_COMMAND_POLICIES } from "../permissions/rules/powershell-command-policy.js";
 import { codeArgumentPlaces, codeNamesKeptFile, startsDirectly, textsDirectly } from "../permissions/rules/project-work.js";
@@ -2677,7 +2678,7 @@ interface ShellWriteTargetProof {
   unmappedFile?: true;
   /** curl or wget sends text that a variable or a substitution adds to. */
   composedTransfer?: true;
-  /** A word of curl or wget holds something that the text does not show. */
+  /** A word of curl or wget holds something that the text does not show, or a command behind a runner sends a file. */
   unreadTransfer?: true;
   createsRepository?: true;
   deletesDriveRoot?: true;
@@ -2818,13 +2819,17 @@ function findShellPathPolicyViolationInDecision(
     for (const text of texts) {
       const nested = inspectPosixShellPermissionPaths(text, folder, facts, undefined, { tokens: { count: 0 }, depth: literalBudget.depth + 1 }, inspectPowerShellBody, undefined, observeDirectory);
       if (nested.unproven?.kind === "analysis-limit") throw new ShellExecutionError("Shell analysis total token limit exceeded");
-      evidence.push(...nested.paths.filter((path) => path.deleteIntent || path.effect === "write" && path.protectedControl && !nested.gitWorkOnly));
-      // Whether `find` deletes a whole root depends on its tests too, and is read where those are known.
-      if (nested.deletesDriveRoot && targetProof && !(runner === "find" && known.some((word) => word.includes("{}")))) targetProof.deletesDriveRoot = true;
-      if (nested.unknownProtectedWrite) onUnknownWrite?.(nested.unknownProtectedWrite);
-      // What makes a repository does so behind a runner too; an isolated shell that cannot hold one says so for both.
-      if (nested.createsRepository && targetProof) targetProof.createsRepository = true;
-      for (const folder of nested.clonedInto ?? []) repositories.clonedInto.add(folder);
+      // What is known of the command counts as if it stood alone, also what a later version learns of it. Named here is only what must not:
+      // everyday git is known by its bare name alone, so neither that mark nor the writes that it covers go on;
+      // and whether `find` deletes a whole root depends on its tests too, and is read where those are known.
+      const { paths, unproven, unknownProtectedWrite, newRepositories, clonedInto, gitWorkOnly, resolvedWriteTargetsOnly: _plainDataOnly, ...counts } = nested;
+      if (runner === "find" && known.some((word) => word.includes("{}"))) delete counts.deletesDriveRoot;
+      evidence.push(...gitWorkOnly ? paths.filter((path) => !(path.effect === "write" && path.protectedControl)) : paths);
+      unresolvedEvidence ??= unproven;
+      if (unknownProtectedWrite) onUnknownWrite?.(unknownProtectedWrite);
+      for (const folder of newRepositories ?? []) repositories.created.add(folder);
+      for (const folder of clonedInto ?? []) repositories.clonedInto.add(folder);
+      if (targetProof) Object.assign(targetProof, counts satisfies Partial<ShellWriteTargetProof>);
     }
   };
   const checkPath = (path: string, label: string, cwd: string | null, effect: PathEffect, deleting = false, role?: "directory" | "git-revision"): void => {
@@ -3162,7 +3167,9 @@ function findShellPathPolicyViolationInDecision(
         && (verb === "curl" || projectedSlots.programIndices?.has(index) || !projectedSlots.nonPathIndices.has(index) || projectedSlots.extraCandidates.some((path) => path.index === index)) ? [index] : []);
       if (targetProof && words.some((word, index) => argv[index] === undefined && (isTransferData(word, projectedSlots.transferValues?.get(index))
         || ["curl", "wget"].includes(verb) && isQuotedRemoteUrl(word) && word.parts.some((part) => part.kind === "substitution")))) targetProof.composedTransfer = true;
-      if (targetProof && ["curl", "wget"].includes(verb) && (argv.includes(undefined) || event.original.words.some((word) => staticShellWord(word) === undefined))) targetProof.unreadTransfer = true;
+      // Behind a runner (a reading of its own) the check of what the whole line sends may not see a file that is sent either.
+      if (targetProof && ["curl", "wget"].includes(verb) && (argv.includes(undefined) || event.original.words.some((word) => staticShellWord(word) === undefined)
+        || literalBudget.depth > 0 && inspectLiteralShellArgv(argv, projectedCwd ?? cwd).exfiltration !== null)) targetProof.unreadTransfer = true;
       for (const unknown of unknowns) {
         if (isUnknownWriteTarget(verb, unknown, argv, knownArgv, projectedSlots, words[unknown])) onUnknownWrite?.(`${POSSIBLY_PROTECTED_WRITE}${words[unknown]?.source.raw ?? "unresolved operand"}`);
         else if (evidence && words[unknown]?.source.raw.startsWith("~/")) {
@@ -3324,7 +3331,7 @@ export function inspectPosixShellPermissionPaths(command: string, cwd: string, f
   /** It names an absolute path that is no folder of this computer, so it lies outside every project. */
   /** curl or wget sends text that a variable or a substitution adds to. */
   composedTransfer?: true;
-  /** A word of curl or wget holds something that the text does not show. */
+  /** A word of curl or wget holds something that the text does not show, or a command behind a runner sends a file. */
   unreadTransfer?: true;
   unmappedFile?: true;
 } {
