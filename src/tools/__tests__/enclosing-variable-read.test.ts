@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { EventEmitter } from "node:events";
-import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
+import { linkSync, mkdirSync, mkdtempSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { PassThrough } from "node:stream";
@@ -199,6 +199,22 @@ describe.runIf(process.platform === "win32")("variable reads in the enclosing re
     }
     expect(literal.filesystem?.readonlyPaths).toContain(root);
     expect(granted(variable)).toEqual(granted(literal));
+  });
+
+  it.each([
+    ["a folder link", "docs\\linked\\b.md", () => symlinkSync(join(base, "beside"), join(root, "docs", "linked"), "junction")],
+    ["a hard link", "docs\\linked.md", () => linkSync(join(base, "beside", "b.md"), join(root, "docs", "linked.md"))],
+    ["a bare store", "docs\\store\\HEAD", () => git("init", "-q", "--bare", "--", join(root, "docs", "store"))],
+    ["a folder beside the repository", "..\\beside\\b.md", () => {}],
+  ])("gives a variable path through %s what the written path gets", async (_kind, path, prepare) => {
+    prepare();
+    const literal = await run(`Get-Content ..\\${path}`);
+    const variable = await run(`$p='..\\${path}'; Get-Content $p`);
+    expect(literal).toMatchObject({ isError: false, launches: 1 });
+    expect(variable).toMatchObject({ isError: false, launches: 1, cards: literal.cards });
+    expect(granted(variable)).toEqual(granted(literal));
+    const written = ({ filesystem }: typeof literal) => filesystem?.readwritePaths?.filter(path => mxc.isWindowsPathAtOrUnder(path, root));
+    expect(written(variable)).toEqual(written(literal));
   });
 
   describe.each([
