@@ -133,6 +133,7 @@ import { validateSandboxPath } from "../sandbox/path-validator.js";
 import { boundStageWorkspace, isOwnStageWorkspacePath, isStageWorkspacesPath } from "./stage-workspace-binding.js";
 import { resolveShellFilesystemPath } from "../shared/shell-filesystem-path.js";
 import { resolveToolPathForPermission } from "../shared/tool-path-resolution.js";
+import { openWritesOf } from "../tools/shell-path-policy.js";
 import { PIPED_GIT_PUSH_REASON, PIPED_POWERSHELL_GIT_PUSH, pipesGitPush, readUnattendedGitLine, readUnattendedPowerShellGitLine } from "../tools/unattended-git-line.js";
 import { isPathAllowed, isPathAllowedForEffect, sanitizeAllowedDirectories, type PathEffect } from "./allowed-directories.js";
 import { errorMessage } from "../shared/error-message.js";
@@ -2814,10 +2815,9 @@ export class PermissionManager {
     if (context.disposableSubstrate === undefined && heldSettings.some((control) => [analysisCwd, ...(shellExecution.allowedDirectories ?? [])].some((folder) => folder !== undefined && isPathAllowed(control, { directories: [folder] })))) {
       admissionDenial ??= { code: "contained-host-required", reason: CONTAINED_REPOSITORY_SETTINGS_REASON };
     }
-    if (unknownProtectedWrite) {
-      floor ??= { code: "protected-path", reason: unknownProtectedWrite };
-      pathFacts.uncertainWrite = unknownProtectedWrite;
-    }
+    if (unknownProtectedWrite) floor ??= { code: "protected-path", reason: unknownProtectedWrite };
+    const openWrites = [shellPaths, powerShellPaths].flatMap((found) => found ? openWritesOf(found) : []);
+    if (openWrites.length > 0) pathFacts.openWrites = openWrites;
     const hostBoundWriteTargets = shellExecution.environmentSnapshot !== undefined && shellPaths?.resolvedWriteTargetsOnly === true;
     const headlessGitBashFloor = gitBashHost && headless && sandboxUnavailableAsk;
     const shellAllowedDirectories = headlessGitBashFloor ? [...(shellExecution.allowedDirectories ?? [])] : [];

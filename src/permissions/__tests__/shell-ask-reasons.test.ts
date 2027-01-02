@@ -171,40 +171,66 @@ describe("what a shell card says about why it asks", () => {
 });
 
 describe("what a paired page may allow of a shell command", () => {
-  const atComputerOnly = (dialect: ShellRuleDialect, command: string, runsSandboxed?: boolean) => allowedOnlyAtComputer({
-    sessionId: "chat", kind: "tool", source: "builtin", toolName: dialect, toolCategory: "shell", args: { command }, ...allFieldsFor(dialect, command, runsSandboxed),
+  const onPage = (dialect: ShellRuleDialect, command: string) => allowedOnlyAtComputer({
+    sessionId: "chat", kind: "tool", source: "builtin", toolName: dialect, toolCategory: "shell", args: { command }, ...allFieldsFor(dialect, command, false),
   });
+  const bothOrders = (first: string, second: string) => [`${first}; ${second}`, `${second}; ${first}`];
 
-  // The shell fills in the home folder, a variable or a pattern itself, so the decision names no certain place.
+  // The shell fills in a home folder, a variable, a brace, a pattern or a substitution itself.
   it.each([
-    ["bash", "cp a.json ~/.ave/settings.json"],
-    ["bash", 'cp a.json "$HOME/.ave/settings.json"'],
-    ["bash", `cp a.json $${"{AVE_HOME}"}/settings.json`],
-    ["bash", "echo x > .mcp*.json"],
-    ["bash", "echo x > .m*.json"],
-    ["powershell", "Copy-Item a $env:USERPROFILE\\.ave\\settings.json"],
-    ["bash", 'cp a "$X"'],
-    ["bash", "D=~/.ave; cp a $D/settings.json"],
-    ["bash", "cd ~/.ave && cp a settings.json"],
-    ["bash", "D=~/.ave; echo x > $D/settings.json"],
-    ["bash", "bash -c 'cp a ~/.ave/settings.json'"],
-    ["bash", "echo x > $PWD/.mcp.json"],
-    ["bash", "tar -xf a.tar -C ~/.ave"],
-    ["bash", "ln -s ~/.ave/settings.json b"],
-  ] as const)("leaves %s %s to the computer", (dialect, command) => {
-    expect(atComputerOnly(dialect, command, false)).toBe(true);
-  });
-
-  it("leaves a write by an absolute path to the computer", () => {
-    expect(atComputerOnly("bash", `cp a "${join(cwd, "state", "settings.json").replaceAll("\\", "/")}"`, false)).toBe(true);
+    "cp a.json ~/.ave/settings.json",
+    'cp a.json "$HOME/.ave/settings.json"',
+    `cp a.json $${"{AVE_HOME}"}/settings.json`,
+    "echo x > .mcp*.json",
+    "echo x > .m*.json",
+    "rm .*",
+    "rm ../*.json",
+    "rm */settings.json",
+    "shopt -s dotglob; rm *.json",
+    "cp a.json $HOME/.{ave,x}/settings.json",
+    "cp a.json $HOME/*/settings.json",
+    'D=ave; cp a.json "$HOME/.$D/settings.json"',
+    'cp a "$X/settings.json"',
+    'cp a "$X/b"',
+    'cp a "$X"',
+    "D=~/.ave; cp a $D/settings.json",
+    "cd ~/.ave && cp a settings.json",
+    "D=~/.ave; echo x > $D/settings.json",
+    "bash -c 'cp a ~/.ave/settings.json'",
+    "tar -xf a.tar -C ~/.ave",
+    "ln -s a ~/.ave/settings.json",
+    'git submodule add https://x.y/z "$HOME/.ave/x"',
+    'git clone https://x.y/z "$HOME/.ave/x"',
+    `bash -c 'rm *.txt; cp c "$Y"'`,
+    ...bothOrders('cp a "$X/b"', 'cp c "$HOME/.ave/settings.json"'),
+    ...bothOrders("rm *.txt", 'cp c "$Y/d"'),
+    ...bothOrders("git config core.hooksPath x", 'cp a "$HOME/.ave/s.json"'),
+    ...bothOrders("git remote add o https://x.y/z", "cp a ~/.ave/settings.json"),
+    ...bothOrders("git clone https://x.y/z", "cp a ~/.ave/settings.json"),
+    ...bothOrders("rm .npmrc", 'cp a "$HOME/.ave/s.json"'),
+  ])("leaves %s to the computer", (command) => {
+    expect(onPage("bash", command)).toBe("open-target");
   });
 
   it.each([
-    ["bash", 'cp a "$X/b"'],
-    ["bash", "rm *.txt"],
-    ["bash", "rm .npmrc"],
-  ] as const)("lets the page answer %s %s", (dialect, command) => {
-    expect(atComputerOnly(dialect, command)).toBe(false);
+    "Copy-Item a $env:USERPROFILE\\.ave\\settings.json",
+    "Remove-Item *.json",
+    ...bothOrders("git config core.hooksPath x", "Copy-Item a $env:USERPROFILE\\.ave\\settings.json"),
+  ])("leaves the PowerShell command %s to the computer", (command) => {
+    expect(onPage("powershell", command)).toBe("open-target");
+  });
+
+  it("leaves a write to a settings place that is written out to the computer", () => {
+    const home = join(cwd, "state").replaceAll("\\", "/");
+    for (const command of [`cp a "${home}/settings.json"`, "echo x > $PWD/.mcp.json", `git clone https://x.y/z "${home}/plugins/x"`, `rm .npmrc; cp a "${home}/settings.json"`]) {
+      expect(onPage("bash", command), command).toBe("settings");
+    }
+  });
+
+  it.each([
+    "rm *.txt", "rm build/*.js", "rm ./build/*.js", "rm .npmrc", "git config core.hooksPath x", "git clone https://x.y/z", "git config user.name 'A {b}?'",
+  ])("lets the page answer %s", (command) => {
+    expect(onPage("bash", command)).toBeUndefined();
   });
 
   it("knows of the write also when another reason asked first", () => {
@@ -215,6 +241,6 @@ describe("what a paired page may allow of a shell command", () => {
     });
     const fields = approvalReasonFields(result, { fileTarget: false, shell: true, commandText: { command } });
     expect(result.reasonCode).not.toBe("protected-path");
-    expect(fields.protectedWrite).toMatchObject({ uncertain: "settings" });
+    expect(fields.protectedWrite).toMatchObject({ openTarget: true });
   });
 });
