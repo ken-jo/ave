@@ -44,6 +44,7 @@ import { isWindowsNetworkOrDevicePath, localDriveAlias, modelShellPath, windowsO
 import {
   admitLocalPath, admitLocalRoute, admitRouteAncestor, captureDriveLocality, decisionMemo, failedLocalityDrive, isLocalityFailure, type LocalFilesystemFacts, localFs, matcherMemo,
   type LocalRoute, openLocalityDecision, rethrowLocalityFailure, unprovenLookup, withLiveLookups, withLocalityDecision,
+  keptWithSharedLookups,
   withLookupsSharedOnce,
 } from "../shared/local-path-io.js";
 import { isWindowsPathKindHelperUnavailable } from "../main/windows-paths/path-kind-launcher.js";
@@ -1298,7 +1299,7 @@ function keyMaterialEvidenceOf(bytes: Buffer, size: number): "none" | "key" | "u
  */
 export function judgedPathNamesOpenedFile(judged: string, opened: BigIntStats): boolean {
   const spelled = (path: string): string => caseFoldForMatch(foldCanonicalPathSeparators(path));
-  return withLocalityDecision(() => {
+  return withLiveLookups(() => {
     let route: LocalRoute;
     let real: string;
     try {
@@ -1786,10 +1787,12 @@ function createPathSensitivityMatcher(
     }
     if (nameOnly) return null;
     // A relocated application root need not contain a literal namespace segment.
-    // The rows share their parents, so each parent is looked up once per build. Builds that compare a witness with a fresh
-    // read stay live: a folder listing's own canonicalizer, and off Windows the rows kept beyond the decision.
-    state.application ??= process.platform === "win32" && matchingCanonicalize === canonicalizePathForMatch
-      ? withLookupsSharedOnce(buildApplicationIndex) : buildApplicationIndex();
+    // The rows share their parents, so each parent is looked up once per build, and a decision that shares its lookups
+    // builds once for all its matchers. Builds that compare a witness with a fresh read stay live: a folder listing's own
+    // canonicalizer, and off Windows the rows kept beyond the decision.
+    state.application ??= process.platform !== "win32" || matchingCanonicalize !== canonicalizePathForMatch ? buildApplicationIndex()
+      : readEvidence !== undefined ? withLookupsSharedOnce(buildApplicationIndex)
+        : keptWithSharedLookups(`application index\0${admissionOnly}\0${aveHome()}`, buildApplicationIndex);
     const application = state.application;
     const parent = foldedPath.slice(0, foldedPath.lastIndexOf("/"));
     const directories = applicationAt(application, parent);

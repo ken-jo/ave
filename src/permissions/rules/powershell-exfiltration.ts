@@ -1,5 +1,5 @@
 import { windowsNativeInvocationFor, type WindowsNativeInvocation } from "../windows-native-invocation.js";
-import { withLocalityDecision } from "../../shared/local-path-io.js";
+import { withLocalityDecision, withLookupsSharedOnce } from "../../shared/local-path-io.js";
 import { literalGitRevisionArgv } from "./git-readonly-argv.js";
 import { effectiveShellWords } from "../../shared/shell-effective-command.js";
 import { analyzeShell, literalWord, type ShellStatement, type ShellWord } from "../../shared/shell-analysis.js";
@@ -2038,7 +2038,7 @@ function permissionStages(pipelines: readonly PsPipeline[], program: StaticProgr
 export function inspectPowerShellPermissionPaths(
   ...args: Parameters<typeof inspectPowerShellPermissionPathsInDecision>
 ): ReturnType<typeof inspectPowerShellPermissionPathsInDecision> {
-  return withLocalityDecision(() => inspectPowerShellPermissionPathsInDecision(...args));
+  return withLookupsSharedOnce(() => inspectPowerShellPermissionPathsInDecision(...args));
 }
 
 function inspectPowerShellPermissionPathsInDecision(input: PowerShellCommandInput, cwd: string, environment: Readonly<Record<string, string | undefined>> = {}, budget: LiteralBodyBudget = { tokens: { count: 0 }, depth: 0 }, options: { inspectHostFiles?: boolean; holdsNoRepository?: ShellExecutionFacts["holdsNoRepository"]; everydayGit?: EverydayGitFacts; windowsNativeInvocation?: WindowsNativeInvocation } = {}): {

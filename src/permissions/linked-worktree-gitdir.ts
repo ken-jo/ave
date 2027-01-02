@@ -4,7 +4,7 @@
 import { closeSync, constants, fstatSync, readSync, type BigIntStats } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, normalize, parse, resolve } from "node:path";
-import { admitLocalPath, admitLocalRoute, localFs, withLocalityDecision } from "../shared/local-path-io.js";
+import { admitLocalPath, admitLocalRoute, localFs, withLiveLookups, withLocalityDecision } from "../shared/local-path-io.js";
 import { policyHomeAnchors } from "../shared/policy-home.js";
 import { tryNativeRealpath } from "../shared/shell-filesystem-path.js";
 import { isWindowsNetworkOrDevicePath } from "../shared/shell-native-path.js";
@@ -76,7 +76,8 @@ function readPathFile(path: string, base: string, prefix: string, invalid: Linke
   let descriptor: number | undefined;
   let text: string;
   try {
-    descriptor = localFs.open(admitLocalRoute(file).verdict, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
+    descriptor = withLiveLookups(() =>
+      localFs.open(admitLocalRoute(file).verdict, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0)));
     const opened = fstatSync(descriptor, { bigint: true });
     if (!isOrdinaryFileHandle(descriptor, opened) || verifiedFileIdentity(opened) !== identity
       || opened.size > BigInt(MAX_LINK_FILE_BYTES)) throw new Refused(invalid);

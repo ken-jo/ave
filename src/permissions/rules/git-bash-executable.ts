@@ -1,5 +1,5 @@
 import { win32 } from "node:path";
-import { admitLocalRoute, localFs, withLocalityDecision } from "../../shared/local-path-io.js";
+import { admitLocalRoute, localFs, withLiveLookups } from "../../shared/local-path-io.js";
 import { analyzeShell } from "../../shared/shell-analysis.js";
 import { SHELL_BUILTINS } from "../../shared/shell-command-names.js";
 import { isPlainWindowsPathComponent } from "../../shared/windows-paths/spelling.js";
@@ -90,7 +90,7 @@ export function resolveGitBashExecutable(lookup: GitBashLookup): GitBashExecutab
   if (plain === undefined || startsNoProgram(plain.program)) return undefined;
   const { program } = plain;
   try {
-    return withLocalityDecision(() => {
+    return withLiveLookups(() => {
       const executable = resolveProgram(program, lookup);
       if (executable === undefined) return undefined;
       if (verifiedCommand !== undefined) {

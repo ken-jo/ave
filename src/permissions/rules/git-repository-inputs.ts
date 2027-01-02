@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { closeSync, constants, fstatSync, lstatSync, openSync, opendirSync, readSync, realpathSync, type BigIntStats } from "node:fs";
 import { dirname, isAbsolute, join } from "node:path";
-import { admitLocalRoute, admitRouteAncestor, localFs, withLocalityDecision } from "../../shared/local-path-io.js";
+import { admitLocalRoute, admitRouteAncestor, localFs, withLiveLookups } from "../../shared/local-path-io.js";
 import { admitWindowsReparse, pinWindowsPaths } from "../../shared/windows-path-facts.js";
 import { isOrdinaryFileHandle, verifiedFileIdentity as metadataIdentity, windowsHandleMetadata } from "../../shared/verified-file-identity.js";
 import { validateLinkedWorktreeGitdir } from "../linked-worktree-gitdir.js";
@@ -188,7 +188,7 @@ export function inspectGitRepository(cwd: string, approvedCommon: GitRepositoryC
 export function inspectGitRepository(cwd: string, approvedCommon?: GitRepositoryCommonApproval | null): GitRepositoryInputs | GitRepositoryCommonCandidate | null {
   if (!isAbsolute(cwd) || cwd.includes("\0")) return null;
   try {
-    return withLocalityDecision(() => inspectRepositoryInDecision(cwd, approvedCommon));
+    return withLiveLookups(() => inspectRepositoryInDecision(cwd, approvedCommon));
   } catch {
     return null;
   }

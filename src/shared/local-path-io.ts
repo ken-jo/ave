@@ -28,6 +28,8 @@ class Decision {
   /** What `withSharedLookups` read in this decision, by lookup and exact path. "Nothing there" is an answer too. */
   readings = new Map<string, { value: unknown } | { error: unknown }>();
   sharesLookups = false;
+  /** How many shared lookups got no answer. */
+  unanswered = 0;
   // A decision opened by a single lookup outside any running decision; it serves only the synchronous run that opened it.
   open = true;
   constructor(readonly detached = false, readonly resourcePath?: string, readonly inspectedDrive?: string) {}
@@ -170,6 +172,24 @@ export function withLookupsSharedOnce<T>(fn: () => T): T {
   });
 }
 
+/**
+ * What `make` works out from shared lookups, made once and kept beside the readings it came from, so it ends with them. It
+ * is not kept when a lookup in it got no answer. Without sharing, each call makes it anew.
+ */
+export function keptWithSharedLookups<T>(name: string, make: () => T): T {
+  return withLocalityDecision(() => {
+    const decision = currentDecision();
+    if (!decision.sharesLookups) return withLookupsSharedOnce(make);
+    const key = `kept\0${name}`;
+    const earlier = decision.readings.get(key);
+    if (earlier !== undefined && "value" in earlier) return earlier.value as T;
+    const { unanswered } = decision;
+    const value = make();
+    if (decision.unanswered === unanswered) decision.readings.set(key, { value });
+    return value;
+  });
+}
+
 /** Runs `fn` on live lookups inside `withSharedLookups`: for opening a file, and for a value kept beyond the decision. */
 export function withLiveLookups<T>(fn: () => T): T {
   return withLookupSharing(false, fn);
@@ -201,7 +221,10 @@ function sharedReading<T>(decision: Decision, name: string, path: string, read: 
       catch (error) {
         const { code } = error as NodeJS.ErrnoException;
         // A circle of links proves that nothing is behind it, as a missing entry does.
-        if (code !== "ENOENT" && code !== "ENOTDIR" && code !== "ELOOP") throw error;
+        if (code !== "ENOENT" && code !== "ENOTDIR" && code !== "ELOOP") {
+          decision.unanswered++;
+          throw error;
+        }
         reading = { error };
       }
     }

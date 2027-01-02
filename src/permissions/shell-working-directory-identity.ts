@@ -102,7 +102,7 @@ export function matchesShellWorkingDirectoryIdentity(
       return false;
     }
   }
-  const actual = captureShellWorkingDirectoryIdentity(cwd);
+  const actual = withLiveLookups(() => captureShellWorkingDirectoryIdentity(cwd));
   return actual !== undefined && sameShellWorkingDirectoryIdentity(actual, expected);
 }
 

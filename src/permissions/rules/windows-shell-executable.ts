@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { closeSync, constants, fstatSync, readSync } from "node:fs";
 import { win32 } from "node:path";
-import { admitLocalRoute, localFs, withLocalityDecision } from "../../shared/local-path-io.js";
+import { admitLocalRoute, localFs, withLiveLookups } from "../../shared/local-path-io.js";
 import { matchesWindowsConfigurationFacts } from "../../shared/windows-configuration-handles.js";
 import { admitWindowsReparse, pinWindowsPaths } from "../../shared/windows-path-facts.js";
 import { stripExtendedPathPrefix } from "../sandbox-path-spelling.js";
@@ -28,7 +28,7 @@ export function containsExecutableRoot(root: string, path: string): boolean {
 export function proveLocalShellExecutable(
   path: string, writeRoots: readonly string[], options: { require64Bit?: true } = {},
 ): ShellExecutableIdentity | undefined {
-  return withLocalityDecision(() => {
+  return withLiveLookups(() => {
     const route = admitLocalRoute(path, { rejectDanglingLink: true });
     if (route.followedLink || route.physical === undefined || win32.relative(path, route.physical) !== "") return undefined;
     return proveExecutable(path, route.verdict, writeRoots, options);

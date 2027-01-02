@@ -140,7 +140,7 @@ import type { ExecutionMode } from "../shared/permission-mode.js";
 import type { ApprovalSurface } from "../shared/authorization-required.js";
 import { sha256Hex } from "../lib/hex-digest-equal.js";
 import { isLexicallyWithinSandbox } from "../sandbox/path-validator.js";
-import { admitLocalRoute, isLocalityFailure, localFs, rethrowLocalityFailure, withLocalityDecision } from "../shared/local-path-io.js";
+import { admitLocalRoute, isLocalityFailure, localFs, rethrowLocalityFailure, withLocalityDecision, withLookupsSharedOnce } from "../shared/local-path-io.js";
 import { t } from "../i18n/index.js";
 import { windowsDenyUnenforceableAtBoot, windowsObligationsApply } from "./admitted-obligation.js";
 import { createSerialQueue } from "../lib/with-file-lock.js";
@@ -2377,7 +2377,8 @@ export class PermissionManager {
       || source === "builtin" && (category === "read" || category === "write" && context.fileWritePolicy !== undefined))) {
       context = { ...context, floor: undefined };
     }
-    return withLocalityDecision(() => {
+    // All rules of one evaluation judge one reading of each path. The check before the run is an evaluation of its own and reads again.
+    return withLookupsSharedOnce(() => {
       if (context.floor?.code === "other-principal" && source === "builtin") {
         const rows = this.rowsAfterContent(category, context).filter(([turn]) => turn);
         const before = rows.length > 0 ? this.evaluatePermissionInDecision(toolName, source, category, overlayTriggerOrigin, { ...context, floor: undefined, floorSetAside: true, reportUnattendedDenials: false }) : undefined;

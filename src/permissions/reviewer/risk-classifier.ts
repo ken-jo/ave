@@ -1,4 +1,4 @@
-import { rethrowLocalityFailure, withLocalityDecision } from "../../shared/local-path-io.js";
+import { rethrowLocalityFailure, withLocalityDecision, withLookupsSharedOnce } from "../../shared/local-path-io.js";
 import { isDestructiveShellArgv, MAX_LITERAL_COMMAND_LENGTH, noReusableRuleReason } from "../rules/shell-prefix-values.js";
 // Disabled mode yields LOW while mandatory gates still apply. Model review composes conservatively with deterministic evidence and redacts provider input.
 import type { ToolCategory, ToolSource, ToolTrustOrigin } from "../../tools/types.js";
@@ -1723,7 +1723,7 @@ export function matchesStaticMissingWritePathVerdict(verdict: RiskVerdict, subje
 
 export class RuleBasedRiskClassifier implements RiskClassifier {
   classify(input: ToolInvocationContext): RiskVerdict {
-    return withLocalityDecision(() => {
+    return withLookupsSharedOnce(() => {
       for (const rule of RULES) {
         const v = rule(input);
         if (v) {
@@ -2067,7 +2067,7 @@ export class LlmRiskClassifier implements RiskClassifier {
   private observeClassification(input: ToolInvocationContext) {
     // Composition baseline — rule first, LLM cannot downgrade. The baseline and the prompt's operand facts are one
     // judgment: one decision observes them, and a failed observation fails the review instead of taking a fallback.
-    return withLocalityDecision(() => {
+    return withLookupsSharedOnce(() => {
       const ruleVerdict = this.rule.classify(input);
       const settled = isHostDeterminedRiskTool(input) || ruleVerdict.level === "high" || ruleVerdict.requiresExplicitApproval === true;
       return { ruleVerdict, userPrompt: settled ? "" : buildUserPrompt(input, ruleVerdict) };
