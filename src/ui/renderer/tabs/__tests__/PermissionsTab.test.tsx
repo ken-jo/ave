@@ -2433,6 +2433,39 @@ describe("owner-away approval auto-skip", () => {
     return window.aveApi as unknown as { getSettings: ReturnType<typeof vi.fn>; updateSettings: ReturnType<typeof vi.fn> };
   }
 
+  // One setting for approval cards and question cards (owner decision 2027-01-02), with the choices in the owner's order.
+  it("offers when an unanswered card closes: 1, 5, 10 minutes, then never, which is shown when nothing is stored", async () => {
+    installApi([[]]);
+    settingsApi().getSettings.mockResolvedValue({ permissions: { ownerAwayAutoSkipMinutes: 0 } });
+    await renderPermissionsTab();
+    const select = screen.getByTestId("unanswered-card-close") as HTMLSelectElement;
+    expect([...select.options].map((option) => option.textContent)).toEqual(["1분 뒤 닫기", "5분 뒤 닫기", "10분 뒤 닫기", "닫지 않기"]);
+    expect(select).toHaveValue("0");
+    expect(screen.getByText("답이 없는 카드")).toBeInTheDocument();
+    expect(screen.getByText("승인 카드와 질문 카드를 언제 닫을지 정합니다.")).toBeInTheDocument();
+  });
+
+  it.each([1, 5, 10] as const)("saves %s minutes and shows what the host took", async (minutes) => {
+    installApi([[]]);
+    settingsApi().getSettings.mockResolvedValue({ permissions: { ownerAwayAutoSkipMinutes: 0, unansweredCardCloseMinutes: 0 } });
+    settingsApi().updateSettings.mockResolvedValue({ permissions: { ownerAwayAutoSkipMinutes: 0, unansweredCardCloseMinutes: minutes } });
+    await renderPermissionsTab();
+    fireEvent.change(screen.getByTestId("unanswered-card-close"), { target: { value: String(minutes) } });
+    await waitFor(() => expect(settingsApi().updateSettings).toHaveBeenCalledExactlyOnceWith({ permissions: { unansweredCardCloseMinutes: minutes } }));
+    await waitFor(() => expect(screen.getByTestId("unanswered-card-close")).toHaveValue(String(minutes)));
+  });
+
+  it("keeps the stored choice and says so when the host refuses the save", async () => {
+    installApi([[]]);
+    settingsApi().getSettings.mockResolvedValue({ permissions: { ownerAwayAutoSkipMinutes: 0, unansweredCardCloseMinutes: 5 } });
+    settingsApi().updateSettings.mockRejectedValue(new Error("write refused"));
+    await renderPermissionsTab();
+    expect(screen.getByTestId("unanswered-card-close")).toHaveValue("5");
+    fireEvent.change(screen.getByTestId("unanswered-card-close"), { target: { value: "0" } });
+    await waitFor(() => expect(screen.getByTestId("unanswered-card-close-error")).toHaveTextContent("설정을 저장하지 못했습니다. 다시 시도하세요."));
+    expect(screen.getByTestId("unanswered-card-close")).toHaveValue("5");
+  });
+
   it("shows unlimited by default and saves the chosen number of minutes", async () => {
     installApi([[]]);
     settingsApi().getSettings.mockResolvedValue({ permissions: { ownerAwayAutoSkipMinutes: 0 } });

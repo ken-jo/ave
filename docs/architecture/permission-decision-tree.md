@@ -276,6 +276,7 @@ Template stages that a schedule started have [their own rules](#templates-and-sc
 - **Never a card, then a refusal**: a refusal for form, such as a PowerShell line its tool cannot run, comes before any card, with a person there or not.
 - **An answer counts only for the question shown**, checked again before it runs. A changed call, folder or program, or a withdrawn right, refuses it.
 - **Reviewer** (2026-10-30): a low or medium risk runs. On high, the model accepts the refusal, quotes once a message in which the person allowed it, or asks for a card. Errors and repeated refusals go to the card. The reviewer never sees "asks once" and never overrides a rule.
+- **A card nobody answers** (2027-01-02): "사용자의 설정에따라 질문카드를 영원히대기할지, 일정시간 이후에 닫히게 될지 설정하면 될일이지 중지버튼이 있을 필요가 없다." One setting holds for approval cards and question cards: close after 1, 5 or 10 minutes, or never, which is the default ("1번으로하고, 설정에서 10분뒤닫기 이후에 닫지않기를 두도록 합니다"). A card takes the setting when it opens; a later change leaves an open card alone. A card that closes unanswered is a refusal for that one call, as before. A card that never closes ends with the answer, the person's stop of the answer, the end of the run, or Ave's quit. Nobody there is refused at once, whatever the setting says; an owner-away card keeps its own time.
 - **Hooks** may block a call or change its input; they never allow one.
 - **Safety filter**: 안전 필터: 모델에 전달되는 도구 결과를 숨기거나 표시할 뿐, 어떤 권한 결정도 바꾸지 않는다.
 

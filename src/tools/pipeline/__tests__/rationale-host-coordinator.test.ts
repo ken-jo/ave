@@ -3,7 +3,8 @@ import { watchPermissionEvents } from "../../../__tests__/support/permission-eve
 import { RULE_PROVENANCE } from "../../../permissions/decision-provenance.js";
 import { captureApprovalWorkingDirectory } from "../../../permissions/user-approval-store.js";
 import { createRationaleApprovalCallback } from "../../../__tests__/support/rationale-approval-callback.js";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi, beforeEach } from "vitest";
+import { applyUnansweredCardCloseMinutes, DEFAULT_UNANSWERED_CARD_CLOSE_MINUTES } from "../../../shared/unanswered-card-close.js";
 import { answeredApprovalDecision } from "../../../__tests__/support/answering-approval-gate.js";
 import { HookRunner } from "../../../hooks/hook-runner.js";
 import { captureRationalePolicySnapshot, type RationalePolicySnapshot } from "../rationale-policy-epoch.js";
@@ -289,6 +290,9 @@ function materialize(setupValue: ReturnType<typeof setup>) {
 }
 
 describe("RationaleHostCoordinator", () => {
+  // These rows were written for cards that close after five minutes; that is now one choice of the person's setting.
+  beforeEach(() => applyUnansweredCardCloseMinutes(5));
+  afterEach(() => applyUnansweredCardCloseMinutes(DEFAULT_UNANSWERED_CARD_CLOSE_MINUTES));
   it.each(["linux", "darwin", "win32"] as const)(
     "materializes one conservative host round on %s",
     (platform) => {

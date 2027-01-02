@@ -20,6 +20,7 @@ import { DEFAULT_APPEARANCE } from "../shared/appearance-settings.js";
 import { DEFAULT_ACCESSIBILITY_SIGNAL_MODES } from "../shared/accessibility-signals.js";
 import { DEFAULT_LOCALE } from "../i18n/index.js";
 import { DEFAULT_OWNER_AWAY_AUTO_SKIP_MINUTES } from "../shared/owner-away-permission.js";
+import { DEFAULT_UNANSWERED_CARD_CLOSE_MINUTES } from "../shared/unanswered-card-close.js";
 import { DEFAULT_PROCESSING_DISPLAY_LEVEL } from "../shared/processing-display-level.js";
 import { normalizeSettingsTab } from "../shared/settings-tabs.js";
 import { LOG_RETENTION_DAYS } from "../shared/log-retention.js";
@@ -84,7 +85,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
     offlineCacheEnabled: true,
   },
   routine: {},
-  permissions: { ownerAwayAutoSkipMinutes: DEFAULT_OWNER_AWAY_AUTO_SKIP_MINUTES },
+  permissions: { ownerAwayAutoSkipMinutes: DEFAULT_OWNER_AWAY_AUTO_SKIP_MINUTES, unansweredCardCloseMinutes: DEFAULT_UNANSWERED_CARD_CLOSE_MINUTES },
   privacy: {
     piiRedactEnabled: false,
   },
