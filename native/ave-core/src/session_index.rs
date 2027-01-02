@@ -6,7 +6,7 @@
 use super::{
     Database, Handle, SearchIndexPin, sqlite3_limit, sqlite3_open_v2, sqlite3_progress_handler, uri,
 };
-use ave_windows_effects::{SearchStage, valid_session_id};
+use ave_windows_effects::{SearchReceipt, SearchStage, valid_session_id};
 use serde::Deserialize;
 use std::{
     collections::{HashMap, HashSet},
@@ -387,8 +387,7 @@ pub(crate) struct IndexWriter {
     step: Option<Step>,
     // Told to stop, but still inside one uninterruptible call.
     ending: Option<Step>,
-    published: bool,
-    compared_generation: Option<String>,
+    receipt: Option<SearchReceipt>,
     #[cfg(test)]
     delay: Duration,
 }
@@ -413,12 +412,10 @@ impl IndexWriter {
     }
 
     fn record(&mut self, comparison: Option<Comparison>) -> &'static str {
-        self.published = false;
-        self.compared_generation = None;
+        self.receipt = None;
         match comparison {
             Some(Comparison::Same(generation)) => {
-                self.published = true;
-                self.compared_generation = Some(generation);
+                self.receipt = Some(SearchReceipt::Present(generation));
                 "same"
             }
             Some(Comparison::Changed) => "changed",
@@ -437,7 +434,7 @@ impl IndexWriter {
     // Do not keep a file lock while waiting for another client command.
     // Instead pin the generation for each use of a positive comparison.
     fn pin_comparison<'a>(&self, path: &'a [u16]) -> Option<Option<SearchIndexPin<'a>>> {
-        let Some(generation) = &self.compared_generation else {
+        let Some(SearchReceipt::Present(generation)) = &self.receipt else {
             return Some(None);
         };
         let pin = SearchIndexPin::acquire(path)?;
@@ -462,8 +459,7 @@ impl IndexWriter {
             let _ = thread.join();
         }
         self.active = None;
-        self.published = false;
-        self.compared_generation = None;
+        self.receipt = None;
         if let Some(step) = self.step.take() {
             step.stop.store(true, Ordering::Relaxed);
             self.ending = Some(step);
@@ -555,16 +551,10 @@ impl IndexWriter {
                     return None;
                 }
                 let path: Vec<u16> = home.as_os_str().encode_wide().collect();
-                if !matches!(command, Command::Clear { .. }) {
-                    self.compared_generation = None;
-                }
-                let published = std::mem::take(&mut self.published);
+                let receipt = self.receipt.take();
                 match command {
                     Command::Clear { stamp } => {
-                        published.then_some(())?;
-                        let _pin = self.pin_comparison(&path)?;
-                        self.compared_generation = None;
-                        SearchStage::clear_marker(&path, &stamp, live)?;
+                        SearchStage::clear_marker(&path, &stamp, receipt?, live)?;
                     }
                     Command::Matches { row } => {
                         if self.defer_comparisons {
@@ -587,8 +577,7 @@ impl IndexWriter {
                     }
                     Command::Check => return Some(check(home, &path).unwrap_or("repair")),
                     Command::Discard => {
-                        SearchStage::discard(&path, live)?;
-                        self.published = true;
+                        self.receipt = Some(SearchStage::discard(&path, live)?);
                     }
                     Command::Begin { token, rebuild } => {
                         if token.len() != 32 || !token.bytes().all(|v| v.is_ascii_hexdigit()) {
@@ -622,8 +611,7 @@ impl IndexWriter {
                     if batch.db.is_some() {
                         return None;
                     }
-                    batch.stage.publish(live)?;
-                    self.published = true;
+                    self.receipt = Some(batch.stage.publish(live)?);
                 }
             }
             Command::Part {
@@ -822,12 +810,12 @@ mod tests {
             (r#"{"op":"discard","path":"another"}"#, true),
         ] {
             let mut writer = IndexWriter::default();
-            writer.published = true;
+            writer.receipt = Some(SearchReceipt::Absent);
             assert_eq!(
                 writer.handle(Path::new("unused"), request, || live),
                 "refused"
             );
-            assert!(!writer.published);
+            assert!(writer.receipt.is_none());
         }
     }
 
@@ -844,13 +832,13 @@ mod tests {
         assert_eq!(writer.handle(home, &request, || true), "refused");
         assert!(writer.comparison().is_none());
         writer.enable_deferred_comparisons();
-        writer.published = true;
+        writer.receipt = Some(SearchReceipt::Absent);
         assert_eq!(writer.handle(home, &request, || true), "deferred");
-        assert!(!writer.published);
+        assert!(writer.receipt.is_none());
         assert!(writer.comparison().is_some());
         assert_eq!(writer.finish_comparison(), "refused");
         assert!(writer.comparison().is_none());
-        assert!(!writer.published);
+        assert!(writer.receipt.is_none());
     }
 
     #[test]
@@ -864,11 +852,11 @@ mod tests {
         ] {
             writer.comparison = Some((Arc::default(), thread::spawn(move || result)));
             assert_eq!(writer.finish_comparison(), reply);
-            assert_eq!(writer.published, reply == "same");
+            assert_eq!(writer.receipt.is_some(), reply == "same");
             assert_eq!(writer.pin_comparison(&[]).is_none(), reply == "same");
             assert!(writer.comparison().is_none());
             assert_eq!(writer.finish_comparison(), "refused");
-            assert!(!writer.published);
+            assert!(writer.receipt.is_none());
         }
     }
 
@@ -896,9 +884,9 @@ mod tests {
                     "refused"
                 );
                 assert!(writer.comparison().is_none());
-                assert!(!writer.published);
+                assert!(writer.receipt.is_none());
                 assert_eq!(writer.finish_comparison(), "refused");
-                assert!(!writer.published);
+                assert!(writer.receipt.is_none());
             }
             // Both the writer and its worker must have released the flag.
             assert!(Arc::try_unwrap(stop).unwrap().into_inner());

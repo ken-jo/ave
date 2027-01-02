@@ -274,10 +274,13 @@ async function checkWindowsSharing(recovery = false) {
     };
     const row = { sessionId: "00000000-0000-0000-0000-000000009999", content: "", sessionKind: "main",
       timestamp: "2027-01-01T00:00:00Z", unavailable: true };
-    await update({ op: "begin", rebuild: true });
-    await update({ op: "rows", sequence: 0, rows: [row] });
-    await update({ op: "seal", sequence: 1, count: 1 });
-    await update({ op: "commit" });
+    const publish = async () => {
+      await update({ op: "begin", rebuild: true });
+      await update({ op: "rows", sequence: 0, rows: [row] });
+      await update({ op: "seal", sequence: 1, count: 1 });
+      await update({ op: "commit" });
+    };
+    await publish();
     for (const changed of [false, true, false]) {
       const [response] = await Promise.all([
         index({ op: "matches", row: changed ? { ...row, unavailable: false } : row }),
@@ -285,25 +288,35 @@ async function checkWindowsSharing(recovery = false) {
       ]);
       assert.equal(response, changed ? "changed" : "same");
     }
-    // A successful comparison is not permission to clear a marker after
-    // somebody replaces the index. Recheck the marker against a fresh match.
+    // Every path that can clear a marker must prove the observed state
+    // still exists. A byte-identical replacement is a different generation.
     const marker = join(first.home, "sessions", ".search-repair.json");
     const db = join(first.home, "search", "index.db");
     const previous = join(first.home, "search", "previous.db");
-    const repair = await prepare(first, "true\n", "ready", "search-repair-v1");
-    assert.equal((await grant(core, core.epoch, repair)).status, "C");
-    const info = windowsHandleMetadata(marker, true);
-    assert(info?.changeTime);
-    const clear = { op: "clear", stamp: `${info.volumeSerial}:${info.fileId}:${info.changeTime}` };
-    await rename(db, previous);
-    await copyFile(previous, db);
-    assert.equal(await index(clear), "refused");
-    assert.equal(await readFile(marker, "utf8"), "true\n");
-    await rm(db);
-    await rename(previous, db);
-    assert.equal(await index({ op: "matches", row }), "same");
-    assert.equal(await index(clear), "ok");
-    await assert.rejects(readFile(marker), { code: "ENOENT" });
+    for (const operation of ["matches", "commit", "discard"]) {
+      const repair = await prepare(first, "true\n", "ready", "search-repair-v1");
+      assert.equal((await grant(core, core.epoch, repair)).status, "C");
+      const info = windowsHandleMetadata(marker, true);
+      assert(info?.changeTime);
+      const clear = { op: "clear", stamp: `${info.volumeSerial}:${info.fileId}:${info.changeTime}` };
+      const observe = async () => {
+        if (operation === "commit") await publish();
+        else if (operation === "discard") assert.equal(await index({ op: "discard" }), "ok");
+        else assert.equal(await index({ op: "matches", row }), "same");
+      };
+      if (operation === "discard") await copyFile(db, previous);
+      await observe();
+      if (operation !== "discard") await rename(db, previous);
+      await copyFile(previous, db);
+      assert.equal(await index(clear), "refused", operation);
+      assert.equal(await readFile(marker, "utf8"), "true\n");
+      await rm(db);
+      if (operation === "discard") await rm(previous);
+      else await rename(previous, db);
+      await observe();
+      assert.equal(await index(clear), "ok", operation);
+      await assert.rejects(readFile(marker), { code: "ENOENT" });
+    }
     const pending = await prepare(first, document("interrupted"));
     const independent = document("survivor");
     const commit = await prepare(survivor, independent);
