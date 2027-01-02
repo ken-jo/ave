@@ -55,7 +55,7 @@ it.each(["row", "rebuild", "inventory", "revoked"])("only joins an incremental c
   const owner: SearchOwner = {
     current: () => {},
     read: async () => "null",
-    repairStamp: () => undefined,
+    repairStamp: () => null,
     update: async raw => {
       const { op } = JSON.parse(raw);
       if (sealingWindowsUpdate()) events.push(op);
