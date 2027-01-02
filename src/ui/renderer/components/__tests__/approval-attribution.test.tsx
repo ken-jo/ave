@@ -39,10 +39,11 @@ describe("ToolApprovalContent conversation attribution", () => {
     expect(screen.getByTestId("approval-conversation")).not.toHaveTextContent("side-chat-7f21");
   });
 
-  it("keeps the raw session id where a reviewer looks for it: the review details", () => {
+  it("names the conversation by its title in the review details too, never by its id", () => {
     render(
       <ToolApprovalContent
         conversationLabel="분기 회의록 정리"
+        conversationTitle="분기 회의록 정리"
         open
         request={makeRequest({ sessionId: "side-chat-7f21" })}
         onDecide={vi.fn()}
@@ -52,7 +53,9 @@ describe("ToolApprovalContent conversation attribution", () => {
     const details = screen.getByTestId("approval-review-details");
     const id = screen.getByTestId("approval-conversation-id");
     expect(details.contains(id)).toBe(true);
-    expect(id).toHaveTextContent("side-chat-7f21");
+    // A name stands in quotation marks, so the row reads as "which conversation" and not as part of the sentence.
+    expect(id).toHaveTextContent("“분기 회의록 정리”");
+    expect(id).not.toHaveTextContent("side-chat-7f21");
   });
 
   it("distinguishes two conversations asking for the same tool", () => {
@@ -93,5 +96,48 @@ describe("ToolApprovalContent conversation attribution", () => {
     expect(screen.getByTestId("approval-conversation-id")).toHaveTextContent(
       "대화 없음 (호스트 요청)",
     );
+    // The marker is the app's own sentence, no name: it takes no quotation marks.
+    expect(screen.getByTestId("approval-conversation-id").textContent).not.toContain("“");
+  });
+
+  it("names the conversation by its title in the details where the card's label is the message that asked", () => {
+    render(
+      <ToolApprovalContent
+        conversationLabel="테스트를 실행해 주세요."
+        conversationTitle="분기 회의록 정리"
+        open
+        request={makeRequest({ sessionId: "conv-a" })}
+        onDecide={vi.fn()}
+      />,
+    );
+    expect(screen.getByTestId("approval-conversation")).toHaveTextContent("테스트를 실행해 주세요.");
+    expect(screen.getByTestId("approval-conversation-id")).toHaveTextContent("“분기 회의록 정리”");
+  });
+
+  it("leaves a surface's own words for itself without quotation marks", () => {
+    render(
+      <ToolApprovalContent
+        conversationLabel="사이드 채팅"
+        open
+        request={makeRequest({ sessionId: "side-chat-7f21" })}
+        onDecide={vi.fn()}
+      />,
+    );
+    expect(screen.getByTestId("approval-conversation-id").textContent).toBe("사이드 채팅");
+  });
+
+  it("spells out a hidden character in the conversation's name, as in the other names on the card", () => {
+    render(
+      <ToolApprovalContent
+        conversationLabel={"report\u202Etxt.exe"}
+        conversationTitle={"report\u202Etxt.exe"}
+        open
+        request={makeRequest({ sessionId: "conv-a" })}
+        onDecide={vi.fn()}
+      />,
+    );
+    const shown = screen.getByTestId("approval-conversation-id").textContent ?? "";
+    expect(shown).not.toContain("\u202E");
+    expect(shown).toContain("U+202E");
   });
 });

@@ -88,12 +88,12 @@ export function ModelCatalogRefreshSection() {
         />
       </div>
       {catalogState === "failed" && (
-        <p role="alert" className="mt-1 text-micro text-destructive">
+        <p role="alert" className="mt-1 text-micro ave-mark-destructive">
           {t("llmTab.modelCatalogUnavailable")}
         </p>
       )}
       {saveFailed && (
-        <p role="alert" className="mt-1 text-micro text-destructive">
+        <p role="alert" className="mt-1 text-micro ave-mark-destructive">
           {t("settingsContent.saveErrorMessage", { tab: t("llmTab.pageTitle") })}
         </p>
       )}

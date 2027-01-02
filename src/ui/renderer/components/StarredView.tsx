@@ -528,7 +528,7 @@ export function StarredView({
           <div className="flex items-center gap-1">
             <Button
               type="button"
-              size="icon-xs"
+              size="icon-sm"
               variant="ghost"
               title={t("starredView.previousYear")}
               onClick={() => {
@@ -541,7 +541,7 @@ export function StarredView({
             </Button>
             <Button
               type="button"
-              size="icon-xs"
+              size="icon-sm"
               variant="ghost"
               title={t("starredView.nextYear")}
               disabled={visibleYear >= currentYear}
@@ -689,7 +689,7 @@ export function StarredView({
                       <Badge variant="outline" className="text-tiny">{s.role}</Badge>
                       <span>{formatMediumDateTime(s.starredAt, locale)}</span>
                       <span className="font-mono opacity-60">#{shortSessionId(s.sessionId)}</span>
-                      <Button variant="ghost" size="icon-xs" className="ml-auto hover:bg-muted" title={t("starredView.unstar")} onClick={() => { void api.starredRemove({ id: s.id }).then(() => refreshStarred()); }}>
+                      <Button variant="ghost" size="icon-sm" className="ml-auto hover:bg-muted" title={t("starredView.unstar")} onClick={() => { void api.starredRemove({ id: s.id }).then(() => refreshStarred()); }}>
                         <XIcon className="h-3 w-3" />
                       </Button>
                     </div>

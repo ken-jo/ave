@@ -111,7 +111,7 @@ export function MainToolbar({
       {hasDevTools && (
         <NoDrag className="shrink-0">
           <ToolbarStatusPill
-            tone="warning"
+            tone="muted"
             icon={Wrench}
             label="Dev"
             title={t("mainToolbar.devToolsTooltip")}

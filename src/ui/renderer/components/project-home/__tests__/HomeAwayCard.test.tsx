@@ -17,7 +17,7 @@ describe("HomeAwayCard", () => {
       ["failed", "실패 1깨진 실행"],
       ["needs-you", "확인 필요 2결정 대기"],
     ]);
-    expect(rows[1]?.querySelector(".text-destructive")).not.toBeNull();
+    expect(rows[1]?.querySelector(".ave-mark-destructive")).not.toBeNull();
     expect(rows[2]?.querySelector("[data-signal='away']")?.className).toContain("bg-signal-wash");
     expect(screen.getByTestId("home-away-since").textContent).toMatch(/^\d{4}\. \d{1,2}\. \d{1,2}\. .+ 이후$/);
     expect(screen.queryByTestId("home-away-partial")).toBeNull();

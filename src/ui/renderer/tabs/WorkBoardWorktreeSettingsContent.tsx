@@ -101,7 +101,7 @@ export function WorkBoardWorktreeSettingsContent({
       description={t("workBoard.worktreeSeedDescription")}
     >
       {loadNotice ?? (stored === "invalid" ? (
-        <p role="alert" data-testid="work-board-worktree-seed-invalid" className="text-body-sm text-destructive">
+        <p role="alert" data-testid="work-board-worktree-seed-invalid" className="text-body-sm ave-mark-destructive">
           {t("workBoard.worktreeSeedReadInvalid")}
         </p>
       ) : shown === null ? null : (
@@ -123,13 +123,13 @@ export function WorkBoardWorktreeSettingsContent({
                   <p
                     role="note"
                     data-testid="work-board-worktree-include-caution"
-                    className="rounded-md border border-warning/(--opacity-medium) bg-warning/(--opacity-soft) px-3 py-2 text-dense text-warning"
+                    className="rounded-md border border-warning-fill bg-warning-wash px-3 py-2 text-dense text-foreground [&>svg]:text-warning-fill"
                   >
                     {t("workBoard.worktreeIncludeFilesCaution")}
                   </p>
                 ) : null}
                 {failed === field.key ? (
-                  <p role="alert" className="text-body-sm text-destructive">{t("workBoard.worktreeSeedSaveFailed")}</p>
+                  <p role="alert" className="text-body-sm ave-mark-destructive">{t("workBoard.worktreeSeedSaveFailed")}</p>
                 ) : null}
               </SettingsTextField>
             </div>

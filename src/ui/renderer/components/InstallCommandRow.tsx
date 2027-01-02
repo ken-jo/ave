@@ -26,7 +26,7 @@ export function InstallCommandRow({ place, command, testIdPrefix, onRun }: {
           type="button"
           size="sm"
           variant="outline"
-          className="h-7 gap-1.5 text-micro"
+          className="gap-1.5"
           aria-label={t(copied ? "subscriptionProvidersSection.commandCopiedLabel" : "subscriptionProvidersSection.copyCommandLabel", { command })}
           onClick={() => copy(command)}
           data-testid={`${testIdPrefix}:copy-command:${place?.commandIndex ?? 0}`}
@@ -38,7 +38,7 @@ export function InstallCommandRow({ place, command, testIdPrefix, onRun }: {
           type="button"
           size="sm"
           variant="outline"
-          className="h-7 gap-1.5 text-micro"
+          className="gap-1.5"
           aria-label={t("subscriptionProvidersSection.runInTerminalLabel", { command })}
           onClick={(event) => {
             // The press is the user's whole confirmation, so only a real one counts, and a double-click counts once (a key press has detail 0).
@@ -53,7 +53,7 @@ export function InstallCommandRow({ place, command, testIdPrefix, onRun }: {
           {t("subscriptionProvidersSection.runInTerminal")}
         </Button> : null}
       </div>
-      {openFailed ? <p role="alert" className="basis-full text-destructive">{t("folderView.openTerminalFailed")}</p> : null}
+      {openFailed ? <p role="alert" className="basis-full ave-mark-destructive">{t("folderView.openTerminalFailed")}</p> : null}
     </div>
   );
 }

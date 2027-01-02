@@ -23,10 +23,11 @@ const NETWORK_STEPS = [STEPS[0], { name: "bash", args: { command: "git ls-remote
 const REPOSITORY_STEPS = [STEPS[0], { name: "bash", args: { command: "git init -q fresh && cd fresh && echo x > a.txt && git add a.txt" } }];
 const REMEMBER_STEPS = [STEPS[0], { name: "bash", args: { command: "node -p 1" } }, STEPS[1], { name: "bash", args: { command: "node -p 1" } }];
 const HELPER_STEPS = [{ name: "agent_spawn", args: { title: "Helper", instructions: "Please do the helper's part" } }];
-const SAVED = { name: "bash", args: { command: "node -p 1" } };
+const FIRST = { name: "bash", args: { command: "node -p 1" } };
 const NEW = { name: "bash", args: { command: "node -p 2" } };
-const PART_STEPS = [STEPS[0], SAVED, NEW, STEPS[1], NEW, STEPS[2]];
+const PART_STEPS = [STEPS[0], FIRST, NEW, STEPS[1], NEW, STEPS[2]];
 const REPEAT_STEPS = [STEPS[0], NEW];
+const UNANSWERED_STEPS = [STEPS[0], { name: "bash", args: { command: "node -p 3" } }];
 
 test("a chat turn edits and runs an isolated command after reading without a card, and still asks after pasted text", async () => {
   test.setTimeout(300_000);
@@ -51,7 +52,7 @@ test("a chat turn edits and runs an isolated command after reading without a car
     const lastUser = messages.findLastIndex(({ role }) => role === "user");
     const asked = JSON.stringify(messages[lastUser]?.content ?? "");
     const steps = asked.includes("contact the host") ? NETWORK_STEPS : asked.includes("make a repository") ? REPOSITORY_STEPS : asked.includes("test twice") ? REMEMBER_STEPS : asked.includes("start a helper") ? HELPER_STEPS
-      : asked.includes("the helper's part") ? PART_STEPS : asked.includes("repeat the command") ? REPEAT_STEPS : asked.includes("save it outside") ? outsideSteps : asked.includes("save it temporarily") ? temporarySteps : STEPS;
+      : asked.includes("the helper's part") ? PART_STEPS : asked.includes("repeat the command") ? REPEAT_STEPS : asked.includes("run another command") ? UNANSWERED_STEPS : asked.includes("save it outside") ? outsideSteps : asked.includes("save it temporarily") ? temporarySteps : STEPS;
     const scripted = tools.length > 0 && (steps !== STEPS || asked.includes("run the steps"));
     const done = messages.slice(lastUser + 1).filter(({ role }) => role === "tool").length;
     const step = scripted ? steps[done] : undefined;
@@ -123,12 +124,13 @@ test("a chat turn edits and runs an isolated command after reading without a car
     expect(cards).toEqual(["edit_file", "bash"]);
     expect(readFileSync(source, "utf8")).toBe("const a = 1;\n");
 
-    // "Allow for this conversation", given after a read, holds for the same isolated command.
+    // Code written in the command is isolated project work like a script file: it is not asked after a read either
+    // (docs/architecture/permission-decision-tree.md, "Code in the command", 2026-12-31).
     cards.length = 0;
     await composer.fill("Please edit and test twice");
     await composer.press("Enter");
     await answerCardsUntil(3, true);
-    expect(cards).toEqual(["bash"]);
+    expect(cards).toEqual([]);
     expect(readFileSync(source, "utf8")).toBe("const a = 2;\n");
 
     // The isolated command starts; the host it contacts is asked about in every mode but Allow, also when the command is allowed for this conversation.
@@ -144,8 +146,9 @@ test("a chat turn edits and runs an isolated command after reading without a car
       expect(cards, mode).toEqual(index === 0 ? ["bash", "host contact"] : mode === "allow" ? [] : ["host contact"]);
     }
 
-    // A helper of the conversation, after its own read: the command allowed above does not ask. A new isolated command asks
-    // once with the card that can be answered for the conversation, and its edit, which can be undone, does not ask.
+    // A helper of the conversation, after its own read: in a turn another agent started, isolated project work asks once
+    // too. Each new command asks with the card that can be answered for the conversation, the repeated one does not ask
+    // again, and the helper's edit, which can be undone, does not ask.
     cards.length = 0;
     writeFileSync(source, "const a = 1;\n");
     rmSync(join(project, "build"), { recursive: true });
@@ -163,7 +166,7 @@ test("a chat turn edits and runs an isolated command after reading without a car
       }
       expect(existsSync(join(project, "build"))).toBe(true);
     }).toPass({ timeout: 60_000 });
-    expect(cards).toEqual(["agent_spawn", "bash"]);
+    expect(cards).toEqual(["agent_spawn", "bash", "bash"]);
     expect(readFileSync(source, "utf8")).toBe("const a = 2;\n");
     // Both have ended: the turn that started the helper gave its answer, and the helper's report was answered.
     await expect(finished).toHaveCount(answers + 1, { timeout: 60_000 });
@@ -177,13 +180,19 @@ test("a chat turn edits and runs an isolated command after reading without a car
     await expect(page.getByRole("dialog")).toBeHidden();
     expect(readFileSync(source, "utf8")).toBe("const a = 1;\n");
 
-    // What was answered on the helper's card is the conversation's answer.
+    // What was answered on the helper's card is the conversation's answer. Pasted text makes the turn one that asks about
+    // isolated project work, as the second turn above showed; the command answered on the helper's card does not ask.
     cards.length = 0;
     const before = await finished.count();
-    await composer.fill("Please repeat the command");
+    await composer.fill("Please repeat the command\n----- Pasted text #1 (2 lines) -----\nfirst\nsecond");
     await composer.press("Enter");
     await answerCardsUntil(before + 1);
     expect(cards).toEqual([]);
+    // The same kind of turn with a command nobody answered: that one asks.
+    await composer.fill("Please run another command\n----- Pasted text #1 (2 lines) -----\nfirst\nsecond");
+    await composer.press("Enter");
+    await answerCardsUntil(before + 2);
+    expect(cards).toEqual(["bash"]);
 
     // Outside the project the first write after the read asks, and "Allow for this conversation" holds for the folder;
     // in the temp folder, which is always allowed, it holds for the file.

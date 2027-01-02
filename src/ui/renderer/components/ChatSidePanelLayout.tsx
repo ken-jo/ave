@@ -32,7 +32,7 @@ export function SearchInput({
           value={query}
           onChange={(event) => setQuery(event.target.value)}
           placeholder={placeholder}
-          className="h-8 w-full pl-7 text-micro"
+          className="w-full pl-7"
         />
       </div>
     </div>

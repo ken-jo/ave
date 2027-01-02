@@ -350,7 +350,7 @@ export function McpAppView({
           <span>{t("mcpAppView.serverDisconnected")}</span>
         </div>
       ) : error ? (
-        <div className="flex items-center gap-2 px-3 py-3 text-dense text-destructive">
+        <div className="flex items-center gap-2 px-3 py-3 text-dense ave-mark-destructive">
           <AlertCircle className="h-3.5 w-3.5 flex-shrink-0" />
           <span>{error}</span>
         </div>

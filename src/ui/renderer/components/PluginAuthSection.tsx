@@ -84,10 +84,10 @@ export function PluginAuthSection({
               <p className="truncate text-tiny text-muted-foreground">{state.account}</p>
             )}
             {state.kind === "error" && (
-              <p className="truncate text-tiny text-destructive">{state.message}</p>
+              <p className="truncate text-tiny ave-mark-destructive">{state.message}</p>
             )}
             {localError && state.kind !== "error" && (
-              <p className="truncate text-tiny text-destructive">{localError}</p>
+              <p className="truncate text-tiny ave-mark-destructive">{localError}</p>
             )}
           </div>
         </div>
@@ -95,13 +95,12 @@ export function PluginAuthSection({
           {state.kind === "authed" ? (
             auth.logoutTool ? (
               <Button
-                size="sm"
-                variant="outline"
-                className="h-7 text-micro"
-                onClick={() => void handleLogout()}
-                disabled={working}
+ size="sm"
+ variant="outline"
+ onClick={() => void handleLogout()}
+ disabled={working}
                 data-testid={`plugin-auth-logout-${pluginId}`}
-              >
+>
                 {working ? t("pluginAuthSection.working") : t("pluginAuthSection.logoutButton")}
               </Button>
             ) : (
@@ -116,13 +115,12 @@ export function PluginAuthSection({
             <span className="text-tiny text-muted-foreground">{t("pluginAuthSection.checking")}</span>
           ) : (
             <Button
-              size="sm"
-              variant="default"
-              className="h-7 text-micro"
-              onClick={() => void handleLogin()}
-              disabled={working}
+ size="sm"
+ variant="default"
+ onClick={() => void handleLogin()}
+ disabled={working}
               data-testid={`plugin-auth-login-${pluginId}`}
-            >
+>
               {working ? t("pluginAuthSection.loggingIn") : t("pluginAuthSection.loginButton")}
             </Button>
           )}
@@ -135,21 +133,21 @@ export function PluginAuthSection({
 function renderBadge(state: PluginAuthState, t: (key: string) => string) {
   if (state.kind === "authed") {
     return (
-      <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-success/(--opacity-soft) px-1.5 py-px text-tiny font-medium text-success">
+      <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-success-wash px-1.5 py-px text-tiny font-medium text-foreground [&>svg]:text-success-fill">
         {t("pluginAuthSection.badgeAuthed")}
       </span>
     );
   }
   if (state.kind === "unauthed") {
     return (
-      <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-destructive/(--opacity-soft) px-1.5 py-px text-tiny font-medium text-destructive">
+      <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-destructive-wash px-1.5 py-px text-tiny font-medium text-foreground [&>svg]:text-destructive-fill">
         {t("pluginAuthSection.badgeUnauthed")}
       </span>
     );
   }
   if (state.kind === "error") {
     return (
-      <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-warning/(--opacity-soft) px-1.5 py-px text-tiny font-medium text-warning">
+      <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-warning-wash px-1.5 py-px text-tiny font-medium text-foreground [&>svg]:text-warning-fill">
         {t("pluginAuthSection.badgeError")}
       </span>
     );

@@ -53,8 +53,17 @@ test("sidebar overlay and rail tooltip stay above an embedded page", async ({ br
     await page.keyboard.press("Escape");
     await liveByTestId(page, "sidebar-collapse-toggle").click();
     await expect(page.getByTestId("primary-sidebar")).toHaveAttribute("data-sidebar-overlay", "true");
-    const action = page.getByTestId("sidebar-card-memory");
+    // The card lists the seeded conversation below the project's home row, over the page.
+    const action = page.locator('[data-testid^="sidebar-row-session-"]').first();
     await expect(action).toBeVisible();
+    // The card slides in and its rows settle after it: measure once the row has stopped moving.
+    let top = Number.NaN;
+    await expect.poll(async () => {
+      const next = await action.evaluate(element => element.getBoundingClientRect().top);
+      const still = next === top;
+      top = next;
+      return still;
+    }, { intervals: [150] }).toBe(true);
     const geometry = await action.evaluate(element => {
       const rect = element.getBoundingClientRect();
       const view = document.querySelector('[data-testid="chat-side-panel-browser-webview"]');
@@ -70,9 +79,11 @@ test("sidebar overlay and rail tooltip stay above an embedded page", async ({ br
     expect(geometry.overlaps).toBe(true);
     expect(geometry.hit).toBe(true);
     await page.screenshot({ path: testInfo.outputPath("sidebar-overlay-over-page.png") });
+    const composer = page.locator('[data-composer-surface="main"] [data-testid="composer-textarea"]');
+    await expect(composer).toBeHidden();
     await action.click();
-    // The click must reach the sidebar action, which opens Memory on its map view, and not the page beneath it.
-    await expect(page.getByTestId("memory-view")).toBeVisible();
+    // The click must reach the sidebar row, which opens its conversation, and not the page beneath it.
+    await expect(composer).toBeVisible();
     expect(await pagePresses()).toBe(0);
   } finally {
     if (context) await teardownSeededElectron(context, { terminate: true });

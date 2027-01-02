@@ -37,7 +37,7 @@ export function ScheduleRunRecordLine({ control, record, onRun, onOpen }: {
       </span>
       {onRun && <button type="button" disabled={runNow.pending.has(run.routineId)} className="shrink-0 font-medium underline" onClick={() => void handleRun()}>{t("schedulePanel.chipRunNow")}</button>}
       <button type="button" className="shrink-0 font-medium underline" onClick={() => onOpen(run.routineId)}>{t("schedulePanel.chipOpenInSchedule")}</button>
-      {error && <span className="w-full text-destructive" role="alert">{error}</span>}
+      {error && <span className="w-full ave-mark-destructive" role="alert">{error}</span>}
     </div>
   );
 }

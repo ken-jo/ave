@@ -125,8 +125,8 @@ const TONE_TEXT: Record<ReturnType<typeof rowStatus>["tone"], string> = {
   // A waiting plan or tool approval needs the user: signal text, with its words (docs/DESIGN.md, Signal).
   attention: "text-signal",
   neutral: "text-muted-foreground",
-  danger: "text-destructive",
-  success: "text-success",
+  danger: "ave-mark-destructive",
+  success: "ave-mark-success",
 };
 
 /** A run's state as the agent status slot draws it: stopping is still working, a waiting approval (plan or tool) is the
@@ -251,7 +251,7 @@ const SEGMENT_BAR: Record<Segment["state"], string> = {
   idle: "bg-border",
   attention: "bg-signal-fill",
   stopping: "bg-muted-foreground",
-  danger: "bg-destructive",
+  danger: "bg-destructive-fill",
   stopped: "bg-muted-foreground",
 };
 
@@ -263,7 +263,7 @@ function StepBar({ entry }: { entry: LiveRunEntry }) {
           <span aria-hidden="true" className={`block h-0.5 rounded-full ${SEGMENT_BAR[segment.state]}`} />
           <span
             className={`mt-1 block truncate text-tiny ${
-              segment.state === "attention" ? "text-signal" : segment.state === "danger" ? "text-destructive" : segment.state === "idle" ? "text-muted-foreground" : "font-medium text-foreground"
+              segment.state === "attention" ? "text-signal" : segment.state === "danger" ? "ave-mark-destructive" : segment.state === "idle" ? "text-muted-foreground" : "font-medium text-foreground"
             }`}
           >
             {segment.label}
@@ -304,9 +304,9 @@ function ToolStepRow({ step }: { step: RunToolStep }) {
   const icon = running
     ? <Loader size={12} className="text-muted-foreground" />
     : step.status === "done"
-    ? <Check aria-hidden="true" className="h-3 w-3 shrink-0 text-success" />
+    ? <Check aria-hidden="true" className="h-3 w-3 shrink-0 text-success-fill" />
     : step.status === "error"
-    ? <AlertTriangle aria-hidden="true" className="h-3 w-3 shrink-0 text-destructive" />
+    ? <AlertTriangle aria-hidden="true" className="h-3 w-3 shrink-0 text-destructive-fill" />
     : <CircleStop aria-hidden="true" className="h-3 w-3 shrink-0 text-muted-foreground" />;
   const label = step.label ?? step.name;
   return (
@@ -332,7 +332,7 @@ function SteerBubble({ steer }: { steer: RunSteer }) {
         <span className="tabular-nums">{localClock(steer.sentAt)}</span> · {t("workBoard.liveSteerYou")}
       </p>
       <p className="mt-0.5 whitespace-pre-wrap break-words text-micro [overflow-wrap:anywhere]">{steer.text}</p>
-      <p className={`mt-1 text-tiny ${steer.status === "dropped" ? "text-destructive" : "text-muted-foreground"}`}>{status}</p>
+      <p className={`mt-1 text-tiny ${steer.status === "dropped" ? "ave-mark-destructive" : "text-muted-foreground"}`}>{status}</p>
     </li>
   );
 }
@@ -467,7 +467,7 @@ function StepLog({ entry, approvalSurface, renderApproval }: Pick<LiveRunPanelPr
         </p>
       )}
       {phase === "denied" && (
-        <p className="text-dense text-destructive" data-testid="live-step-plan-denied">{t("workBoard.liveDeniedNarration")}</p>
+        <p className="text-dense ave-mark-destructive" data-testid="live-step-plan-denied">{t("workBoard.liveDeniedNarration")}</p>
       )}
       {approvedPlan && (
         <section aria-label={t("workBoard.liveExecHeading")}>
@@ -536,8 +536,8 @@ function SettledFooter({ entry }: { entry: LiveRunEntry }) {
       );
     case "error":
       return (
-        <div className="rounded-md border border-destructive/(--opacity-medium) bg-destructive/(--opacity-subtle) px-2 py-1.5 text-dense" data-testid="live-step-failed">
-          {run.reason && <p className="break-words text-destructive [overflow-wrap:anywhere]">{run.reason}</p>}
+        <div className="rounded-md border border-destructive-fill bg-destructive-wash px-2 py-1.5 text-dense" data-testid="live-step-failed">
+          {run.reason && <p className="break-words ave-mark-destructive [overflow-wrap:anywhere]">{run.reason}</p>}
           <p className="mt-0.5 text-muted-foreground">{t("workBoard.liveFailedNote", { turns })}</p>
         </div>
       );
@@ -682,7 +682,7 @@ function SteerComposer({ entry, onSteer, onStop, onAppendToDetail }: Pick<LiveRu
           type="button"
           size="sm"
           variant="outline"
-          className="h-6 shrink-0 px-2 text-dense"
+          className="shrink-0"
           disabled={!executing || stopping}
           aria-busy={stopping || undefined}
           onClick={stop}
@@ -697,7 +697,7 @@ function SteerComposer({ entry, onSteer, onStop, onAppendToDetail }: Pick<LiveRu
       <div
         data-depth="sink"
         data-depth-role="input"
-        className={`rounded-md bg-sink shadow-(--depth-sink) ${rejected ? "outline outline-destructive" : "has-[textarea:focus]:outline-2 has-[textarea:focus]:outline-offset-2 has-[textarea:focus]:outline-ring"}`}
+        className={`rounded-md bg-sink shadow-(--depth-sink) ${rejected ? "outline outline-destructive-fill" : "has-[textarea:focus]:outline-2 has-[textarea:focus]:outline-offset-2 has-[textarea:focus]:outline-ring"}`}
       >
         <textarea
           id={inputId}
@@ -719,11 +719,11 @@ function SteerComposer({ entry, onSteer, onStop, onAppendToDetail }: Pick<LiveRu
         />
         {expanded && (
           <div className="flex items-center justify-between gap-2 border-t px-2 py-1">
-            <span className={`text-tiny tabular-nums ${tooLong ? "text-destructive" : "text-muted-foreground"}`} data-testid="live-step-steer-count">
+            <span className={`text-tiny tabular-nums ${tooLong ? "ave-mark-destructive" : "text-muted-foreground"}`} data-testid="live-step-steer-count">
               {t("workBoard.liveSteerCounter", { count: text.length, max: PARENT_DIRECTIVE_MAX_CHARS })}
             </span>
             {rejected ? (
-              <Button type="button" size="sm" variant="outline" className="h-6 px-2 text-dense" disabled={text.trim() === ""} onClick={append} data-testid="live-step-append">
+              <Button type="button" size="sm" variant="outline" disabled={text.trim() === ""} onClick={append} data-testid="live-step-append">
                 {t("workBoard.liveAppendToDetail")}
               </Button>
             ) : (
@@ -732,7 +732,6 @@ function SteerComposer({ entry, onSteer, onStop, onAppendToDetail }: Pick<LiveRu
                 <Button
                   type="button"
                   size="sm"
-                  className="h-6 px-2 text-dense"
                   disabled={!canSteer || text.trim() === "" || tooLong || status.kind === "sending"}
                   onClick={send}
                   data-testid="live-step-steer-send"
@@ -751,13 +750,13 @@ function SteerComposer({ entry, onSteer, onStop, onAppendToDetail }: Pick<LiveRu
         </p>
       )}
       {status.kind === "rejected" && (
-        <p className="text-dense text-destructive" role="alert" data-testid="live-step-steer-error">{status.message}</p>
+        <p className="text-dense ave-mark-destructive" role="alert" data-testid="live-step-steer-error">{status.message}</p>
       )}
       {status.kind === "appended" && (
         <p className="text-dense text-muted-foreground" role="status" data-testid="live-step-appended">{t("workBoard.liveAppendDone")}</p>
       )}
       {status.kind === "append-failed" && (
-        <p className="text-dense text-destructive" role="alert" data-testid="live-step-append-error">{t("workBoard.liveAppendFailed")}</p>
+        <p className="text-dense ave-mark-destructive" role="alert" data-testid="live-step-append-error">{t("workBoard.liveAppendFailed")}</p>
       )}
       {stopNotice && <p className="text-dense text-muted-foreground" role="status" data-testid="live-step-stop-notice">{stopNotice}</p>}
     </div>
@@ -771,7 +770,7 @@ function SettledActions({ entry, onRerun }: { entry: LiveRunEntry; onRerun: (id:
     <div className="space-y-1.5" data-testid="live-step-settled-actions">
       {run.phase === "cancelled" && <p className="text-dense text-muted-foreground">{t("workBoard.liveCancelledFooter")}</p>}
       {item.status !== "completed" && (
-        <Button type="button" size="sm" variant="outline" className="h-7 w-full text-micro" onClick={() => onRerun(item.id)} data-testid="live-step-rerun">
+        <Button type="button" size="sm" variant="outline" className="w-full" onClick={() => onRerun(item.id)} data-testid="live-step-rerun">
           {t("workBoard.liveRerun")}
         </Button>
       )}
@@ -799,9 +798,9 @@ export function LiveRunPanel(props: LiveRunPanelProps) {
         <h3 className="min-w-0 flex-1 truncate text-micro font-semibold">{t("workBoard.liveStepsPanelTitle")}</h3>
         <Button
           type="button"
-          size="icon"
+          size="icon-sm"
           variant="ghost"
-          className={`h-6 w-6 ${pinned ? "bg-muted" : ""}`}
+          className={` ${pinned ? "bg-muted" : ""}`}
           aria-pressed={pinned}
           aria-label={t("workBoard.liveStepsPin")}
           title={t("workBoard.liveStepsPin")}
@@ -811,15 +810,14 @@ export function LiveRunPanel(props: LiveRunPanelProps) {
           <Pin className="h-3.5 w-3.5" />
         </Button>
         <Button
-          type="button"
-          size="icon"
-          variant="ghost"
-          className="h-6 w-6"
+ type="button"
+ size="icon-sm"
+ variant="ghost"
           aria-label={t("workBoard.liveStepsClose")}
-          title={t("workBoard.liveStepsClose")}
-          onClick={onClose}
+ title={t("workBoard.liveStepsClose")}
+ onClick={onClose}
           data-testid="live-step-close"
-        >
+>
           <X className="h-3.5 w-3.5" />
         </Button>
       </header>

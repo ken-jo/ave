@@ -29,8 +29,8 @@ function nextPaint(page: Page): Promise<void> {
 async function expectTpmWarning(page: Page, percent: number) {
   const notice = page.locator(MAIN).getByRole("status").filter({ hasText: TPM_LABEL });
   await expect(notice).toBeVisible();
-  await expect(notice).toHaveClass(/\btext-warning\b/);
-  await expect(notice).not.toHaveClass(/\btext-destructive\b/);
+  await expect(notice).toHaveClass(/\bave-mark-warning\b/);
+  await expect(notice).not.toHaveClass(/\bave-mark-destructive\b/);
   await expect(notice).toHaveAttribute("aria-live", "polite");
   await expect(notice.locator("span.font-medium")).toHaveText(new RegExp(`^${TPM_LABEL_RE}\\s+${percent}%`));
   return notice;
@@ -149,8 +149,8 @@ test.describe("Composer usage warnings", () => {
           await expect(context).toHaveAttribute("role", "status");
           await expect(context).toHaveAttribute("aria-live", "polite");
           await expect(context.locator("span.font-medium")).toHaveText(t("chatView.contextUsagePercent", { pct: contextPercent }));
-          await expect(context.locator("svg")).toHaveClass(/\btext-warning\b/);
-          await expect(context.locator(".text-destructive")).toHaveCount(0);
+          await expect(context.locator("svg")).toHaveClass(/\btext-warning-fill\b/);
+          await expect(context.locator(".ave-mark-destructive, .text-destructive-fill")).toHaveCount(0);
           await expect(context).toContainText(t(contextPercent >= 100 ? "chatView.contextOverflowWarning" : "chatView.contextNearingWarning"));
         }
         const geometry = await tpm.evaluate((notice) => {
