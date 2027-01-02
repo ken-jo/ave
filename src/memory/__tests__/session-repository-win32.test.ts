@@ -687,11 +687,12 @@ describe("SessionRepository", () => {
       expect(commands[7].rows).toMatchObject([{ sessionId: busy, content: expect.stringContaining("during") }]);
     });
 
-    it.runIf(process.platform === "win32")("does not supersede an index publication with an interactive probe", async () => {
+    it.runIf(process.platform === "win32").each(["same", "other"])("does not supersede an index publication with a probe from the %s repository", async source => {
       writeFileSync(join(dir, "sessions", ".search-repair.json"), "true");
       const refresh = vi.fn(async () => () => "enabled" as const);
       const store = new WindowsSessionRepository({ aveDir: dir, refreshSearchIndexPolicy: refresh });
       repository = store;
+      const reader = source === "same" ? store : new WindowsSessionRepository({ aveDir: dir, refreshSearchIndexPolicy: refresh });
       const read = vi.spyOn(core, "searchSessions").mockResolvedValue('{"hits":[],"gaps":[]}');
       let result: ReturnType<typeof store.searchSessionsWithCurrentPolicy> | undefined;
       const events: string[] = [];
@@ -700,7 +701,7 @@ describe("SessionRepository", () => {
         events.push(op);
         if (op === "clear") rmSync(join(dir, "sessions", ".search-repair.json"));
         if (op === "seal") {
-          result = store.searchSessionsWithCurrentPolicy("needle");
+          result = reader.searchSessionsWithCurrentPolicy("needle");
           await Promise.resolve();
           expect(refresh).toHaveBeenCalledOnce();
         }
@@ -712,6 +713,7 @@ describe("SessionRepository", () => {
       expect(events).toContain("commit");
       expect(read).toHaveBeenCalledOnce();
       expect(refresh).toHaveBeenCalledTimes(2);
+      if (reader !== store) reader.closeSearchIndex();
     });
 
     it.runIf(process.platform === "win32")("still schedules idle inventory when boot has a pending native row", async () => {
