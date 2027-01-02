@@ -866,6 +866,34 @@ describe.runIf(NATIVE)("native Linux holder row-2 admission", () => {
     }, tree)).rejects.toThrow("Container path lies inside another live holder's writable root");
   });
 
+  it("admits two holders on one writable root, and neither replaces a protected name of the other", async () => {
+    // The data folder of a package lies in the Ave home, where every holder keeps its protected names in place.
+    const home = join(root, "ave-home");
+    const shared = join(home, "package-data");
+    mkdirSync(shared, { recursive: true });
+    vi.stubEnv("AVE_HOME", home);
+    const start = () => {
+      const tree = staging();
+      return spawnHolder('echo up; while read -r command; do eval "$command" >/dev/null 2>&1 && echo done || echo refused; done', {
+        allowWrite: [shared, tree.folder], cwd: shared, filesystemOwnership: { readRoots: [], writeRoots: [shared, tree.folder], hostStorageRoots: [] },
+      }, tree);
+    };
+    const pair = [await start(), await start()];
+    for (const holder of pair) expect(await line(holder.process.stdout)).toBe("up");
+    const run = async (holder: typeof pair[number], command: string): Promise<string> => {
+      const answer = line(holder.process.stdout);
+      holder.process.stdin.write(`${command}\n`);
+      return answer;
+    };
+    for (const holder of pair) {
+      expect(await run(holder, `echo note > '${shared}/note' && mv '${shared}/note' '${shared}/moved'`)).toBe("done");
+      for (const name of [".vscode", ".husky", ".config"]) {
+        expect(await run(holder, `ln -sfn /tmp '${shared}/${name}' && test -L '${shared}/${name}'`), name).toBe("refused");
+        expect(await run(holder, `mv '${shared}/${name}' '${shared}/away'`), name).toBe("refused");
+      }
+    }
+  });
+
   it("refuses a write grant outside the captured envelope, and a working directory inside the runtime root", async () => {
     const outside = join(root, "outside");
     mkdirSync(outside);
