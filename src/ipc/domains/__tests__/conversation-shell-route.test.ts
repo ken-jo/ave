@@ -65,12 +65,11 @@ afterEach(async () => {
   vi.unstubAllEnvs();
 });
 
-function fixture(connection?: RemoteControllerAuthority) {
+function fixture(connection?: RemoteControllerAuthority, manager = new PermissionManager(join(root, "permissions.json"))) {
   const frame = { url: "file:///app/index.html" };
   const contents = Object.assign(new EventEmitter(), { mainFrame: frame, isDestroyed: () => false, send: vi.fn() });
   const window = { webContents: contents, isDestroyed: () => false };
   ownerForSession.mockImplementation(sessionId => sessionId === SESSION ? contents : null);
-  const manager = new PermissionManager(join(root, "permissions.json"));
   const setRoute = vi.spyOn(manager, "setConversationShellRoute");
   registerPermissionsHandlers({
     conversationLoop: { permissionManager: manager },
@@ -92,7 +91,7 @@ describe("the switch on the person's own other computer", () => {
   const afar = () => {
     const connection = remoteConnectionFixture();
     const f = fixture(connection.authority);
-    return { ...f, pairing: connection.pairing, press: (channel: string = set) => notePressFromAfar(f.contents as never, channel) };
+    return { ...f, authority: connection.authority, pairing: connection.pairing, press: (channel: string = set) => notePressFromAfar(f.contents as never, channel) };
   };
 
   it("takes the press that computer vouched for, once for each change", async () => {
@@ -136,6 +135,19 @@ describe("the switch on the person's own other computer", () => {
     expect([f.manager.conversationShellRoute(SESSION), f.manager.conversationShellRoute(OTHER), prepared.isCurrent()]).toEqual(["host", "contained", true]);
     f.pairing.current = false;
     expect([f.manager.conversationShellRoute(SESSION), prepared.isCurrent()]).toEqual(["contained", false]);
+  });
+
+  it("shows each window what holds for its own turns", async () => {
+    const f = afar();
+    f.press();
+    await f.invoke(set, f.request);
+    const routeIn = async (connection?: RemoteControllerAuthority) => {
+      const answer = await fixture(connection, f.manager).invoke(PERMISSIONS.getConversationShellRoute, SESSION);
+      return (answer as { status: { route: string } }).status.route;
+    };
+    expect(await routeIn(f.authority)).toBe("host");
+    expect(await routeIn()).toBe("host");
+    expect(await routeIn(remoteConnectionFixture({ share: "another" }).authority)).toBe("contained");
   });
 
   it("leaves what was turned off at this computer alone when the pairing ends, and this computer turns on what was turned off from there", async () => {

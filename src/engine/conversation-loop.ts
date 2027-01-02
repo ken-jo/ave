@@ -856,7 +856,7 @@ export class ConversationLoop {
       sessionId: view.sessionId,
       rolePrompt: view.rolePrompt ?? null,
     }, memoryQuery, originSource, memoryUse) ?? [];
-    if (this.permissionManager?.conversationShellRoute(this.sessionId) !== "host") return items;
+    if (this.permissionManager?.conversationShellRoute(this.sessionId, view.remoteControllerAuthority) !== "host") return items;
     return [...items, { key: "hostShell", origin: "host", text: t("shellExecution.conversationHostContext") }];
   }
 

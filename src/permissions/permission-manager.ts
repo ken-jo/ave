@@ -1497,24 +1497,26 @@ export class PermissionManager {
     return undefined;
   }
 
-  conversationShellRoute(sessionId: string | undefined): ConversationShellRoute {
-    return sessionId !== undefined && this.holdersFor(sessionId, undefined).some((holder) => this.conversationShellRoutes.get(holder) === "host")
+  /** The route for a turn that `controller` sent, or for one of this computer; whose switch counts for it is decided as for an allow (`holdersFor`). */
+  conversationShellRoute(sessionId: string | undefined, controller?: RemoteControllerAuthority): ConversationShellRoute {
+    return sessionId !== undefined && isRemoteControllerAuthorityCurrent(controller)
+      && this.holdersFor(sessionId, controller).some((holder) => this.conversationShellRoutes.get(holder) === "host")
       && this.conversationShellRouteBlocker(sessionId) === undefined
       ? "host"
       : "contained";
   }
 
-  selectConversationShellRoute(sessionId: string) {
-    return this.conversationShellRoutes.select(sessionId, () => this.conversationShellRoute(sessionId));
+  selectConversationShellRoute(sessionId: string, controller?: RemoteControllerAuthority) {
+    return this.conversationShellRoutes.select(sessionId, () => this.conversationShellRoute(sessionId, controller));
   }
 
-  /** Turned off over a remote connection, isolation is off while that connection lasts; whoever turns it on turns it on for the conversation. */
+  /** Turned off over a remote connection, isolation is off for its turns and for those of this computer while it lasts; whoever turns it on turns it on for the conversation. */
   setConversationShellRoute(sessionId: string, route: ConversationShellRoute, connection?: RemoteControllerAuthority): void {
     const blocker = this.conversationShellRouteBlocker(sessionId);
     if (blocker === "workload-broker-active") throw new Error("The workload broker requires isolated commands");
     if (blocker !== undefined) throw new Error("Conversation shell route authority is withheld");
     const changed = route === "host"
-      ? this.conversationShellRoute(sessionId) !== "host" && this.conversationShellRoutes.set(sessionId, route, this.holderFor(sessionId, connection))
+      ? this.conversationShellRoute(sessionId, connection) !== "host" && this.conversationShellRoutes.set(sessionId, route, this.holderFor(sessionId, connection))
       : this.conversationShellRoutes.clearMatching((holder) => scopeOfHolder(holder) === sessionId);
     if (!changed) return;
     this.policyGeneration += 1;

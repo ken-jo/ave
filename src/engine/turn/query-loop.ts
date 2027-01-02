@@ -520,7 +520,10 @@ export async function queryLoop(
       if (turn) return self.terminalInputBarrier(turn.turnId, abortSignal);
     };
     // Turn context is rendered for the scope, role preset and session the system prompt is built for.
-    const turnContextView = { scope, rolePrompt: bounds.rolePrompt, sessionId: effectiveSessionId };
+    const turnContextView = {
+      scope, rolePrompt: bounds.rolePrompt, sessionId: effectiveSessionId,
+      ...(bounds.remoteControllerAuthority && { remoteControllerAuthority: bounds.remoteControllerAuthority }),
+    };
     // An interactive main chat asks the Claude route for one-hour cache entries on every breakpoint but the newest: the
     // older message entry covers the conversation up to the last assistant message, so the next turn still reads it after
     // a pause longer than five minutes. Headless and exec runs, unattended stages, routines and sub-agents keep five
