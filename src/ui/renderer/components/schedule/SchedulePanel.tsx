@@ -116,12 +116,12 @@ const SCHEDULED_EDGE = "border-dashed border-border-strong bg-background text-fo
 function statusClass(status: EntryStatus): string {
   switch (status) {
     case "done": return "border-transparent bg-muted text-foreground";
-    case "failed": return "border-destructive bg-destructive/(--opacity-subtle) text-destructive";
+    case "failed": return "border-destructive-fill bg-destructive-wash text-foreground [&>svg]:text-destructive-fill";
     case "needs-you": return "border-transparent bg-signal-wash text-foreground";
-    case "skipped": return "border-warning bg-background text-warning";
+    case "skipped": return "border-warning-fill bg-background text-foreground [&>svg]:text-warning-fill";
     case "running": return "border-border bg-background text-foreground";
     case "paused": return "border-dashed border-border-strong bg-muted text-muted-foreground";
-    case "missed": return "border-dotted border-warning bg-background text-warning";
+    case "missed": return "border-dotted border-warning-fill bg-background text-foreground [&>svg]:text-warning-fill";
     case "orphaned": return "border-dotted border-border-strong bg-muted text-muted-foreground line-through";
     default: return SCHEDULED_EDGE;
   }
@@ -336,7 +336,7 @@ export function SchedulePanel({ api, project, onOpenSession, focusRoutineId, onF
     return (
       <div key={routine.id} className="flex flex-wrap items-center gap-2 px-2 py-1 text-micro" data-routine-id={routine.id} tabIndex={-1}>
         <span className="min-w-0 flex-1 truncate font-semibold">{routineTitle(routine)}</span>
-        {status && <span role="status" className="text-warning">{status}</span>}
+        {status && <span role="status" className="ave-mark-warning">{status}</span>}
         {breakerPaused && (
           <Button variant="ghost" size="sm" onClick={() => void runAction(() => api.resumeRoutine(routine.id))}>{t("schedulePanel.resume")}</Button>
         )}
@@ -430,7 +430,7 @@ export function SchedulePanel({ api, project, onOpenSession, focusRoutineId, onF
       >
         <span className="flex min-w-0 items-center gap-1">
           <StatusIcon status={entry.status} />
-          {entry.routine.targetSessionId && <AlarmClock className="h-3 w-3 shrink-0 text-info" aria-hidden="true" />}
+          {entry.routine.targetSessionId && <AlarmClock className="h-3 w-3 shrink-0 text-info-fill" aria-hidden="true" />}
           <span className="shrink-0 tabular-nums">{hhmm(entry.atMs)}</span>
           {(!twoLine || entry.metrics !== undefined) && <span className="min-w-0 truncate font-semibold">{routineTitle(entry.routine)}</span>}
         </span>
@@ -493,7 +493,7 @@ export function SchedulePanel({ api, project, onOpenSession, focusRoutineId, onF
                 title={t("schedulePanel.slotHint")}
               >
                 {isToday && (
-                  <div className="pointer-events-none absolute inset-x-0 z-10 h-px bg-destructive" data-testid="schedule-now-line"
+                  <div className="pointer-events-none absolute inset-x-0 z-10 h-px bg-destructive-fill" data-testid="schedule-now-line"
                     style={{ top: ((today.getTime() - dayStart) / 3_600_000) * PX_PER_HOUR }} />
                 )}
                 {/* The slot click is a pointer shortcut; keyboard users add through this button, shown when focused. */}
@@ -587,7 +587,7 @@ export function SchedulePanel({ api, project, onOpenSession, focusRoutineId, onF
                   <span className="flex min-w-0 items-center gap-1">
                     <span className="min-w-0 truncate font-semibold">{routineTitle(e.routine)}</span>
                     {e.routine.targetSessionId && (
-                      <span className="inline-flex shrink-0 items-center gap-0.5 rounded bg-info/(--opacity-subtle) px-1 text-tiny font-medium text-info">
+                      <span className="inline-flex shrink-0 items-center gap-0.5 rounded bg-info-wash px-1 text-tiny font-medium text-foreground [&>svg]:text-info-fill">
                         <AlarmClock className="h-3 w-3" aria-hidden="true" />{t("schedulePanel.connectedBadge")}
                       </span>
                     )}
@@ -671,7 +671,7 @@ export function SchedulePanel({ api, project, onOpenSession, focusRoutineId, onF
           ))}
         </div>
         <div className="flex items-center gap-1">
-          <Button size="sm" variant="outline" className="h-7 w-7 p-0" aria-label={t("schedulePanel.previous")} onClick={() => setAnchor((a) => shiftAnchor(mode, a, -1, narrow))}>
+          <Button size="icon-sm" variant="outline" aria-label={t("schedulePanel.previous")} onClick={() => setAnchor((a) => shiftAnchor(mode, a, -1, narrow))}>
             <ChevronLeft className="h-4 w-4" />
           </Button>
           <Popover open={focusedRoutine !== undefined} onOpenChange={(open) => { if (!open) setFocusedDetail(null); }}>
@@ -684,10 +684,10 @@ export function SchedulePanel({ api, project, onOpenSession, focusRoutineId, onF
               </PopoverContent>
             )}
           </Popover>
-          <Button size="sm" variant="outline" className="h-7 w-7 p-0" aria-label={t("schedulePanel.next")} onClick={() => setAnchor((a) => shiftAnchor(mode, a, 1, narrow))}>
+          <Button size="icon-sm" variant="outline" aria-label={t("schedulePanel.next")} onClick={() => setAnchor((a) => shiftAnchor(mode, a, 1, narrow))}>
             <ChevronRight className="h-4 w-4" />
           </Button>
-          <Button size="sm" variant="outline" className="h-7" onClick={() => setAnchor(now())}>{todayLabel}</Button>
+          <Button size="sm" variant="outline" onClick={() => setAnchor(now())}>{todayLabel}</Button>
         </div>
         <span className="rounded-full border px-2 text-micro text-muted-foreground" data-testid="schedule-count">{t("schedulePanel.count", { count: String(visibleCount) })}</span>
         {!narrow && mode !== "month" && <span className="min-w-0 truncate text-micro text-muted-foreground">{t("schedulePanel.slotHint")}</span>}
@@ -705,13 +705,13 @@ export function SchedulePanel({ api, project, onOpenSession, focusRoutineId, onF
               data-testid="schedule-attention-row" data-routine-id={r.id} tabIndex={-1}>
               <div className="min-w-0">
                 <div className="font-semibold">{routineTitle(r)}</div>
-                <p className="break-words text-warning" role="status">
+                <p className="break-words ave-mark-warning" role="status">
                   {t(r.lastSkippedReason === "plugins-missing" ? "routinePanel.pluginsMissing" : "routinePanel.pluginsPartlyMissing", {
                     plugins: r.needsAttention!.missingPluginIds.join(", "),
                   })}
                 </p>
               </div>
-              <Button size="sm" variant="ghost" className="h-7 shrink-0 px-2 text-destructive" onClick={() => startDelete(r.id)}>
+              <Button size="sm" variant="danger" className="shrink-0" onClick={() => startDelete(r.id)}>
                 {t("routinePanel.deleteButton")}
               </Button>
             </div>
@@ -720,9 +720,9 @@ export function SchedulePanel({ api, project, onOpenSession, focusRoutineId, onF
       )}
 
       {readError && (
-        <div role="alert" className="flex items-center gap-2 border-b px-3 py-2 text-micro text-destructive" data-testid="schedule-load-error">
+        <div role="alert" className="flex items-center gap-2 border-b px-3 py-2 text-micro ave-mark-destructive" data-testid="schedule-load-error">
           <span className="min-w-0 flex-1">{scheduleReadErrorText(readError)}</span>
-          <Button size="sm" variant="outline" className="h-7 shrink-0 px-2" onClick={() => void refresh()}>{t("common.retry")}</Button>
+          <Button size="sm" variant="outline" className="shrink-0" onClick={() => void refresh()}>{t("common.retry")}</Button>
         </div>
       )}
 

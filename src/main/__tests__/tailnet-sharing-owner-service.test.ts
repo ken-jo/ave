@@ -6,7 +6,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { MemorySecretStore } from "../../lib/protected-secret-store.js";
-import type { FeatureNamespaceHandle } from "../storage/feature-namespace.js";
+import { openFeatureNamespace, type FeatureNamespaceHandle } from "../storage/feature-namespace.js";
 import { createTailnetPairedSharingRuntime } from "../tailnet-paired-sharing-runtime.js";
 import { getTailnetPairingDisplayStore } from "../tailnet-pairing-display-store.js";
 import { parseTailnetSharingSnapshot } from "../../shared/tailnet-sharing.js";
@@ -83,7 +83,8 @@ describe("TailnetSharingOwnerService", () => {
     const baseline = await f.owner.snapshot();
     const time = 8_640_000_000_000_001;
     const file = "pairing-display.json";
-    await f.storage.writeJson(file, {
+    const display = openFeatureNamespace("display", f.storage.dir, { role: "ordinary" });
+    await display.writeJson(file, {
       [pairing.pairingId]: { label: ["garbage"], lastSeenAt: time },
       unknown: { label: "Unknown", lastSeenAt: "yesterday" },
     });
@@ -93,10 +94,12 @@ describe("TailnetSharingOwnerService", () => {
       encryption: unavailableSecretEncryption, secretStore: f.secrets,
       storeOptions: { namespace: f.storage, now: () => f.now.value },
     });
-    getTailnetPairingDisplayStore(runtime.store, f.storage);
+    const original = readFileSync(join(display.dir, file));
+    getTailnetPairingDisplayStore(runtime.store, display);
     const owner = createTailnetSharingOwnerService({ runtime, getCurrentConversationId: () => f.current.id });
-    await vi.waitFor(async () => expect(await f.storage.readJson(file, null))
+    await vi.waitFor(async () => expect(await display.readJson(file, null))
       .toEqual({ [pairing.pairingId]: { label: null, lastSeenAt: time } }));
+    expect(readFileSync(join(display.dir, `${file}.damaged.bak`))).toEqual(original);
     const snapshot = await owner.snapshot();
     const authority = (value: typeof snapshot) => ({
       ...value, pairings: value.pairings.map(({ label: _label, lastSeenAt: _lastSeenAt, ...entry }) => entry),
@@ -105,6 +108,28 @@ describe("TailnetSharingOwnerService", () => {
     expect(parseTailnetSharingSnapshot({
       ...snapshot, pairings: snapshot.pairings.map(entry => ({ ...entry, label: {}, lastSeenAt: "bad", claimedAt: "bad" })),
     })?.pairings).toEqual(baseline.pairings.map(entry => ({ ...entry, claimedAt: null })));
+  });
+
+  it("retries a locked display before merging a new timestamp with the existing label", async () => {
+    const f = await fixture();
+    const actor = f.runtime.authorizer.actorIdFor("remote-owner@example.test");
+    assert(actor);
+    const pairing = await f.runtime.store.claimInvitation((await f.owner.createInvitation()).code, actor);
+    assert(pairing);
+    const runtime = await createTailnetPairedSharingRuntime({
+      getOwnerLogin: () => "remote-owner@example.test", getCurrentConversationId: () => f.current.id,
+      encryption: unavailableSecretEncryption, secretStore: f.secrets, storeOptions: { namespace: f.storage, now: () => f.now.value },
+    });
+    const display = openFeatureNamespace("display", f.storage.dir, { role: "ordinary" });
+    const file = "pairing-display.json";
+    await display.writeJson(file, { [pairing.pairingId]: { label: "Desk", lastSeenAt: 1 } });
+    const read = vi.spyOn(display, "readJson").mockRejectedValueOnce(Object.assign(new Error("locked"), { code: "EACCES" }));
+    const devices = getTailnetPairingDisplayStore(runtime.store, display);
+    await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(1));
+    devices.touch(pairing.pairingId, 2);
+    await vi.waitFor(async () => expect(await display.readJson(file, null)).toEqual({
+      [pairing.pairingId]: { label: "Desk", lastSeenAt: 2 },
+    }));
   });
 
   it.each(["next write", "startup"] as const)("prunes a revoked display entry on %s after cleanup fails", async retry => {

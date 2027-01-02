@@ -36,7 +36,7 @@ import {
   type PowerShellTraversalValue,
 } from "../../shared/powershell-recursive-traversal.js";
 
-import { createKeyMaterialPathMatcher, createPermissionPathEvidence, keepProjectEscapes, PROTECTED_ROOT_ENTRIES, resolvePathForPolicy, SENSITIVE_PATH_ENTRIES, SENSITIVE_PATH_PATTERNS, type PermissionPathEvidence } from "../sensitive-paths.js";
+import { createKeyMaterialPathMatcher, createPermissionPathEvidence, keepProjectEscapes, keepSecretNames, PROTECTED_ROOT_ENTRIES, resolvePathForPolicy, SENSITIVE_PATH_ENTRIES, SENSITIVE_PATH_PATTERNS, type PermissionPathEvidence } from "../sensitive-paths.js";
 import { aveHome } from "../../shared/ave-home.js";
 import { isPowerShellFilesystemSyntax, localDriveAlias, modelShellPath, powerShellProviderPathReadings } from "../../shared/shell-native-path.js";
 import { resolveShellFilesystemPath } from "../../shared/shell-filesystem-path.js";
@@ -2223,6 +2223,11 @@ function inspectPowerShellPermissionPathsInDecision(input: PowerShellCommandInpu
     // pwsh on a POSIX host reads `\` as a separator, so `..\x` leaves the folder just as `../x` does.
     for (const reading of powerShellProviderPathReadings(value)) addHostReading(reading, effect, deleting, directory);
   };
+  const addRenamed = (binding: FilesystemArgumentBinding, literalPath = false) => {
+    const from = paths.length;
+    add(binding, "write", false, literalPath);
+    for (const path of paths.slice(from)) path.renamed = true;
+  };
   const addHostReading = (value: string, effect: "read" | "write", deleting: boolean, directory: string | null) => {
     const absolute = /^(?:[a-z]:[\\/]|[\\/])/i.test(value);
     if (!absolute && directory === null && effect === "write") unknownProtectedWrite ??= "The shell write location may be a protected directory.";
@@ -2389,6 +2394,8 @@ function inspectPowerShellPermissionPathsInDecision(input: PowerShellCommandInpu
       listsRoot = lists && (reaches || targets.length === 0 && reachesDriveRoot(".", currentDirectory, !inspectHostFiles));
     }
     const pathParameters = new Set(["path", "literalpath", "filepath", "destination", "destinationpath", "newname", "workingdirectory", ...(stage.name === "new-item" || stage.name === "mkdir" ? ["name"] : []), ...(destination?.parameters ?? [])]);
+    const renames = stage.name === "move-item" || stage.name === "rename-item";
+    const stageStart = paths.length;
     // A link's -Value or -Target is the path it points to; only a literal File or Directory prefix keeps it content.
     if (stage.name === "new-item") {
       const type = bindings.named.get("itemtype")?.[0] ?? bindings.named.get("type")?.[0];
@@ -2399,7 +2406,7 @@ function inspectPowerShellPermissionPathsInDecision(input: PowerShellCommandInpu
       }
       if (type === undefined ? stage.fedByPipeline : type.dynamic || kind === "" || !("file".startsWith(kind) || "directory".startsWith(kind))) {
         const targets = [...bindings.named.get("value") ?? [], ...bindings.named.get("target") ?? []];
-        for (const target of targets) add(target, "write");
+        for (const target of targets) addRenamed(target);
         if (targets.length === 0) unknownProtectedWrite ??= "A New-Item link may point at a target given at run time.";
       }
     }
@@ -2415,7 +2422,8 @@ function inspectPowerShellPermissionPathsInDecision(input: PowerShellCommandInpu
             value: `${parent.value.replace(/[\\/]+$/u, "")}${process.platform === "win32" ? "\\" : "/"}${binding.value}`, dynamic: parent.dynamic || binding.dynamic,
           }))
           : [binding];
-        for (const target of joined) add(target, ["path", "literalpath"].includes(name) ? sourceEffect : effect, stage.name === "remove-item", name === "literalpath");
+        if (renames && ["path", "literalpath"].includes(name)) for (const target of joined) addRenamed(target, name === "literalpath");
+        else for (const target of joined) add(target, ["path", "literalpath"].includes(name) ? sourceEffect : effect, stage.name === "remove-item", name === "literalpath");
         if (name === "name" && parentIsGuess) add(binding, effect);
       }
     }
@@ -2430,10 +2438,18 @@ function inspectPowerShellPermissionPathsInDecision(input: PowerShellCommandInpu
       ].filter(slot => !slot.parameters.some(name => bindings.named.has(name)));
       for (const [index, list] of values.slice(0, slots.length).entries()) for (const binding of list) add(binding, slots[index]!.effect);
     } else {
-      const count = ["move-item", "rename-item"].includes(stage.name!) ? 2 : 1;
+      const count = renames ? 2 : 1;
       const candidates = bindings.ambiguous ? values : values.slice(0, count);
-      for (const [index, list] of candidates.entries()) for (const binding of list) add(binding, index === 0 ? sourceEffect : effect, stage.name === "remove-item");
+      const sourceSlot = renames && !bindings.named.has("path") && !bindings.named.has("literalpath") ? 0 : -1;
+      for (const [index, list] of candidates.entries()) for (const binding of list) {
+        // Behind an unknown parameter every word may be the source.
+        if (index === sourceSlot || renames && bindings.ambiguous) addRenamed(binding);
+        else add(binding, index === 0 ? sourceEffect : effect, stage.name === "remove-item");
+      }
     }
+    const touched = paths.slice(stageStart), sources = touched.filter((path) => path.renamed);
+    if (sources.length > 0) keepSecretNames(sources, touched.filter((path) => !path.renamed),
+      stage.name === "move-item" ? { evidenceFor: evidenceForPath, folder: "look", before: paths.slice(0, stageStart) } : undefined);
     if (effects.includes("cwd-write")) {
       const slot = bindings.positional[0];
       const target = bindings.named.get("path")?.[0] ?? bindings.named.get("literalpath")?.[0] ?? (slot?.length === 1 ? slot[0] : undefined);

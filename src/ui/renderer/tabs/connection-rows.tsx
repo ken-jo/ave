@@ -30,7 +30,7 @@ export function Row({ name, kind, way, detail, live, children }: {
         </div>
         {detail ? (
           <div className="flex min-w-0 items-center gap-2 text-micro text-muted-foreground">
-            {live === undefined ? null : <span aria-hidden="true" className={cn("h-1.5 w-1.5 shrink-0 rounded-full", live ? "bg-success" : "bg-muted-foreground/(--opacity-half)")} />}
+            {live === undefined ? null : <span aria-hidden="true" className={cn("h-1.5 w-1.5 shrink-0 rounded-full", live ? "bg-success-fill" : "bg-muted-foreground/(--opacity-half)")} />}
             <span className="min-w-0 break-words">{detail}</span>
           </div>
         ) : null}

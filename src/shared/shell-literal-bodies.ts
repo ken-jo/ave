@@ -50,6 +50,9 @@ export function packageCallBodies(argv: readonly LiteralShellArgument[]): Litera
   return [];
 }
 
+/** Programs whose own argument language starts another program. */
+export const LANGUAGE_PROGRAMS: ReadonlySet<string> = new Set(["sed", "sqlite3"]);
+
 /** Select executable literal bodies from parser-owned argv; this never evaluates or tokenizes source. */
 export function literalShellBodies(
   argv: readonly LiteralShellArgument[], dialect: "bash" | "posix" | "powershell", raw?: readonly string[], stdin?: string,
@@ -96,7 +99,7 @@ export function literalShellBodies(
       }
     }
   }
-  if (["sed", "sqlite3"].includes(name)) {
+  if (LANGUAGE_PROGRAMS.has(name)) {
     const values = strings(argv);
     if (values) {
       const slots = name === "sed" ? classifySedArgumentSlots(values) : classifySqliteArgumentSlots(values);

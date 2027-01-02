@@ -3,7 +3,7 @@ import { trackPermissionEvents } from "../../__tests__/support/permission-events
 // AVE_HOME points at a temporary directory; every real loopback listener is closed after each test.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { answeringRequestAndWait } from "../../__tests__/support/answering-approval-gate.js";
-import { existsSync, mkdtempSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { Server } from "node:net";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -529,6 +529,25 @@ describe("local-api-server", () => {
   });
 
   describe("stop", () => {
+    it("replaces damaged discovery on start and stop without backing up either bearer", async () => {
+      const directory = join(home, LOCAL_API_FEATURE);
+      const path = join(directory, LOCAL_API_INFO_FILE);
+      mkdirSync(directory, { recursive: true });
+      writeFileSync(path, '{"secret":"stale-bearer"', { mode: 0o600 });
+      process.env.AVE_LOCAL_API = "1";
+      await maybeStartLocalApiServer({ services: makeServices({}), ...START_ARGS });
+      const live = readInfo(home);
+      expect(live.port).toBeGreaterThan(0);
+      expect(live.secret).not.toBe("stale-bearer");
+      expect(readdirSync(directory)).toEqual([LOCAL_API_INFO_FILE]);
+
+      writeFileSync(path, JSON.stringify(live).slice(0, -1));
+      await stopLocalApiServer();
+
+      expect(readInfo(home)).toEqual({ port: 0, secret: "", pid: 0 });
+      expect(readdirSync(directory)).toEqual([LOCAL_API_INFO_FILE]);
+    });
+
     it("stop refuses further connections and tombstones the discovery file", async () => {
       process.env.AVE_LOCAL_API = "1";
       const result = await maybeStartLocalApiServer({ services: makeServices({}), ...START_ARGS });

@@ -39,7 +39,7 @@ describe("toRelativePath", () => {
 describe("statusTone", () => {
   it("draws running in the neutral working tone, never warning; only an error takes a status colour", () => {
     expect(statusTone("running")).toBe("text-muted-foreground");
-    expect(statusTone("error")).toBe("text-destructive");
+    expect(statusTone("error")).toBe("ave-mark-destructive");
     for (const status of ["running", "idle", "done", undefined] as const) {
       expect(statusTone(status as Parameters<typeof statusTone>[0])).not.toMatch(/warning|signal/);
     }

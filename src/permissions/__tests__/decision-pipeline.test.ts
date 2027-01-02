@@ -1,8 +1,10 @@
 // Golden expectations transcribed from docs/architecture/permission-decision-tree.md.
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { MODES, QUESTION_MODE_CELLS as QUESTION } from "./fixtures/mode-matrix.js";
 import {
   decidePermission,
+  policyEvidence,
   NO_APPROVER_MESSAGE,
   type PermissionDecisionRequest,
   type PermissionFloorCode,
@@ -49,6 +51,17 @@ const ACTION_ROWS: readonly ActionRow[] = [
 function request(evidence: Partial<PermissionDecisionRequest> = {}): PermissionDecisionRequest {
   return { tool: READ, mode: "strict", headless: false, ...evidence };
 }
+
+it("serializes the same evidence the Windows policy parser checks in Rust", () => {
+  const evidence = request({
+    tool: { name: "web_fetch", source: "builtin", kind: "network" },
+    mode: "auto", reviewer: { status: "success", level: "medium" },
+  });
+  const fixture = new URL("../../../native/ave-core/tests/policy-evidence.json", import.meta.url);
+  const expected = JSON.parse(readFileSync(fixture, "utf8"));
+  expect(JSON.parse(policyEvidence(evidence))).toStrictEqual(expected);
+  expect(JSON.parse(policyEvidence(evidence, true))).toStrictEqual({ ...expected, projections: true });
+});
 
 describe("Windows Git Bash host decisions", () => {
   const saved = { gitBashHostRule: "GitBashPrefix(git status)" };

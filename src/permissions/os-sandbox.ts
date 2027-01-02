@@ -698,12 +698,16 @@ export function isShellSandboxActive(): boolean {
   return process.platform === "win32" && active && isShellSandboxRequestedAtBoot();
 }
 
-/** What the gate answers a waiting start now, with no consent: a backend that became ready after boot confines it. */
+/**
+ * What the gate answers a waiting start now, with no consent: a backend that became ready after boot confines it.
+ * The gate still refuses an ordinary spawn then; the retry takes the container entry, and the gate decides again there.
+ */
 export function probeExtensionStart(holder?: "worker"): ExtensionStartRecheck {
   try {
     assertExtensionStartAllowed(holder === undefined ? undefined : { holder });
     return "confined";
   } catch (error) {
+    if (error instanceof MxcNativeEntryRequiredError) return "confined";
     return isExtensionStartConsentRequired(error) ? error.unconfinedCause : "refused";
   }
 }

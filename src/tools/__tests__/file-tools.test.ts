@@ -23,6 +23,7 @@ import crypto, { randomUUID } from "node:crypto";
 import { syncBuiltinESMExports } from "node:module";
 import { homedir, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { extractTargetFilePaths } from "../pipeline/path-extraction.js";
 
 import { configureHostResources } from "../../main/host-resources.js";
 import * as heldFiles from "../../main/browser/browser-download-files.js";
@@ -970,6 +971,22 @@ describe("file native tools", () => {
     });
     expect(() => new ApplyPatchTool().approvalMemoryScope({ patch: "invalid" }, { cwd: workDir })).toThrow("invalid patch");
     expect(() => new ApplyPatchTool().approvalMemoryScope({ patch: "*** Begin Patch\n*** End Patch" }, { cwd: workDir })).toThrow("the patch names no files");
+  });
+
+  // The approval card tells which side of a move lies outside the project by comparing the path the host asks about with the
+  // move's own source and destination. Both are resolved here on the host; the two resolutions must give one spelling.
+  it.each([
+    ["relative", "src/a.ts", "out/b.ts"],
+    ["above the folder", "../elsewhere/a.ts", "./b.ts"],
+    ["home", "~/notes/a.md", "~/b.md"],
+    ["absolute", join(tmpdir(), "outside", "a.ts"), join(homedir(), "b.ts")],
+  ])("a move's asked paths and its remembered source and destination are spelled alike: %s", (_name, sourcePath, destinationPath) => {
+    const tool = new MoveFileTool();
+    const input = { sourcePath, destinationPath };
+    const scope = tool.approvalMemoryScope(input, { cwd: workDir });
+    expect(scope.kind).toBe("transfer");
+    expect(extractTargetFilePaths(tool, input, workDir)).toEqual(
+      scope.kind === "transfer" ? [scope.sourcePath, scope.destinationPath] : []);
   });
 
   it("write-capable approval cache keys require explicit cwd", () => {

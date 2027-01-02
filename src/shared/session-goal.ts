@@ -3,11 +3,16 @@ import { isRecord } from "./is-record.js";
 
 const SESSION_GOAL_STATUSES = ["running", "paused", "complete"] as const;
 
+/** Why Ave itself paused the goal. A pause by the person or the model has none. */
+const SESSION_GOAL_PAUSE_REASONS = ["error", "usage-limit", "no-progress"] as const;
+export type SessionGoalPauseReason = (typeof SESSION_GOAL_PAUSE_REASONS)[number];
+
 type SessionGoalStatus = (typeof SESSION_GOAL_STATUSES)[number];
 
 export interface SessionGoal {
   text: string;
   status: SessionGoalStatus;
+  pausedBecause?: SessionGoalPauseReason;
   round: number;
   /** Revival budget. Raised when the user chooses to continue past it. */
   ceiling: number;
@@ -39,6 +44,7 @@ export function isSessionGoal(value: unknown): value is SessionGoal {
     && typeof value.text === "string"
     && value.text.length > 0
     && isSessionGoalStatus(value.status)
+    && (value.pausedBecause === undefined || (SESSION_GOAL_PAUSE_REASONS as readonly unknown[]).includes(value.pausedBecause))
     && isCount(value.round)
     && isCount(value.ceiling)
     && value.ceiling > 0

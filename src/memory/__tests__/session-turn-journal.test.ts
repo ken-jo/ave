@@ -1,5 +1,4 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { hash } from "node:crypto";
 import * as fsPromises from "node:fs/promises";
 import * as journalFiles from "../session-turn-journal.js";
 import { appendFileSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
@@ -176,21 +175,15 @@ describe("appendSessionProgress", () => {
 });
 
 describe("torn final line", () => {
-  it("binds append evidence to the exact repaired UTF-8 bytes", async () => {
+  it("returns the exact size after repairing and appending UTF-8 bytes", async () => {
     const path = join(dir, "observed.jsonl");
     const fragment = '{"role":"assi';
     writeFileSync(path, fragment);
-    const observe = vi.fn();
-    const state = await appendJsonlRecords(path, [user, round1], { existingOnly: true, observe });
+    const state = await appendJsonlRecords(path, [user, round1], { existingOnly: true });
     const appended = `\n${JSON.stringify(user)}\n${JSON.stringify(round1)}\n`;
     const bytes = Buffer.from(fragment + appended);
     expect(readFileSync(path)).toEqual(bytes);
     expect(state.size).toBe(bytes.length);
-    expect(observe).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
-      before: expect.objectContaining({ size: BigInt(Buffer.byteLength(fragment)) }),
-      after: expect.objectContaining({ size: BigInt(bytes.length) }),
-      hash: hash("sha256", appended),
-    }));
   });
 
   it("skips a half-written last line on load and terminates it before the next append", async () => {

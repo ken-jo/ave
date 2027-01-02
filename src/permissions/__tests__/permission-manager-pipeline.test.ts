@@ -221,7 +221,7 @@ describe("permission manager pipeline integration", () => {
     for (let index = 0; index < 3; index += 1) manager.getJudgeBreaker().record(sessionId, "ask", `block-${index}`);
   }
 
-  it.each(["allow", "owner-lost", "invalid", "mode", "pause", "cancel", "replaced"] as const)(
+  it.each(["allow", "owner-lost", "invalid", "format", "mode", "pause", "cancel", "replaced"] as const)(
     "consumes one issued review, never replaying the selected owner (%s)", async (scenario) => {
       manager.setMode("auto");
       const sessionId = "private-session";
@@ -236,6 +236,7 @@ describe("permission manager pipeline integration", () => {
       const decide = vi.spyOn(owner, "decidePolicy").mockImplementation(async () => {
         if (scenario === "owner-lost") throw new Error("unavailable");
         if (scenario === "invalid") return "unrecognized";
+        if (scenario === "format") return "invalid-evidence";
         return "reviewer-allow,remembered-approval,manual-rerun,network-approval,reviewer-allow";
       });
       const inFlight = manager.resolveReviewedPermission(pending, review, { signal: controller.signal });
@@ -260,7 +261,9 @@ describe("permission manager pipeline integration", () => {
         expect(manager.recheckPermission(current).decision).toBe("deny");
         expect(decide).toHaveBeenCalledTimes(1);
       } else {
-        expect(result).toMatchObject({ decision: "deny", reasonCode: scenario === "invalid" || scenario === "owner-lost" ? "policy-unavailable" : "policy-changed" });
+        const unavailable = scenario === "invalid" || scenario === "owner-lost" || scenario === "format";
+        expect(result).toMatchObject({ decision: "deny", reasonCode: unavailable ? "policy-unavailable" : "policy-changed" });
+        if (scenario === "format") expect(result.reason).toContain("permission request format");
         expect(manager.recheckPermission(result).decision).toBe("deny");
       }
     });
@@ -708,6 +711,14 @@ describe("permission manager pipeline integration", () => {
     expect(result.pipelineRequest?.exfiltration?.reason).toMatch(/exfiltration signal/);
     expect(result.pipelineRequest?.floor).toBeUndefined();
     expect(result.pipelineRequest?.tool.source).toBe("plugin");
+  });
+
+  it("does not read a line of many thousand characters, and asks or refuses instead", () => {
+    manager.setMode("allow");
+    const command = `${`sh -c '"$@"' `.repeat(3_500)}npm test`;
+    const answer = (surface: object) => manager.checkDetailed("bash", "builtin", "shell", undefined, { ruleSubject: { kind: "shell", dialect: "bash", command, cwd: directory }, invocationCwd: directory, shellExecution: { runsSandboxed: true }, ...surface });
+    expect(answer({})).toMatchObject({ decision: "ask", reasonCode: "shell-analysis-limit" });
+    expect(answer({ approvalSurface: "unavailable" })).toMatchObject({ decision: "deny" });
   });
 
   // Owner decision 2027-01-02: "모드의 연결 규칙대로", for one curl or wget that sends ordinary project files it names.

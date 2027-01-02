@@ -49,7 +49,6 @@ export function SuggestedTasksPanel({ onChoose }: SuggestedTasksPanelProps) {
             type="button"
             variant="ghost"
             size="sm"
-            className="h-6 px-2 text-micro"
             onClick={reload}
             data-testid="suggested-tasks-retry"
           >

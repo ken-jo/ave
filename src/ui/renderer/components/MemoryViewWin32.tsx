@@ -202,7 +202,7 @@ function MemoryBuildScope(props: ViewProps & { scope?: MemoryMapScope }) {
       </div>}
     </div>
     {tab !== 'manage' && refusals.map(({ id }) => <div key={id} className="flex flex-wrap items-center gap-2">
-      <p role="alert" className="text-micro text-destructive">{t('memoryMap.error.build-exit-unconfirmed')}{refusals.length > 1 && <> <code>{id}</code></>}</p>
+      <p role="alert" className="text-micro ave-mark-destructive">{t('memoryMap.error.build-exit-unconfirmed')}{refusals.length > 1 && <> <code>{id}</code></>}</p>
       <Button size="sm" variant="outline" disabled={cancelPending.has(id)} onClick={() => void handleCancel(id)}>{t('memoryMap.retryCancel')}</Button>
     </div>)}
     {tab !== 'manage' && <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-lg border @[640px]:flex-row">
@@ -232,7 +232,7 @@ function MemoryBuildScope(props: ViewProps & { scope?: MemoryMapScope }) {
         </> : <div className="space-y-3 p-6" role="status">
           {error !== 'local-inference-disabled' && <p className="text-body-sm">{t(state === 'unavailable' && error ? MEMORY_MAP_ERROR_KEYS[error]
             : state === 'empty' && snapshot?.status === 'ready' ? 'memoryMap.noMemories' : `memoryMap.state.${state}`)}</p>}
-          {error && state === 'failed' && <p role="alert" className="text-micro text-destructive">{t(MEMORY_MAP_ERROR_KEYS[error])}</p>}
+          {error && state === 'failed' && <p role="alert" className="text-micro ave-mark-destructive">{t(MEMORY_MAP_ERROR_KEYS[error])}</p>}
           {(state === 'unconfigured' || state === 'unavailable') && <Button size="sm" onClick={onOpenEmbeddingSettings}>{t('memoryMap.openSettings')}</Button>}
           {activeId && <><p className="text-micro">{shownProgress ? t(`memoryMap.phase.${shownProgress.phase}`, { completed: shownProgress.completed, total: shownProgress.total }) : snapshot?.status === 'building' ? t('memoryMap.phase.embedding', { completed: snapshot.coverage.embedded, total: snapshot.coverage.eligible }) : t('memoryMap.preparing')}</p>{shownProgress && <Progress aria-label={t('memoryMap.state.building')} value={shownProgress.completed} max={Math.max(1, shownProgress.total)} />}<Button size="sm" variant="outline" disabled={cancelPending.has(activeId)} onClick={() => void handleCancel(activeId)}>{t('memoryMap.cancelBuild')}</Button></>}
           {['failed', 'stale', 'empty'].includes(state) && <Button size="sm" disabled={disableBuild} onClick={() => void handleBuild()}>{t(state === 'failed' ? 'memoryMap.retry' : 'memoryMap.rebuild')}</Button>}

@@ -25,6 +25,10 @@ import { isRecord } from "../shared/is-record.js";
 
 const MAILBOX_FILE = "agent-mailbox.json";
 const MAILBOX_VERSION = 1 as const;
+const mailboxStorage = {
+  policy: "preserve",
+  validate: (raw: unknown) => !normalizeMailbox(raw).requiresCleanup,
+} as const;
 
 interface A2ATreeCounter {
   originSessionId: string;
@@ -226,6 +230,9 @@ function normalizeMailbox(raw: unknown): {
   diagnostics: A2AAgentMailboxDiagnostic[];
   requiresCleanup: boolean;
 } {
+  if (isRecord(raw) && raw.version !== undefined && raw.version !== MAILBOX_VERSION) {
+    throw new Error("agent-mailbox-unsupported-version");
+  }
   if (
     !isRecord(raw)
     || raw.version !== MAILBOX_VERSION
@@ -315,14 +322,14 @@ export class A2AAgentMessageMailbox {
     if (this.statePromise) return this.statePromise;
     this.diagnosticsReported = false;
     const promise = this.namespace
-      .readJson<unknown>(MAILBOX_FILE, { version: MAILBOX_VERSION, entries: [], trees: [] })
+      .readJson<unknown>(MAILBOX_FILE, { version: MAILBOX_VERSION, entries: [], trees: [] }, mailboxStorage)
       .then(async (raw) => {
         const normalized = normalizeMailbox(raw);
         if (!normalized.requiresCleanup) {
           return { ...normalized, cleanupFailed: false };
         }
         try {
-          await this.namespace.writeJson(MAILBOX_FILE, normalized.state);
+          await this.namespace.writeJson(MAILBOX_FILE, normalized.state, mailboxStorage);
           return { ...normalized, cleanupFailed: false };
         } catch {
           return { ...normalized, cleanupFailed: true };
@@ -351,7 +358,7 @@ export class A2AAgentMessageMailbox {
       const draft = { ...loaded.state, trees: loaded.state.trees.map((tree) => ({ ...tree })) };
       const { value, changed } = await operation(draft);
       if (changed) {
-        await this.namespace.writeJson(MAILBOX_FILE, draft);
+        await this.namespace.writeJson(MAILBOX_FILE, draft, mailboxStorage);
         this.statePromise = Promise.resolve({
           state: draft,
           diagnostics: loaded.diagnostics,

@@ -51,6 +51,7 @@ interface ConversationToolStartOwnerDetail {
 interface ConversationToolEndOwnerDetail {
   readonly result: string;
   readonly hostDenialReason?: NonNullable<ToolCallMeta["hostDenialReason"]>;
+  readonly refusalNotice?: string;
   readonly executionPlan?: HostShellExecutionPlanAuditProjection;
   readonly uiPayload?: McpUiPayload;
   readonly browserPreview?: BrowserPreviewImage;

@@ -183,7 +183,7 @@ function TokenCostBadgeImpl({
           }
         >
           {showCostMode ? (
-            <span className="text-success">≈ {formatCost(cost!)}</span>
+            <span className="ave-mark-success">≈ {formatCost(cost!)}</span>
           ) : (
             <>
               <span>🪙 {t("tokenCostBadge.tokenCount", { count: formatTokens(headlineTokens) })}</span>
@@ -201,13 +201,13 @@ function TokenCostBadgeImpl({
             <span>{formatTokensExact(freshInputTokens)}</span>
           </div>
           {cacheReadTokens > 0 && (
-            <div className="flex justify-between gap-3 text-success">
+            <div className="flex justify-between gap-3 ave-mark-success">
               <span>{t("tokenCostBadge.cacheReadLabel")}</span>
               <span>{formatTokensExact(cacheReadTokens)}</span>
             </div>
           )}
           {cacheWriteTokens > 0 && (
-            <div className="flex justify-between gap-3 text-warning">
+            <div className="flex justify-between gap-3 ave-mark-warning">
               <span>{t("tokenCostBadge.cacheWriteLabel")}</span>
               <span>{formatTokensExact(cacheWriteTokens)}</span>
             </div>
@@ -227,7 +227,7 @@ function TokenCostBadgeImpl({
             <span>{formatTokensExact(tokensIn)}</span>
           </div>
           {cost !== null && (
-            <div className="flex justify-between gap-3 font-semibold text-success pt-0.5 border-t border-border/(--opacity-medium)">
+            <div className="flex justify-between gap-3 font-semibold ave-mark-success pt-0.5 border-t border-border/(--opacity-medium)">
               <span>{t("tokenCostBadge.estimatedCostLabel")}</span>
               <span>{formatCost(cost)}</span>
             </div>

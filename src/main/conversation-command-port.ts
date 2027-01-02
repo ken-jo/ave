@@ -20,6 +20,7 @@ import type {
   TailnetPairingShareBinding,
 } from "../shared/chat-origin.js";
 import { UUID_PATTERN } from "../shared/uuid.js";
+import { stopTurnAndGoal } from "./session-goal-store.js";
 import { remoteControllerAuthorityFor } from "./remote-controller-authority.js";
 
 function isPlatformBridgeActorOptions(
@@ -248,11 +249,12 @@ export function createConversationCommandPort(
         if (ownerKey === undefined || !isPublicTurnId(command.turnId)) {
           return Promise.resolve({ ok: false, error: "turn-not-found" });
         }
-        return Promise.resolve(
-          runtime.turns.cancelOwned(ownerKey, command.turnId) === "cancel-requested"
-            ? { ok: true, cancelled: true }
-            : { ok: false, error: "turn-not-found" },
-        );
+        return stopTurnAndGoal(
+          deps.sessionGoalStore,
+          deps.conversationLoop.getSessionId(),
+          runtime.activity,
+          () => runtime.turns.cancelOwned(ownerKey, command.turnId) === "cancel-requested",
+        ).then((stopped) => stopped ? { ok: true, cancelled: true } : { ok: false, error: "turn-not-found" });
       }
     }
   };

@@ -73,13 +73,14 @@ SLASH_RE="(${INSTALL_PREFIX_RE}|(/Users/|/home/|[A-Za-z]:[\\\\/]{1,2}[Uu]sers[\\
 DASH_RE='-Users-[A-Za-z0-9_.]+'
 
 is_allowed() {
-  local candidate
-  candidate=$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')
-  local allowed
+  local allowed found=1
+  # Shell builtins only, here and in the loop below: a process per hit took minutes on Windows.
+  shopt -s nocasematch
   for allowed in "${ALLOWED_ACCOUNTS[@]}"; do
-    [ "$candidate" = "$allowed" ] && return 0
+    if [[ "$1" == "$allowed" ]]; then found=0; break; fi
   done
-  return 1
+  shopt -u nocasematch
+  return "$found"
 }
 
 # scan <repo-root> — prints every violation, returns 0 clean / 1 dirty / 2 abort.
@@ -97,15 +98,13 @@ scan() {
     return 2
   fi
 
-  local hits status violations=0 file line rest name pattern strip
+  local hits status violations=0 file line rest name pattern install_at_start="^${INSTALL_PREFIX_RE}"
   # The two spellings are scanned separately because they end at different
   # separators. Folding them into one alternation and stripping at "any
   # separator" truncates a hyphenated placeholder — `sensitive-project` reads
   # as `project`, `outside-home` as `home` — and the gate then fails on names
   # its own allow-list contains.
   for pattern in "$SLASH_RE" "$DASH_RE"; do
-    if [ "$pattern" = "$DASH_RE" ]; then strip='s|.*-||'; else strip='s|.*[\\/]||'; fi
-
     # One `git grep` over the whole index rather than a `grep` per file: the
     # per-file loop spawned two processes for every tracked file and took a
     # minute on this repository, which is long enough that someone eventually
@@ -140,11 +139,11 @@ scan() {
       # A binary's bytes are not searched; its *name* is what the sibling job
       # reads. Filtering here rather than in the pathspec keeps the skip rule
       # in one regex instead of splitting it across two syntaxes.
-      printf '%s\n' "$file" | grep -qE -e "$BINARY_FILE_RE" && continue
-      if [ "$pattern" = "$SLASH_RE" ] && printf '%s\n' "$rest" | grep -qE -e "^${INSTALL_PREFIX_RE}"; then
+      [[ "$file" =~ $BINARY_FILE_RE ]] && continue
+      if [ "$pattern" = "$SLASH_RE" ] && [[ "$rest" =~ $install_at_start ]]; then
         continue
       fi
-      name=$(printf '%s' "$rest" | sed -E "$strip")
+      if [ "$pattern" = "$DASH_RE" ]; then name="${rest##*-}"; else name="${rest##*[\\/]}"; fi
       [ -z "$name" ] && continue
       if ! is_allowed "$name"; then
         echo "::error file=$file,line=$line::personal account name in an absolute home path"

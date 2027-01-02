@@ -273,7 +273,9 @@ function lowerCommandNode(node: ShellSyntaxNode, source: ShellSource): ShellStat
       lowerTest(child(node, "X"));
       return { kind: "command", source: location, words, assignments: [], assignmentScope: "current", redirects: [], testForm: "double-bracket" };
     }
-    case "TimeClause": return lowerStatement(child(node, "Stmt"), source);
+    // A lone `time` has no statement behind it and only prints.
+    case "TimeClause": return node.Stmt ? lowerStatement(child(node, "Stmt"), source)
+      : { kind: "command", source: location, words: [literalWord("time", location)], assignments: [], assignmentScope: "current", redirects: [] };
     default: return unsupported(node, source);
   }
 }

@@ -450,6 +450,9 @@ export async function initSandboxGate(
         if (!windowsInputs.isLauncherCurrent()) windowsExtensionMxc = { state: "unavailable", reason: "request-rejected" };
         else if (mxc.state === "unavailable" && sharedLoss && windowsExtensionMxc?.state === "available") {
           windowsExtensionMxc = { state: "unavailable", reason: mxc.reason };
+        } else if (mxc.state === "available" && windowsExtensionMxc?.state === "unavailable" && windowsExtensionMxc.reason === "readiness-deadline") {
+          // The check passed after its deadline: starts from here on take the container, running ones keep their start.
+          windowsExtensionMxc = { state: "available" };
         }
         const { started, failed } = windowsRoute;
         if (failed || started === "none") return;

@@ -37,7 +37,7 @@ import { isRunStageSession, requireRunGrantKey, runGrantKeyOfSession, runSession
 import { JudgeContractError, JudgeFailure, isSameOrStricter, type JudgeLane, type JudgeRequest } from "./judge/judge-contract.js";
 import { resolveJudge, type JudgeEngineDeps, type JudgeGate, type JudgeOutcome } from "./judge/judge-engine.js";
 import { DEFAULT_JUDGE_SETTINGS, type JudgeBreakerSettings } from "./judge/judge-settings.js";
-import { dirname, normalize, resolve } from "node:path";
+import { basename, dirname, normalize, resolve } from "node:path";
 import { AGENTS_DOC_NAME, aveHome } from "../shared/ave-home.js";
 import { exactCanonicalStringify } from "../shared/exact-json.js";
 import { spendStandingAnswer, type StandingAnswer } from "./pending-answer-policy.js";
@@ -127,6 +127,7 @@ import { isSensitivePath,
   type PermissionPathEvidence,
   canonicalizePathForMatch,
   caseFoldForMatch,
+  keepSecretNames,
   protectedControlEntryFor,
 } from "./sensitive-paths.js";
 import { validateSandboxPath } from "../sandbox/path-validator.js";
@@ -775,6 +776,8 @@ export class PermissionManager {
   private readonly unpersistedRestrictions: PermissionRule[] = [];
   // Unread deny rules fail admission closed for every tool category.
   private rulesLoadError: PermissionRulesFileCorruptError | undefined;
+  // The file could not be read at start, so its saved mode is still to come. A mode chosen meanwhile wins.
+  private savedModeUnread = false;
   private readonly projectRuleScopes: ProjectRuleScopes;
   private mode: ExecutionMode = "strict";
   // "Allow always" grants keyed by pattern → highest granted {@link GrantTier}. Was a flat `Set<string>` (category-blind). The Map structurally enforces the "1 grant, highest tier" invariant so a re-grant can only widen coverage (monotone), never desynchronize.
@@ -976,6 +979,7 @@ export class PermissionManager {
     sensitiveHit: { filePath: string; pattern: string } | null;
     outOfAllowed: { filePath: string; canonicalPath: string } | null;
     readOutsideScope: { filePath: string; canonicalPath: string } | null;
+    outsidePaths: readonly string[];
   } {
     return withLocalityDecision(() => {
       let sensitiveHit: { filePath: string; pattern: string } | null = null;
@@ -992,11 +996,16 @@ export class PermissionManager {
       };
       let outOfAllowed: { filePath: string; canonicalPath: string } | null = null;
       let readOutsideScope: { filePath: string; canonicalPath: string } | null = null;
+      // Every target outside, in order. The first one decides, as before; the rest is display data for the approval card's sentence.
+      const outsidePaths: string[] = [];
       for (const target of args.canonicalTargets) {
         if (args.folderOnly ? !isPathAllowed(target.canonicalPath, scope) : !isPathAllowedForEffect(target.canonicalPath, scope, args.effect)) {
-          outOfAllowed = { filePath: target.filePath, canonicalPath: target.canonicalPath };
-          break;
+          outOfAllowed ??= { filePath: target.filePath, canonicalPath: target.canonicalPath };
+          outsidePaths.push(target.filePath);
+          continue;
         }
+        // Past the first outside target nothing more is judged for the audit fact below, as when the walk ended there.
+        if (outOfAllowed !== null) continue;
         // The same target asked as a write. When the two answers differ, the directory list did refuse this path and only the read/write asymmetry admitted it — which is the fact the audit row records.
         if (
           readOutsideScope === null &&
@@ -1006,7 +1015,7 @@ export class PermissionManager {
           readOutsideScope = { filePath: target.filePath, canonicalPath: target.canonicalPath };
         }
       }
-      return { sensitiveHit, outOfAllowed, readOutsideScope };
+      return { sensitiveHit, outOfAllowed, readOutsideScope, outsidePaths };
     });
   }
 
@@ -1091,6 +1100,7 @@ export class PermissionManager {
   // Settings
 
   setMode(mode: ExecutionMode): void {
+    this.savedModeUnread = false;
     if (this.mode === mode) return;
     this.modeGeneration += 1;
     this.mode = mode;
@@ -1569,6 +1579,8 @@ export class PermissionManager {
 
   // load a project's rule file before a synchronous decision names it in `context.projectRulesCwd`. Idempotent; a corrupt file is recorded and every decision for that project fails closed to an ask.
   async ensureProjectRulesLoaded(projectCwd: string): Promise<void> {
+    // Unread user rules refuse every call, so each call looks again: the next good read, or the file's removal, ends the refusal.
+    if (this.rulesLoadError) await this.refreshUserRulesIfChanged();
     await this.projectRuleScopes.ensureLoaded(projectCwd);
   }
 
@@ -1751,6 +1763,13 @@ export class PermissionManager {
     return { rules, errors };
   }
 
+  /** For a person: whose rules cannot be read, and the place that ends the refusals. */
+  unreadableRulesNotice(projectCwd?: string): string | undefined {
+    if (this.rulesLoadError) return t("be_permissionRules.userUnreadable");
+    const state = projectCwd === undefined ? undefined : this.projectRuleScopes.stateFor(projectCwd);
+    return state?.ok === false ? t("be_permissionRules.projectUnreadable", { project: basename(state.projectRoot) }) : undefined;
+  }
+
   // the user-global Store A load error, if permissions.json is corrupt.
   getRulesLoadError(): string | undefined {
     return this.rulesLoadError?.message;
@@ -1850,6 +1869,7 @@ export class PermissionManager {
       // Boot continues so the user can fix the policy; admission denies until the unread rules can be loaded.
       console.error(`[permission] ${error.message}`);
       this.rulesLoadError = error;
+      this.savedModeUnread = true;
       this.policyGeneration += 1;
       return;
     }
@@ -1884,7 +1904,7 @@ export class PermissionManager {
     await this.userRulesRefresh;
   }
 
-  // The mode is not reloaded: a session-scoped mode deliberately differs from the file, and durable changes write both.
+  // The mode is not reloaded once it was read: a session-scoped mode deliberately differs from the file, and durable changes write both.
   private async reloadUserRules(): Promise<void> {
     const policyVersion = capturePersistedPolicyVersion(this.permissionsFilePath, { withheld: true });
     let file: Awaited<ReturnType<typeof readPermissionsFile>>;
@@ -1901,6 +1921,8 @@ export class PermissionManager {
     this.rules = this.baseRules.map((rule) => ({ ...rule }));
     this.alwaysAllowed.clear();
     if (file) this.mergeFileRules(file);
+    if (this.savedModeUnread && file?.mode) this.setMode(file.mode);
+    this.savedModeUnread = false;
     for (const rule of this.unpersistedRestrictions) {
       if (!this.rules.some((r) => sameRule(r, rule) && !r.source)) this.rules.unshift({ ...rule });
     }
@@ -2283,7 +2305,11 @@ export class PermissionManager {
     try {
       const prepared = stage?.pipelineRequest ?? this.preparePipeline(evidence, issued.hostTerminalContext).request;
       const facts = policyEvidence(prepared, true);
-      const codes = (await owner.decidePolicy(facts)).split(",");
+      const reply = await owner.decidePolicy(facts);
+      if (reply === "invalid-evidence") {
+        return refuse({ code: "policy-unavailable", reason: "The Windows core rejected the permission request format. Check that Ave and its core are from the same build. Nothing ran." });
+      }
+      const codes = reply.split(",");
       if (codes.length !== 5) throw new Error("Missing core policy projections");
       const [code, remembered, manual, effect, attended] = codes as [string, string, string, string, string];
 
@@ -2656,7 +2682,10 @@ export class PermissionManager {
     let headlessEditTargetEligible = (headlessProjectEdit || scheduleFiles !== undefined) && !!context.paths?.length &&
       (context.fileWritePolicy?.insideProject === true || context.fileWritePolicy?.destinationInsideProject === true);
     let insideGrantScope = insideRuleProject !== undefined;
-    const fileTouches = (context.paths ?? []).map((path) => ({ path, evidence: withoutOwnStageFloor(evidenceForPath(path), path.runtimePath) }));
+    const fileTouches = (context.paths ?? []).map((path) => ({ path, evidence: { ...withoutOwnStageFloor(evidenceForPath(path), path.runtimePath), ...(path.newName === undefined ? {} : { renamed: true as const }) } }));
+    for (const { path, evidence } of fileTouches) if (path.newName !== undefined) {
+      keepSecretNames([evidence], fileTouches.filter((other) => other.path.lexical === path.newName).map((other) => other.evidence));
+    }
     noteTouches(judgeTouches(fileTouches.map(({ evidence }) => evidence), { escapeReason: "The target escapes the project boundary." }));
     for (const { path, evidence } of fileTouches) {
       if (headlessEditTargetEligible) {
@@ -3035,12 +3064,13 @@ export class PermissionManager {
     const staysInProject = (plan = workPlan) => context.invocationCwd !== undefined && conversationCwd !== undefined && plan !== undefined && inProject !== undefined &&
       (plan === powerShellPaths?.code ? powerShellPaths?.commandPaths : (shellPaths ?? powerShellPaths)?.paths)?.every(path => isPlainProjectPath(path, inProject)) === true &&
       workStaysInProject(plan, conversationCwd, context.invocationCwd, workDialect);
-    const confinedRootCommand = nativeShell && !turnPolicy?.unattendedStage && !isStagedTurnSource(overlayTriggerOrigin) &&
-      context.sessionId !== undefined && approvalConversationRoot(context.sessionId) === context.sessionId &&
-      context.nativeToolLaunch && isConfinedHostShellExecution(hostPlan, context.disposableSubstrate) &&
+    const confinedCommand = nativeShell && !turnPolicy?.unattendedStage && !isStagedTurnSource(overlayTriggerOrigin) &&
+      context.sessionId !== undefined && context.nativeToolLaunch && isConfinedHostShellExecution(hostPlan, context.disposableSubstrate) &&
       shellExecution.runsSandboxed && !context.shellEscalated && !context.outsideDirectory && command !== undefined && subject?.command === command && floor === undefined;
-    const isolatedRootCommand = confinedRootCommand &&
+    const confinedRootCommand = confinedCommand && context.sessionId !== undefined && approvalConversationRoot(context.sessionId) === context.sessionId;
+    const isolatedCommand = confinedCommand &&
       (context.trustOrigin === "file-content" ? keepsIsolatedCommands(context.content, context.start, this.modeFor(context) === "allow") : context.trustOrigin !== undefined && isUntaintedToolTrustOrigin(context.trustOrigin));
+    const isolatedRootCommand = isolatedCommand && confinedRootCommand;
     // Owner decision 2026-12-31: "명령줄에서 허용으로 실행한 작업은 앞에 사람이 없어도 격리된 명령을 묻지 않고 실행한다." The answer is the one Allow mode gives
     // with a person there. What a text hides is held by the isolation, as in a script file; what it names is judged here and by the floors above.
     const shellRestricted = ruleScopes.flat().some(rule => rule.action !== "allow" && /^(?:Bash|PowerShell)\(/u.test(rule.pattern));
@@ -3059,7 +3089,8 @@ export class PermissionManager {
       // On Windows a path such as `/etc/passwd` has no place to compare with the project; it is outside in every form of a command.
       shellPaths?.unmappedFile !== true && commandLineTextStaysHere();
     // Isolated project work: unknown programs, and files moved or copied, inside the project (owner decisions 2026-12-25 and 2026-12-31).
-    const containedProjectWork = commandLineWork || isolatedRootCommand && (attendedCommand || literalCommandHere && (isOwnComputerJob(context.remoteControllerAuthority) || isOwnersConnection(context.remoteControllerAuthority))) && !routineTurn && !approvalUnavailable &&
+    // A helper of the person's conversation follows its rules; the helpers of schedules, templates and other computers do not speak for the person.
+    const containedProjectWork = commandLineWork || (isolatedRootCommand || isolatedCommand && context.content?.speaks === "person") && (attendedCommand || literalCommandHere && (isOwnComputerJob(context.remoteControllerAuthority) || isOwnersConnection(context.remoteControllerAuthority))) && !routineTurn && !approvalUnavailable &&
       // With a person here Allow answers project work after content from outside as Default does; the command-line run has its own conditions above.
       (this.modeFor(context) !== "allow" || context.floorSetAside === true && context.start?.commandLineAllow !== true) &&
       workPlan !== undefined &&

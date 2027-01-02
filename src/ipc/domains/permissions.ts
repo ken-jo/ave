@@ -54,6 +54,7 @@ import { approveAveHomeTrustItems, AveHomeTrustReviewError, getAveHomeTrustRevie
 import { approveHomeTrustAndRefreshAgents } from "../../main/seed-ave-home-docs.js";
 import { AveHomeConfigurationNotOwnerError } from "../../shared/ave-home-configuration-access.js";
 import { isDamagedAveHomeInput } from "../../plugins/registry.js";
+import { isDamagedRulesFile } from "../../permissions/rules/rule-files.js";
 import { envForcedValueForSettingsPath, resolveEnvBackedBoolean } from "../../shared/env-backed-settings.js";
 import {
   HOME_FOLDER_REFUSED,
@@ -634,7 +635,7 @@ export function registerPermissionsHandlers(deps: IpcDeps): void {
   }, admitAppWindow);
 
   handleRead(PERMISSIONS.homeTrustReview, async () => {
-    const review = getAveHomeTrustReview(isDamagedAveHomeInput);
+    const review = getAveHomeTrustReview((key, bytes) => isDamagedAveHomeInput(key, bytes) || isDamagedRulesFile(key, bytes));
     if (review === undefined) return null;
     // Report the available isolation independently of what a later extension start is allowed to do.
     const extensionsConfined = getWindowsSandboxSubstrate()?.extensions === "mxc" || detectPluginWorkerSandboxCapability().kind !== "none";
@@ -1029,7 +1030,7 @@ export function registerPermissionsHandlers(deps: IpcDeps): void {
     if (typeof body.sourceId !== "string" || body.sourceId.length === 0 || body.sourceId.length > 512
       || typeof body.fileName !== "string" || body.fileName.length === 0 || body.fileName.length > 255
       || typeof body.expectedSha256 !== "string" || !/^[a-f0-9]{64}$/.test(body.expectedSha256)
-      || (body.action !== "accept" && body.action !== "disable" && body.action !== "trust-project")) {
+      || (body.action !== "accept" && body.action !== "disable" && body.action !== "trust-project" && body.action !== "set-aside")) {
       return { ok: false, error: "invalid-hook-review" };
     }
     if (!deps.scriptHookManager) return { ok: false, error: "hook-review-unavailable" };

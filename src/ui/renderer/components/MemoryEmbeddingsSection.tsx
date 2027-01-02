@@ -245,7 +245,7 @@ export function MemoryEmbeddingsSection({ api, onOpenProviders }: { api: MemoryM
       ? t(MEMORY_MAP_ERROR_KEYS[localRuntimeRefusal])
       : <>{t(status ? `memoryEmbeddings.${status.status}` : "memoryEmbeddings.loading")}{status?.status === "ready" && revision ? ` · ${revision}` : ""}</>}</p>
     {downloading && <div className="space-y-1 text-micro"><Progress aria-label={t("memoryEmbeddings.downloading")} value={status.receivedBytes} max={Math.max(1, status.totalBytes)} /><p>{t("memoryEmbeddings.bytes", { received: status.receivedBytes.toLocaleString(), total: status.totalBytes.toLocaleString() })}</p></div>}
-    {error && <p role="alert" className="text-micro text-destructive">{t(`memoryMap.error.${error}`)}</p>}
+    {error && <p role="alert" className="text-micro ave-mark-destructive">{t(`memoryMap.error.${error}`)}</p>}
     {!localRuntimeRefusal && <p className="text-micro text-muted-foreground">{t("memoryEmbeddings.downloadNotice")}</p>}
     <div className="flex flex-wrap gap-2">
       {downloading ? <Button variant="outline" size="sm" onClick={() => void handleAction("cancel")}>{t("memoryEmbeddings.cancel")}</Button> : <>
