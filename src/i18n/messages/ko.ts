@@ -3137,6 +3137,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "formatIpcError.openFailed": "열기에 실패했습니다.",
   "formatIpcError.checkpointNotFound": "체크포인트를 찾을 수 없습니다.",
   "formatIpcError.sessionMismatch": "세션이 일치하지 않습니다.",
+  "formatIpcError.sessionOwnerUnavailable": "대화 저장소에 연결할 수 없어 메시지를 보내지 못했습니다. Ave를 다시 시작한 뒤 시도해 주세요.",
   "formatIpcError.queueNotEmpty": "이 대화에 대기 중인 메시지가 있습니다.",
   "formatIpcError.streamingActive": "아직 응답을 생성하는 중입니다. 중지하거나 끝날 때까지 기다린 뒤 다시 보내 주세요.",
   "formatIpcError.queueBlocked": "대기열이 처리 중입니다. 잠시 후 다시 시도해 주세요.",

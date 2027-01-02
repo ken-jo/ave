@@ -14,6 +14,8 @@ import type { UserContentPart } from "../../engine/llm/types.js";
 import { suggestedReplySkipReason, type SuggestionModelRoute } from "../../engine/suggested-replies.js";
 import { detectFromStream } from "../../lib/stream-markers.js";
 import { createDlpSafeUuid } from "../../shared/dlp-safe-id.js";
+import { raceWithAbort } from "../../shared/abortable-deadline.js";
+import { restoreWindowsInputOwner, windowsTurnOwnerSignal } from "../../shared/ave-home-configuration-access.js";
 import type { UnattendedTurnAuthority } from "../../shared/authorization-required.js";
 import { parseStagedEnvelope, stagedOriginForInput } from "../../shared/staged-origins.js";
 import {
@@ -146,6 +148,22 @@ export async function runStreamedTurn(
   }
   // Refuse before the input row is announced; ConversationLoop.runTurn refuses again for direct callers.
   if (conversationLoop.holdsDeletedSession?.()) throw new Error("session-changed");
+  // Only wait before binding a new local gesture. Never replay a submitted
+  // command, an interrupted turn, or an unattended or remote authorization.
+  const freshInput = options.inputOrigin === "user-keyboard" && options.keyboard && !options.replay &&
+    !options.resumesInterruptedTurn && !options.hostSubmitted && !options.unattendedAuthority && !options.remoteControllerAuthority;
+  let owner = freshInput ? windowsTurnOwnerSignal() : undefined;
+  if (owner?.aborted) {
+    const epoch = conversationLoop.sessionEpoch;
+    try {
+      owner = await raceWithAbort(restoreWindowsInputOwner(), options.abortSignal);
+    } catch {
+      throw new Error(options.abortSignal?.aborted ? "turn-cancelled-before-start" : "session-owner-unavailable");
+    }
+    if (options.abortSignal?.aborted) throw new Error("turn-cancelled-before-start");
+    if (epoch !== conversationLoop.sessionEpoch || conversationLoop.holdsDeletedSession?.()) throw new Error("session-changed");
+    if (owner.aborted) throw new Error("session-owner-unavailable");
+  }
   const { settingsService } = options;
   const redacted = redactOutgoingContent(settingsService, originalInput, options.attachments);
   const { input, attachments } = redacted;
@@ -192,8 +210,6 @@ export async function runStreamedTurn(
   let pending = replay !== undefined;
   const sessionEpoch = conversationLoop.sessionEpoch;
   const sessionReplaced = () => replay && conversationLoop.sessionEpoch !== sessionEpoch;
-  if (!replay) reportRedactions();
-  send({ kind: "turn.started", ...(replay ? { replayState: "pending" as const } : {}) });
   const refusePendingReplay = () => {
     if (!pending) return {};
     pending = false;
@@ -219,10 +235,24 @@ export async function runStreamedTurn(
       },
     });
   };
-  if (!replay) announce();
+  let streamStarted = false;
+  const beginStream = () => {
+    if (streamStarted) return;
+    streamStarted = true;
+    if (!replay) reportRedactions();
+    send({ kind: "turn.started", ...(replay ? { replayState: "pending" as const } : {}) });
+  };
+  let admitted = false;
+  const start = () => {
+    admitted = true;
+    beginStream();
+    if (!replay) announce();
+  };
+  if (!owner) start();
   const result = await conversationLoop.runTurn(
     input,
     {
+      ...(owner && { onInputAdmitted: start }),
       onReasoningDelta: (text) => send({
         kind: "assistant.reasoning.delta",
         ownerDetail: { text },
@@ -337,6 +367,7 @@ export async function runStreamedTurn(
         });
       },
       onError: (error, systemNotice, classifierCategory, operation) => {
+        beginStream();
         if (operation === "compaction") {
           send({ kind: "compaction.failed" });
           return;
@@ -358,7 +389,10 @@ export async function runStreamedTurn(
         });
       },
       onPermissionModeChanged: (mode) => send({ kind: "permission.mode.changed", mode }),
-      onResumeProgress: (ownerDetail) => send({ kind: "resume.progress", ownerDetail }),
+      onResumeProgress: (ownerDetail) => {
+        beginStream();
+        send({ kind: "resume.progress", ownerDetail });
+      },
       onCompactStarted: ({ triggerSource, estimatedBefore, preflight }) =>
         send({
           kind: "compaction.started",
@@ -425,7 +459,7 @@ export async function runStreamedTurn(
       onGuidanceDropped: (text, reason) => send({ kind: "guidance.dropped", text, reason }),
       onDecision: (decision) => send({ kind: "loop.decision", decision }),
     },
-    options.abortSignal,
+    owner && options.abortSignal ? AbortSignal.any([owner, options.abortSignal]) : owner ?? options.abortSignal,
     {
       ...(options.compactTools ? { compactTools: true } : {}),
       ...(options.maxRounds === undefined ? {} : { maxRounds: options.maxRounds }),
@@ -465,10 +499,12 @@ export async function runStreamedTurn(
       userMessageId,
     },
   ).catch((error: unknown) => {
+    if (!admitted && owner?.aborted) throw new Error("session-owner-unavailable");
     // The invoke reports the exception. Close the replay stream if the loop did not report it.
     if (replay && !turnFailed) send({ kind: "turn.completed", ...refusePendingReplay(), interrupted: true });
     throw error;
   }).finally(reportRedactions);
+  if (!admitted) throw new Error(owner?.aborted ? "session-owner-unavailable" : "turn-cancelled-before-start");
   const userInitiated = userKeyboardIntent !== undefined
     || (inputOrigin === "queue-auto" && options.queueDelivery !== undefined);
   const answerSucceeded = userInitiated && result.stopReason === "end_turn" && result.route !== "command"

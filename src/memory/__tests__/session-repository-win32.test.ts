@@ -10,7 +10,7 @@ import * as windows from "../../main/windows-paths/query-core.js";
 import { setFixtureOwner } from "../../__tests__/support/fixture-owner.js";
 import { createCodeCheckpointEdit, createCodeCheckpointTurn } from "../../__tests__/support/code-checkpoint-turn.js";
 import * as undo from "../code-checkpoints.js";
-import { bindWindowsCheckpointRetirement, bindWindowsMetadataWrite, bindWindowsSessionWrite, setAveHomeConfigurationOwner } from "../../shared/ave-home-configuration-access.js";
+import { bindWindowsCheckpointRetirement, bindWindowsMetadataWrite, bindWindowsSessionWrite, restoreWindowsInputOwner, setAveHomeConfigurationOwner } from "../../shared/ave-home-configuration-access.js";
 import { _resetAveHomePrivacyForTest, ensureAveHomePrivate, getWindowsConfigurationWriteSeal, requireAveHomeEffectSeal, setAveHomePrivacyAtBoot } from "../../shared/ave-home.js";
 import { sleep } from "../../shared/abortable-deadline.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -269,6 +269,30 @@ describe("SessionRepository", () => {
       expect(next?.aborted).toBe(true);
       expect(repository.turnOwnerSignal?.aborted).toBe(true);
       expect(replacement.signal.aborted).toBe(false);
+    });
+
+    it.runIf(process.platform === "win32").each(["recovered", "replaced", "unchanged", "refused"])("binds unsent input only after the same host restores its profile (%s)", async outcome => {
+      const host = { hasSingleInstanceLock: () => true, hasProfileReader: () => true };
+      setAveHomeConfigurationOwner(host);
+      const held = vi.spyOn(core, "ownsProfile", "get").mockReturnValue(false);
+      const epoch = vi.spyOn(core, "profileEpoch", "get").mockReturnValue(1);
+      const next = new AbortController();
+      vi.spyOn(core, "profileSignal", "get").mockReturnValue(next.signal);
+      vi.spyOn(core, "profileRestored").mockImplementation(async () => {
+        if (outcome === "refused") return false;
+        if (outcome === "replaced") setAveHomeConfigurationOwner({ ...host });
+        if (outcome !== "unchanged") epoch.mockReturnValue(2);
+        held.mockReturnValue(true);
+        return true;
+      });
+      if (outcome !== "recovered") {
+        await expect(restoreWindowsInputOwner()).rejects.toThrow();
+        return;
+      }
+      const signal = await restoreWindowsInputOwner();
+      expect(signal.aborted).toBe(false);
+      next.abort();
+      expect(signal.aborted).toBe(true);
     });
 
     it.runIf(process.platform === "win32")("checks the complete catalog and binds the shared ranking to its owner", async () => {

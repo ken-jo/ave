@@ -298,6 +298,23 @@ export function windowsTurnOwnerSignal(): AbortSignal | undefined {
   return AbortSignal.abort(new Error("Profile owner unavailable"));
 }
 
+/** Only an unstarted keyboard send can wait across a writer restart. The
+ * original host must have retained the profile reader throughout the gap. */
+export async function restoreWindowsInputOwner(): Promise<AbortSignal> {
+  const scope = captureSessionAuthority(aveHome());
+  const epoch = scope?.core.profileEpoch;
+  if (!scope || epoch === undefined || !ownership.owner?.hasProfileReader?.()) {
+    throw new Error("Session owner unavailable");
+  }
+  const host = ownership.turnScope ??= new AbortController();
+  if (!await scope.core.profileRestored() || host.signal.aborted || scope.core.profileEpoch === epoch ||
+      scope.core.profileEpoch === undefined || !ownership.owner?.hasProfileReader?.()) {
+    throw new Error("Session owner unavailable");
+  }
+  scope.current();
+  return AbortSignal.any([scope.core.profileSignal, host.signal]);
+}
+
 /** Whether the Rust core is the only writer of this home's conversations. */
 export function hasWindowsSessionOwner(home: string): boolean {
   return windowsQueryCore() !== undefined && home === aveHome();

@@ -180,12 +180,14 @@ describe("turn owner lifetime", () => {
     });
     Object.defineProperty(loop.deps.memoryManager.sessions, "beginOwnedTurn", { value: claim });
     if (phase === "before") stop.abort();
-    const run = loop.runTurn("/clear", undefined, stop.signal, userKeyboardTurn());
+    const onInputAdmitted = vi.fn();
+    const run = loop.runTurn("/clear", { onInputAdmitted }, stop.signal, userKeyboardTurn());
     expect(claim).toHaveBeenCalledTimes(phase === "before" ? 0 : 1);
     if (phase === "lost") owner.lose();
     else stop.abort();
     admitted.resolve();
     await expect(run).resolves.toMatchObject({ stopReason: "interrupted", route: "general" });
+    expect(onInputAdmitted).not.toHaveBeenCalled();
     expect(release).toHaveBeenCalledTimes(phase === "pending" ? 1 : 0);
     expect(loop.currentAbortController).toBeNull();
   });
@@ -244,10 +246,12 @@ describe("turn owner lifetime", () => {
         yield { type: "message_complete", stopReason: "end_turn" };
       },
     };
-    const run = () => loop.runTurn("ask", { onTextDelta: part => text.push(part) }, undefined, userKeyboardTurn());
+    const onInputAdmitted = vi.fn();
+    const run = () => loop.runTurn("ask", { onInputAdmitted, onTextDelta: part => text.push(part) }, undefined, userKeyboardTurn());
     try {
       const pending = run();
       await waiting.promise;
+      expect(onInputAdmitted).toHaveBeenCalledOnce();
       owner.lose();
       expect(requests[0]?.aborted).toBe(true);
       expect(await pending).toMatchObject({ text: "partial", stopReason: "interrupted" });

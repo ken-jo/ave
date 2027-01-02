@@ -423,6 +423,7 @@ async function runTurnInSpan(
         routeResult = { route: "llm", input: turnInput };
       } else {
         if (turnSignal.aborted) return { text: "", toolCalls: [], route: "general", stopReason: "interrupted" };
+        callbacks?.onInputAdmitted?.();
         // Session commands must release the turn controller before entering a session transition.
         if (routeResult.command !== "compact") self.currentAbortController = null;
         const replay = options.replay && { ...options.replay, signal: turnSignal };
@@ -456,6 +457,8 @@ async function runTurnInSpan(
         ));
     if (promptGate.decision === "deny") {
       // Refused input is displayed but never accepted into history or query execution.
+      if (callbacks?.onInputAdmitted && turnSignal.aborted) return { text: "", toolCalls: [], route: "general", stopReason: "interrupted" };
+      callbacks?.onInputAdmitted?.();
       self.currentAbortController = null;
       const refusalText = t("be_conversationLoop.userPromptBlocked", {
         reason: promptGate.reason,
@@ -708,10 +711,10 @@ async function runTurnInSpan(
       }
     }
     // The prompt gate can still refuse or be cancelled. Only now may replay revoke the old rows' quote evidence.
-    if (options.replay) {
-      if (turnSignal.aborted) return { text: "", toolCalls: [], route: "general", stopReason: "interrupted" };
-      options.replay.accept();
+    if ((options.replay || callbacks?.onInputAdmitted) && turnSignal.aborted) {
+      return { text: "", toolCalls: [], route: "general", stopReason: "interrupted" };
     }
+    options.replay?.accept();
     const isFirstMessage = self.history.length === 0;
     if (options.compactTools && options.unattendedAuthority && isFirstMessage && self.sessionSource !== "resume"
       && self.sessionKind === "main"
@@ -743,6 +746,7 @@ async function runTurnInSpan(
       });
     }
     userTurnAppended = true;
+    callbacks?.onInputAdmitted?.();
     const influence = hookInfluenceContext.getStore();
     if (influence) {
       influence.onContext = ({ text, ownHook }) => {

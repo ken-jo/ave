@@ -97,6 +97,8 @@ export interface TurnDecisionEvent {
 }
 
 export interface TurnCallbacks {
+  /** The input row was appended or a command or prompt refusal will answer it directly. */
+  onInputAdmitted?: () => void;
   onResumeProgress?: (progress: import("../../shared/compact-status.js").ResumeProgress) => void;
   onReasoningDelta?: (text: string) => void;
   onTextDelta?: (text: string) => void;

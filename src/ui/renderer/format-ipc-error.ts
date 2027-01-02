@@ -573,6 +573,8 @@ export const COMMON_IPC_ERROR_MESSAGES: Readonly<Record<string, string>> = {
   "open-failed": "formatIpcError.openFailed",
   "checkpoint-not-found": "formatIpcError.checkpointNotFound",
   "session-mismatch": "formatIpcError.sessionMismatch",
+  "session-owner-unavailable": "formatIpcError.sessionOwnerUnavailable",
+  "turn-cancelled-before-start": "messageQueuePanel.sendFailed",
   "session-delete-failed": "sidebar.deleteConversationFailed",
   "queue-not-empty": "formatIpcError.queueNotEmpty",
   "streaming-active": "formatIpcError.streamingActive",

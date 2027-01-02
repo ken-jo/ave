@@ -5,6 +5,8 @@ import { projectSharedConversationEvent } from "../../../engine/conversation-pla
 import type { TurnCallbacks, TurnResult } from "../../../engine/turn/types.js";
 import { runStreamedTurn } from "../chat-stream.js";
 import { streamedKeyboardTurn } from "../../../__tests__/support/user-keyboard-turn.js";
+import { deferred } from "../../../__tests__/support/deferred.js";
+import * as owners from "../../../shared/ave-home-configuration-access.js";
 import { makeLoop, settingsService } from "./chat-stream-test-helpers.js";
 
 function eventsOf(sink: ReturnType<typeof vi.fn>): PlatformConversationEvent[] {
@@ -18,6 +20,67 @@ it("rejects an already cancelled stream without announcing it", async () => {
     .rejects.toThrow("turn-cancelled-before-start");
   expect(runTurn).not.toHaveBeenCalled();
   expect(sink).not.toHaveBeenCalled();
+});
+
+describe("new message admission during writer recovery", () => {
+  it("never waits for a new writer to resume a previous command", async () => {
+    const { loop, runTurn } = makeLoop();
+    const owner = vi.spyOn(owners, "windowsTurnOwnerSignal").mockReturnValue(AbortSignal.abort());
+    const recover = vi.spyOn(owners, "restoreWindowsInputOwner");
+    runTurn.mockResolvedValue({ text: "", toolCalls: [], route: "general", stopReason: "interrupted" });
+    try {
+      await runStreamedTurn(loop, "/clear", vi.fn(), { ...streamedKeyboardTurn(loop), resumesInterruptedTurn: true });
+      expect(recover).not.toHaveBeenCalled();
+      expect(runTurn).toHaveBeenCalledOnce();
+    } finally {
+      owner.mockRestore();
+      recover.mockRestore();
+    }
+  });
+
+  it.each(["restored", "failed", "cancelled", "switched", "lost during claim"] as const)("does not announce or replay a missing input (%s)", async outcome => {
+    const { loop, runTurn } = makeLoop();
+    const sink = vi.fn();
+    const ready = deferred<AbortSignal>();
+    const stop = new AbortController();
+    const next = new AbortController();
+    const owner = vi.spyOn(owners, "windowsTurnOwnerSignal").mockReturnValue(AbortSignal.abort());
+    const recover = vi.spyOn(owners, "restoreWindowsInputOwner").mockImplementation(async () => {
+      const signal = await ready.promise;
+      if (outcome === "failed") throw new Error("no replacement");
+      return signal;
+    });
+    runTurn.mockImplementation(async (_text, callbacks) => {
+      expect(sink).not.toHaveBeenCalled();
+      if (outcome === "lost during claim") {
+        next.abort();
+        return { text: "", toolCalls: [], route: "general", stopReason: "interrupted" };
+      }
+      (callbacks as TurnCallbacks).onInputAdmitted?.();
+      return { text: "done", toolCalls: [], route: "general", stopReason: "end_turn" };
+    });
+    try {
+      const pending = runStreamedTurn(loop, "new input", sink, { ...streamedKeyboardTurn(loop), abortSignal: stop.signal });
+      expect(runTurn).not.toHaveBeenCalled();
+      expect(sink).not.toHaveBeenCalled();
+      if (outcome === "switched") Object.defineProperty(loop, "sessionEpoch", { value: 2 });
+      if (outcome === "cancelled") stop.abort();
+      ready.resolve(next.signal);
+      if (outcome === "restored") {
+        await expect(pending).resolves.toMatchObject({ text: "done" });
+        expect(eventsOf(sink).map(event => event.kind)).toEqual(["turn.started", "user.message", "turn.completed"]);
+      } else {
+        await expect(pending).rejects.toThrow(outcome === "cancelled" ? "turn-cancelled-before-start"
+          : outcome === "switched" ? "session-changed" : "session-owner-unavailable");
+        expect(sink).not.toHaveBeenCalled();
+      }
+      expect(runTurn).toHaveBeenCalledTimes(outcome === "restored" || outcome === "lost during claim" ? 1 : 0);
+      expect(recover).toHaveBeenCalledTimes(1);
+    } finally {
+      owner.mockRestore();
+      recover.mockRestore();
+    }
+  });
 });
 
 describe("runStreamedTurn answer receipts", () => {
