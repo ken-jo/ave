@@ -18,7 +18,7 @@ use std::io::Read;
 
 pub(super) const NAME: &str = "turn-inflight.json";
 // Only the last journal a new turn met is kept. Nothing folds it back.
-const PREVIOUS: &str = "turn-inflight.previous.json";
+pub(super) const PREVIOUS: &str = "turn-inflight.previous.json";
 const REFUSED: &str = "Session journal refused";
 pub(super) const MAX_BYTES: i64 = 32 * 1024 * 1024;
 

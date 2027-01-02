@@ -458,7 +458,7 @@ pub(super) fn exercise(home: &str, dir: &std::path::Path, proof: &str) -> std::i
     let snapshot = folder.join("1.jsonl");
     let pending = folder.join("history-pending.json");
     let data = dir.join(id);
-    let journal = data.join("turn-inflight.json");
+    let journal = data.join(super::journal::NAME);
     let cache = dir.parent().unwrap().join("diff-cache");
     let safety = dir.parent().unwrap().join("safety-filter");
     let diff = cache.join(id);
@@ -569,8 +569,113 @@ pub(super) fn exercise(home: &str, dir: &std::path::Path, proof: &str) -> std::i
     assert_eq!(fs::read(&snapshot)?, b"history");
     assert_eq!(fs::read(&pending)?, b"recovery");
     assert_eq!(fs::read(&late)?, b"new");
+    // A failed save leaves the only answer in the journal. The next turn
+    // moves it aside; deletion must still own both generations.
+    let admits = || {
+        let mut reached = false;
+        assert_eq!(
+            replace_configuration(home, &current(), || {
+                reached = true;
+                false
+            }),
+            b'X'
+        );
+        reached
+    };
+    assert!(admits());
+    let aside = format!(
+        "journal-aside-v1\n{proof}\n{id}\n{}\n{}\n{}",
+        key_of(&data),
+        version(&journal),
+        version(&transcript)
+    );
+    assert!(super::journal::settle_journal(home, &aside, |_, _| panic!(
+        "aside has no comparison"
+    )));
+    let previous = data.join(super::journal::PREVIOUS);
+    assert_eq!(fs::read(&previous)?, b"revised");
+    assert!(admits());
+    fs::write(&journal, b"next")?;
+    assert!(admits());
+
+    let user = Identity::current().unwrap();
+    let creation = Creation::new(&user.sid).unwrap();
+    let interrupted = |parent: &std::path::Path| {
+        let mut stage = Stage::prepare(
+            &creation,
+            &open(parent),
+            BODY,
+            &digest(&mut &BODY[..]).unwrap(),
+        )
+        .unwrap();
+        // A live writer still holds its exclusive staging handle.
+        assert_eq!(replace_configuration(home, &current(), invalid), b'X');
+        stage.remove = false;
+        drop(stage);
+        assert!(admits());
+    };
+    interrupted(&folder);
+    interrupted(&results);
+    use super::stage::StageKind;
+    for (kind, parent) in [
+        (StageKind::Journal, &data),
+        (StageKind::Session, &data),
+        (StageKind::Archive, &folder),
+    ] {
+        let tmp = kind.create(&creation, &open(parent), false).unwrap();
+        write_all(tmp.raw(), b"partial").unwrap();
+        assert_eq!(replace_configuration(home, &current(), invalid), b'X');
+        drop(tmp);
+        assert!(admits());
+    }
+
+    // Safety-filter writes use the feature namespace's stagedName on the host.
+    let held_tmp =
+        held.join("12345678-1234-4abc-8abc-123456789abc.json.1234567890abcdef1234567890abcdef.tmp");
+    fs::write(&held_tmp, b"interrupted")?;
+    assert!(admits());
+    let old_record = "12345678-1234-1abc-8abc-123456789abc.json";
+    let old_stage = held.join(format!("{old_record}.1234567890abcdef1234567890abcdef.tmp"));
+    fs::write(&old_stage, b"update")?;
+    assert_eq!(replace_configuration(home, &current(), invalid), b'X');
+    fs::write(held.join(old_record), b"legacy")?;
+    assert!(admits());
+    for file in [&previous, &held_tmp, &old_stage] {
+        crate::faults::link_fixture_entry(file, &link)?;
+        assert_eq!(replace_configuration(home, &current(), invalid), b'X');
+        crate::faults::unlink_fixture_entry(&link)?;
+    }
+    let lock = folder.join("1.jsonl.lock");
+    fs::create_dir(&lock)?;
+    assert_eq!(replace_configuration(home, &current(), invalid), b'X');
+    assert!(lock.is_dir());
+    crate::faults::remove_fixture_directory(&lock)?;
+    let foreign = StageKind::Archive
+        .create(&creation, &open(&data), false)
+        .unwrap();
+    drop(foreign);
+    assert_eq!(replace_configuration(home, &current(), invalid), b'X');
+    let wrong = fs::read_dir(&data)?
+        .map(|e| e.unwrap().path())
+        .find(|p| StageKind::Archive.matches(p.file_name().unwrap().to_str().unwrap()))
+        .unwrap();
+    crate::faults::unlink_fixture_entry(&wrong)?;
+    for unknown in [
+        // Correct notation but the ordinary inherited ACL is not a native stage.
+        data.join(".session.1234567812344abc8abc123456789abc.tmp"),
+        data.join(".session.bad.tmp"),
+        held.join("12345678-1234-4abc-8abc-123456789abc.json.0123.tmp"),
+        held.join("unknown.json.1234567890abcdef1234567890abcdef.tmp"),
+    ] {
+        fs::write(&unknown, b"preserve")?;
+        assert_eq!(replace_configuration(home, &current(), invalid), b'X');
+        assert_eq!(fs::read(&unknown)?, b"preserve");
+        crate::faults::unlink_fixture_entry(&unknown)?;
+    }
+    assert_eq!(fs::read(&previous)?, b"revised");
+
     assert_eq!(fs::read(&record)?, b"held");
-    assert_eq!(fs::read(&journal)?, b"revised");
+    assert_eq!(fs::read(&journal)?, b"next");
     assert_eq!(fs::read(&result)?, b"output");
     assert_eq!(fs::read(diff.join("tool_1.json"))?, b"diff");
     assert_eq!(fs::read(&transcript)?, b"original");
@@ -578,6 +683,8 @@ pub(super) fn exercise(home: &str, dir: &std::path::Path, proof: &str) -> std::i
         replace_configuration(home, &current(), || {
             assert!(fs::write(&record, b"changed").is_err());
             assert!(fs::write(&journal, b"changed").is_err());
+            assert!(fs::write(&previous, b"changed").is_err());
+            assert!(fs::write(&held_tmp, b"changed").is_err());
             assert!(fs::write(&snapshot, b"overwritten").is_err());
             assert!(crate::faults::move_fixture_entry(&folder, &moved).is_err());
             assert!(fs::write(&marker, b"null\n").is_err());

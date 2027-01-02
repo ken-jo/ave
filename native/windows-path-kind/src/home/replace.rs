@@ -8,8 +8,9 @@ use super::{
     identity::Identity,
     inheritance::inherited_acl,
     journal,
-    recovery::{marker_matches, unique_suffix},
+    recovery::marker_matches,
     root::Root,
+    stage::StageKind,
 };
 use crate::{
     directory::{discard_home_entry, rename_home_entry},
@@ -826,34 +827,29 @@ fn replace(
         }
         Source::Owned(_) | Source::Stream(_) | Source::RecoveryCopy(_) => {
             verify()?;
-            let prefix = if journal {
-                journal::NAME
+            let kind = if journal {
+                StageKind::Journal
             } else if session {
-                "session"
+                StageKind::Session
             } else {
-                "permissions.json"
+                StageKind::Permissions
             };
-            let leaf = ascii(&format!(".{prefix}.{}.tmp", unique_suffix()?));
             // Overlap disk writes with delivery of subsequent chunks. The
             // final flush and full same-handle readback remain mandatory.
             // Short uploads finish before overlap pays for synchronous I/O.
             let write_through = matches!(source, Source::Stream(size) if size >= 8 * 1024 * 1024);
-            creation.private_stage(directory, &leaf, write_through, REFUSED)?
+            kind.create(&creation, directory, write_through)?
         }
     };
     // Every error from this point, including a refused grant, must pass
     // through the same handle-only cleanup. A caller-owned stage stays its own.
     let owned = !matches!(source, Source::Staged { .. });
     let check_stage = || -> Result<()> {
-        regular(&stage)?;
         if owned {
-            let (_, descriptor) = read_descriptor(&stage)?;
-            require(matches!(
-                Root::classify(&descriptor, &user.sid),
-                Root::Strict
-            ))?;
+            super::stage::verify_private(&stage, &user.sid)
+        } else {
+            regular(&stage).map(|_| ())
         }
-        Ok(())
     };
     let commit = || -> Result<u8> {
         if owned {
@@ -1123,7 +1119,10 @@ mod tests {
         .unwrap();
         let user = Identity::current().unwrap();
         let creation = Creation::new(&user.sid).unwrap();
-        let name = format!("ave-inheritance-{}", unique_suffix().unwrap());
+        let name = format!(
+            "ave-inheritance-{}",
+            super::super::recovery::unique_suffix().unwrap()
+        );
         let root = super::super::recovery::open(
             &creation,
             &parent,

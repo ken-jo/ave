@@ -1,6 +1,11 @@
 //! The session owns a fixed set of directories. Pin only the known generations
 //! and layouts, never follow a link, and retire the journal after sidecars.
+use super::super::{
+    journal,
+    stage::{self, StageKind},
+};
 use super::*;
+use std::collections::HashSet;
 
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Kind {
@@ -34,7 +39,35 @@ fn identifier(value: &str) -> bool {
             .all(|c| c == b'-' || c.is_ascii_digit() || matches!(c, b'a'..=b'f'))
 }
 
+// Held records use randomUUID() and feature-namespace's stagedName,
+// with 16 random bytes in lowercase hex. No backup suffixes on a stage.
+fn held_stage(name: &str, entries: &HashSet<&[u16]>) -> bool {
+    name.strip_suffix(".tmp")
+        .and_then(|base| base.split_once(".json."))
+        .is_some_and(|(id, suffix)| {
+            id.len() == 36
+                && valid_session_id(id)
+                && hex_key(suffix, 32)
+                && matches!(id.as_bytes()[19], b'8' | b'9' | b'a' | b'b')
+                // Only updates can stage an older record id. Its original must
+                // be present and pass the same pin and verification below.
+                && (id.as_bytes()[14] == b'4'
+                    || entries.contains(ascii(&format!("{id}.json")).as_slice()))
+        })
+}
+
 impl Kind {
+    fn native_stage(self, name: &str) -> bool {
+        match self {
+            Self::Checkpoints => {
+                StageKind::Session.matches(name) || StageKind::Archive.matches(name)
+            }
+            Self::Session => StageKind::Session.matches(name) || StageKind::Journal.matches(name),
+            Self::ToolResults => StageKind::Session.matches(name),
+            _ => false,
+        }
+    }
+
     fn file(self, name: &str) -> bool {
         match self {
             Self::Checkpoints => {
@@ -121,25 +154,36 @@ pub(super) fn open(
     )
 }
 
+enum LeafKind {
+    Private,
+    NativeStage,
+    Journal {
+        owner: SessionDataOwner,
+        current: bool,
+    },
+}
+
 struct Leaf {
     handle: Handle,
     revision: String,
-    journal: Option<SessionDataOwner>,
+    kind: LeafKind,
 }
 
 impl Leaf {
     fn verify(&self, user: &Identity, parent: &RawAcl) -> Result<()> {
         require(stamp(&self.handle)? == self.revision)?;
-        if let Some(owner) = &self.journal {
-            owner.verify(&self.handle, user, parent)
-        } else {
-            regular(&self.handle)?;
-            private_acl(
-                read_descriptor(&self.handle)?.1,
-                user,
-                Some((parent, false)),
-            )?;
-            Ok(())
+        match &self.kind {
+            LeafKind::Journal { owner, .. } => owner.verify(&self.handle, user, parent),
+            LeafKind::NativeStage => stage::verify_private(&self.handle, &user.sid),
+            LeafKind::Private => {
+                regular(&self.handle)?;
+                private_acl(
+                    read_descriptor(&self.handle)?.1,
+                    user,
+                    Some((parent, false)),
+                )?;
+                Ok(())
+            }
         }
     }
 }
@@ -179,8 +223,11 @@ impl Folder {
         };
         let acl = folder.acl(user, parent)?;
         let mut journal_seen = false;
-        for raw in entries(&folder.handle)? {
-            let name = String::from_utf16(&raw).map_err(|_| REFUSED)?;
+        let names = entries(&folder.handle)?;
+        let held_names =
+            (kind == Kind::Held).then(|| names.iter().map(Vec::as_slice).collect::<HashSet<_>>());
+        for raw in &names {
+            let name = String::from_utf16(raw).map_err(|_| REFUSED)?;
             // This is the only level allowed to contain directories.
             let child = match (kind, name.as_str()) {
                 (Kind::Session, "tool-results") => Some(Kind::ToolResults),
@@ -188,9 +235,20 @@ impl Folder {
                 (Kind::Session, "truncated") => Some(Kind::Truncated),
                 _ => None,
             };
-            let inflight = kind == Kind::Session && name == "turn-inflight.json";
-            require(child.is_some() || inflight || kind.file(&name))?;
-            let held = open(creation, &folder.handle, &raw, child.is_some())?.ok_or(REFUSED)?;
+            let inflight = kind == Kind::Session && name == journal::NAME;
+            let previous = kind == Kind::Session && name == journal::PREVIOUS;
+            let stage = kind.native_stage(&name);
+            require(
+                child.is_some()
+                    || inflight
+                    || previous
+                    || stage
+                    || kind.file(&name)
+                    || held_names
+                        .as_ref()
+                        .is_some_and(|names| held_stage(&name, names)),
+            )?;
+            let held = open(creation, &folder.handle, raw, child.is_some())?.ok_or(REFUSED)?;
             let version = stamp(&held)?;
             if let Some(child) = child {
                 folder
@@ -205,7 +263,16 @@ impl Folder {
             let file = Leaf {
                 handle: held,
                 revision: version,
-                journal: inflight.then(SessionDataOwner::default),
+                kind: if inflight || previous {
+                    LeafKind::Journal {
+                        owner: SessionDataOwner::default(),
+                        current: inflight,
+                    }
+                } else if stage {
+                    LeafKind::NativeStage
+                } else {
+                    LeafKind::Private
+                },
             };
             file.verify(user, &acl)?;
             folder.files.push(file);
@@ -231,7 +298,11 @@ impl Folder {
         for child in self.subfolders {
             child.discard_tree()?;
         }
-        if let Some(i) = self.files.iter().position(|file| file.journal.is_some()) {
+        if let Some(i) = self
+            .files
+            .iter()
+            .position(|file| matches!(file.kind, LeafKind::Journal { current: true, .. }))
+        {
             let last = self.files.len() - 1;
             self.files.swap(i, last);
         }
