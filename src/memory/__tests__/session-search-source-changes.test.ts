@@ -375,17 +375,17 @@ describe("conversation search while conversations change", () => {
     vi.restoreAllMocks();
   });
 
-  async function indexed(refresh: () => Promise<Policy> = async () => live, prepare?: Change["prepare"]) {
+  async function indexed(refresh: (bootQuery?: symbol) => Promise<Policy> = async () => live, prepare?: Change["prepare"]) {
     const aveDir = makeDir();
-    const checks = { refresh: async () => live };
-    const repository = new WindowsSessionRepository({ aveDir, refreshSearchIndexPolicy: () => checks.refresh() });
+    let check: typeof refresh = async () => live;
+    const repository = new WindowsSessionRepository({ aveDir, refreshSearchIndexPolicy: query => check(query) });
     open.push(repository);
     await repository.saveSession(ID, [ROW]);
     await repository.saveSessionMetadata(ID, { projectRoot: PROJECT });
     await prepare?.(repository);
     await repository.searchIndexIdle();
     expect(await repository.searchSessionsWithCurrentPolicy("needle", { projectRoot: PROJECT })).toHaveLength(1);
-    checks.refresh = refresh;
+    check = refresh;
     return { repository, aveDir, marker: join(aveDir, "sessions", ".search-repair.json") };
   }
 
@@ -461,6 +461,29 @@ describe("conversation search while conversations change", () => {
     expect(await result).toEqual([]);
     expect(resume).toHaveBeenCalledOnce();
     expect(refresh).toHaveBeenCalledTimes(2);
+  });
+
+  it("drops the boot claim on retry and stays busy when the second check also loses its revision", async () => {
+    const first = deferred<Policy>();
+    const second = deferred<Policy>();
+    const started = deferred<void>();
+    const refresh = vi.fn(async () => live).mockReturnValueOnce(first.promise).mockImplementationOnce(() => {
+      started.resolve();
+      return second.promise;
+    });
+    const { repository } = await indexed(refresh);
+    const claimed = Symbol();
+    const admitted = vi.fn();
+    const result = repository.searchSessionsWithCurrentPolicy("needle", {}, admitted, new AbortController().signal, claimed, () => true);
+    // Defer background projections so only this reader can request another check.
+    await repository.saveSession(ID, [NEXT], "before-journal");
+    first.resolve(live);
+    await started.promise;
+    await repository.saveSession(ID, [ROW], "before-journal");
+    second.resolve(live);
+    expect(await result).toEqual(BUSY);
+    expect(admitted).not.toHaveBeenCalled();
+    expect(refresh.mock.calls).toEqual([[claimed], [undefined]]);
   });
 
   it("shares a pending repair marker and keeps source writes and search behind it", async () => {
