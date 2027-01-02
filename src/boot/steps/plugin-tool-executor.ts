@@ -70,11 +70,12 @@ const EXTENSION_START_CARD_KEYS = {
   "plugin-hook": "extensionStart.cardPluginHook",
 } as const;
 
+/** What the person can do. Declined or unanswered, the start is the same: it did not happen, and the audit row says which. */
 const EXTENSION_START_NOTICE_KEYS = {
-  "no-backend": { declined: "extensionStart.declinedNoBackend", unattended: "extensionStart.notStartedNoBackend" },
-  "readiness-deadline": { declined: "extensionStart.declinedReadinessDeadline", unattended: "extensionStart.notStartedReadinessDeadline" },
-  "home-privacy-unverified": { declined: "extensionStart.declinedHomePrivacy", unattended: "extensionStart.notStartedHomePrivacy" },
-} as const satisfies Record<PendingExtensionStart["cause"], Record<"declined" | "unattended", string>>;
+  "no-backend": "extensionStart.isolationMissing",
+  "readiness-deadline": "extensionStart.isolationLate",
+  "home-privacy-unverified": "extensionStart.isolationNeedsFolder",
+} as const satisfies Record<PendingExtensionStart["cause"], string>;
 
 /** The card, the notice and the audit rows of an extension start that nothing confines. */
 export function bootExtensionStartAsker(ctx: Pick<BootContext, "approvalGate" | "notificationService">): ExtensionStartAsker {
@@ -89,7 +90,7 @@ export function bootExtensionStartAsker(ctx: Pick<BootContext, "approvalGate" | 
       return only.cause === "readiness-deadline" ? t("extensionStart.cardReadinessDeadline", { question }) : question;
     },
     notify: (start, why) => {
-      const body = why === "plugin-unconfined" ? "extensionStart.notStartedPluginUnconfined" : EXTENSION_START_NOTICE_KEYS[start.cause][why];
+      const body = why === "plugin-unconfined" ? "extensionStart.notStartedPluginUnconfined" : EXTENSION_START_NOTICE_KEYS[start.cause];
       postNotice(ctx.notificationService, { kind: "system", title: t("extensionStart.notStartedTitle"), body: t(body, { name: start.label }), bypassFocusGate: true });
     },
     record: (outcome, start) => logPermissionEvent("extension_start_decision", { kind: start.kind, outcome }),

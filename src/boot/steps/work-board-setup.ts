@@ -1,3 +1,5 @@
+import { join } from "node:path";
+import { aveHome } from "../../shared/ave-home.js";
 import { deliverNotice } from "../desktop-loopback.js";
 import { WorkflowTemplateStore } from "../../main/workflow-template-store.js";
 /** Migrate before loading the store; main starts the scanner after IPC and plugins are ready. */
@@ -25,7 +27,9 @@ export async function noticeLegacyBoardKept(
   const delivery = await deliverNotice(ctx.notificationService, {
     kind: "system",
     title: t("be_workBoard.legacyBoardKeptTitle"),
-    body: t("be_workBoard.legacyBoardKept", { path: paths.join(", ") }),
+    body: t("be_workBoard.legacyBoardKept"),
+    // One button: several boards lie in the folders of their extensions, so it shows the folder that holds those.
+    file: paths.length === 1 ? paths[0]! : join(aveHome(), "plugins"),
     // Boot can precede the renderer's toast subscription.
     bypassFocusGate: true,
   });

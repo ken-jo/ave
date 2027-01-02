@@ -126,10 +126,10 @@ export function reportRoutineReadFailure(): void {
 
 export function reportTranscriptRecovery(path: string): void {
   logRecoveryCopy(path);
-  onStorageNotice?.("transcript");
+  onStorageNotice?.("transcript", path);
 }
 
-/** For a store that kept the copy itself, such as an encrypted one. */
+/** For a store that kept the copy itself, such as an encrypted one: there is no file a person could open. */
 export function reportDamagedCopy(): void {
   onStorageNotice?.("saved");
 }
@@ -152,15 +152,16 @@ export function storageNoticeFile(notice: StorageNotice): string {
   return [...folder, ...stoppedStores[store]].join(windows ? "\\" : "/");
 }
 
-let onStorageNotice: ((notice: StorageNotice) => void) | undefined;
+let onStorageNotice: ((notice: StorageNotice, file?: string) => void) | undefined;
 
-/** Only a category may leave the store. Never send paths, account IDs or payloads. */
-export function observeStorageNotices(deliver: (notice: StorageNotice) => void): () => void {
+/** Only a category may leave the store in words: never an account ID or a payload. `file` is the kept copy, for the button that shows it in
+ * its folder; it goes into no text and no log. */
+export function observeStorageNotices(deliver: (notice: StorageNotice, file?: string) => void): () => void {
   const shown = new Set<StorageNotice>();
-  const receive = (notice: StorageNotice) => {
+  const receive = (notice: StorageNotice, file?: string) => {
     if (shown.has(notice)) return;
     shown.add(notice);
-    try { deliver(notice); } catch { log.warn("Storage notification unavailable"); }
+    try { deliver(notice, file); } catch { log.warn("Storage notification unavailable"); }
   };
   onStorageNotice = receive;
   return () => { if (onStorageNotice === receive) onStorageNotice = undefined; };
@@ -261,13 +262,14 @@ export class SeenFile {
   }
 }
 
-export async function preserveDamagedFile(filePath: string, original: Uint8Array, notice: StorageNotice | null = "saved"): Promise<void> {
+export async function preserveDamagedFile(filePath: string, original: Uint8Array, notice: StorageNotice | null = "saved"): Promise<string> {
   const backup = `${filePath}.damaged.bak`;
   const created = await preserveRecoveryCopy(backup, original, preparePrivateFileDirectory, bindAveHomeAuthority(filePath));
   if (created) {
     const feature = logRecoveryCopy(created);
-    if (notice) onStorageNotice?.(notice === "saved" && feature ? feature : notice);
+    if (notice) onStorageNotice?.(notice === "saved" && feature ? feature : notice, created);
   }
+  return created ?? backup;
 }
 
 export async function removeDamageCopy(filePath: string): Promise<void> {
@@ -282,12 +284,13 @@ async function blockedJson(path: string, input: StoredJson, options: StoredJsonO
   if (input.state === "untrusted") throw new Error("Stored data is not trusted");
   if (input.state === "damaged") {
     let notice: StorageNotice = "blocked";
+    let copy: string | undefined;
     try {
-      await preserveDamagedFile(path, input.bytes, null);
+      copy = await preserveDamagedFile(path, input.bytes, null);
       // This notice says that there is a copy.
       if (options.blockedNotice) notice = `${options.blockedNotice}Damaged`;
     } finally {
-      onStorageNotice?.(notice);
+      onStorageNotice?.(notice, copy);
     }
     throw new DamagedStoreError("Stored data is damaged and requires recovery");
   }

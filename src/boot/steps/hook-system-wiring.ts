@@ -15,7 +15,7 @@ import type { HookCommandAuthorizer } from "../../hooks/hook-command-policy.js";
 import { collectHookMatcherDiagnostics } from "../../hooks/hook-matcher-diagnostics.js";
 import type { NotificationService } from "../../main/notification-service.js";
 import { isEntryMissing } from "../../lib/entry-state.js";
-import { dirname, join } from "node:path";
+import { dirname, join, sep } from "node:path";
 import { defaultHooksDir, defaultLockfilePath, setHookTrustListener } from "../../hooks/hook-discovery.js";
 import { getAdminPolicyPath } from "../../permissions/policy-store.js";
 import { loadHookRuntimePolicy, type HookRuntimePolicy } from "../../hooks/hook-source-policy.js";
@@ -99,11 +99,10 @@ export async function wireHookSystem(
   manager.setMatcherGuards(diagnostics.guards);
   for (const notice of diagnostics.notices) {
     log.warn("%s", notice);
-    // The existing notification service caps each body at 80 characters.
-    const parts = notice.match(/[\s\S]{1,80}/gu) ?? [];
     if (!deps.notificationService) continue;
-    for (const [index, body] of parts.entries()) await deliverNotice(deps.notificationService, {
-      kind: "system", title: `Hook configuration (${index + 1}/${parts.length})`, body, sticky: true,
+    // The file name and the fault come first: the folder would fill the short line of a system notification.
+    await deliverNotice(deps.notificationService, {
+      kind: "system", title: "Hook configuration", body: notice.replace(`${userDir}${sep}`, ""), sticky: true,
     });
   }
   log.info(
