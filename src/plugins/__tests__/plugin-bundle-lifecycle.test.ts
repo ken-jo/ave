@@ -1,5 +1,5 @@
 import { mkdtempSync } from "node:fs";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -18,6 +18,7 @@ import type { PluginRuntimeGenerationProjection } from "../plugin-host-generatio
 import { CommittedPluginGenerationPublicationError } from "../committed-generation-publication-error.js";
 import { PluginMcpTrustStore } from "../../mcp/plugin-mcp-projection.js";
 import { ContributionTrustReviewStaleError } from "../plugin-contribution-trust.js";
+import { extensionComponentDigests, readPayloadFiles } from "../contribution-approval-digest.js";
 import { makeTestTreeWritable } from "./test-helpers.js";
 import { agentPluginsDocument } from "./test-helpers.js";
 import { bootWindowsHomeDriftFixture } from "../../__tests__/support/windows-home-drift.js";
@@ -1467,16 +1468,15 @@ describe("PluginBundleLifecycle", () => {
 });
 
 describe("PluginBundleLifecycle approval carry-forward (design §18.7.3)", () => {
-  async function updatable(options: { mcpTrust?: PluginMcpTrustStore; loopbackManager?: ReturnType<typeof inertLoopbackManager> } = {}) {
-    const base = await fixture();
+  async function updatable(options: { mcpTrust?: PluginMcpTrustStore; loopbackManager?: ReturnType<typeof inertLoopbackManager>; base?: Awaited<ReturnType<typeof fixture>> } = {}) {
+    const base = options.base ?? await fixture();
     let manifest = base.manifest;
-    let activationId = 0;
     const publishBundledGeneration = vi.fn((prepared) => { prepared.published = true; });
     const lifecycle = makeLifecycle({
       pluginRuntime: {
         getPluginManifest: () => manifest,
         getPluginRoot: () => base.pluginRoot,
-        getRuntimeGenerationProjection: () => ({ ...runtimeProjection(manifest, base.pluginRoot), activationId: `activation-${++activationId}` }),
+        getRuntimeGenerationProjection: () => ({ ...runtimeProjection(manifest, base.pluginRoot), activationId: randomUUID() }),
         prepareRuntimeGeneration: vi.fn(() => ({ pluginId: manifest.id, handOver: vi.fn(), publish: vi.fn() })),
         prepareRuntimeRemoval: vi.fn(() => ({ pluginId: manifest.id, publish: vi.fn() })),
         postPublishRuntimeGeneration: vi.fn(),
@@ -1508,7 +1508,7 @@ describe("PluginBundleLifecycle approval carry-forward (design §18.7.3)", () =>
       const receiptPath = join(base.cacheRoot, "sampleportal", "install-receipt.json");
       const receipt = JSON.parse(await readFile(receiptPath, "utf8"));
       receipt.version = version;
-      receipt.files = await hashReceiptFiles(base.pluginRoot, receipt.files.map((file: { path: string }) => file.path));
+      receipt.files = await hashReceiptFiles(base.pluginRoot, [...new Set([...receipt.files.map((file: { path: string }) => file.path), ...Object.keys(files)])]);
       await writeFile(receiptPath, JSON.stringify(receipt), "utf8");
     };
     const row = (localId = "portal") => lifecycle.listContributionTrust("sampleportal").find((item) => item.kind === "mcpServer" && item.localId === localId)!;
@@ -1587,6 +1587,63 @@ describe("PluginBundleLifecycle approval carry-forward (design §18.7.3)", () =>
       { kind: "mcpServer", pluginVersion: "1.1.0", status: "approval_required" },
     ]);
     await lifecycle.waitForRetirements();
+  });
+
+  describe("of a command hook", () => {
+    const declared = (script: string) => JSON.stringify({ hooks: { PreToolUse: [{ hooks: [{ type: "command", command: ["node", `./hooks/${script}`] }] }] } });
+    const files = { "hooks/policy.json": declared("gate.cjs"), "hooks/gate.cjs": "process.exit(0);" };
+    const hookRow = (lifecycle: PluginBundleLifecycle) => lifecycle.listContributionTrust("sampleportal").find((item) => item.kind === "hook");
+    const payloadRoot = (lifecycle: PluginBundleLifecycle) =>
+      (lifecycle as unknown as { requireActive(id: string): { state: { payloadRoot: string } } }).requireActive("sampleportal").state.payloadRoot;
+
+    it("starts an approved hook after a restart until its package changes", async () => {
+      const first = await updatable();
+      await first.release("1.0.0", files);
+      await first.lifecycle.activate("sampleportal");
+      await first.lifecycle.approveHook("sampleportal", "policy", reviewed(first.lifecycle, "hook", "policy"));
+      await first.lifecycle.waitForRetirements();
+
+      const restarted = await updatable({ base: first });
+      await restarted.lifecycle.activate("sampleportal");
+      expect(payloadRoot(restarted.lifecycle)).not.toBe(payloadRoot(first.lifecycle));
+      expect(hookRow(restarted.lifecycle)).toMatchObject({ status: "approved", changedSince: undefined });
+      await restarted.lifecycle.waitForRetirements();
+
+      await restarted.release("1.0.0", { "hooks/gate.cjs": "process.exit(1);" });
+      const changed = await updatable({ base: first });
+      await changed.lifecycle.activate("sampleportal");
+      expect(hookRow(changed.lifecycle)).toMatchObject({ status: "approval_required", changedSince: "1.0.0" });
+      await changed.lifecycle.waitForRetirements();
+    });
+
+    it("carries the approval to a version that changes nothing else, and asks when its script is another file", async () => {
+      const { lifecycle, release } = await updatable();
+      await release("1.0.0", files);
+      await lifecycle.activate("sampleportal");
+      await lifecycle.approveHook("sampleportal", "policy", reviewed(lifecycle, "hook", "policy"));
+      await release("1.1.0");
+      await lifecycle.activate("sampleportal");
+      expect(hookRow(lifecycle)).toMatchObject({ pluginVersion: "1.1.0", status: "approved" });
+      await release("1.2.0", { "hooks/policy.json": declared("other.cjs"), "hooks/other.cjs": files["hooks/gate.cjs"] });
+      await lifecycle.activate("sampleportal");
+      expect(hookRow(lifecycle)).toMatchObject({ pluginVersion: "1.2.0", status: "approval_required" });
+      await lifecycle.waitForRetirements();
+    });
+
+    it("approves the hook the person ticked on the installation page", async () => {
+      const { lifecycle, release, pluginRoot } = await updatable();
+      await release("1.0.0", files);
+      const shown = extensionComponentDigests(JSON.parse(await readFile(join(pluginRoot, "plugin.json"), "utf8")), await readPayloadFiles(pluginRoot))
+        .find((item) => item.kind === "hook");
+      if (!shown) throw new Error("the installation page shows no hook");
+      const consent = { kind: shown.kind, localId: shown.localId, approvalDigest: shown.approvalDigest };
+      await expect(lifecycle.withComponentConsents("sampleportal", [{ ...consent, approvalDigest: "0".repeat(64) }], () => lifecycle.activate("sampleportal")))
+        .rejects.toThrow(/consent does not match/u);
+      await lifecycle.withComponentConsents("sampleportal", [consent], () => lifecycle.activate("sampleportal"));
+      expect(hookRow(lifecycle)).toMatchObject({ status: "approved" });
+      expect(lifecycle.componentApprovals("sampleportal")).toContainEqual(expect.objectContaining({ kind: "hook", approvalDigest: shown.approvalDigest, approved: true }));
+      await lifecycle.waitForRetirements();
+    });
   });
 
   it("does not carry an approval to a server whose declaration changed", async () => {

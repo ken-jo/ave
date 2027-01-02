@@ -457,7 +457,7 @@ export class PluginBundleLifecycle implements PluginBundleLifecycleHandler {
     return [
       ...generation.state.hooks.map((projection) => {
         const record = this.hookTrust.record(projection);
-        return { kind: "hook" as const, localId: projection.owner.localId, approvalDigest: projection.approvalDigest, approved: record !== undefined, recordDigest: record?.approvalDigest ?? null };
+        return { kind: "hook" as const, localId: projection.owner.localId, approvalDigest: projection.packageDigest, approved: record !== undefined, recordDigest: record?.approvalDigest ?? null };
       }),
       ...generation.state.mcpServers.map((projection) => {
         const record = this.mcpTrust.record(projection);
@@ -588,7 +588,7 @@ export class PluginBundleLifecycle implements PluginBundleLifecycleHandler {
       const projections: readonly (PreparedPluginHookProjection | PreparedPluginMcpProjection)[] =
         consent.kind === "hook" ? candidate.state.hooks : candidate.state.mcpServers;
       const projection = projections.find((item) => item.owner.localId === consent.localId);
-      if (!projection || projection.approvalDigest !== consent.approvalDigest) {
+      if (!projection || ("packageDigest" in projection ? projection.packageDigest : projection.approvalDigest) !== consent.approvalDigest) {
         throw new Error(`plugin '${pluginId}' component consent does not match the installed ${consent.kind} ${consent.localId}`);
       }
       if (trust.isApproved(projection as never)) continue;

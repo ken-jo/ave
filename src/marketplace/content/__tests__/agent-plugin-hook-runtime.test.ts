@@ -167,7 +167,7 @@ describe("installed hook activation", () => {
     expect(reviewed.validateTrust?.()).toBe(true);
     expect((await runtime.approvals(first.name))[0]).toMatchObject({ approved: true, recordDigest: approval.recordDigest });
     writeFileSync(operand, "module.exports = 'changed';");
-    await runtime.activate({ ...first, version: "1.0.1", generationId: "9".repeat(64) });
+    await runtime.activate({ ...first, version: "1.0.1", generationId: "9".repeat(64), content: { ...first.content, files: filesOf(generationRoot) } });
     expect(manager.size()).toBe(0);
     const changed = (await runtime.approvals(first.name))[0];
     if (!changed) throw new Error("changed hook approval was not prepared");

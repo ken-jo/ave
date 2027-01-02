@@ -185,6 +185,8 @@ describe("plugin-owned Hook projections", () => {
     const [newVersion] = preparePluginHookGeneration(generation("2.0.0", "g2"), payloadRoot, join(payloadRoot, "data"));
     const [changed] = preparePluginHookGeneration(generation("1.0.0", "g3", "b".repeat(64)), payloadRoot, join(payloadRoot, "data"));
     const [restored] = preparePluginHookGeneration(generation("1.0.0", "g1-restored"), payloadRoot, join(payloadRoot, "data"));
+    const [otherExtension] = preparePluginHookGeneration({ ...generation("1.0.0", "g1"), pluginId: "other-hooks" }, payloadRoot, join(payloadRoot, "data"));
+    expect(trust.isApproved(otherExtension)).toBe(false);
     expect(trust.isApproved(newVersion)).toBe(false);
     expect(trust.isApproved(changed)).toBe(false);
     expect(trust.isApproved(restored)).toBe(true);

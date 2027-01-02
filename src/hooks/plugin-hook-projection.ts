@@ -26,6 +26,8 @@ export interface PreparedPluginHookProjection {
   confinement: { kind: "bundled"; pluginId: string; dataDir: string; generationRoot: string };
   // What an approval of this hook covers; null when it cannot be determined.
   approvalDigest: string | null;
+  // The part of it that a review before the installation shows: the package alone, without the files outside it.
+  packageDigest: string | null;
 }
 
 /** One call of a bundled hook as the extension's page shows it. */
@@ -187,9 +189,9 @@ export function createApprovedFolderCheck(root: string, files: readonly { path: 
 }
 
 /** Why an approved hook does not start. Undefined when nothing it was approved with has changed. */
-export function changedExtensionText(name: string, folder: ApprovedFolderCheck, command: readonly string[], configDir: string, approvedHash: string): string | undefined {
+export function changedExtensionText(name: string, folder: ApprovedFolderCheck, command: readonly string[], configDir: string, packageRoot: string, approvedHash: string): string | undefined {
   // With the folder as approved, what changed is the program outside it.
-  const file = folder.changed() ?? (hashHookCommandFiles(command, configDir).hash === approvedHash ? undefined : homeAsTilde(command[0] ?? ""));
+  const file = folder.changed() ?? (hashHookCommandFiles(command, configDir, packageRoot).hash === approvedHash ? undefined : homeAsTilde(command[0] ?? ""));
   return file === undefined ? undefined : t("be_hooks.extensionFileChanged", { name, file });
 }
 
@@ -205,13 +207,14 @@ export function preparePluginHookGeneration(
 ): readonly PreparedPluginHookProjection[] {
   const projections: PreparedPluginHookProjection[] = [];
   const folder = createApprovedFolderCheck(payloadRoot, files);
+  const packageRoot = realpathSync(payloadRoot);
   for (const contribution of generation.contributions) {
     if (contribution.kind !== "hook") continue;
     if (contribution.files.length !== 1) {
       throw new Error(`plugin Hook '${contribution.localId}' must materialize exactly one config file`);
     }
     const configDir = realpathSync(dirname(resolve(payloadRoot, contribution.files[0].path)));
-    if (!isResolvedPathWithin(realpathSync(payloadRoot), configDir)) {
+    if (!isResolvedPathWithin(packageRoot, configDir)) {
       throw new Error(`plugin Hook '${contribution.localId}' configuration directory escapes its generation`);
     }
     let raw: unknown;
@@ -243,15 +246,15 @@ export function preparePluginHookGeneration(
       });
       const command = [...resolved.argv.slice(0, entry.command.length)];
       Object.freeze(command);
-      const checked = hashHookCommandFiles(command, configDir);
+      const checked = hashHookCommandFiles(command, configDir, packageRoot);
       if (checked.errors.length > 0) throw new Error(`plugin Hook '${contribution.localId}' has unreadable command files`);
       commandFingerprints.push(createHash("sha256").update(resolved.fingerprint).update(checked.hash).digest("hex"));
       anchoredEntries.push(Object.freeze({ ...entry, command, configDir, fileDependencies: Object.freeze(checked.files),
         validateTrust: () => {
-          const current = hashHookCommandFiles(command, configDir);
+          const current = hashHookCommandFiles(command, configDir, packageRoot);
           return current.errors.length === 0 && current.hash === checked.hash && folder.changed() === undefined;
         },
-        changedText: () => changedExtensionText(generation.pluginId, folder, command, configDir, checked.hash),
+        changedText: () => changedExtensionText(generation.pluginId, folder, command, configDir, packageRoot, checked.hash),
         unreviewedFile: folder.added,
         ...(entry.env ? { env: Object.fromEntries(envEntries.map(([key], index) => [key, resolved.argv[entry.command.length + index]!])) } : {}),
       }));
@@ -271,6 +274,7 @@ export function preparePluginHookGeneration(
     projections.push(Object.freeze({ owner, entries: Object.freeze(anchoredEntries.map((entry) => Object.freeze({ ...entry, reviewedHash: owner.fingerprint }))),
       confinement: Object.freeze({ kind: "bundled", pluginId: generation.pluginId, dataDir, generationRoot: payloadRoot }),
       approvalDigest: approvalDigest === null ? null : createHash("sha256").update(approvalDigest).update(owner.fingerprint).digest("hex"),
+      packageDigest: approvalDigest,
     }));
   }
   return Object.freeze(projections);

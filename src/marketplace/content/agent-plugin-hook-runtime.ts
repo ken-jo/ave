@@ -122,7 +122,7 @@ export class AgentPluginHookRuntime {
     const trust = await this.trustStore();
     return current.projections.map((projection) => {
       const record = trust.record(projection);
-      return { index: Number(projection.owner.localId), approvalDigest: projection.approvalDigest, approved: record !== undefined, recordDigest: record?.approvalDigest ?? null };
+      return { index: Number(projection.owner.localId), approvalDigest: projection.packageDigest, approved: record !== undefined, recordDigest: record?.approvalDigest ?? null };
     });
   }
 
@@ -145,7 +145,7 @@ export class AgentPluginHookRuntime {
         baseFingerprint: hook.digest, label: `hook ${item.name}#${index}`, policy: "hook" });
       const command = [...resolved.argv.slice(0, hook.command.length)];
       Object.freeze(command);
-      const checked = hook.handlerType === "http" ? undefined : hashHookCommandFiles(command, configDir);
+      const checked = hook.handlerType === "http" ? undefined : hashHookCommandFiles(command, configDir, configDir);
       if (checked && checked.errors.length > 0) throw new Error(`hook ${item.name}#${index} has unreadable command files`);
       const fingerprint = checked ? createHash("sha256").update(hook.digest).update(checked.hash).digest("hex") : hook.digest;
       const approvalDigest = digests[index];
@@ -160,15 +160,16 @@ export class AgentPluginHookRuntime {
           ...(checked || item.localExecution ? { validateTrust: () => {
             item.localExecution?.assertStart();
             if (!checked) return true;
-            const current = hashHookCommandFiles(command, configDir);
+            const current = hashHookCommandFiles(command, configDir, configDir);
             return current.errors.length === 0 && current.hash === checked.hash && folder?.changed() === undefined;
           } } : {}),
-          ...(checked && folder ? { unreviewedFile: folder.added, changedText: () => changedExtensionText(item.name, folder, command, configDir, checked.hash) } : {}),
+          ...(checked && folder ? { unreviewedFile: folder.added, changedText: () => changedExtensionText(item.name, folder, command, configDir, configDir, checked.hash) } : {}),
           ...(hook.handlerType ? { handlerType: hook.handlerType, http: hook.http } : {}),
           ...(hook.env ? { env: Object.fromEntries(envEntries.map(([key], offset) => [key, resolved.argv[hook.command.length + offset]!])) } : {}),
           timeoutMs: hook.timeoutMs, source: "config" }],
         confinement: { kind: "bundled" as const, pluginId, dataDir, generationRoot },
         approvalDigest: !item.localExecution && checked && approvalDigest !== null ? createHash("sha256").update(approvalDigest).update(fingerprint).digest("hex") : approvalDigest,
+        packageDigest: approvalDigest,
       };
     });
   }
