@@ -869,6 +869,11 @@ describe("work after reading a file", () => {
       });
 
       // Owner answer 2027-01-01: a command that reads a secret file counts like the file tool on it; any other command still does not count.
+      it.runIf(shell === "powershell" && process.platform === "win32")("takes an escape in piped code for no other computer", async () => {
+        for (const line of ["'print(\"\\\\n\")' | python -", "$code = 'x.split(/\\s/)'; $code | node -"]) expect(await cards("allow", [], line), line).toBe("runs");
+        expect(await cards("allow", [], "'open(r\"\\\\host\\share\\a.txt\")' | python -")).toBe("card");
+      });
+
       it("asks for the next web request once a command read a secret file after a page", async () => {
         const show = (path: string) => `${shell === "bash" ? "cat" : "Get-Content"} ${path}`;
         const webCards = async (steps: readonly StreamEvent[][]) => {

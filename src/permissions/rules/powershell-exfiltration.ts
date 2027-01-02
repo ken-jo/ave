@@ -920,6 +920,8 @@ const ENVIRONMENT_VALUE = /^\$(?:env:|\{env:)(\w+)\}?\s*(?:=\s*(?:'([^'\u2018-\u
 const EXPRESSION_HEAD = /^(?:[$[!-]|\d+(?:\.\.?\S*|[dl]|[kmgtp]b)?$)/iu;
 // The text behind it is a pattern, not a file.
 const PATTERN_OPERATOR = /^-(?:[ci]?(?:not)?(?:match|replace|split)|pattern)$/iu;
+// `"\\n"` and `/\s/` in code name no other computer: that takes a share too.
+const ESCAPED_START = /^[\\/]{2,}(?=[^\\/]*[\\/]*$)/u;
 const WILDCARD_ENDING = /^\*?\.\w+$/u;
 // Types whose objects open connections, and methods that delete.
 const CONNECTING_TYPE = /\bnet\.(?:web|http|sockets|mail|dns)|\b(?:http|web|tcp|udp|smtp)client\b/iu;
@@ -2150,7 +2152,7 @@ function inspectPowerShellPermissionPathsInDecision(input: PowerShellCommandInpu
     current = reading?.parts.get(parsedStage.command);
     earlierOpen = [unproven, nativeUnproven, work.unresolvedPath];
     unproven = nativeUnproven = work.unresolvedPath = false;
-    if (isolated && current?.argv.length === 0) for (const name of new Set((current.code ?? []).flatMap(filesNamedIn))) add({ value: name, dynamic: false }, "read", false, true);
+    if (isolated && current?.argv.length === 0) for (const name of new Set((current.code ?? []).flatMap(filesNamedIn).map((file) => file.replace(ESCAPED_START, "/")))) add({ value: name, dynamic: false }, "read", false, true);
     const listedBefore = listsRoot;
     listsRoot = false;
     if (uncertainLocation) { if (isolated) unknownFolder = true; else currentDirectory = null; }
