@@ -82,7 +82,8 @@ import {
   isFileCopyCheckpointSupported,
 } from "./file-tools.js";
 import { extractShellCommands } from "../shared/shell-command-fields.js";
-import { isShellExecutionAnalysisLimit, type ShellPathPolicyViolation } from "./shell-path-policy.js";
+import type { ShellPathPolicyViolation } from "./shell-path-policy.js";
+import { isShellExecutionAnalysisLimit } from "../permissions/rules/shell-floor-policy.js";
 // Effective invocation-origin SoT (AsyncLocalStorage). The plugin-surface executor
 // enters a `runWithInvocationOrigin` frame for every card/panel/plugin call, so this
 // is defined ("mcp-app" | "ui" | "plugin") ONLY on that path; the model's main-loop

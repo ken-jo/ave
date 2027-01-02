@@ -7,7 +7,7 @@ import {
 } from "../../shared/shell-analysis.js";
 import { isDestructiveShellText } from "../reviewer/risk-classifier.js";
 import { MAX_SHELL_ANALYSIS_TOKENS } from "../../shared/shell-analysis-limits.js";
-import { isShellFloorLiteralData } from "./shell-floor-policy.js";
+import { isShellExecutionAnalysisLimit, isShellFloorLiteralData } from "./shell-floor-policy.js";
 import { literalShellBodies } from "../../shared/shell-literal-bodies.js";
 import { isDestructiveShellArgv, noReusableRuleReason, MAX_LITERAL_COMMAND_LENGTH, SHELLS } from "./shell-prefix-values.js";
 import { inspectShellExecution, ShellExecutionError } from "../../shared/shell-execution.js";
@@ -337,7 +337,7 @@ export type ShellRuleEvaluation = {
   | { decision: "deny"; pattern: string; askMatch?: never }
   | { decision: "ask"; askMatch: string }
   | { decision: "allow"; patterns: readonly string[]; askMatch?: never }
-  | { decision: null; askMatch?: never }
+  | { decision: null; /** The line is past the limit of one reading. */ pastLimit?: true; askMatch?: never }
 );
 
 /** The commands that the line hands on, in shell text or behind a carrier such as `npx`, as the judgement of project work reads them.
@@ -346,25 +346,31 @@ function handedOnCommands(program: ShellStatement): readonly ShellRuleCommand[] 
   return readCommandLineText(program).carried.map((argv) => ({ argv, rawWords: argv, raw: argv.join(" "), allowBlockers: [] }));
 }
 
+interface LineValues { readonly commands: readonly ShellRuleCommand[]; readonly unread: boolean }
+
 /** The commands with the values that the line itself gives its variables: `X=rm; $X a`. A value from elsewhere stays unknown. For deny and ask rules. */
-function withLineValues({ command, analysis, facts }: ParsedShellCommand): readonly ShellRuleCommand[] {
-  const known = facts.get("line-values") as readonly ShellRuleCommand[] | undefined;
+function withLineValues({ command, analysis, facts }: ParsedShellCommand): LineValues {
+  const known = facts.get("line-values") as LineValues | undefined;
   if (known) return known;
   // A line over the analysis limit counts as unread here too.
-  if (!analysis.ok || !/\$/u.test(command) || !/\w\+?=|\bfor\b|\bprintf\b/u.test(command)) return [];
+  if (!analysis.ok || !/\$/u.test(command) || !/\w\+?=|\bfor\b|\bprintf\b/u.test(command)) return { commands: [], unread: false };
   const found: ShellRuleCommand[] = [];
-  const goOn = () => true;
+  let unread = false;
+  // What the walk cannot follow is refused or asked elsewhere; the commands around it count. Past the limit of a reading, nothing more is known.
+  const goesOn = (error: unknown): boolean => {
+    if (!(error instanceof ShellExecutionError)) throw error;
+    if (isShellExecutionAnalysisLimit(error.message)) unread = true;
+    return !unread;
+  };
   try {
     inspectShellExecution(command, "/", { dialect: "bash", environment: {} }, {
-      path() {}, observeDirectory: () => "directory", unresolvedWord: goOn, unresolvedState: goOn, unresolvedPath: goOn,
+      path() {}, observeDirectory: () => "directory", unresolvedWord: (_word, error) => goesOn(error), unresolvedState: goesOn, unresolvedPath: () => true,
       command: ({ argv }) => { found.push({ argv, rawWords: argv.map((word) => word ?? ""), raw: argv.join(" "), allowBlockers: [] }); },
     });
-  } catch (error) {
-    // What the walk cannot follow is refused or asked elsewhere; the commands before it count.
-    if (!(error instanceof ShellExecutionError)) throw error;
-  }
-  facts.set("line-values", found);
-  return found;
+  } catch (error) { goesOn(error); }
+  const values: LineValues = { commands: found, unread };
+  facts.set("line-values", values);
+  return values;
 }
 
 /** These commands and those in the fixed text they give a nested shell. For deny and ask rules (owner decision 2027-01-02); allow rules judge the command as written. */
@@ -414,17 +420,21 @@ export function evaluateShellRules(input: ShellCommandInput, rules: ShellRuleSet
         return matchesBashRuleForRestriction(rule.spec, cmd.argv, tokens, suffixes);
       });
     });
-    const analysisComplete = shape.ok && shape.hidden.length === 0;
-    const started = [...withNestedShellText([...visible, ...withLineValues(parsed)]), ...(parsed.analysis.ok ? handedOnCommands(parsed.analysis.program) : [])];
+    const values = withLineValues(parsed), analysisComplete = shape.ok && shape.hidden.length === 0 && !values.unread;
+    const started = [...withNestedShellText([...visible, ...values.commands]), ...(parsed.analysis.ok ? handedOnCommands(parsed.analysis.program) : [])];
     const deny = matching(rules.deny, started);
     if (deny) return { decision: "deny", analysisComplete, pattern: deny.pattern, reason: `deny rule ${deny.pattern}` };
     const ask = matching(rules.ask, started);
     if (ask) return { decision: "ask", analysisComplete, askMatch: ask.pattern, reason: `ask rule ${ask.pattern}` };
+    // Whether the rule is met cannot be told, so it asks.
+    const unsure = values.unread && rules.deny.length === 0 ? rules.ask[0] : undefined;
+    if (unsure) return { decision: "ask", analysisComplete, askMatch: unsure.pattern, reason: `ask rule ${unsure.pattern}` };
     if (!analysisComplete) {
       return {
         decision: null,
         analysisComplete,
-        reason: `shell rules could not inspect every command (${shape.ok ? shape.hidden[0] : shape.reason})`,
+        ...(values.unread ? { pastLimit: true as const } : {}),
+        reason: `shell rules could not inspect every command (${shape.ok ? shape.hidden[0] ?? "the line is past the limit of one reading" : shape.reason})`,
       };
     }
   }

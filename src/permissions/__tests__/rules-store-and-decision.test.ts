@@ -279,6 +279,9 @@ describe("decision path", () => {
       const alone = ["git log origin/main", command].map((line) => pm.checkDetailed("bash", "builtin", "shell", null, { ...ctx(line), approvalSurface: "unavailable" }));
       expect(alone.map(({ decision }) => decision), command).toEqual(["deny", "deny"]);
     }
+    // Past the limit of one reading Ave cannot tell, so the line never simply runs.
+    const growing = `X=a; ${"X=$X$X; ".repeat(30)}echo $X`;
+    expect(pm.checkDetailed("bash", "builtin", "shell", null, ctx(growing)).decision).not.toBe("allow");
     // Words that are only text start nothing.
     for (const command of ["echo 'git log origin/main'", "git commit -m 'git log origin/main'"]) expect(pm.checkDetailed("bash", "builtin", "shell", null, ctx(command)).reasonCode, command).not.toBe("rule-ask");
   });

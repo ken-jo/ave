@@ -27,7 +27,7 @@ import { modelShellPath } from "../shared/shell-native-path.js";
 import { expandLeadingTilde, expandShellTildePaths } from "../shared/home-tilde.js";
 import { classifySqliteArgumentSlots } from "./shell-sqlite-arguments.js";
 import { CURL_OPTION_TABLE, WGET_OPTION_TABLE, WGETRC_COMMAND_TABLE, type ShellOptionTable } from "./shell-option-tables.js";
-import { shellFloorParserBudgetExceeded } from "../permissions/rules/shell-floor-policy.js";
+import { isShellExecutionAnalysisLimit } from "../permissions/rules/shell-floor-policy.js";
 import { MAX_SHELL_ANALYSIS_TOKENS } from "../shared/shell-analysis-limits.js";
 import { POWERSHELL_COMMAND_POLICIES } from "../permissions/rules/powershell-command-policy.js";
 import { codeArgumentPlaces, codeNamesKeptFile, startsDirectly, textsDirectly } from "../permissions/rules/project-work.js";
@@ -2631,12 +2631,6 @@ interface ShellWriteTargetProof {
   clonedInto?: ReadonlySet<string>;
   /** Allow mode: a write through a variable the command itself set. Its path is known and checked. */
   unboundWrite?: string;
-}
-
-export function isShellExecutionAnalysisLimit(message: string): boolean {
-  const reason = message.replace(/^(?:nested command cannot be analyzed: )+/u, "");
-  return shellFloorParserBudgetExceeded(reason)
-    || ["execution-state limit exceeded", "execution-step limit exceeded", "execution analysis depth exceeded", "loop expansion limit exceeded", "loop authority state does not converge within the execution-state limit"].includes(reason);
 }
 
 // win32 prepares PWD in shell form (/c/x) while analysis tracks the host form (C:\x). Both name one directory, so compare their canonical identity; any other change of value, or any other variable, still compares byte-for-byte.

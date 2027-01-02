@@ -620,7 +620,19 @@ describe("the fixed text given to a nested shell (owner decision 2026-12-25)", (
     for (const command of ["X=rm; echo $X", "X=rm; echo \"$X a\"", "X=ls; $X a", "X=rm; X=ls; $X a", "X='rm a'; git commit -m \"$X\"", "$HOME/bin/x a", "X=a; cat $X", "for f in rm ls; do echo $f; done"]) expect(answer(command), command).toBeNull();
     expect(answer("X=git; $X push origin", "Bash(git push *)")).toBe("deny");
     expect(answer("V=push; git $V origin", "Bash(git push *)")).toBe("deny");
+    // The shell splits an unquoted value into words; a quoted one stays one word.
+    for (const command of ["G='git push'; $G origin", "G='git  push'; timeout 5 $G origin", "A='push origin'; git $A", "G='git push'; bash -c \"$G origin\""]) expect(answer(command, "Bash(git push *)"), command).toBe("deny");
+    for (const command of ["G='git push'; echo $G", "G='git push'; \"$G\" origin", "G='git status'; $G"]) expect(answer(command, "Bash(git push *)"), command).toBeNull();
     expect(answer("V=status; git $V", "Bash(git push *)")).toBeNull();
+  });
+
+  it("counts a line past the limit of one reading as unread, for deny and for ask rules", () => {
+    const growing = `X=a; ${"X=$X$X; ".repeat(30)}echo $X`;
+    for (const [given, told] of [[{ deny: ["Bash(rm *)"] }, { decision: null, pastLimit: true }], [{ ask: ["Bash(rm *)"] }, { decision: "ask", askMatch: "Bash(rm *)" }]] as const) {
+      const before = performance.now();
+      expect(evaluateShellRules(growing, rules({ ...given } as Parameters<typeof rules>[0]))).toMatchObject({ ...told, analysisComplete: false });
+      expect(performance.now() - before).toBeLessThan(5_000);
+    }
   });
 
   it("lets a command in a text go only where the whole line is one command that keeps its words", () => {
