@@ -8,6 +8,7 @@ import { revealHiddenCharacters } from "../../../../shared/display-safe-text.js"
 import { buildFileDiffView, type FileDiffView } from "../../../../shared/line-diff.js";
 import { hookEventLabel } from "../../utils/hook-event-label.js";
 import { FileDiffRows } from "../FileEditDiff.js";
+import { HookProgramMissing } from "./HookProgramMissing.js";
 
 const SOURCE_KEYS = {
   user: "permissionsTab.hookSourceUser",
@@ -113,6 +114,8 @@ export function HookReviewRow({ row, busy, listUnreadable, onReview }: {
   const managed = row.hookSource === "managed" || row.state === "managed";
   const source = row.hookSource ?? "user";
   const unusable = row.aside !== undefined || row.unusable === true;
+  // An untrusted project's hook runs nothing, a changed one says below what it refuses, and a managed one has no switch.
+  const inUse = row.projectTrusted !== false && row.state === "trusted";
   const changed = row.state === "changed" || row.hashState === "changed";
   return (
     <li data-testid="hook-trust-row" data-state={row.state} className="space-y-2 rounded border p-3 [overflow-wrap:anywhere]">
@@ -134,11 +137,13 @@ export function HookReviewRow({ row, busy, listUnreadable, onReview }: {
               <dd>{hookEventLabel(t, entry.event)}{entry.matcher ? ` (${entry.matcher})` : ""}</dd>
               <dt className="whitespace-nowrap text-muted-foreground">{t("permissionsTab.hookRowRuns")}</dt>
               <dd className="font-mono text-micro">{entry.command}</dd>
+              <HookProgramMissing missing={entry.missing} inUse={inUse} />
             </div>
           )) : (
             <>
               <dt className="whitespace-nowrap text-muted-foreground">{t("permissionsTab.hookRowWhen")}</dt>
               <dd>{hookEventLabel(t, row.hookType)}</dd>
+              <HookProgramMissing missing={row.missing} inUse={inUse} />
             </>
           )}
           <dt className="whitespace-nowrap text-muted-foreground">{t("permissionsTab.hookRowSource")}</dt>
