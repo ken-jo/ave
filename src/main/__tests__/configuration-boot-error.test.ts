@@ -14,6 +14,7 @@ import { getLocale, setLocale, t, tryLoadLocaleMessages } from "../../i18n/index
 import { _resetForTest } from "../../boot/dev-flags.js";
 import { AveHomeConfigurationUntrustedError, WindowsSessionDirectoryError } from "../../shared/ave-home.js";
 import { LlmProviderSettingsError } from "../../shared/custom-provider.js";
+import { SessionCore, SessionCoreStartupError } from "../session-core.js";
 import { showConfigurationBootError } from "../configuration-boot-error.js";
 import { showProviderSettingsStartupError } from "../provider-settings-startup-error.js";
 import { bootstrapErrorForLog } from "../bootstrap-error-log.js";
@@ -421,22 +422,43 @@ describe("configuration boot refusal", () => {
     expect(lock).toContain('database.exec("BEGIN EXCLUSIVE")');
     // A surviving reader excludes another host but cannot grant write authority.
     expect(lock).toMatch(/setAveHomeConfigurationOwner\(\{\s*hasSingleInstanceLock: isHostInstanceLockHeld,/);
-    expect(lock).toContain("hasProfileReader: () => core !== undefined && core === windowsQueryCore()\n        && processLock?.open === true && processLock.inTransaction,");
+    expect(lock).toContain("hasProfileReader: () => runtime !== undefined && runtime === sessionCore()\n        && processLock?.open === true && processLock.inTransaction,");
     expect(lock).toContain("export function isHostInstanceLockHeld(): boolean {\n  return processLock?.open === true && processLock.inTransaction && (windowsQueryCore()?.ownsProfile ?? true);\n}");
     for (const entry of ["desktop-boot.ts", "headless-host.ts"]) {
       const caller = readFileSync(join(import.meta.dirname, "..", "..", entry), "utf8");
       expect(caller).toContain("await acquireHostInstanceLock()");
     }
   });
+  it.each(["en", "ko"] as const)("reports a rejected core launch safely in %s and leaves the host unbound", async (lang) => {
+    setLocale(lang === "ko" ? "en" : "ko");
+    const launch = vi.fn(() => {
+      throw Object.assign(new Error("ENOENT /private/owner/image --key=sample-key"), { code: "ENOENT" });
+    });
+    const core = new SessionCore(process.execPath, launch, 1000);
+    const failed = await core.attachHostLock(() => true).catch((error: unknown) => error);
+    expect(failed).toBeInstanceOf(SessionCoreStartupError);
+    expect(launch).toHaveBeenCalledOnce();
+    expect(core.ownsProfile).toBe(false);
+    expect(String(failed)).toContain("Rebuild Ave");
+    expect(JSON.stringify(bootstrapErrorForLog(failed))).not.toMatch(/ENOENT|private|sample-key/u);
+    const before = getLocale();
+    await showConfigurationBootError(failed, lang === "ko" ? "ko-KR" : "en-US");
+    expect(getLocale()).toBe(before);
+    setLocale(lang);
+    expect(dialog.showErrorBox).toHaveBeenCalledExactlyOnceWith(t("be_main.ipcLoadErrorTitle"),
+      expect.stringContaining(lang === "ko" ? "세션 코어" : "session core"));
+    await core.shutdown();
+  });
+
   it("shows restart guidance for a private folder failure without disclosing the path", async () => {
-    await showConfigurationBootError(new WindowsSessionDirectoryError("private path"));
+    await showConfigurationBootError(new WindowsSessionDirectoryError("private path"), getLocale());
     expect(dialog.showErrorBox).toHaveBeenCalledExactlyOnceWith(t("homePrivacy.contentPendingTitle"), t("homePrivacy.sessionFolderNotice"));
   });
 
   it("shows the path cause and recovery instructions in English", async () => {
     setLocale("en");
     const path = join(import.meta.dirname, "fixture-home", "config");
-    await showConfigurationBootError(new AveHomeConfigurationUntrustedError(path, "Foreign child deletion rights"));
+    await showConfigurationBootError(new AveHomeConfigurationUntrustedError(path, "Foreign child deletion rights"), getLocale());
     expect(dialog.showErrorBox).toHaveBeenCalledWith("Ave cannot trust its configuration", expect.stringContaining(path));
     expect(vi.mocked(dialog.showErrorBox).mock.calls[0]![1]).toContain("Foreign child deletion rights");
     expect(vi.mocked(dialog.showErrorBox).mock.calls[0]![1]).toContain("Remove other accounts' write and delete access");
@@ -447,7 +469,7 @@ describe("configuration boot refusal", () => {
     await tryLoadLocaleMessages("ko");
     setLocale("ko");
     const path = join(import.meta.dirname, "fixture-home", "config");
-    await showConfigurationBootError(new AveHomeConfigurationUntrustedError(path, "Configuration marker content is invalid"));
+    await showConfigurationBootError(new AveHomeConfigurationUntrustedError(path, "Configuration marker content is invalid"), getLocale());
     expect(dialog.showErrorBox).toHaveBeenCalledWith("Ave 설정을 신뢰할 수 없습니다", expect.stringContaining(path));
     expect(vi.mocked(dialog.showErrorBox).mock.calls[0]![1]).toContain("Configuration marker content is invalid");
     expect(vi.mocked(dialog.showErrorBox).mock.calls[0]![1]).toContain("다른 계정의 쓰기 및 삭제 권한을 제거");
@@ -455,7 +477,7 @@ describe("configuration boot refusal", () => {
   });
 
   it("does not show a configuration dialog for unrelated boot failures", async () => {
-    await showConfigurationBootError(new Error("Unrelated bootstrap failure"));
+    await showConfigurationBootError(new Error("Unrelated bootstrap failure"), getLocale());
     expect(dialog.showErrorBox).not.toHaveBeenCalled();
   });
 

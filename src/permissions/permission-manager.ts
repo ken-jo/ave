@@ -376,8 +376,14 @@ type PreparedPermission = {
   reportDenial?: boolean;
   onIssue?: (result: PermissionCheckResult) => void;
 };
+// The adapter survives a restart. Its prior decisions do not.
+function currentNativePolicy({ owner, epoch }: Pick<NativePolicy, "owner" | "epoch">): boolean {
+  return owner === windowsQueryCore() && owner.ownsProfile && owner.profileEpoch === epoch;
+}
+
 type NativePolicy = {
   owner: WindowsQueryCore;
+  epoch: number;
   facts: string;
   code: string;
   remembered: string;
@@ -2165,7 +2171,7 @@ export class PermissionManager {
   private revalidateNative(previous: PermissionCheckResult | undefined, request: PermissionDecisionRequest,
       context?: HostTerminalPermissionContext, reportDenial = true): PermissionCheckResult {
     const stage = previous && this.nativeStages.get(previous);
-    if (!stage?.native.owner.ownsProfile || stage.native.owner !== windowsQueryCore() ||
+    if (!stage || !currentNativePolicy(stage.native) ||
         stage.request.unattended !== request.unattended ||
         stage.contextEpoch !== (request.unattended ? this.requestPolicyEpoch(request) : this.getPolicyContextEpoch())) {
       return this.refusedPolicy(request, context, reportDenial);
@@ -2309,9 +2315,9 @@ export class PermissionManager {
     if (issued.native) {
       // Consume this exact issuance. Reobserve the live stage, roots, surface
       // and pause instead of asking a second policy engine about the same call.
-      const { owner, facts, code } = issued.native;
+      const { facts, code } = issued.native;
       const { request, hostTerminalContext } = this.preparePipeline(issued.request, issued.hostTerminalContext);
-      stale ||= windowsQueryCore() !== owner || !owner.ownsProfile || issued.request.unattended !== request.unattended ||
+      stale ||= !currentNativePolicy(issued.native) || issued.request.unattended !== request.unattended ||
         facts !== policyEvidence(request, true);
       if (stale) {
         const refused = Object.freeze({ ...request, admissionDenial: stalePermissionPolicy([...this.changedSince(issued), ...changedFacts(facts, policyEvidence(request, true))]) });
@@ -2371,7 +2377,7 @@ export class PermissionManager {
     const reviewer = { route: result.reviewer.route, ...(review.requestId === undefined ? {} : { requestId: review.requestId }), verdict: review.verdict, outcome: review.outcome,
       ...(review.approvalBasis ? { approvalBasis: review.approvalBasis } : {}) };
     const owner = windowsQueryCore();
-    if (issued.native && issued.native.owner !== owner) return this.refusedPolicy(evidence, issued.hostTerminalContext);
+    if (issued.native && !currentNativePolicy(issued.native)) return this.refusedPolicy(evidence, issued.hostTerminalContext);
     if (owner) {
       if (!options || !issued.pendingReview) throw new JudgeContractError("The selected owner requires an asynchronous pending review");
       return this.resolveOwnedPolicy(owner, issued, evidence, reviewer, options.signal);
@@ -2388,7 +2394,9 @@ export class PermissionManager {
       return this.issueDecision(request, issued.hostTerminalContext, policyDecision(request, "admission-denied"), stage?.reportDenial);
     };
     const approvalGeneration = getUserApprovalGeneration();
-    const current = () => !signal?.aborted && windowsQueryCore() === owner && owner.ownsProfile &&
+    const epoch = owner.profileEpoch;
+    if (epoch === undefined) return refuse(STALE_PERMISSION_POLICY);
+    const current = () => !signal?.aborted && currentNativePolicy({ owner, epoch }) &&
       issued.policyEpoch === this.requestPolicyEpoch(issued.request) && approvalGeneration === getUserApprovalGeneration() &&
       (issued.chatRuntimeGeneration === undefined || issued.chatRuntimeGeneration === this.chatRuntimeReviewerGeneration);
     const changed = () => [...this.changedSince(issued), ...(approvalGeneration === getUserApprovalGeneration() ? [] : ["saved approvals"])];
@@ -2411,7 +2419,7 @@ export class PermissionManager {
         return refuse(stalePermissionPolicy([...changed(), ...changedFacts(facts, policyEvidence(request, true))]));
       }
       const decision = policyDecision(request, code);
-      const resolved = this.issueDecision(request, hostTerminalContext, decision, stage?.reportDenial, { owner, facts, code, remembered, manual, effect, attended });
+      const resolved = this.issueDecision(request, hostTerminalContext, decision, stage?.reportDenial, { owner, epoch, facts, code, remembered, manual, effect, attended });
       if (reviewer) resolved.reviewer = reviewer;
       const onIssue = stage?.onIssue;
       if (onIssue) withLocalityDecision(() => onIssue(resolved));
@@ -2427,7 +2435,7 @@ export class PermissionManager {
     if (!request || request.unattended) return undefined;
     if (issued?.native) {
       const { native } = issued;
-      if (native.owner !== windowsQueryCore() || !native.owner.ownsProfile || issued.policyEpoch !== this.requestPolicyEpoch(request)) return undefined;
+      if (!currentNativePolicy(native) || issued.policyEpoch !== this.requestPolicyEpoch(request)) return undefined;
       return policyDecision(request, native.effect);
     }
     if (windowsQueryCore()) return undefined;
@@ -2446,7 +2454,7 @@ export class PermissionManager {
     if (!windowsQueryCore() && !issued.native) return this.pipelineResult(evidence, issued.hostTerminalContext);
     const { request, hostTerminalContext } = this.preparePipeline(evidence, issued.hostTerminalContext);
     const receipt = issued.native;
-    if (!receipt || stale || !receipt.owner.ownsProfile || receipt.owner !== windowsQueryCore() ||
+    if (!receipt || stale || !currentNativePolicy(receipt) ||
         request.unattended !== issued.request.unattended ||
         policyEvidence({ ...request, rules: issued.request.rules }, true) !== receipt.facts) {
       return this.refusedPolicy(request, hostTerminalContext);

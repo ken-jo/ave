@@ -1,3 +1,4 @@
+import { isInterruptionSource } from "./host-exit-abort.js";
 import type { GenericMessage } from "../engine/llm/types.js";
 import { serializeHistoryMessage } from "./chat-history.js";
 import { stagedEnvelopeCard } from "./staged-origins.js";
@@ -93,7 +94,7 @@ export class TranscriptProjection {
         if (entries) this.adjacent = false;
       } else {
         answer = (typeof row.content === "string" && !!row.content.trim())
-          || (meta.interrupted === true && meta.interruptedBy === "host-exit");
+          || (meta.interrupted === true && isInterruptionSource(meta.interruptedBy));
         entries += Number(answer) + Number(!!row.thought);
         if (entries) this.adjacent = false;
         if (Array.isArray(row.toolCalls) && row.toolCalls.length) {

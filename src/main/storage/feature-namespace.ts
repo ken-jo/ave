@@ -8,7 +8,7 @@ import { aveHome, defaultAveHome, AVE_HOME_PROTECTED_DIRECTORIES } from "../../s
 import { readAveHomeInputSync, type AveHomeInput } from "../../shared/ave-home-trust.js";
 import { admitWindowsReparse, pinWindowsPaths } from "../../shared/windows-path-facts.js";
 import { createLogger } from "../../lib/logger.js";
-import { preserveRecoveryCopy, removeRecoveryCopies } from "../../lib/recovery-copy.js";
+import { preserveRecoveryCopy, removeRecoveryCopies, type RecoveryCopyWriter } from "../../lib/recovery-copy.js";
 import { assertAtomicWritePhase, commitStagedFile, writeFileAtomic, guardAtomicWritePhase, isCommittedAtomicWriteError, PRIVATE_DIR_MODE, PRIVATE_FILE_MODE, replaceStagedFileAsync, replaceUtf8FileAtomicIf, withBoundAtomicWrite, writeUtf8FileAtomicSync, type AtomicFileIdentity } from "../../lib/atomic-file.js";
 import { bindAveHomeAuthority, bindAveHomeFiles, publishAveHomeAuthority } from "../../shared/ave-home-authority.js";
 import { renameWindowsFileThrough } from "../../lib/windows-write-through-rename.js";
@@ -261,9 +261,11 @@ export class SeenFile {
   }
 }
 
-export async function preserveDamagedFile(filePath: string, original: Uint8Array, notice: StorageNotice | null = "saved"): Promise<void> {
+export async function preserveDamagedFile(
+  filePath: string, original: Uint8Array, notice: StorageNotice | null = "saved", publish?: RecoveryCopyWriter,
+): Promise<void> {
   const backup = `${filePath}.damaged.bak`;
-  const created = await preserveRecoveryCopy(backup, original, preparePrivateFileDirectory, bindAveHomeAuthority(filePath));
+  const created = await preserveRecoveryCopy(backup, original, preparePrivateFileDirectory, bindAveHomeAuthority(filePath), publish);
   if (created) {
     const feature = logRecoveryCopy(created);
     if (notice) onStorageNotice?.(notice === "saved" && feature ? feature : notice);
