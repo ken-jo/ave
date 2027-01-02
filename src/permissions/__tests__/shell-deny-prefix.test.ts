@@ -333,4 +333,42 @@ describe("rules and the commands a text starts", () => {
       expect(other).toBe(/& \$p$|^Start-Process/u.test(command) ? action : await decide("powershell", command, "allow", false));
     }
   });
+
+  const GIT = String.raw`"$env:ProgramFiles\Git\bin\git.exe"`;
+  const met = async (command: string, program: string, action: "ask" | "deny") =>
+    await decide("powershell", command, "allow", false, { pattern: `PowerShell(${program} *)`, action });
+
+  it.each([
+    '& "$PWD/x.ps1"', String.raw`. "$PWD\x.ps1"`, String.raw`. $PSScriptRoot\x.ps1 a`, String.raw`& "$(hostname)\x.ps1"`, `& ${GIT} status`, `$a = & ${GIT} status`,
+    `Start-Process ${GIT} status`, `Start-Process -Wait -FilePath ${GIT} status`, String.raw`cmd /c "$PWD\b.bat"`, String.raw`& "$d\cmd.exe" /c "git status"`,
+    `& ${GIT.slice(1, -1)} status`, '$a = & "$PWD/x.ps1"', '$a = & "git" status',
+  ])("lets %s run under rules for other programs", async (command) => {
+    const free = await decide("powershell", command, "allow", false);
+    const cut = (action: "ask" | "deny") => ["git push", "rm"].map((program) => ({ pattern: `PowerShell(${program} *)`, action }));
+    expect(evaluatePowerShellSubject({ command, cwd, exactAllowOnly: false }, cut("ask")).decision).toBeNull();
+    const deny = shellDenyOnBoundedPrefix({ command, dialect: "powershell", cwd, ruleScopes: [cut("deny")] });
+    expect([deny.pattern, deny.analysisRefused]).toEqual([undefined, undefined]);
+    for (const program of ["git push", "rm"]) for (const action of ["ask", "deny"] as const) expect(await met(command, program, action), `${program} ${action}`).toBe(free);
+  });
+
+  it.each([
+    [`& ${GIT} push`, "git push"], [String.raw`& $env:ProgramFiles\Git\bin\git.exe push`, "git push"], [`$a = & ${GIT} push`, "git push"],
+    [`Start-Process ${GIT} push`, "git push"], [`Start-Process -Wait -FilePath ${GIT} push`, "git push"], [String.raw`cmd /d /c "$env:X\git.exe" push`, "git push"],
+    [String.raw`& "$d\cmd.exe" /c "git push"`, "git push"], [String.raw`& "$(git push)\x.exe"`, "git push"], [String.raw`& "$m\Remove-Item" a`, "rm"],
+    ['$a = & "git" push origin', "git push"], ['$a = & "C:/b/git.exe" push origin', "git push"], ["$a = & 'git' push origin", "git push"], ['$a = & "$dir/git.exe" push origin', "git push"],
+    ["& $dir/git push origin", "git push"], ['$a = & "cmd" /c "git push"', "git push"], ['& "$dir/git" $verb origin', "git push"],
+  ])("meets the known name in %s with the rule for %s", async (command, program) => {
+    for (const action of ["ask", "deny"] as const) expect(await met(command, program, action)).toBe(action);
+  });
+
+  it.each([
+    String.raw`& "$PWD\$x"`, "& $x", '$a = & "$x"', String.raw`& "$x\"`, String.raw`& "$x\.."`, String.raw`& "$x\g*t"`, String.raw`& $x.y\git.exe`, String.raw`& "$(a \b)"`,
+    "Start-Process $x", String.raw`Start-Process -ArgumentList "-f" "$x\a"`, String.raw`Start-Process "$d\a.exe" $b`, String.raw`& "$d\pwsh.exe" $y`, String.raw`iex "$PWD\b"`,
+    '& "$dir/$name" push origin', '& "$dir/git$name" push origin', '& "$dir/$(Get-Name a/b)" push', '& "$dir/GIT~1" push origin', '$a = & "$dir/$name" push',
+    // cmd reads the value again, so a value the same text may set can hold a command.
+    String.raw`cmd /c "$x\b.bat"`, String.raw`cmd /c "x $PWD\b.bat"`, String.raw`$env:X = 'git push&'; cmd /c "$env:X\b.bat"`,
+    String.raw`for (;; $env:X = 'git push&') { cmd /c "$env:X\b.bat" }`, String.raw`cmd /c "$env:X\b.bat" "$($env:X = 'git push&')"`,
+  ])("keeps every rule on %s, whose program stays open", async (command) => {
+    for (const program of ["git push", "rm"]) for (const action of ["ask", "deny"] as const) expect(await met(command, program, action), `${program} ${action}`).toBe(action);
+  });
 });
