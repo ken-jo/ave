@@ -40,18 +40,8 @@ location in the host bundle. Before opening the profile, launch that build
 with `AVE_NATIVE_WINDOWS_QUERIES=1` to select the native owner. Omit the
 runtime flag for the control group. A normal build has no pin and the
 packaged app cannot opt in. The experiment has no installer payload.
-Keep both runtime flags ineffective in ordinary packages. Before changing
-the Windows default, collect these results on a separate internal package:
-
-1. Check each target architecture's installed core, helpers, DLLs and
-   unpacked ASAR locations against the pinned image and build manifest.
-2. Run as an ordinary account. Verify install ACLs and ancestor locks,
-   contention with an older profile reader, and handoff on clean exit.
-3. Repeat after restart and upgrade. Reject image replacement, revoke
-   grants on owner loss and check that the last client leaves no processes.
-
-A packaged build alone cannot establish publisher identity. Record signer
-verification separately and leave it unverified for unsigned packages.
+The [cutover checklist](#cutover-checklist) covers the separate internal
+package and the difference between package and signer verification.
 
 The first asynchronous OS query or profile reservation starts
 the owner. Concurrent requests share that start. Each launch
@@ -344,6 +334,50 @@ needed. For a measured performance motivation, attribute a visible stall
 of at least 50 ms to core work, or show at least 100 ms and 20% of a user
 wait removed. A renderer batching delay or a synthetic ping cost cannot
 establish that result.
+
+### Cutover checklist
+
+Keep the ordinary installer and both development switches independent.
+Record the exact build, OS, architecture, profile type, workload and outcome
+for each item. A development executable or protocol probe cannot establish
+the behavior of an installed app.
+
+Before enabling the service by default:
+
+- [ ] **Packaging.** Check the internal package for each target architecture.
+  Verify the core, helpers, DLLs and unpacked ASAR locations against the
+  manifest and pinned binary. Verify the installed ACLs, path locks and
+  ordinary account startup. Reject image replacement after restart or upgrade.
+  Record signer identity and validation separately. Unsigned packages
+  cannot establish publisher identity.
+- [ ] **Single authority.** Verify desktop, headless server and command clients
+  against the same user-session service. Exercise older profiles and competing
+  readers, denial of a second writer, independent profiles, handoff and final
+  shutdown. Record which process owns listeners, authentication, approval,
+  execution, data and recovery. Inventory remaining in-process services.
+- [ ] **Recovery.** On Windows, macOS and Linux test normal quit, mid-turn
+  failure, quit during a turn, replacement failure and restart exhaustion.
+  Verify no stale grants, automatic replay, lost input, orphan jobs or
+  corrupted snapshots. Reject old epochs and credentials before effects.
+- [ ] **Listeners.** Confirm event streams and incomplete requests close on
+  loss. Check a second loss during registration, bind and discovery publication.
+  Resume only with the same host reader and a fresh capability. Shutdown must
+  cancel recovery. Verify the remote surface independently of loopback.
+- [ ] **Compatibility.** Compare decisions, command ordering, recovered rows
+  and provider request bytes for existing and new profiles. Preserve the
+  three recent summaries and single consolidation. Exercise interrupted
+  writes with fresh, expired and replaced checkpoint leases.
+- [ ] **Responsiveness.** Compare the same scripted turns, tools and repeated
+  inputs on each build. Record main loop p99 and maximum (targets 16 and
+  50 ms), input p95 (50 ms), first delta regression (at most 5 ms), search,
+  tool overhead, startup, shutdown and retained memory. Separate initialization
+  from steady state and distinguish provider delay from local work.
+- [ ] **Internal use.** Record one internal release with zero attributable
+  core-loss regressions before switching defaults. Include the denominator
+  and report missing coverage explicitly.
+
+Before removing the old path, keep the compatibility route for one release
+and repeat mixed-client, recovery, dependency, package and startup checks.
 
 ### Service boundaries
 
