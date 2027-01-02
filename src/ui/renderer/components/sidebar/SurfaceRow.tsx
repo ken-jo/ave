@@ -32,7 +32,7 @@ export interface TreeRowProps {
 
 /** Recent items use a flat selection even when two rows are selected. */
 export function treeRowTone(selected: boolean, plated: boolean): string {
-  if (!selected) return "text-muted-foreground hover:bg-muted hover:text-foreground";
+  if (!selected) return "text-muted-foreground hover:bg-tree-row-hover hover:text-foreground";
   return plated ? "font-medium text-foreground" : `${SELECTED_ROW_FILL} font-medium text-foreground`;
 }
 

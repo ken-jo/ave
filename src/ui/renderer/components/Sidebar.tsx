@@ -243,7 +243,7 @@ export interface SidebarProps {
  * selection); the selected row sits on its list's convex plate (`SelectionPlate`), so the row itself only takes the
  * foreground ink. Theme tokens only, so a bundle switch re-tints both.
  */
-const NAV_HOVER = "hover:bg-accent hover:text-accent-foreground";
+const NAV_HOVER = "hover:bg-row-hover hover:text-accent-foreground";
 const NAV_SELECTED = "text-foreground";
 
 interface NavItemProps {
@@ -1240,7 +1240,8 @@ export function Sidebar({
         // The card takes its width in one step — a width that changes every frame re-lays-out the whole canvas beside it — and
         // slides in from the rail as it opens (docs/DESIGN.md, Motion row 3). Exiting, it fades out of flow beside the rail, so
         // the navigation's box is the rail from the moment the list folds and surfaces placed beside it need not wait the exit.
-        className={`ave-glass-tint ave-shell-card ${cardExiting ? "animate-exit-start absolute inset-y-0 left-[calc(100%+var(--shell-card-gap))]" : "ave-anim-slide-in-start relative"} flex min-h-0 flex-col overflow-hidden rounded-(--shell-card-radius) bg-card shadow-(--depth-plane) outline-none [--r-outer:var(--shell-card-radius)] [--r-pad:--spacing(2)]`}
+        // Every row in it takes the md corner of the conversation rows.
+        className={`ave-glass-tint ave-shell-card ${cardExiting ? "animate-exit-start absolute inset-y-0 left-[calc(100%+var(--shell-card-gap))]" : "ave-anim-slide-in-start relative"} flex min-h-0 flex-col overflow-hidden rounded-(--shell-card-radius) bg-card shadow-(--depth-plane) outline-none [--r-outer:var(--radius-md)] [--r-pad:0px]`}
         style={{
           width: `${renderedWidth}px`,
           maxWidth: overlayOpen ? maxWidth ?? `calc(100vw - ${SHELL_GUTTER * 2}px)` : undefined,
@@ -1271,7 +1272,7 @@ export function Sidebar({
               aria-label={t("sidebar.projectHeaderButton", { project: shownName })}
               title={selectedProject ? `${shownName} · ${selectedProject.projectRoot}` : shownName}
               data-testid="sidebar-project-header"
-              className="flex min-w-0 flex-1 items-center gap-2 rounded-nested px-1.5 py-1 text-left text-body-sm font-semibold hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+              className="flex min-w-0 flex-1 items-center gap-2 rounded-nested px-1.5 py-1 text-left text-body-sm font-semibold hover:bg-row-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
             >
               <ProjectMark project={selectedProject} name={shownName} bare />
               <span className="min-w-0 truncate">{shownName}</span>
@@ -1287,7 +1288,7 @@ export function Sidebar({
               <Button
                 variant="ghost"
                 size="icon"
-                className="h-(--chrome-icon-button) w-(--chrome-icon-button) aspect-square shrink-0 rounded-chrome-control p-0 text-muted-foreground hover:text-foreground"
+                className="h-(--chrome-icon-button) w-(--chrome-icon-button) aspect-square shrink-0 rounded-chrome-control p-0 text-muted-foreground hover:bg-row-hover hover:text-foreground"
                 onClick={onToggleCollapse}
                 title={t("mainToolbar.collapseSidebar")}
                 aria-label={t("mainToolbar.collapseSidebar")}

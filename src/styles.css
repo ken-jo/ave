@@ -152,7 +152,11 @@
   --color-sink-soft: hsl(var(--sink-soft));
   --color-raise-top: hsl(var(--raise-top));
   --color-raise-bottom: hsl(var(--raise-bottom));
-  --color-selection-plate: hsl(var(--selection-plate));
+  --color-selection-plate: hsl(var(--row-selected, var(--selection-plate)));
+  /* A hovered sidebar row: `accent` in the nav lists, `muted` in the tree. Both and the plate turn see-through on dark
+   * glass, where `--row-selected` and `--row-hover` are set (Window glass, below). */
+  --color-row-hover: hsl(var(--row-hover, var(--accent)));
+  --color-tree-row-hover: hsl(var(--row-hover, var(--muted)));
   --color-primary-top: hsl(var(--primary-top));
 
   /* ─── Signal: "needs you" only, always with a non-colour cue ─────────── */
@@ -222,9 +226,8 @@
    *
    * The exception: when the gap reaches the outer radius the result is zero or less, and the child keeps a small corner
    * of its own rather than going square. That floor is 1.5px: still a softened corner on a 1x display, and the largest
-   * floor that lifts any result of 0.5px or more by less than the 1px the concentric check tolerates (the rail's
-   * buttons come out at 0.75–1px at the 0.875 scale). The `min()` keeps a nested child never rounder than the md step a
-   * lone control takes. */
+   * floor that lifts any result of 0.5px or more by less than the 1px the concentric check tolerates. The `min()`
+   * keeps a nested child never rounder than the md step a lone control takes. */
   --radius-nested: min(var(--radius-md), max(1.5px, calc(var(--r-outer) - var(--r-pad))));
   /* A shell card's header-band controls (`HEADER_BUTTON_CLASS`, the sidebar's collapse toggle): 24px buttons centred
    * in the 36px band, so 6px from the card's edge at every type scale. The same rule, with the gap from the band. */
@@ -1117,10 +1120,6 @@
      * draws a 10px corner and still gets the macOS 26 value. */
     --window-radius: 0px;
     --shell-card-radius: max(4px, calc(var(--window-radius) - var(--shell-card-inset)));
-    /* The rail's buttons (`RAIL_CONTROL_SIZE_CLASS`, h-9) sit in its `py-2`
-     * and centred across its width; the nearer of the two is their gap from
-     * the rail card's corners, for `rounded-nested`. */
-    --shell-rail-pad: min(--spacing(2), calc((var(--shell-collapsed-rail-width) - --spacing(9)) / 2));
     /* The sidebar card's project header: a `py-1` row of `text-body-sm`
      * (1.25rem line) centred in the 36px band, `px-2` from the card's side. */
     --sidebar-header-row-pad: min(--spacing(2), calc((var(--chrome-band-height) - --spacing(7)) / 2));
@@ -1582,9 +1581,20 @@ html[data-glass] .ave-glass-tint .ave-sidebar-label {
   color: hsl(var(--foreground));
   opacity: 1;
 }
-/* A selected row stands on its list's convex plate (`SelectionPlate`), whose
- * `selection-plate` fill is a solved, opaque ground: its text is measured against
- * a theme colour, never the material below, so glass needs no rule of its own. */
+/* A selected row stands on its list's plate (`SelectionPlate`), whose fill is an
+ * opaque ground. Over a bright window dark vibrancy turns the rail mid grey and
+ * that plate reads as a near-black block, so there the selected and the hovered
+ * row paint the plate's colour see-through instead; resolve-theme.ts solves the
+ * strength for a bright and a dim material. Kept opaque: light schemes;
+ * Windows, whose Mica stays dark in a dark window, where the opaque plate stands
+ * out more; and a sidebar painted opaque (overlaying, or under reduced
+ * transparency). */
+@media (prefers-reduced-transparency: no-preference) {
+  html[data-glass][data-shell="dark"]:not([data-platform="win32"]) .ave-glass-tint:not([data-sidebar-overlay="true"] *) {
+    --row-selected: var(--glass-row-selected);
+    --row-hover: var(--glass-row-hover);
+  }
+}
 /* The existing warning panel has its own surface: translucent status washes
  * would otherwise change the ground beneath both its status and body text. */
 html[data-glass] .ave-glass-tint .ave-sidebar-warning {
