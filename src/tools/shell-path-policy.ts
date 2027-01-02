@@ -17,7 +17,7 @@ import { pinSandboxLookups, validateSandboxPath, validateSandboxPaths } from "..
 import type { VerifiedReadPath } from "../permissions/rules/verified-read-inputs.js";
 import { observeWindowsShellDirectories } from "../permissions/admitted-obligation.js";
 import { admitLocalRoute, type LocalEntry, localFs, withLocalityDecision } from "../shared/local-path-io.js";
-import { canonicalizePathForMatch, caseFoldForMatch, foldCanonicalPathSeparators, isConfiguredSessionReadPath, isAdmissionDeniedPath, isDriveRoot, keepProjectEscapes, keepSecretNames, renamedByBackup, createProtectedNameTest, createPermissionPathEvidence, type PermissionPathEvidence } from "../permissions/sensitive-paths.js";
+import { canonicalizePathForMatch, caseFoldForMatch, foldCanonicalPathSeparators, isConfiguredSessionReadPath, isAdmissionDeniedPath, isDriveRoot, keepProjectEscapes, keepSecretNames, namesSecret, renamedByBackup, createProtectedNameTest, createPermissionPathEvidence, type PermissionPathEvidence } from "../permissions/sensitive-paths.js";
 import { fileCompilesMagic, isReadOnlyShellLeaf, longOptionAbbreviates, shortClusterHas } from "../permissions/reviewer/host-risk-inspector.js";
 import { localFilesystemRootKey, pathEffectIsConfined, type PathEffect } from "../permissions/allowed-directories.js";
 import { parseTarListing } from "../shared/shell-tar-listing.js";
@@ -392,8 +392,7 @@ const NON_PATH_OPERAND_SPECS: ReadonlyMap<string, NonPathOperandSpec> = new Map<
   }],
   ...(["cp", "mv", "install", "ln"] as const).map((verb) => [verb, {
     valueOptions: new Set([
-      // For `cp -S`, see `transferOperands`.
-      "--suffix", ...(verb === "cp" ? [] : ["-S"]),
+      "-S", "--suffix",
       ...(verb === "install" ? ["-m", "--mode", "-o", "--owner", "-g", "--group"] : []),
     ]),
     pathValueOptions: new Set(["-t", "--target-directory"]),
@@ -1947,10 +1946,7 @@ function transferOperands(argv: readonly (string | undefined)[], verb: string, d
   if (!table || argv[0] === undefined || (argv[0].split(/[\\/]/u).at(-1) ?? "").replace(/\.exe$/iu, "").toLowerCase() !== verb) return undefined;
   const parsed = parseGitOptions(argv.slice(1), table);
   if (!parsed) return undefined;
-  // On macOS `-S` of `cp` takes no value, so the word behind it is an operand. It counts as one on every system: a suffix does not look like a secret file.
-  const behindSwitch = verb !== "cp" ? [] : [...parsed.optionValues].filter(([index, { name, value }]) =>
-    name === "suffix" && argv[index + 1] === value && /^-[^-]*S$/u.test(argv[index] ?? "")).map(([index]) => index + 1);
-  const words = [...parsed.operandIndices.map((index) => index + 1), ...behindSwitch].sort((a, b) => a - b);
+  const words = parsed.operandIndices.map((index) => index + 1);
   const folders = [...parsed.optionValues].filter(([, { name }]) => name === "target-directory").map(([index]) => index + 1);
   if (folders.length > 1) return undefined;
   const { options } = parsed;
@@ -1959,12 +1955,14 @@ function transferOperands(argv: readonly (string | undefined)[], verb: string, d
   const backup = (options.has("backup") || suffix !== undefined) && control !== "none" && control !== "off";
   const backupSuffixes = backup ? [suffix === undefined || suffix === "" || /[\\/]/u.test(suffix) ? defaultSuffix : suffix, ".~1~"] : [];
   if (folders.length === 1) return { sources: words, target: folders[0], folder: "yes", backupSuffixes };
+  // `cp -S FILE TARGET` of macOS: its source is judged where the words are checked.
+  if (verb === "cp" && words.length === 1 && suffix !== undefined) return { sources: [], target: words[0], folder: "look", backupSuffixes };
   // A lone operand of `ln` gets its name in the working directory.
   if (words.length < 2) return { sources: words, folder: "no", backupSuffixes };
   const target = words.at(-1) ?? 0;
   // With these the target is a name, also where it is a link to a folder.
   const plainName = options.has("no-target-directory") || verb === "ln" && options.has("no-dereference");
-  return { sources: words.slice(0, -1), target, folder: plainName ? "no" : parsed.operandIndices.length > 2 || /[\\/]$/u.test(argv[target] ?? "") ? "yes" : "look", backupSuffixes };
+  return { sources: words.slice(0, -1), target, folder: plainName ? "no" : words.length > 2 || /[\\/]$/u.test(argv[target] ?? "") ? "yes" : "look", backupSuffixes };
 }
 
 // git clone's default directory: the source's last path part without a trailing .git (a bare clone keeps .git).
@@ -3220,6 +3218,16 @@ function findShellPathPolicyViolationInDecision(
           noteTouches(path.index, from);
           // File-backed options are reads, but can redirect output at runtime.
           if(path.refuseAfterCheck)ambiguousTransferPath();
+        }
+        // On macOS `-S` of `cp` and `install` takes no value, so the word behind it is a file. It counts on every system when it names a secret file: a suffix does not look like one.
+        if (evidence && (verb === "cp" || verb === "install")) {
+          const separator = argv.indexOf("--");
+          for (const [index, word] of argv.entries()) {
+            if (word === undefined || !/^-[^-]*S$/u.test(argv[index - 1] ?? "") || separator >= 0 && index > separator) continue;
+            const from = evidence.length;
+            checkPath(word, words[index]?.source.raw ?? word, projectedCwd, "read");
+            evidence.push(...evidence.splice(from).filter(namesSecret));
+          }
         }
         if (evidence && evidenceForPath && operandTouches.size > 0) {
           // A move or link gives its sources another name. With words that cannot be told apart, each may be a source.

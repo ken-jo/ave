@@ -65,6 +65,7 @@ describe("moving a protected file asks like copying it", () => {
     ["bash", "mv -T .env box"], ["bash", "ln -sfn .env box"],
     // `-S` takes a suffix on Linux and nothing on macOS.
     ["bash", "cp -S .env b.md"], ["bash", "cp -pS .env b.md"], ["bash", "cp -S .env a.txt box"], ["bash", "cp -S .example a.txt .env"],
+    ["bash", "cp -- .env b.md"], ["bash", "install -S .env b.md"], ["bash", "install -pS .env b.md"], ["bash", "install -m 600 -S .env b.md"],
     ["bash", "ln .env a.md"], ["bash", "ln -s .env a.md"], ["bash", "ln .env"], ["bash", "mv .env .env.example"],
     ["powershell", "Move-Item .env a.md"], ["powershell", "Move-Item -Path .env -Destination a.md"], ["powershell", "Move-Item -Destination a.md .env"],
     ["powershell", "Move-Item -LiteralPath .env,a.txt -Destination out"], ["powershell", "Move-Item .env out/"], ["powershell", "Remove-Item -Recurse box; Move-Item .env box"], ["powershell", "Rename-Item .env a.md"], ["powershell", "Move-Item -Weird a.txt .env a.md"], ["powershell", "Move-Item -Weird a.txt b.txt .env"],
@@ -79,12 +80,31 @@ describe("moving a protected file asks like copying it", () => {
     ["bash", "mv --backup=none a.txt server.pem"], ["bash", "mv a.txt server.pem"], ["bash", "cp -b a.txt box"], ["bash", "mv -b .env .env.local"],
     ["bash", "cp a.txt a.md --suf=.env.x"],
     ["bash", "cp -S .old a.txt b.md"], ["bash", "cp -bS .old a.txt .env"], ["bash", "cp -S.env a.txt b.md"],
+    ["bash", "cp -S ~ a.txt b.md"], ["bash", 'cp -bS "$EXT" a.txt b.md'], ["bash", "cp a.txt b.md -- -S .env"], ["bash", "install -S .old a.txt b.md"],
     ["bash", "mv .env box"], ["bash", "mv .env box/"], ["bash", "mv .env new/"], ["bash", "mv a.txt .env out"], ["bash", "mv -t out .env"], ["bash", "ln .env box"],
     ["powershell", "Move-Item .env box"], ["powershell", "Move-Item -LiteralPath a.txt,.env -Destination box"],
     ["powershell", "Move-Item a.txt a.md"], ["powershell", "Move-Item config cfg2"], ["powershell", "Move-Item a.txt .env"],
     ["powershell", "Move-Item .env .env.local"], ["powershell", "Rename-Item -Path .env -NewName .env.local"],
     ["powershell", "New-Item -ItemType HardLink -Path .env.local -Target .env"], ["powershell", "New-Item -ItemType File -Path a.md -Value .env"],
   ])("%s: %s does not ask for it", (dialect, command) => { expect(readsSecret(dialect, command)).toBe(false); });
+});
+
+describe("the word behind `-S` of cp and install is judged only as a secret file", () => {
+  const read = (command: string) => {
+    const { paths, ...rest } = inspectShellPermissionPaths(command, project);
+    return { rest, judged: judgeTouches(paths, { escapeReason: "outside" }), written: paths.filter((path) => path.effect === "write").map((path) => path.lexical) };
+  };
+
+  it.each(["cp a.txt .mcp.json -S .old", "cp a.txt .mcp.json -bS .old", "cp -S .old a.txt .mcp.json", "cp -S a.txt .mcp.json", "install -S a.txt .mcp.json"])("%s keeps the protected file as its target", (command) => {
+    const { judged, written } = read(command);
+    expect(judged.floor).toMatchObject({ code: "protected-path" });
+    expect(written).toEqual([join(project, ".mcp.json")]);
+  });
+
+  it.each([['cp -bS "$EXT" a.txt b.md', "cp -b a.txt b.md"], ["cp -S ~ a.txt b.md", "cp a.txt b.md"], ["cp -S .old a.txt b.md", "cp a.txt b.md"]])(
+    "%s is judged like %s", (command, plain) => {
+      expect(read(command)).toEqual(read(plain));
+    });
 });
 
 type Mode = "strict" | "auto" | "allow";
