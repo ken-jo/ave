@@ -2066,6 +2066,22 @@ describe("builtin shell — Windows MXC containers", () => {
       command === WXC_EXEC ? fakeChild("", 1, STARTUP_DIAGNOSTIC) : fakeChild(PARSED, 0));
   };
 
+  it.each([
+    { entry: "no proxy", proxyPort: 0, checks: 1 },
+    { entry: "a proxy", proxyPort: 51234, checks: 0 },
+  ])("checks the parser's own start form $checks times when a parser with $entry entry may not have started", async ({ proxyPort, checks }) => {
+    await issuedContainerEvidence();
+    const recheck = vi.spyOn(backendEvidence, "recheckParserStart").mockResolvedValue();
+    try {
+      mxcLaunchMock.prepare.mockResolvedValueOnce({ argv: [WXC_EXEC, "--config-base64", PARSER_REQUEST], proxyPort, activate: mxcLaunchMock.activate, bindChild: mxcLaunchMock.bindChild });
+      ambiguousCompletion();
+      expect((await executePowerShell(context(`ps-mxc-parser-form-${proxyPort}`))).isError).toBe(true);
+      expect(recheck).toHaveBeenCalledTimes(checks);
+    } finally {
+      recheck.mockRestore();
+    }
+  });
+
   it("drops a launcher start failure that newer evidence has outlived", async () => {
     const { owner, lossEpoch } = await issuedContainerEvidence();
     const identity = { sessionId: "observed-shell", turnId: "observed-turn", toolUseId: "ps-mxc-stale-start-failure" };

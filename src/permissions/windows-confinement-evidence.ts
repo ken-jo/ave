@@ -1,10 +1,13 @@
 import { windowsExtensionPlan, type SandboxWindowsSubstrateInfo } from "../shared/sandbox-capability-info.js";
+import { createLogger } from "../lib/logger.js";
 import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
 import { getWindowsConfinementRoute } from "./os-sandbox.js";
 import { checkBootStart } from "./mxc-start-watch.js";
 import { onWindowsExtensionIntegrityLoss } from "./windows-extension-integrity-loss.js";
-import { detectHostMxcPrerequisites, getHostWxcExecIdentity, isSharedMxcStartLoss, probeHostMxcPowerShellStart, resolveHostWxcExecPath, type WindowsPlatformIncompatibilityCode } from "./mxc-windows.js";
+import { detectHostMxcPrerequisites, getHostWxcExecIdentity, isSharedMxcStartLoss, probeHostMxcPowerShellStart, probeHostMxcStartWithoutProxy, resolveHostWxcExecPath, type WindowsPlatformIncompatibilityCode } from "./mxc-windows.js";
 import { detectMxcShellCapability, getExtensionBackendPlan, getWindowsConfinementIntentEpoch, getWindowsSandboxSubstrate, withdrawWindowsContainerRoutes } from "./sandbox-capability.js";
+
+const log = createLogger("windows-confinement-evidence");
 
 export type WindowsBackendState = "operational" | "absent" | "unavailable";
 
@@ -243,6 +246,42 @@ export async function probeWindowsBootContainer(launcher: string) {
   } finally {
     if (joining === flight) joining = undefined;
   }
+}
+
+/**
+ * Whether PowerShell was seen to start in a container without a proxy entry. Only a parser asks: until this is proven, and
+ * after the launcher refused it, the parser keeps the form of every other shell. Only a fixed check writes it, never how a
+ * parser ended, so no parsed text can choose the form.
+ */
+let parserStart: { readonly launcher: string; proven: boolean } | undefined;
+let parserStartCheck: Promise<void> | undefined;
+
+export function parserStartsWithoutProxy(launcher: string): boolean {
+  return parserStart?.proven === true && parserStart.launcher === launcher;
+}
+
+/** Boot's own check, after the shell route is published. Nothing waits for it. */
+export async function checkParserStart(launcher: string): Promise<void> {
+  const record = { launcher, proven: false };
+  parserStart = record;
+  const reason = await probeHostMxcStartWithoutProxy(launcher)
+    .then(result => result.state === "available" ? undefined : result.reason, () => "launch-rejected");
+  if (parserStart !== record) return;
+  record.proven = reason === undefined;
+  if (reason === undefined) log.info("the PowerShell parser starts without a proxy entry");
+  else log.warn({ reason }, "the PowerShell parser keeps its proxy entry until restart");
+}
+
+/** After a parser without a proxy entry may have failed to start: only a refused fixed start takes the form back. */
+export function recheckParserStart(): Promise<void> {
+  const record = parserStart;
+  if (record?.proven !== true) return Promise.resolve();
+  parserStartCheck ??= probeHostMxcStartWithoutProxy(record.launcher).then(result => {
+    if (!record.proven || result.state === "available" || !isSharedMxcStartLoss(result)) return;
+    record.proven = false;
+    log.warn({ reason: result.reason }, "the PowerShell parser keeps its proxy entry until restart");
+  }, () => { /* An inconclusive check establishes nothing. */ }).finally(() => { parserStartCheck = undefined; });
+  return parserStartCheck;
 }
 
 /** Voids the named evidence now. Asynchronous failure observers report through `reportWindowsBackendLoss` instead. */

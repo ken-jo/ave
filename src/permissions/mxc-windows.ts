@@ -2474,6 +2474,16 @@ export async function resolveHostMxcStartProbeHelper(): Promise<MxcStartProbeHel
   });
 }
 
+/** probeMxcStartWithoutProxy against this host's shipped binary. Throws when the start could not be judged. */
+export async function probeHostMxcStartWithoutProxy(launcherIdentity: string): Promise<MxcStartSupport> {
+  const { requireMxcContainerStartRoot } = await import("./mxc-runtime-root.js");
+  const root = requireMxcContainerStartRoot();
+  await resolveHostWxcExecPath(launcherIdentity);
+  return await withHostMxcDeps(probeMxcStartWithoutProxy, launcherIdentity, () => {
+    if (requireMxcContainerStartRoot() !== root) throw new Error("Container runtime root changed before the start probe");
+  });
+}
+
 // probeMxcPowerShellStart against this host's shipped binary (after boot).
 export async function probeHostMxcPowerShellStart(expectedLauncherIdentity?: string, check?: MxcEarlyStartAnswer | "availability"): Promise<MxcStartSupport> {
   // The probe starts a container too: a runtime root that was not proved private refuses it, under its own reason.

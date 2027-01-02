@@ -473,6 +473,14 @@ export async function initSandboxGate(
             publishWindows({ ...settled, shellEgressProtocolCoverage: windowsShellEgress.coverage });
           }).catch(() => log.warn("boot: Windows shell egress measurement unavailable"));
         }
+        // One container at a time, and after the route is out: the parser's own form delays neither boot nor a command.
+        if (settled.shells === "mxc" && measurement && windowsInputs.launcherIdentity !== undefined) {
+          const { launcherIdentity } = windowsInputs;
+          void measurement.then(async () => {
+            const { checkParserStart } = await import("../../permissions/windows-confinement-evidence.js");
+            if (startupSignal?.aborted !== true && getWindowsSandboxSubstrate()?.shells === "mxc") await checkParserStart(launcherIdentity);
+          }).catch(() => log.warn("boot: parser start check unavailable"));
+        }
         log.info(
           "boot: Windows sandbox settled — MXC %s, shells: %s, extensions: %s, shell egress identity: %s",
           windowsMxc.state === "unavailable" ? `unavailable (${windowsMxc.reason})` : windowsMxc.state,

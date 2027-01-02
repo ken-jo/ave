@@ -2,12 +2,16 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { deferred } from "../../__tests__/support/deferred.js";
 import { setProcessPlatform } from "../../__tests__/support/process-platform.js";
 
-const h = vi.hoisted(() => ({ probe: vi.fn() }));
+const h = vi.hoisted(() => ({ probe: vi.fn(), withoutProxy: vi.fn(), log: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() } }));
+vi.mock("../../lib/logger.js", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../../lib/logger.js")>(), createLogger: () => h.log,
+}));
 vi.mock("../mxc-windows.js", async (importOriginal) => ({
   ...await importOriginal<typeof import("../mxc-windows.js")>(),
   getHostWxcExecIdentity: () => "launcher-identity",
   resolveHostWxcExecPath: async () => "C:/example/resources/wxc-exec.exe",
   probeHostMxcPowerShellStart: h.probe,
+  probeHostMxcStartWithoutProxy: h.withoutProxy,
 }));
 
 const failure = (reason: string, detail: string) => ({ state: "unavailable", reason, detail, windowsBuild: "10.0.26300.9711" });
@@ -129,5 +133,62 @@ describe("container loss recheck after a shell failure", () => {
     expect(isSharedMxcStartLoss(failure("unverified-session", "STATUS_DLL_INIT_FAILED"))).toBe(true);
     expect(isSharedMxcStartLoss(failure("powershell-start-failed", "launch-rejected"))).toBe(false);
     expect(isSharedMxcStartLoss(failure("launcher-mismatch", "base-container-start-failed"))).toBe(false);
+  });
+});
+
+describe("the parser's start without a proxy entry", () => {
+  const started = { state: "available", windowsBuild: "10.0.26300.9711" };
+  const refused = failure("powershell-start-failed", "base-container-start-failed");
+  const LAUNCHER = "launcher-identity";
+
+  beforeEach(() => {
+    vi.resetModules();
+    h.withoutProxy.mockReset();
+    h.log.warn.mockClear();
+  });
+
+  it("counts only once its check has ended, and only for the launcher it ran", async () => {
+    const check = deferred<typeof started>();
+    h.withoutProxy.mockReturnValue(check.promise);
+    const evidence = await import("../windows-confinement-evidence.js");
+    expect(evidence.parserStartsWithoutProxy(LAUNCHER)).toBe(false);
+    const checking = evidence.checkParserStart(LAUNCHER);
+    expect(evidence.parserStartsWithoutProxy(LAUNCHER)).toBe(false);
+    check.resolve(started);
+    await checking;
+    expect(evidence.parserStartsWithoutProxy(LAUNCHER)).toBe(true);
+    expect(evidence.parserStartsWithoutProxy("another launcher")).toBe(false);
+    expect(h.log.warn).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["the launcher refuses it", () => Promise.resolve(refused)],
+    ["PowerShell ends with an error", () => Promise.resolve(failure("powershell-start-failed", "nonzero-exit"))],
+    ["the check itself fails", () => Promise.reject(new Error("no answer"))],
+  ])("stays off when %s, says so once and leaves the shell's own evidence", async (_label, answer) => {
+    h.withoutProxy.mockImplementation(answer);
+    const evidence = await import("../windows-confinement-evidence.js");
+    const shell = evidence.WINDOWS_BACKEND_EVIDENCE.container.observe();
+    await evidence.checkParserStart(LAUNCHER);
+    await evidence.recheckParserStart();
+    expect(evidence.parserStartsWithoutProxy(LAUNCHER)).toBe(false);
+    expect(h.withoutProxy).toHaveBeenCalledOnce();
+    expect(h.log.warn).toHaveBeenCalledOnce();
+    expect(evidence.WINDOWS_BACKEND_EVIDENCE.container.isObserved(shell)).toBe(true);
+  });
+
+  it.each([
+    ["is taken back when the launcher refuses the fixed start", () => Promise.resolve(refused), false],
+    ["stays when PowerShell started and ended with an error", () => Promise.resolve(failure("powershell-start-failed", "nonzero-exit")), true],
+    ["stays when the fixed start gives no answer", () => Promise.reject(new Error("no answer")), true],
+    ["stays when the fixed start succeeds", () => Promise.resolve(started), true],
+  ])("%s after a failed parser", async (_label, answer, stays) => {
+    h.withoutProxy.mockResolvedValueOnce(started).mockImplementation(answer);
+    const evidence = await import("../windows-confinement-evidence.js");
+    await evidence.checkParserStart(LAUNCHER);
+    await Promise.all([evidence.recheckParserStart(), evidence.recheckParserStart()]);
+    expect(h.withoutProxy).toHaveBeenCalledTimes(2);
+    expect(evidence.parserStartsWithoutProxy(LAUNCHER)).toBe(stays);
+    expect(h.log.warn).toHaveBeenCalledTimes(stays ? 0 : 1);
   });
 });

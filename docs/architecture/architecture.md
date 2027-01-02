@@ -5193,7 +5193,11 @@ in its directory.
   `egressGrantScopesFor` applies `maxEgressGrantScope` (`kernel-channel` →
   `always`, `shared` → `conversation`) to both approval choices and grant
   reuse. Origin and destination class further limit the scopes; terminal
-  tabs and extensions keep their own policy.
+  tabs and extensions keep their own policy. The PowerShell parser connects to
+  nothing: once a fixed start after boot has proven that form on this host, its
+  request names no proxy and denies egress, ingress and host loopback. Until
+  then, and after the launcher refused a fixed start of that form, it keeps the
+  form of a command. How a parsed text ends never selects the form.
 - **DNS is not confined.** Name resolution goes through the host's DNS client
   service, outside the container's WFP filter. Inside a container, `example.com`
   resolved and an unknown name returned NXDOMAIN. The host DNS client cache can
@@ -5301,7 +5305,9 @@ in its directory.
   loopback, LAN, overlay-network and remote peers, while host-listener controls
   succeeded. Firewall and audit policies were unchanged, so attribution to
   a particular filter or firewall rule is an unknown implementation detail.
-  These bounded refusals do not establish an inbound boundary. The
+  These bounded refusals do not establish an inbound boundary. A parser request
+  without a proxy entry denies ingress, and its container holds none of the
+  three network capabilities. The
   separate account's connect-only WFP filters do not protect MXC-shell inbound.
 - **UI.** Containers run with `ui.disable: false` (PowerShell 5.1 does not
   start without Win32k), clipboard `none` and input injection off. A contained
