@@ -39,6 +39,7 @@ const h = vi.hoisted(() => ({
   runtimeActive: vi.fn(),
   detectMxc: vi.fn(),
   startProbe: vi.fn(),
+  parserProbe: vi.fn(),
   resolvePowerShell: vi.fn(() => null),
   provenPowerShell: vi.fn(),
   proofState: vi.fn(),
@@ -92,6 +93,7 @@ vi.mock("../../permissions/mxc-windows.js", async (importOriginal) => ({
   ...await importOriginal<typeof import("../../permissions/mxc-windows.js")>(),
   detectHostMxcPrerequisites: h.detectMxc,
   probeHostMxcPowerShellStart: h.startProbe,
+  probeHostMxcStartWithoutProxy: h.parserProbe,
   getHostWxcExecIdentity: h.requireLauncher,
   assertHostWxcExecPin: h.assertLauncherPin,
   resolveHostWxcExecPath: h.verifyLauncher,
@@ -160,7 +162,7 @@ import { WindowsSessionRepository } from "../../memory/session-repository-win32.
 import { SessionSearchIndex } from "../../memory/session-search-index.js";
 import { detectMxcPrerequisites, pinnedWxcExecSha256 } from "../../permissions/mxc-windows.js";
 import { refreshWindowsBackgroundAdmission, sessionSearchIndexPolicySource } from "../../permissions/windows-background-features.js";
-import { invalidateWindowsBackendEvidence, joinWindowsBootProbe } from "../../permissions/windows-confinement-evidence.js";
+import { invalidateWindowsBackendEvidence, joinWindowsBootProbe, parserStartsWithoutProxy } from "../../permissions/windows-confinement-evidence.js";
 import { decidePermission } from "../../permissions/decision-pipeline.js";
 import { requiresUnsandboxedShellAsk } from "../../permissions/host-shell-execution-plan.js";
 import { ObligationRefusedError, setWindowsDenyUnenforceableAtBoot, windowsDenyUnenforceableAtBoot } from "../../permissions/admitted-obligation.js";
@@ -234,6 +236,7 @@ beforeEach(() => {
   h.checkDeps.mockReset();
   h.detectMxc.mockReset().mockResolvedValue(MXC_OLD);
   h.startProbe.mockReset();
+  h.parserProbe.mockReset().mockResolvedValue({ state: "available", windowsBuild: "10.0.26300.9711" });
   h.provenPowerShell.mockReset().mockResolvedValue(null);
   h.proofState.mockReset().mockReturnValue(undefined);
   h.endProof.mockReset();
@@ -1055,6 +1058,33 @@ describe("initSandboxGate — Windows MXC substrate", () => {
     expect(getWindowsSandboxSubstrate()).toMatchObject({ shells: "approved-host", mxc: { state: "unavailable", reason: "launcher-mismatch" } });
     expect(getWindowsSandboxSubstrate()?.shellEgressProtocolCoverage).toBeUndefined();
     expect(getWindowsMxcShellEgressMeasurement()).toBeUndefined();
+  });
+
+  it("checks the parser's start without a proxy after the shell route is out, and a refusal leaves that route", async () => {
+    h.detectMxc.mockResolvedValue(MXC_OK);
+    const shell = deferred<typeof MXC_OK>();
+    const parser = deferred<unknown>();
+    h.startProbe.mockReturnValue(shell.promise);
+    h.parserProbe.mockReturnValue(parser.promise);
+    await initSandboxGate(harness.context(true, false));
+    await vi.waitFor(() => expect(h.startProbe).toHaveBeenCalledOnce());
+    await afterQueuedCallbacks();
+    expect(h.parserProbe).not.toHaveBeenCalled();
+    shell.resolve(MXC_OK);
+    await vi.waitFor(() => expect(h.parserProbe).toHaveBeenCalledOnce());
+    const launcher = h.parserProbe.mock.calls[0]?.[0] as string;
+    expect(getHostShellExecutionPlan()).toMatchObject({ substrate: "mxc", sandboxed: true });
+    parser.resolve({ state: "unavailable", reason: "powershell-start-failed", detail: "base-container-start-failed", windowsBuild: null });
+    await afterQueuedCallbacks();
+    expect(parserStartsWithoutProxy(launcher)).toBe(false);
+    expect(getHostShellExecutionPlan()).toMatchObject({ substrate: "mxc", sandboxed: true });
+  });
+
+  it("reaches the parser's form without a proxy once its start is proven", async () => {
+    h.detectMxc.mockResolvedValue(MXC_OK);
+    await initSandboxGate(harness.context(true, false));
+    await vi.waitFor(() => expect(h.parserProbe).toHaveBeenCalledOnce());
+    await vi.waitFor(() => expect(parserStartsWithoutProxy(h.parserProbe.mock.calls[0]?.[0] as string)).toBe(true));
   });
 
   it("starts the real container probe at boot with nothing saved and carries shells in containers once it passes", async () => {

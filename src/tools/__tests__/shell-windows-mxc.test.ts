@@ -1,4 +1,5 @@
 import type { ChildProcess } from "node:child_process";
+import { _resetParserContainerRulesForTest } from "../parser-container-rules.js";
 import * as nativeImageEvidence from "../../permissions/rules/windows-shell-executable.js";
 import * as imageHold from "../../permissions/mxc-supervisor-image-hold.js";
 import * as pathKindLauncher from "../../main/windows-paths/path-kind-launcher.js";
@@ -36,7 +37,7 @@ import { runWithEffectGateContext } from "../../permissions/effect-enforcement.j
 import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { withTemporaryPolicyHome } from "../../__tests__/support/temporary-policy-home.js";
 import { captureTerminalCommands } from "../../__tests__/support/terminal-observation.js";
-import { getHostShellExecutionPlanAuditProjection } from "../../permissions/host-shell-execution-plan.js";
+import { getHostShellExecutionPlanAuditProjection, type HostShellExecutionPlan } from "../../permissions/host-shell-execution-plan.js";
 import { logger } from "../../lib/logger.js";
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
 
@@ -119,7 +120,7 @@ vi.mock("../../permissions/sandbox-process-home.js", async (importOriginal) => {
 
 import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
 import { offerWindowsInstallationAdoption } from "../../shared/verified-executable.js";
-import { unattendedGitPartContext, _setPreCardParseBudgetForTest, BashTool, parsePowerShellAstBeforeCard, PowerShellTool } from "../shell-tools.js";
+import { unattendedGitPartContext, _setPreCardParseBudgetForTest, BashTool, parsePowerShellAstBeforeCard, PowerShellTool, type RunningPowerShellParse } from "../shell-tools.js";
 import * as unattendedGit from "../unattended-git.js";
 import type { UnattendedGitStep } from "../../work-board/workflow/repository-remote.js";
 import { runWithAgentObservationInvocation, runWithAgentObservationTurn } from "../agent-observation-context.js";
@@ -168,7 +169,7 @@ import {
 } from "../../boot/steps/windows-sandbox-plan.js";
 import * as shellResolver from "../../lib/shell-resolver.js";
 import { setProcessPlatform } from "../../__tests__/support/process-platform.js";
-import { deferred } from "../../__tests__/support/deferred.js";
+import { afterQueuedCallbacks, deferred } from "../../__tests__/support/deferred.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import type { PrepareMxcShellLaunchInput } from "../mxc-shell-launch.js";
 import type { ContainedShellLifecycle } from "../contained-shell-lifecycle.js";
@@ -582,6 +583,7 @@ describe("builtin shell — Windows MXC containers", () => {
   });
 
   beforeEach(() => {
+    _resetParserContainerRulesForTest();
     vi.mocked(holdHostShellSpawnDirectory).mockImplementation(async (_authorization, identity) => ({
       assertHeld() {}, command: (executable, args) => ({ executable, args: [...args] }),
       launcherArgs: identity === undefined ? [] : ["--hold"],
@@ -921,7 +923,7 @@ describe("builtin shell — Windows MXC containers", () => {
           expect(vi.getTimerCount()).toBe(0);
           expect(pending.size).toBe(1);
           expect(existsSync(parseDirectory)).toBe(true);
-          expect(sandboxHomeMock.onCleanup).toHaveBeenCalledTimes(run);
+          expect(sandboxHomeMock.onCleanup).toHaveBeenCalledTimes(2 * run);
 
           // The parser ceiling settles while the acquisition is still waiting for the helper's close.
           await vi.advanceTimersByTimeAsync(400);
@@ -933,8 +935,8 @@ describe("builtin shell — Windows MXC containers", () => {
           expect(outcome).toHaveBeenCalledOnce();
           expect(helper.child.kill).toHaveBeenCalledOnce();
           expect(existsSync(parseDirectory)).toBe(false);
-          expect(sandboxHomeMock.onCleanup).toHaveBeenCalledTimes(run + 1);
-          const home = sandboxHomeMock.onCleanup.mock.calls[run]?.[0];
+          expect(sandboxHomeMock.onCleanup).toHaveBeenCalledTimes(2 * run + 2);
+          const home = sandboxHomeMock.onCleanup.mock.lastCall?.[0];
           if (home === undefined) throw new Error("Expected the sandbox home cleanup");
           expect(existsSync(home)).toBe(false);
           expect(mxcLaunchMock.prepare).not.toHaveBeenCalled();
@@ -1186,6 +1188,103 @@ describe("builtin shell — Windows MXC containers", () => {
       _setPreCardParseBudgetForTest();
       rmSync(cwd, { recursive: true, force: true });
     }
+  });
+
+  describe("a parse that outlasts the wait before the card", () => {
+    const command = "Write-Output hi";
+
+    /** One parse that stays without an answer until `answer` is called, past a wait of 50 ms. */
+    async function outlast(ctx: ToolExecutionContext) {
+      const plan = ctx.hostShellExecutionPlan;
+      const launch = childProcessMock.spawn.getMockImplementation();
+      if (plan === undefined || launch === undefined) throw new Error("Expected the container plan and the launch mock");
+      const parser = hangingChild();
+      let first = true;
+      const close = (code: number) => {
+        Object.assign(parser, { exitCode: code });
+        parser.emit("exit", code, null);
+        parser.emit("close", code, null);
+      };
+      const ended = vi.fn(() => { queueMicrotask(() => { close(1); }); });
+      childProcessMock.spawn.mockImplementation((file: string, args: readonly string[], options: unknown) => {
+        if (/taskkill\.exe$/iu.test(file) && args.includes(String(parser.pid))) ended();
+        if (!args.includes(PARSER_REQUEST) || !first) return launch(file, args, options);
+        first = false;
+        return parser;
+      });
+      let running: RunningPowerShellParse | undefined;
+      _setPreCardParseBudgetForTest(50);
+      expect(await parsePowerShellAstBeforeCard(command, ctx.cwd, plan, undefined, ctx.abortSignal,
+        { timeoutSeconds: 7, keep: (kept) => { running = kept; } })).toBeUndefined();
+      if (running === undefined) throw new Error("Expected the running parse");
+      await vi.waitFor(() => expect(first).toBe(false));
+      expect(ended).not.toHaveBeenCalled();
+      const answer = () => {
+        (parser.stdout as PassThrough).end(PARSED);
+        (parser.stderr as PassThrough).end();
+        close(0);
+      };
+      return { running, ended, answer };
+    }
+    const parserLaunches = () => mxcLaunchMock.prepare.mock.calls
+      .filter(([input]) => isParserLaunch(input as { commandLine: string })).length;
+
+    let cwd: string;
+    beforeEach(() => {
+      bootMxcShells();
+      cwd = realpathSync(mkdtempSync(join(tmpdir(), "ave-mxc-workspace-")));
+    });
+    afterEach(() => {
+      _setPreCardParseBudgetForTest();
+      rmSync(cwd, { recursive: true, force: true });
+    });
+
+    it("hands its answer to the tool, which starts no second parser", async () => {
+      const ctx = { ...context("outlasting"), cwd };
+      const { running, ended, answer } = await outlast(ctx);
+      const executing = executePowerShell({ ...ctx, runningPowerShellParse: running });
+      answer();
+      expect(await executing).toMatchObject({ isError: false, metadata: { sandboxed: true } });
+      expect(ended).not.toHaveBeenCalled();
+      expect(parserLaunches()).toBe(1);
+    });
+
+    it.each([
+      { other: "text", change: (running: RunningPowerShellParse) => ({ ...running, command: "Write-Output bye" }) },
+      { other: "folder", change: (running: RunningPowerShellParse) => ({ ...running, cwd: join(running.cwd, "other") }) },
+      { other: "plan", change: (running: RunningPowerShellParse) => ({ ...running, plan: { ...running.plan } as HostShellExecutionPlan }) },
+      { other: "conversation", change: (running: RunningPowerShellParse) => ({ ...running, sessionId: "another" }) },
+    ])("is ended and read fresh when it belongs to another $other", async ({ change }) => {
+      const ctx = { ...context("outlasting-other"), cwd };
+      const { running, ended } = await outlast(ctx);
+      expect(await executePowerShell({ ...ctx, runningPowerShellParse: change(running) })).toMatchObject({ isError: false });
+      await vi.waitFor(() => expect(ended).toHaveBeenCalledOnce());
+      expect(parserLaunches()).toBe(2);
+    });
+
+    it("is not used when the route changed while the tool waited for it", async () => {
+      const ctx = { ...context("outlasting-route"), cwd };
+      const { running, answer } = await outlast(ctx);
+      const executing = executePowerShell({ ...ctx, runningPowerShellParse: running });
+      await afterQueuedCallbacks();
+      endMxcRoute();
+      answer();
+      expect((await executing).isError).toBe(true);
+      expect(parserLaunches()).toBe(1);
+      expect(mxcLaunchMock.prepare).toHaveBeenCalledOnce();
+    });
+
+    it("ends with the request that the person stops while the tool waits for it", async () => {
+      const abort = new AbortController();
+      const ctx = { ...context("outlasting-stopped"), cwd, abortSignal: abort.signal };
+      const { running, ended } = await outlast(ctx);
+      const executing = executePowerShell({ ...ctx, runningPowerShellParse: running }).catch(() => undefined);
+      await afterQueuedCallbacks();
+      abort.abort(new Error("stopped"));
+      await executing;
+      await vi.waitFor(() => expect(ended).toHaveBeenCalledOnce());
+      expect(mxcLaunchMock.prepare).toHaveBeenCalledOnce();
+    });
   });
 
   const candidateBudgetMs = TOOL_TIMEOUT_POLICY.windowsPowerShellVariableReadPreCardParseMs;
@@ -1627,7 +1726,7 @@ describe("builtin shell — Windows MXC containers", () => {
       bootMxcShells();
       const result = await executePowerShell({ ...context("ps-mxc-floor"), cwd: workspace, extraAllowedDirectories: [workspace] });
       expect(result.isError).toBe(false);
-      const [launch] = mxcLaunchMock.prepare.mock.calls[0] as [{ filesystem: { allowWrite: string[]; denyWrite: string[]; allowRead: string[]; denyRead: string[]; floorPierces?: string[] } }];
+      const [launch] = mxcLaunchMock.prepare.mock.lastCall as unknown as [{ filesystem: { allowWrite: string[]; denyWrite: string[]; allowRead: string[]; denyRead: string[]; floorPierces?: string[] } }];
       const { filesystem } = launch;
       expect(filesystem.allowWrite).toContain(workspace);
       const pathKey = (path: string) => path.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
@@ -2063,6 +2162,42 @@ describe("builtin shell — Windows MXC containers", () => {
     childProcessMock.spawn.mockImplementation((command: string) =>
       command === WXC_EXEC ? fakeChild("", 1, STARTUP_DIAGNOSTIC) : fakeChild(PARSED, 0));
   };
+
+  it.each([
+    { entry: "no proxy", proxyPort: 0, checks: 1 },
+    { entry: "a proxy", proxyPort: 51234, checks: 0 },
+  ])("checks the parser's own start form $checks times when a parser with $entry entry may not have started", async ({ proxyPort, checks }) => {
+    await issuedContainerEvidence();
+    const recheck = vi.spyOn(backendEvidence, "recheckParserStart").mockResolvedValue();
+    try {
+      mxcLaunchMock.prepare.mockResolvedValueOnce({ argv: [WXC_EXEC, "--config-base64", PARSER_REQUEST], proxyPort, activate: mxcLaunchMock.activate, bindChild: mxcLaunchMock.bindChild });
+      ambiguousCompletion();
+      expect((await executePowerShell(context(`ps-mxc-parser-form-${proxyPort}`))).isError).toBe(true);
+      expect(recheck).toHaveBeenCalledTimes(checks);
+    } finally {
+      recheck.mockRestore();
+    }
+  });
+
+  it.each([
+    { ending: "the launcher's own refusal", child: () => fakeChild("", -1, JSON.stringify({ error: { code: "backend_error", message: "refused (HRESULT = 0x80070005)" } })), checks: 1 },
+    { ending: "an exit without an answer", child: () => fakeChild("", 1), checks: 1 },
+    { ending: "no answer within its time", child: () => hangingChild(), checks: 1, timeout: 1 },
+    { ending: "an answer that the text explains", child: () => fakeChild("{", 1), checks: 0 },
+  ])("checks the parser's own start form $checks times after $ending", async ({ child, checks, timeout }) => {
+    await issuedContainerEvidence();
+    const recheck = vi.spyOn(backendEvidence, "recheckParserStart").mockResolvedValue();
+    try {
+      mxcLaunchMock.prepare.mockResolvedValueOnce({ argv: [WXC_EXEC, "--config-base64", PARSER_REQUEST], proxyPort: 0, activate: mxcLaunchMock.activate, bindChild: mxcLaunchMock.bindChild });
+      childProcessMock.spawn.mockImplementation(child);
+      const ctx = context("ps-mxc-parser-unanswered");
+      const result = await new PowerShellTool().execute({ command: "Write-Output hi", timeoutSeconds: timeout ?? 7 }, ctx);
+      expect(result.isError).toBe(true);
+      expect(recheck).toHaveBeenCalledTimes(checks);
+    } finally {
+      recheck.mockRestore();
+    }
+  });
 
   it("drops a launcher start failure that newer evidence has outlived", async () => {
     const { owner, lossEpoch } = await issuedContainerEvidence();
@@ -2657,6 +2792,54 @@ describe("builtin shell — Windows MXC containers", () => {
     expect(egressInvocationOwner(container.token())).toBeUndefined();
     expect(existsSync(container.home())).toBe(false);
     expect(childProcessMock.spawn.mock.calls.some(([, args]) => (args as readonly string[]).includes("eyJ9"))).toBe(false);
+  });
+
+  it.runIf(ORIGINAL_PLATFORM === "win32")("gives a later parser the rules a fresh preparation gives it, in any session and project", async () => {
+    bootMxcShells();
+    const project = () => realpathSync.native(mkdtempSync(join(tmpdir(), "mxc-parser-rules-")));
+    const [one, two] = [project(), project()];
+    const compose = vi.spyOn(osSandbox, "getBuiltinShellReadPolicy");
+    const parserOf = async (session: string, cwd: string, command: string) => {
+      mxcLaunchMock.prepare.mockClear();
+      expect((await executePowerShell({ ...context(session), cwd, extraAllowedDirectories: [cwd] }, command)).isError).toBe(false);
+      const { cwd: folder, sandboxHome = "", filesystem, rowScope } = (mxcLaunchMock.prepare.mock.calls[0] as unknown as [PrepareMxcShellLaunchInput])[0];
+      const name = win32.basename(sandboxHome);
+      const text = JSON.stringify({ folder, filesystem, rowScope });
+      return { folder, sandboxHome, filesystem, text: text.replaceAll(name, "HOME").replaceAll(name.toLowerCase(), "home") };
+    };
+    try {
+      const first = await parserOf("parser-rules-a", one, "Write-Output a");
+      expect(compose).toHaveBeenCalledTimes(2);
+      const later = await parserOf("parser-rules-b", two, "Write-Output b");
+      expect(compose).toHaveBeenCalledTimes(3);
+      _resetParserContainerRulesForTest();
+      const fresh = await parserOf("parser-rules-b", two, "Write-Output b");
+      expect(compose).toHaveBeenCalledTimes(5);
+      expect(later.text).toBe(fresh.text);
+      expect(later.sandboxHome).not.toBe(first.sandboxHome);
+      for (const parser of [first, later, fresh]) {
+        expect(parser.folder).toBe(parser.sandboxHome);
+        expect(parser.filesystem.allowWrite).toEqual([parser.sandboxHome]);
+        expect(JSON.stringify(parser.filesystem)).not.toContain("mxc-parser-rules-");
+      }
+      const loading = await parserOf("parser-rules-b", two, "# using\nWrite-Output b");
+      expect(loading.folder).toBe(two);
+    } finally {
+      for (const folder of [one, two]) rmSync(folder, { recursive: true, force: true });
+    }
+  });
+
+  it("refuses the command itself when its read policy cannot be built after the parser's rules were kept", async () => {
+    bootMxcShells();
+    expect((await executePowerShell(context("ps-mxc-kept-rules"))).isError).toBe(false);
+    mxcLaunchMock.prepare.mockClear();
+    childProcessMock.spawn.mockClear();
+    vi.spyOn(osSandbox, "getBuiltinShellReadPolicy").mockImplementation(() => { throw new Error("read policy failed"); });
+    const result = await executePowerShell(context("ps-mxc-kept-rules"));
+    expect(result).toMatchObject({ isError: true, output: "PowerShell spawn failed: read policy failed", metadata: { sandboxed: false, isolation: "unavailable" } });
+    // The parser alone ran.
+    expect(mxcLaunchMock.prepare).toHaveBeenCalledTimes(1);
+    expect(childProcessMock.spawn).toHaveBeenCalledTimes(1);
   });
 
   it.each(["launch environment", "read policy"] as const)("releases the isolated HOME when the %s cannot be built", async (stage) => {
