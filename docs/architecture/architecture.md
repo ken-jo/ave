@@ -721,8 +721,12 @@ reattachment or survival of a fatal desktop process failure.
 Foreground shell execution shares the output collector, timeout input schema,
 and deadline/cancellation owner in `src/tools/shell-tools.ts`. Timer conversion
 is owned by `resolveShellTimeoutMs` in `src/shared/tool-timeout-policy.ts`, which
-the executor ceiling also references. Cancellation terminates the managed child
-tree. An interrupted foreground call settles after requesting that termination
+the executor ceiling also references. Time under a card never counts as
+working time. A command waits for answers at most 15 minutes in all; after that
+it asks nothing more and works on to its own limit. Where a person can be asked,
+the container's own limit stands those 15 minutes behind it. Cancellation
+terminates the managed child tree. An interrupted foreground call settles after
+requesting that termination
 and releasing its output pipe ends, even if a descendant keeps an inherited
 pipe open. Ordinary completion still drains stdout and stderr through closure;
 sandbox cleanup waits for confirmed root termination. Output display keeps a

@@ -14,6 +14,13 @@ import { runAdmittedAgentWork } from "../../__tests__/support/agent-observation-
 import { ConversationShellRouteStore } from "../../permissions/conversation-shell-route-store.js";
 import { ConversationShellRouteChangedError } from "../../permissions/host-shell-execution-plan-issuance.js";
 import { getHostShellExecutionPlanAuditProjection } from "../../permissions/host-shell-execution-plan.js";
+import { testSurface } from "../../__tests__/support/approval-surface.js";
+import { makeMockWebContents, sentApprovalCards } from "../../__tests__/test-helpers.js";
+import { approvalFailureKind, ApprovalGate, type ApprovalRequest } from "../../permissions/approval-gate.js";
+import { runWithEffectGateContext } from "../../permissions/effect-enforcement.js";
+import { egressInvocationAbortSignal, egressInvocationOwner } from "../../permissions/egress-invocations.js";
+import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
+import { runWithCeiling } from "../executor-ceiling.js";
 import { MADE_UP_PID, withoutRealSignals } from "../../__tests__/support/made-up-child.js";
 
 withoutRealSignals();
@@ -43,28 +50,35 @@ const containerLaunch = vi.hoisted(() => ({
   child: undefined as undefined | import("node:child_process").ChildProcess & { stdout: import("node:stream").PassThrough; stderr: import("node:stream").PassThrough },
   // Runs once the launch is prepared: after the permit is consumed, before the supervisor starts.
   prepared: undefined as undefined | (() => void),
+  input: undefined as undefined | { readonly egressToken: string; readonly timeoutMs: number; readonly startTimeoutMs?: number },
+  pid: undefined as undefined | number,
+  // Linux has no grant: its host check runs inside the start.
+  release: undefined as undefined | (() => boolean),
   narrowedWriteRoots: [] as { root: string; reason: string; link?: string }[],
 }));
 vi.mock("../mxc-posix-shell-launch.js", async () => {
   const { ChildProcess } = await import("node:child_process");
   const { PassThrough } = await import("node:stream");
   return {
-    prepareMxcPosixShellLaunch: vi.fn(async (_input: unknown, lifecycle: import("../contained-shell-lifecycle.js").ContainedShellLifecycle) => {
+    prepareMxcPosixShellLaunch: vi.fn(async (input: NonNullable<typeof containerLaunch.input>, lifecycle: import("../contained-shell-lifecycle.js").ContainedShellLifecycle) => {
+      containerLaunch.input = input;
       containerLaunch.prepared?.();
       return {
         carvedReadLimitedAt: undefined, proxyPort: 1, narrowedWriteRoots: containerLaunch.narrowedWriteRoots,
         // As the real route: macOS spends a permit at the workload's grant, Linux before start.
         spendsPermitAtGrant: process.platform !== "linux",
-        start(_label: string, authorize: (grant: () => boolean) => Promise<boolean>) {
+        start(_label: string, authorize: (grant: () => boolean) => Promise<boolean>, release: () => boolean) {
           containerLaunch.authorize = authorize;
-          const child = Object.assign(new ChildProcess(), { stdout: new PassThrough(), stderr: new PassThrough(), stdin: null });
+          containerLaunch.release = release;
+          const child = Object.assign(new ChildProcess(), { stdout: new PassThrough(), stderr: new PassThrough(), stdin: null, pid: containerLaunch.pid });
           const completion = new Promise<Parameters<NonNullable<typeof containerLaunch.settle>>[0]>((resolve) => {
             containerLaunch.settle = (outcome) => { child.stdout.end(); child.stderr.end(); resolve(outcome); };
           });
           containerLaunch.child = child;
           lifecycle.jobStarted(completion);
-          return { child, completion };
+          return { child, completion, readiness: Promise.resolve(true) };
         },
+        checkBackend() {}, retryStop: () => Promise.resolve(true),
       };
     }),
   };
@@ -90,7 +104,7 @@ import { getLocale, setLocale } from "../../i18n/index.js";
 import { en } from "../../i18n/messages/en.js";
 import { ko } from "../../i18n/messages/ko.js";
 import { POWER_SHELL_AST_PARSER } from "../powershell-ast.js";
-import { BashTool, PowerShellTool, backgroundShellManager as manager, createBashOutputTool, createBashKillTool, endShellSession } from "../shell-tools.js";
+import { BashTool, PowerShellTool, backgroundShellManager as manager, createBashOutputTool, controlShellTask, createBashKillTool, endShellSession } from "../shell-tools.js";
 
 // The Windows Ave home read boundary pins its entries through the native helper.
 withSourceHostResources();
@@ -378,6 +392,195 @@ describe.each(["darwin", "linux"] as const)("%s container shell completion", (pl
     expect(result.output).toContain(t(key, { seconds: 1 }));
     expect(result.output).not.toMatch(/exited with code|terminated by/);
   });
+  describe("while a person is asked about a connection", () => {
+    const limitMs = 10_000;
+    const surface = makeMockWebContents();
+    let gate: ApprovalGate;
+    beforeEach(() => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date", "performance"] });
+      gate = new ApprovalGate(testSurface(surface));
+      containerLaunch.pid = MADE_UP_PID;
+    });
+    afterEach(() => { containerLaunch.pid = undefined; });
+
+    /** Start the command as the executor does, and let its container run it. */
+    async function start({ limitMs: ownMs = limitMs, ...options }: { headless?: boolean; signal?: AbortSignal; sessionId?: string; limitMs?: number } = {}) {
+      const sessionId = options.sessionId ?? "card-session";
+      const pending = runWithCeiling((abortSignal) => runWithEffectGateContext({ headless: options.headless === true, toolName: "bash", sessionId },
+        () => new BashTool().execute({ command: "echo ready", timeoutSeconds: ownMs / 1_000 }, {
+          cwd: process.cwd(), extraAllowedDirectories: [], metadata: { sessionId }, abortSignal, hostShellExecutionPlan: getHostShellExecutionPlan(),
+        })), ownMs + TOOL_TIMEOUT_POLICY.shellCeilingGraceMs, options.signal, "bash");
+      await vi.waitFor(() => expect(containerLaunch.settle).toBeTypeOf("function"));
+      if (platform === "darwin") expect(await containerLaunch.authorize?.(() => true)).toBe(true);
+      else expect(containerLaunch.release?.()).toBe(true);
+      const { input } = containerLaunch;
+      if (input === undefined) throw new Error("No container was prepared");
+      const ended = egressInvocationAbortSignal(input.egressToken);
+      if (ended === undefined) throw new Error("No live invocation");
+      // The container ends with its invocation, and reports every stop that the host asked for as a cancellation.
+      ended.addEventListener("abort", () => containerLaunch.settle?.({ ...exited, code: null, cancelled: true, grantSent: true }), { once: true });
+      const owner = egressInvocationOwner(input.egressToken);
+      if (owner?.kind !== "shell") throw new Error("No shell invocation");
+      const card = (id: string) => gate.requestAndWait({
+        id, category: "tool", toolName: "bash", args: {}, reason: "Connect", createdAt: Date.now(),
+        toolApprovalWait: owner.context.toolApprovalWait, abortSignal: ended,
+      });
+      return { pending, card, input, ended, context: owner.context };
+    }
+    function answer(id: string): void {
+      const card = sentApprovalCards<ApprovalRequest>(surface).findLast(sent => sent.id === id);
+      if (card === undefined) throw new Error(`No card ${id}`);
+      gate.resolveFromDesktopRenderer(id, { requestId: id, choice: "allow-once", nonce: card.nonce, hmac: card.hmac }, testSurface(surface));
+    }
+    const value = async (pending: Awaited<ReturnType<typeof start>>["pending"]) => {
+      const outcome = await pending;
+      if (!outcome.ok) throw outcome.error;
+      return outcome.value;
+    };
+
+    it("counts neither of two cards, and reports the limit as the working time that it is", async () => {
+      const { pending, card, input, ended } = await start();
+      expect(input.timeoutMs).toBe(limitMs + TOOL_TIMEOUT_POLICY.commandQuestionWaitMs);
+      for (const id of ["first", "second"]) {
+        const asked = card(id);
+        await vi.advanceTimersByTimeAsync(limitMs * 5);
+        answer(id);
+        expect((await asked).choice).toBe("allow-once");
+      }
+      expect(ended.aborted).toBe(false);
+      await vi.advanceTimersByTimeAsync(limitMs);
+      const result = await value(pending);
+      expect(result).toMatchObject({ isError: true, metadata: { timedOut: true } });
+      expect(result.metadata).not.toHaveProperty("aborted");
+      expect(result.output).toContain(t("sandboxPolicy.containerShellTimedOut", { seconds: limitMs / 1_000 }));
+    });
+
+    it("lets a command that was answered after its limit finish", async () => {
+      const { pending, card } = await start();
+      const asked = card("late");
+      await vi.advanceTimersByTimeAsync(limitMs * 2);
+      answer("late");
+      await asked;
+      containerLaunch.settle?.(exited);
+      expect((await value(pending)).isError).toBe(false);
+      expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it("refuses an open card once 15 minutes of waiting are used up, and lets the command work on to its own limit", async () => {
+      gate = new ApprovalGate(testSurface(surface), undefined, 0);
+      const { pending, card, ended } = await start();
+      const first = card("first");
+      await vi.advanceTimersByTimeAsync(5 * 60_000);
+      answer("first");
+      expect((await first).choice).toBe("allow-once");
+      await vi.advanceTimersByTimeAsync(1_000);
+      const open = [card("endless"), card("beside it")];
+      await vi.advanceTimersByTimeAsync(10 * 60_000 - 1);
+      expect(gate.pendingCount).toBe(2);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(gate.pendingCount).toBe(0);
+      for (const decision of await Promise.all(open)) {
+        expect(decision.choice).toBe("deny-once");
+        expect(approvalFailureKind(decision)).toBe("expired");
+      }
+      await vi.advanceTimersByTimeAsync(limitMs - 1_001);
+      expect(ended.aborted).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      const result = await value(pending);
+      expect(result.metadata).toMatchObject({ timedOut: true });
+      expect(result.output).toContain(t("sandboxPolicy.containerShellTimedOut", { seconds: limitMs / 1_000 }));
+    });
+
+    it("still asks about a second host 19 minutes after a card that was answered in 5 seconds", async () => {
+      const { pending, card } = await start({ limitMs: 60 * 60_000 });
+      await vi.advanceTimersByTimeAsync(60_000);
+      const first = card("first");
+      await vi.advanceTimersByTimeAsync(5_000);
+      answer("first");
+      await first;
+      await vi.advanceTimersByTimeAsync(19 * 60_000);
+      const second = card("second");
+      await vi.advanceTimersByTimeAsync(4 * 60_000);
+      expect(gate.pendingCount).toBe(1);
+      answer("second");
+      expect((await second).choice).toBe("allow-once");
+      containerLaunch.settle?.(exited);
+      expect((await value(pending)).isError).toBe(false);
+    });
+
+    it("stops at once when the person stops the command during a card", async () => {
+      const turn = new AbortController();
+      const { pending, card, ended } = await start({ signal: turn.signal });
+      const asked = card("stopped");
+      await vi.advanceTimersByTimeAsync(1_000);
+      turn.abort(new Error("stopped"));
+      expect((await asked).choice).toBe("deny-once");
+      expect(gate.pendingCount).toBe(0);
+      expect(ended.aborted).toBe(true);
+      expect(await pending).toMatchObject({ ok: false, reason: "user-abort" });
+    });
+
+    it.each([
+      ["in the foreground", "person", "sandboxPolicy.connectionUnanswered"],
+      ["in the background", "person", "sandboxPolicy.connectionUnanswered"],
+      ["in the foreground", "wait-used-up", "sandboxPolicy.connectionWaitUsedUp"],
+    ] as const)("names the host without an answer in the result of a command %s (%s), also when it printed nothing about it", async (place, why, key) => {
+      const { pending, context } = await start();
+      if (place === "in the background") {
+        const moved = controlShellTask("card-session", "background");
+        if (!moved.ok) throw new Error(moved.error);
+      }
+      context.onUnanswered?.("github.com", why);
+      context.onUnanswered?.("later.example", why);
+      containerLaunch.settle?.({ ...exited, code: 22 });
+      const { output } = await value(pending);
+      const notice = t(key, { host: "github.com", minutes: 15 });
+      if (place === "in the foreground") expect(output).toContain(notice);
+      else await vi.waitFor(() => expect(JSON.stringify(manager.list("card-session"))).toContain(notice));
+    });
+
+    it("takes the card away when the command ends during it", async () => {
+      const { pending, card } = await start();
+      const asked = card("orphan");
+      await vi.advanceTimersByTimeAsync(1_000);
+      containerLaunch.settle?.(exited);
+      expect((await value(pending)).isError).toBe(false);
+      expect((await asked).choice).toBe("deny-once");
+      expect(gate.pendingCount).toBe(0);
+    });
+
+    it("still waits for a card, and still ends at its limit, after it moved to the background during that card", async () => {
+      const { pending, card, ended } = await start();
+      const asked = card("moved");
+      await vi.advanceTimersByTimeAsync(1_000);
+      const moved = controlShellTask("card-session", "background");
+      if (!moved.ok) throw new Error(moved.error);
+      expect((await value(pending)).metadata).toMatchObject({ backgrounded: true });
+      await vi.advanceTimersByTimeAsync(limitMs * 10);
+      answer("moved");
+      expect((await asked).choice).toBe("allow-once");
+      await vi.advanceTimersByTimeAsync(limitMs - 1);
+      expect(ended.aborted).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(ended.aborted).toBe(true);
+      await vi.waitFor(() => expect(manager.list("card-session", null)).toMatchObject([{ status: "failed" }]));
+    });
+
+    it("ends a start that hangs at the plain limit, with a person there", async () => {
+      const { pending, input } = await start();
+      expect(input.startTimeoutMs).toBe(limitMs);
+      await vi.advanceTimersByTimeAsync(limitMs);
+      expect((await value(pending)).output).toContain(t("sandboxPolicy.containerShellTimedOut", { seconds: limitMs / 1_000 }));
+    });
+
+    it("gives a command that runs with nobody there its plain limit", async () => {
+      const { pending, input } = await start({ headless: true });
+      expect(input.timeoutMs).toBe(limitMs);
+      await vi.advanceTimersByTimeAsync(limitMs);
+      expect((await value(pending)).metadata).toMatchObject({ timedOut: true });
+    });
+  });
+
   it.runIf(platform === "darwin").each([
     ["channel loss after the grant", { grantSent: true, startFailed: true, cleanupUnverified: true }, undefined],
     ["a contract stop receipt after the grant and before ready", {
@@ -390,7 +593,9 @@ describe.each(["darwin", "linux"] as const)("%s container shell completion", (pl
     const commandRoute = { kind: "contained", backend: "seatbelt" } as const;
     const commands = captureTerminalCommands(identity.sessionId);
 
-    expect((await runAdmittedAgentWork({ ...identity, commandRoute }, () => run({ ...outcome, code: null }))).isError).toBe(true);
+    const result = await runAdmittedAgentWork({ ...identity, commandRoute }, () => run({ ...outcome, code: null }));
+    expect(result.isError).toBe(true);
+    if ("startFailed" in outcome) expect(result.output).toContain(t("sandboxPolicy.containerShellStartFailed"));
     const route = reason === undefined ? commandRoute : { kind: "not-run", reason, selectedRoute: commandRoute };
     await vi.waitFor(() => expect(commands()).toMatchObject([
       { status: reason === undefined ? "failed" : "not-run", exitCode: null, route },

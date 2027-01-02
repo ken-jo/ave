@@ -3,7 +3,7 @@ vi.mock("../../shared/windows-configuration-handles.js", async original => (awai
 vi.mock("node:fs", async original => (await import("../../__tests__/support/simulated-win32-drive.js")).simulatedConfigurationFs(await original()));
 
 /** Check each Windows substrate combination and the boot outcome reported to Settings. */
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync } from "node:fs";
 import { mkdtemp, readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
@@ -183,10 +183,13 @@ import {
   getSandboxGeneration,
   getWindowsMxcShellEgressMeasurement,
   getWindowsSandboxSubstrate,
+  markMcpServerWrapped,
   markSandboxGatePendingAtBoot,
   markSandboxHomesUnavailable,
+  onSandboxStatusChanged,
   setShellSandboxRequestedAtBoot,
   setSandboxStatusChangeListener,
+  unmarkMcpServerWrapped,
 } from "../../permissions/sandbox-capability.js";
 
 const ORIGINAL_PLATFORM = process.platform;
@@ -329,8 +332,12 @@ it.each([
       setAveHomePrivacyAtBoot({ enforcement: "win32-dacl", home: tmpdir(), sid: "S-1-5-21-1000" });
       h.detectMxc.mockResolvedValue(mxc);
       if (initFailure === "startup") h.initialize.mockRejectedValueOnce(new Error("relay initialization failed"));
+      // The switch follows a real Git Bash check, which takes as long as the machine needs.
+      const inContainer = deferred<void>();
+      const unsubscribe = onSandboxStatusChanged(() => { if (getWindowsSandboxSubstrate()?.shells === "mxc") inContainer.resolve(); });
+      onTestFinished(unsubscribe);
       await initSandboxGate(harness.context(Boolean(containerStarted || initFailure), false));
-      if (containerStarted) await vi.waitFor(() => expect(getWindowsSandboxSubstrate()?.shells).toBe("mxc"));
+      if (containerStarted) await inContainer.promise;
       if (initFailure) {
         expect(h.initialize).toHaveBeenCalledOnce();
         expect(getSandboxBootOutcome()).toMatchObject({ action: "degrade", reason: "degrade-windows-init-failed" });
@@ -1476,7 +1483,7 @@ describe("initSandboxGate — Windows MXC substrate", () => {
     expect(getWindowsSandboxSubstrate()).toMatchObject({ shells: "none", extensions: "none" });
   });
 
-  it.each(["blocked", "arrived", "reset", "relay lost", "disabled", "invalidated", "failed"] as const)(
+  it.each(["blocked", "arrived", "reset", "relay lost", "disabled", "invalidated", "failed", "MCP server started"] as const)(
     "settles a verified start while its packet watch is pending (%s)", async scenario => {
       setAveHomePrivacyAtBoot({ enforcement: "win32-dacl", home: tmpdir(), sid: "S-1-5-21-1000" });
       h.detectMxc.mockResolvedValue(MXC_OK);
@@ -1499,6 +1506,11 @@ describe("initSandboxGate — Windows MXC substrate", () => {
       expect(h.startProbe).toHaveBeenCalledOnce();
       expect(getWindowsMxcShellEgressMeasurement()).toBeUndefined();
       expect(getHostShellExecutionPlan().egressProtocolCoverage.rawIp).toBe("unknown");
+      const proven = scenario === "blocked" || scenario === "MCP server started";
+      if (scenario === "MCP server started") {
+        const owner = markMcpServerWrapped("started-meanwhile");
+        onTestFinished(() => unmarkMcpServerWrapped("started-meanwhile", owner));
+      }
       const generation = getSandboxGeneration();
       if (scenario === "reset") __resetWindowsSandboxSubstrateForTest();
       if (scenario === "relay lost") h.runtimeActive.mockReturnValue(false);
@@ -1510,8 +1522,8 @@ describe("initSandboxGate — Windows MXC substrate", () => {
       if (scenario === "failed") watch.resolve(Promise.reject(new Error("measurement failed")));
       else watch.resolve({ ...MXC_OK, rawIpProbe });
       await afterQueuedCallbacks();
-      expect(getWindowsMxcShellEgressMeasurement()?.coverage.rawIp).toBe(scenario === "blocked" ? "blocked" : undefined);
-      if (scenario === "blocked" || scenario === "arrived") {
+      expect(getWindowsMxcShellEgressMeasurement()?.coverage.rawIp).toBe(proven ? "blocked" : undefined);
+      if (proven || scenario === "arrived") {
         expect(getSandboxGeneration()).toBe(generation);
         expect(read()).toBe("enabled-with-recovery");
       }
@@ -1631,7 +1643,7 @@ describe("initSandboxGate — Windows MXC substrate", () => {
   );
 
 
-  it.each(["success", "aborted", "replaced", "changed pin"] as const)(
+  it.each(["success", "aborted", "replaced", "changed pin", "failed"] as const)(
     "keeps shell admission pending until Bash qualification finishes (%s)", async scenario => {
       setAveHomePrivacyAtBoot({ enforcement: "win32-dacl", home: tmpdir(), sid: "S-1-5-21-1000" });
       const resolver = await import("../../lib/shell-resolver.js");
@@ -1647,17 +1659,53 @@ describe("initSandboxGate — Windows MXC substrate", () => {
         if (scenario === "aborted") controller.abort();
         if (scenario === "replaced") __resetWindowsSandboxSubstrateForTest();
         if (scenario === "changed pin") h.requireLauncher.mockReturnValue("C:/replacement.exe");
-        qualification.resolve();
+        qualification.resolve(scenario === "failed" ? (Promise.reject(new Error("qualification failed")) as never) : undefined);
         await afterQueuedCallbacks();
+        if (scenario === "failed") expect(isWindowsShellRoutePending()).toBe(false);
         if (scenario === "success") expect(getWindowsSandboxSubstrate()?.shells).toBe("mxc");
         else expect(getWindowsSandboxSubstrate()?.shells).not.toBe("mxc");
-        if (scenario === "changed pin") expect(getWindowsSandboxSubstrate()?.mxc.state).toBe("unavailable");
+        if (scenario === "changed pin" || scenario === "failed") expect(getWindowsSandboxSubstrate()?.mxc.state).toBe("unavailable");
       } finally {
         qualification.resolve();
         preparing.mockRestore();
       }
     },
   );
+
+  it("still moves shells to the container when the extension deadline passes during Bash qualification", async () => {
+    setAveHomePrivacyAtBoot({ enforcement: "win32-dacl", home: tmpdir(), sid: "S-1-5-21-1000" });
+    const resolver = await import("../../lib/shell-resolver.js");
+    const qualification = deferred<void>();
+    const underWay = deferred<void>();
+    const preparing = vi.spyOn(resolver, "prepareWindowsBashAtBoot").mockImplementationOnce(() => { underWay.resolve(); return qualification.promise; });
+    // The test ends the extension deadline itself, once the qualification is under way.
+    const DEADLINE = 1_234_567;
+    const expiry = vi.spyOn(TOOL_TIMEOUT_POLICY as { mxcExtensionReadinessMs: number }, "mxcExtensionReadinessMs", "get").mockReturnValue(DEADLINE);
+    const expired = deferred<() => void>();
+    const { setTimeout: later } = globalThis;
+    const timers = vi.spyOn(globalThis, "setTimeout").mockImplementation(((run: () => void, ms?: number, ...args: unknown[]) => {
+      if (ms === DEADLINE) expired.resolve(run);
+      return later(run, ms, ...args);
+    }) as typeof setTimeout);
+    h.assertHolderRuntime.mockImplementation(() => {});
+    h.detectMxc.mockResolvedValue(MXC_OK);
+    try {
+      const boot = initSandboxGate(harness.context(true, true));
+      await underWay.promise;
+      (await expired.promise)();
+      await boot;
+      expect(getWindowsSandboxSubstrate()).toMatchObject({ extensionPlan: { reason: "readiness-deadline" } });
+      qualification.resolve();
+      await afterQueuedCallbacks();
+      expect(isWindowsShellRoutePending()).toBe(false);
+      expect(getWindowsSandboxSubstrate()?.shells).toBe("mxc");
+    } finally {
+      timers.mockRestore();
+      expiry.mockRestore();
+      qualification.resolve();
+      preparing.mockRestore();
+    }
+  });
 
   it("holds shells while the PowerShell start probe is checking instead of taking the approved route", async () => {
     h.detectMxc.mockResolvedValue(MXC_OK);

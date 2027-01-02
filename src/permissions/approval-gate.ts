@@ -29,7 +29,7 @@ import { matchesApprovalRuleBasis, type ApprovalRuleBasis } from "./approval-rul
 import { pendingAnswerDefersAllowSaves, pendingApprovalReasonCode, pendingRuleAsk, spendStandingAnswer, type PermissionQuestion, type StaleAnswerOutcome, type StandingAnswer } from "./pending-answer-policy.js";
 import { NO_APPROVER_MESSAGE, permissionFloorCode, SANDBOX_UNAVAILABLE_REASON, type PermissionDecisionRequest } from "./decision-pipeline.js";
 import { currentTurnSessionId } from "../tools/agent-observation-context.js";
-import { isIssuedToolApprovalWait, withToolApprovalWait, type ToolApprovalWait } from "../tools/executor-ceiling.js";
+import { approvalWaitLeftMs, isIssuedToolApprovalWait, withToolApprovalWait, type ToolApprovalWait } from "../tools/executor-ceiling.js";
 import { maskSensitiveData } from "../audit/dlp-filter.js";
 import { formatApprovalArgs, isExactApprovalText, maskArgsForDisplay, requestedOutputArgsError } from "../shared/approval-args-display.js";
 import type { AppControlCardContent, RequestedOutputCardChoice, RequestedOutputCardContent, RequestedOutputCardResolution, RequestedOutputCardView } from "../shared/requested-output-card.js";
@@ -2508,9 +2508,12 @@ export class ApprovalGate implements ApprovalPort {
           }, "warn");
         }
       };
-      const waitMs = ownerUnattended
+      const cardMs = ownerUnattended
         ? this.ownerAwayAutoSkipMinutes * 60_000
         : this.timeoutMs;
+      // 0 is a card without an end of its own; a question of a command still ends with the time that command may wait.
+      const leftMs = Math.ceil(approvalWaitLeftMs(toolApprovalWait));
+      const waitMs = leftMs === Infinity ? cardMs : Math.max(1, Math.min(cardMs || Infinity, leftMs));
       const deadline = Date.now() + waitMs;
       outputEntry = requestedOutput !== undefined ? { invocation: requestedOutput, deadline }
         : appControlCard ? { invocation: { canExecute: () => _callerAbortSignal?.aborted !== true, recordWinner: () => {} }, deadline, appControl: true }
