@@ -53,7 +53,7 @@ import { resolveHostShellWorkingDirectory } from "../permissions/host-shell-exec
 import { discoverEnclosingRepository } from "../permissions/enclosing-repository-discovery.js";
 import { randomUUID } from "node:crypto";
 import { isStagedTurnSource } from "../shared/staged-origins.js";
-import { admitLocalRoute, localFs, rethrowLocalityFailure, withLocalityDecision } from "../shared/local-path-io.js";
+import { admitLocalRoute, localFs, rethrowLocalityFailure, withLiveLookups, withLocalityDecision, withLookupsSharedOnce } from "../shared/local-path-io.js";
 import { localDriveAlias } from "../shared/shell-native-path.js";
 import { sha256Hex } from "../lib/hex-digest-equal.js";
 import type { Tool } from "./base.js";
@@ -3033,7 +3033,8 @@ async function runToolInvocationAttempt(
           if (observation?.ancestor !== path || observation.identity !== fileIdentityKey(opened)) throw new TargetIdentityChangedError();
         } } : {}),
         ...(nativeFileWrite ? { entryFor: (path: string) => entries.get(targetKey(path)) } : {}),
-        verify: () => withLocalityDecision(() => {
+        // One verify reads each path once, and nothing read before it, also where its caller shares lookups.
+        verify: () => withLiveLookups(() => withLookupsSharedOnce(() => {
           const current = expected.map(({ target, observation }) => resolveFileTarget(target.filePath, observation !== undefined));
           for (const [index, { target, observation }] of expected.entries()) {
             if (observation === undefined) continue;
@@ -3049,7 +3050,7 @@ async function runToolInvocationAttempt(
             if (JSON.stringify(roots) !== JSON.stringify(projectRoots) ||
                 judgeProjectWrite(current.map(({ target }) => target), roots) !== insideProject) throw new TargetIdentityChangedError();
           }
-        }),
+        })),
         afterMutation: (path) => createFileSeal(new Set([...mutated, targetKey(path)])),
       });
       if (pathsByOperand.size > 0) fileTargetSeal = createFileSeal(new Set());
