@@ -866,32 +866,40 @@ describe.runIf(NATIVE)("native Linux holder row-2 admission", () => {
     }, tree)).rejects.toThrow("Container path lies inside another live holder's writable root");
   });
 
-  it("admits two holders on one writable root, and neither replaces a protected name of the other", async () => {
+  it("admits two servers and a hook on one writable root, and none replaces a protected name of the others", async () => {
     // The data folder of a package lies in the Ave home, where every holder keeps its protected names in place.
     const home = join(root, "ave-home");
     const shared = join(home, "package-data");
     mkdirSync(shared, { recursive: true });
     vi.stubEnv("AVE_HOME", home);
-    const start = () => {
+    const start = (over: Partial<MxcConfinedChildSpec> = {}) => {
       const tree = staging();
       return spawnHolder('echo up; while read -r command; do eval "$command" >/dev/null 2>&1 && echo done || echo refused; done', {
-        allowWrite: [shared, tree.folder], cwd: shared, filesystemOwnership: { readRoots: [], writeRoots: [shared, tree.folder], hostStorageRoots: [] },
+        allowWrite: [shared, tree.folder], cwd: shared, filesystemOwnership: { readRoots: [], writeRoots: [shared, tree.folder], hostStorageRoots: [] }, ...over,
       }, tree);
     };
-    const pair = [await start(), await start()];
-    for (const holder of pair) expect(await line(holder.process.stdout)).toBe("up");
-    const run = async (holder: typeof pair[number], command: string): Promise<string> => {
+    const hook = await start({ egressOwner: { kind: "worker", role: "hook", pluginId: "package" } as never });
+    const servers = [await start(), await start()];
+    const all = [hook, ...servers];
+    for (const holder of all) expect(await line(holder.process.stdout)).toBe("up");
+    const run = async (holder: typeof all[number], command: string): Promise<string> => {
       const answer = line(holder.process.stdout);
       holder.process.stdin.write(`${command}\n`);
       return answer;
     };
-    for (const holder of pair) {
+    const check = async (holder: typeof all[number]): Promise<void> => {
       expect(await run(holder, `echo note > '${shared}/note' && mv '${shared}/note' '${shared}/moved'`)).toBe("done");
       for (const name of [".vscode", ".husky", ".config"]) {
         expect(await run(holder, `ln -sfn /tmp '${shared}/${name}' && test -L '${shared}/${name}'`), name).toBe("refused");
         expect(await run(holder, `mv '${shared}/${name}' '${shared}/away'`), name).toBe("refused");
       }
-    }
+    };
+    for (const holder of all) await check(holder);
+    // The hook made the folders at these names; its end leaves them to the servers that still run.
+    await hook.release();
+    for (const holder of servers) await check(holder);
+    await servers[0]!.release();
+    await check(servers[1]!);
   });
 
   it("refuses a write grant outside the captured envelope, and a working directory inside the runtime root", async () => {
@@ -1095,16 +1103,25 @@ describe.runIf(NATIVE)("native Linux holder row-2 admission", () => {
       expect(running()).toBe(false);
     });
 
-    // Design 10.4 N10, as Linux has it: two holders never share a write root (the co-holder refusal), so a one-run
-    // holder's placeholder is its own and goes when its run ends.
-    it("N10: a second holder on a live holder's write root is refused; the one-run holder's placeholder stays while it runs and goes after", async () => {
-      const first = await spawnHolder("echo up; exec /bin/cat", { cwd: data, egressOwner: { kind: "worker", role: "hook", pluginId: "p10" } as never });
-      expect(await line(first.process.stdout)).toBe("up");
-      expect(existsSync(join(data, ".vscode"))).toBe(true);
-      await expect(bundledHolder("true")).rejects.toThrow("Container path lies inside another live holder's writable root");
-      expect(existsSync(join(data, ".vscode"))).toBe(true);
-      await first.release();
-      expect(existsSync(join(data, ".vscode"))).toBe(false);
+    // Design 10.4 N10: a one-run holder and a long-lived one on one write root, with the placeholder check boot installs.
+    // The second masks the first's placeholder and never removes it; the first's release does.
+    it("N10: a long-lived holder starts beside a live one-run holder's placeholder, masks it and leaves it to that run's release", async () => {
+      installMxcLinuxWatchedPlaceholderOccupant();
+      try {
+        const first = await spawnHolder("echo up; exec /bin/cat", { cwd: data, egressOwner: { kind: "worker", role: "hook", pluginId: "p10" } as never });
+        expect(await line(first.process.stdout)).toBe("up");
+        expect(existsSync(join(data, ".vscode"))).toBe(true);
+        const second = await bundledHolder("", { args: ["-c",
+          `if echo x > "$1/.vscode/tasks.json" 2>/dev/null; then echo wrote; else echo refused; fi; exec /bin/cat`, "sh", data] });
+        expect(await line(second.process.stdout)).toBe("refused");
+        expect(existsSync(join(data, ".vscode", "tasks.json"))).toBe(false);
+        await second.release();
+        expect(existsSync(join(data, ".vscode"))).toBe(true);
+        await first.release();
+        expect(existsSync(join(data, ".vscode"))).toBe(false);
+      } finally {
+        setWatchedPlaceholderOccupant(() => false);
+      }
     });
 
     // Review #764 P3-2, N10 with a shell on the same root. Shells are not co-holders: a holder starts beside a live
