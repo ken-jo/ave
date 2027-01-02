@@ -82,7 +82,9 @@ describe("InterruptedTurnBanner", () => {
       : historyToEntries([...crashedTurn.slice(0, 3),
         { index: 3, role: "assistant", content: "", interrupted: true, interruptedBy: "core-lost" }]);
     expect(interruptedTurnOffer(entries)).toBeNull();
-    render(<AssistantCard entry={assistantEntries(entries).at(-1)!} />);
+    const entry = assistantEntries(entries).at(-1);
+    if (!entry) throw new Error("Missing interrupted assistant entry");
+    render(<AssistantCard entry={entry} />);
     const badge = screen.getByTestId("assistant-interrupted-badge");
     expect(badge.getAttribute("data-interrupted-by")).toBe("core-lost");
     expect(badge.textContent).toMatch(/connection to Ave core lost|Ave 코어 연결 끊김/);
