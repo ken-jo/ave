@@ -1,5 +1,5 @@
 import { admitLocalRoute, localFs, rethrowLocalityFailure, withLocalityDecision } from "../../shared/local-path-io.js";
-import { dirname, isAbsolute, sep } from "node:path";
+import { dirname, isAbsolute, resolve, sep } from "node:path";
 import { compileGlobMatcher, globMatch, containsGlobMetacharacter } from "../../lib/glob-matcher.js";
 import { resolveShellFilesystemPath } from "../../shared/shell-filesystem-path.js";
 import { windowsOpensAs } from "../../shared/shell-native-path.js";
@@ -131,7 +131,9 @@ export function savedFileDenies(root: string, ...scopes: ReadonlyArray<readonly 
 }
 
 /** The pattern as written and with its fixed beginning resolved. */
-function filePatterns(spec: FileRuleSpecifier, root: string): readonly string[] {
+function filePatterns(written: FileRuleSpecifier, root: string): readonly string[] {
+  // `/x` is a place on the drive of the project on Windows, and no place by itself.
+  const spec = process.platform === "win32" && /^\/(?!\/)/u.test(written.path) ? { ...written, path: foldCanonicalPathSeparators(resolve(root, written.path)) } : written;
   return [...new Set([editPattern(spec, root), canonicalFilePattern(spec, root, "deny")])].filter(pattern => pattern !== undefined);
 }
 
@@ -193,7 +195,7 @@ export function isolatedFileDenies(denies: SavedFileDenies | undefined): readonl
   if (denies === undefined) return [];
   // Everything below a folder is the folder: a new name in it is closed too.
   return withLocalityDecision(() => (["read", "edit"] as const).flatMap(access => denies[access].flatMap(rule =>
-    filePatterns(fileSpecifier(rule), denies.root).map(path => path.replace(/(?:\/\*\*)+$/u, "") || "/").map(path => ({ rule, access, path, pattern: containsGlobMetacharacter(path) })))));
+    filePatterns(fileSpecifier(rule), denies.root).map(path => path.replace(/(?:\/\*\*)+$/u, "").replace(/^([A-Za-z]:)\/$/u, "$1") || "/").map(path => ({ rule, access, path, pattern: containsGlobMetacharacter(path) })))));
 }
 
 /** The files the person closed, as every start of an extension, worker or server must give them, with the start's own folders. */
@@ -445,6 +447,7 @@ function editDepthCandidatesInDecision(path: string, cwd: string): EditDepthCand
   if (containsGlobMetacharacter(target) || isAdmissionDeniedPath(caseFoldForMatch(target), "write")) return [];
   try { parseRuleSpecifier(formatRuleSpecifier({ kind: "edit", path: target, recursive: false })); }
   catch { return []; }
+  if (target.startsWith("//")) return [];
   let directory = false;
   try { directory = localFs.stat(admitLocalRoute(target).verdict).isDirectory(); } catch { /* A new target is a file candidate. */ }
   const parent = directory ? target : dirname(target);

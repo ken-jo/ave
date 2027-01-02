@@ -147,6 +147,30 @@ describe.runIf(process.platform === "win32")("closed files of an isolated comman
     expect(rowsOf(await close([], { ...over, round: newLookUpRound() }))).toContain("denied user-deny d\\two.key");
   });
 
+  it("stops no command for a rule on a share, unless the project lies there, and opens nothing on it", async () => {
+    write("open.txt");
+    const looks = (["lstat", "readlink", "realpathNative", "stat", "exists"] as const).map(name => vi.spyOn(localFs, name));
+    for (const rule of ["Read(//made-up/share/key.txt)", "Edit(//made-up/share/**)", "Read(//made-up/share/*.key)"]) {
+      expect((await close([rule, "Read(open.txt)"])).rows, rule).toHaveLength(1);
+      expect(ruleClosingFolder(savedFileDenies(project, [{ pattern: rule, action: "deny" }]), project)).toBeUndefined();
+    }
+    for (const rule of ["Read(//made-up/share/key.txt)", "Edit(//made-up/share/a/**)"]) {
+      await expect(close([rule], { allowWrite: ["\\\\made-up\\share"] }), rule).rejects.toThrow(rule);
+    }
+    expect(looks.flatMap(look => look.mock.calls.map(([verdict]) => verdict.path)).filter(path => /^[\\/]{2}/u.test(path))).toEqual([]);
+    const judged = savedFileDenies(project, [{ pattern: "Read(//made-up/share/**)", action: "deny" }]);
+    expect(withLocalityDecision(() => closedByName(judged)?.("//made-up/share/a/key.txt"))).toBe("Read(//made-up/share/**)");
+  });
+
+  it("takes a place without a drive as one on the project's drive", async () => {
+    write("key.txt", "open.txt");
+    const rule = `Read(${project.slice(2).replaceAll("\\", "/")}/key.txt)`;
+    expect(rowsOf(await close([rule]))).toEqual(["denied user-deny key.txt"]);
+    expect((await close(["Read(/ave-made-up/none.txt)", rule])).closed.map(each => each.rule)).toContain(rule);
+    await expect(close(["Read(/**)"])).resolves.toMatchObject({ allowWrite: [] });
+    expect(ruleClosingFolder(savedFileDenies(project, [{ pattern: "Read(/**)", action: "deny" }]), project)).toBe("Read(/**)");
+  });
+
   /** What the container is given for the command, or why it is given nothing. */
   const listsOf = async (rules: readonly string[], over: Parameters<typeof close>[1] = {}) => {
     configureHostResources({ resourcePath: resolve("resources"), isPackaged: false });

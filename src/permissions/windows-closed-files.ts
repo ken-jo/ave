@@ -153,14 +153,18 @@ export async function closeWindowsFiles(input: {
 
   const writableAsWritten = [...input.allowWrite, ...input.around?.writes ?? []].map(withSlashes);
   const grantedAsWritten = [...writableAsWritten, ...[...input.allowRead, ...input.floorPierces, ...input.around?.reads ?? []].map(withSlashes)];
-  /** What a link leads to. A place that cannot be looked at may still be known to lie in a folder that is open, by a second name of its drive. */
-  const linkTarget = (access: IsolatedFileDeny["access"], path: string): string | undefined => {
-    const at = closingPlace(path);
-    if (at !== UNJUDGED) return at;
+  const reachedOpen = (access: IsolatedFileDeny["access"], path: string): string | undefined => {
     try {
       const reached = resolved(native(path));
       return openRoots(access).some(root => atOrUnder(reached, root)) ? reached : undefined;
     } catch { return undefined; }
+  };
+  /** What a link leads to. A place that cannot be looked at may still be known to lie in a folder that is open, by a second name of its drive. */
+  const linkTarget = (access: IsolatedFileDeny["access"], path: string): string | undefined => {
+    const at = closingPlace(path);
+    if (at !== UNJUDGED) return at;
+    const reached = reachedOpen(access, path);
+    return reached?.startsWith("//") ? undefined : reached;
   };
 
   const named = denies.filter(deny => !deny.pattern);
@@ -171,7 +175,9 @@ export async function closeWindowsFiles(input: {
     if (onAbsentDrive(native(path))) continue;
     let at = closingPlace(path);
     if (at === UNJUDGED) {
-      at = linkTarget(access, path);
+      at = reachedOpen(access, path);
+      // The container holds nothing on a share.
+      if (at?.startsWith("//")) { unjudged.push(rule); continue; }
       const written = withSlashes(native(path));
       // Where the command can open nothing, there is nothing to close. Elsewhere the rule would not hold.
       if (at === undefined && !isOwn(written) && (inSystemFolder(written) || [...openRoots(access), ...access === "edit" ? writableAsWritten : grantedAsWritten].some(root => atOrUnder(written, root)))) unjudged.push(rule);
