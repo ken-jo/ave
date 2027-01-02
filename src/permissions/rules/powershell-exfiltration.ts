@@ -1462,6 +1462,25 @@ function linePipelines(syntax: LexedPowerShell): readonly PsPipeline[] | undefin
   return syntax.pipelines ?? (syntax.reason === UNSUPPORTED_REDIRECTION ? syntax.permissionPipelines : undefined);
 }
 
+// The cmdlets that read a file, and those that only cut, order, count, print or drop what the pipe gives them.
+const READS_OR_SHOWS = new Set(["get-content", "select-string", "select-object", "sort-object", "measure-object", "group-object", "format-table", "format-list", "out-string", "out-null"]);
+
+/**
+ * Whether a line that is fixed to the last word only reads: every command is one of these cmdlets or one that `program` knows as a reader. Only where no profile can give
+ * a name another meaning. `writes`: it also writes files that redirections name.
+ */
+export function powerShellOnlyReads(parsed: ParsedPowerShellCommand, program: (argv: readonly string[]) => boolean): { writes: boolean } | undefined {
+  const line = linePipelines(parsed.syntax);
+  if (parsed.analysisLimited || line === undefined || line.length === 0 || ["unproven-quote-delimiter", "unproven-comment", "unproven-background"].some((fact) => parsed.facts.has(fact))) return undefined;
+  const reads = line.every(({ stages }) => stages.every(({ tokens }) => {
+    const argv = tokens.map(literalWordValue);
+    if (!argv.every((word) => word !== undefined) || argv.length === 0) return false;
+    // `env:X` and `variable:x` are no files.
+    return READS_OR_SHOWS.has(canonicalName(argv[0] ?? "")) ? !argv.some((word) => /^(?:-\w+:)?\w{2,}:/u.test(word)) : program(argv);
+  }));
+  return reads ? { writes: parsed.facts.has("filesystem-redirections") } : undefined;
+}
+
 /** Every pipeline of the line, those of a redirected line, of blocks, subexpressions and redirection targets included. Undefined when the line cannot be read. */
 export function allPipelines(parsed: ParsedPowerShellCommand): readonly PsPipeline[] | undefined {
   const line = linePipelines(parsed.syntax);

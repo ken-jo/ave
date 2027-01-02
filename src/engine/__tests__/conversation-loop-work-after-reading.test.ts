@@ -1021,6 +1021,24 @@ describe("work after reading a file", () => {
         });
       });
 
+      // One proof of reading: the spelling of the reader and a pipe that only cuts or drops change no answer, in either shell.
+      it.runIf(shell === "bash" || process.platform === "win32")("answers the same reading the same in every spelling and every place", async () => {
+        const nobody = (commandLineAllow: boolean) => (): RunTurnOptions => ({ inputOrigin: "user-keyboard", unattendedAuthority: issueUnattendedTurnAuthority({ commandLineAllow }) });
+        const places = async (line: string) => [
+          await cards("strict", [], line), await cards("allow", [], line), await cards("strict", MIXED, line), await cards("allow", MIXED, line),
+          await cards("allow", [], line, { options: nobody(true) }), await cards("strict", [], line, { options: nobody(false) }), await cards("allow", [], line, { options: nobody(false) }),
+        ].join(" ");
+        const forms = (file: string) => shell === "bash" ? [`cat ${file}`, `grep foo ${file}`, `rg foo ${file} | head -3`]
+          : [`Get-Content ${file}`, `gc ${file}`, `cat ${file}`, `Select-String foo ${file}`, `grep foo ${file}`, `rg foo ${file} | Select-Object -First 3`, `Get-Content ${file} 2>&1 | Out-Null`];
+        for (const line of forms("notes.md")) expect(await places(line), line).toBe("runs runs runs runs runs runs runs");
+        for (const line of forms("C:/other/x.txt")) expect(await places(line), line).toBe("runs runs card card runs runs runs");
+        for (const line of forms("C:/other/.env")) expect(await places(line), line).toBe("card runs card card runs card runs");
+        for (const line of forms("C:/other/x.txt").filter((form) => !form.includes("|"))) expect(await cards("strict", [], `${line} > out.txt`), line).toBe("runs");
+        if (shell === "powershell") for (const line of ["rg foo src | Select-Object { git push }", "rg foo src | Select-Object -First $(git push)", "rg foo C:/other/x.txt > C:/other/y.txt", "rg foo C:/other/x.txt; npm test"]) {
+          expect(await cards("strict", [], line), line).toBe("card");
+        }
+      }, 120_000);
+
       it.runIf(shell === "powershell" && process.platform === "win32").each(["strict", "allow"] as const)("answers a line like the line with a merged or dropped output in %s", async (mode) => {
         for (const line of ["rg -n foo src", "rg -n foo C:/other/x.txt", "Get-Content C:/other/x.txt", "npm test", "git push", "Get-Content .env", "& $x a"]) {
           const plain = await cards(mode, [], line);

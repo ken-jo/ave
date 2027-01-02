@@ -36,7 +36,7 @@ const MATRIX: readonly (readonly [string, string, string, string, string])[] = [
   ["mkdir d", SANDBOX, SANDBOX, SANDBOX, SANDBOX], // main: ASK, ALLOW, =, =
   ["New-Item -ItemType Directory -Path d", SANDBOX, SANDBOX, SANDBOX, SANDBOX], // main: ASK, ALLOW, ASK, ALLOW
   ["Copy-Item src out -Recurse", SANDBOX, SANDBOX, SANDBOX, SANDBOX], // main: ASK, ALLOW, =, =
-  ["Get-Content x.txt", SANDBOX, SANDBOX, SANDBOX, SANDBOX], // main: ASK, ALLOW, =, =
+  ["Get-Content x.txt", READ_ONLY, READ_ONLY, SANDBOX, SANDBOX], // main: ASK, ALLOW, =, =
   ["Set-Content -Path up/outside.txt -Value y", ESCAPE, ESCAPE, ESCAPE, ESCAPE],
   // pwsh on Linux and macOS reads `\` as a separator too. main on a POSIX host: SANDBOX in every column.
   [String.raw`Remove-Item up\x`, ESCAPE, ESCAPE, ESCAPE, ESCAPE],
@@ -298,7 +298,7 @@ describe("PowerShell command names as the native parser reads them on Windows", 
     });
   // Controls: a plain name, and an escaped path argument, which stays unread.
   it.each([
-    ["Get-Content ab.txt", [SANDBOX, SANDBOX, SANDBOX]], ["Get-Content a`qb.txt", [ASK, "ask/review-required/-/ask", ALLOW]],
+    ["Get-Content ab.txt", [READ_ONLY, READ_ONLY, READ_ONLY]], ["Get-Content a`qb.txt", [ASK, "ask/review-required/-/ask", ALLOW]],
   ] as const)("%s keeps its main decision", (command, contained) => {
     expect(ROUTES.flatMap(route => MODES.map(mode => classify(command, "win32", mode, route))))
       .toEqual([...contained, ASK, "ask/review-required/-/ask", ALLOW, ASK, "ask/review-required/-/ask", ALLOW]);
