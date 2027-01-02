@@ -162,7 +162,9 @@ sending protected work. It never resends a turn to that replacement.
 The Windows profile writer admits one turn per conversation through the
 negotiated `core/windowsTurn` capability. It returns a ticket local to that
 connection. Only that session and ticket can release the slot after
-persistence. Loss discards all tickets and cancels the affected turns.
+persistence. Loss discards all tickets, withdraws pending approval cards
+and cancels the affected turns. A detached shell retains its original
+profile lifetime until its process group has been retired.
 The host still runs the conversation loop and provider calls. Admission
 does not authorize a tool, grant permission or change the model request.
 
@@ -210,6 +212,14 @@ in place must still match its original identity. The only two-link exception bel
 in-progress history transfer. The host supplies a verified checkpoint number.
 Rust derives the snapshot path under the pinned session directory and checks
 both names against one file identity and change time across the grant.
+
+A pre-compaction snapshot takes the same slot. Before preparing messages,
+the host binds the writer generation, the sessions and checkpoint directories,
+and the previous file identity or its absence. Rust derives the destination
+from the session ID and positive checkpoint number. It refuses linked files
+and large history archives. The host keeps the original history until the
+writer confirms publication. A refusal or lost receipt stops compaction.
+
 Above 1 MiB the authenticated profile owner requests `prepareUpload`.
 Only after that transaction is admitted may the host interleave data with
 control frames. A leading NUL identifies a data record at a frame boundary.

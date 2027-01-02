@@ -271,6 +271,45 @@ async function checkWindowsSharing(recovery = false) {
     await assert.rejects(first.core.windowsTurn(1, sessionId, 0));
     await first.core.windowsTurn(1, sessionId, next);
     const { checkWindowsPolicies } = await import("./lib/windows-policy-check.js");
+    // Exercise both snapshot encodings on the real pipe. A prepared upload
+    // cannot grant authority to another profile, or leave an empty file on cancel.
+    const sessions = join(first.home, "sessions");
+    const checkpoints = join(sessions, ".checkpoints");
+    const snapshotDir = join(checkpoints, sessionId);
+    for (const path of [checkpoints, snapshotDir]) assert.equal(createWindowsPrivateDirectory(path), "verified");
+    for (const number of [1, 2, 3]) {
+      const path = join(snapshotDir, `${number}.jsonl`);
+      const stream = number !== 1;
+      const transaction = randomBytes(16).toString("hex");
+      const body = JSON.stringify({ role: "user", content: "row".repeat(stream ? 360000 : 1) }) + "\n";
+      const header = [stream ? "snapshot-stream-v1" : "snapshot-v1", sid, identity(first.home), identity(sessions),
+        sessionId, identity(checkpoints), identity(snapshotDir), number, "", Buffer.byteLength(body),
+        createHash("sha256").update(body).digest("base64")].join("\n");
+      const prepared = await first.core.windowsConfiguration(1, {
+        operation: stream ? "prepareUpload" : "prepare", transaction, deadlineMs, message: stream ? header : `${header}\n${body}`,
+      });
+      assert.equal(prepared.status, stream ? "uploading" : "ready");
+      if (stream) {
+        const signal = new AbortController().signal;
+        const chunk = 256 * 1024;
+        for (let start = 0; start < body.length; start += chunk) {
+          await first.core.sendUploadPart(1, transaction, start / chunk, body.slice(start, start + chunk), signal);
+        }
+        const sealed = await first.core.windowsConfiguration(1, { operation: "sealTranscript", transaction, deadlineMs });
+        assert.equal(sealed.status, "ready");
+      }
+      await assert.rejects(readFile(path), { code: "ENOENT" });
+      assert.equal((await grant(survivor.core, 1, transaction)).status, "refused");
+      if (number === 3) {
+        const cancelled = await first.core.windowsConfiguration(1, { operation: "cancel", transaction, deadlineMs });
+        assert.equal(cancelled.status, "cancelled");
+        await assert.rejects(readFile(path), { code: "ENOENT" });
+      } else {
+        assert.equal((await grant(first.core, 1, transaction)).status, "C");
+        assert((await readFile(path)).equals(Buffer.from(body)));
+      }
+    }
+
     const policies = await checkWindowsPolicies(first.core, first.home);
     const elected = await pids();
     const relays = [first.children[0].pid, survivor.children[0].pid];
@@ -378,7 +417,7 @@ async function checkWindowsSharing(recovery = false) {
     assert.deepEqual((await pids()).sort(), [service, survivor.children[0].pid].sort());
     await survivor.core.shutdown();
     await drained();
-    return { profiles: 2, services: 1, policies, refusedKey: true, refusedWriters: 2, refusedWrite: true, refusedGrants: 2, restoredEpoch: 2, survivors: 1, residual: 0 };
+    return { profiles: 2, services: 1, policies, refusedKey: true, refusedWriters: 2, refusedWrite: true, refusedGrants: 5, snapshots: 2, cancelledSnapshots: 1, restoredEpoch: 2, survivors: 1, residual: 0 };
   } finally {
     await Promise.allSettled(clients.map(core => core.shutdown()));
     for (const reader of guards) reader.close();
