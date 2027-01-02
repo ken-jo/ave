@@ -97,6 +97,8 @@ export const REMOTE_EMPTY_ANSWERS: ReadonlyMap<string, unknown> = new Map<string
   [CHANNELS.prompts.list, { prompts: [], templates: [] }],
   [CHANNELS.prompts.listSummaries, { prompts: [] }],
   [WORK_BOARD.setProjectScope, false],
+  // A changed setting may wait for a restart, and the dialog that offers it says where that is possible.
+  [CHANNELS.app.relaunch, { ok: false, error: "only-at-this-computer" }],
   // "Not shown by this computer": the screen then hides that part.
   [CHANNELS.preview.observationAck, { ok: false, error: "unauthorized" }],
   [CHANNELS.browserWorkspace.getState, {

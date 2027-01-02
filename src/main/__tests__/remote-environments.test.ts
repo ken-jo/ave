@@ -9,6 +9,7 @@ import { REMOTE_CALLS, REMOTE_EMPTY_ANSWERS } from "../../shared/remote-environm
 import { decodeRemote, encodeRemote } from "../../shared/remote-environment-wire.js";
 import { createRemoteEnvironments } from "../remote-environments.js";
 import { takePressFromAfar } from "../remote-press.js";
+import { APP_RESTART_ERROR_KEYS, type AppRelaunchError } from "../../shared/app-relaunch.js";
 
 const { CHANNELS, SETTINGS, PERMISSIONS } = contract;
 const main = vi.hoisted(() => ({ listeners: new Map<string, (event: object, ...args: unknown[]) => void>() }));
@@ -212,6 +213,16 @@ describe("the screen of an opened computer", () => {
     await vi.waitFor(() => expect(stream.lines()).toHaveLength(refused.length + 1));
     expect(stream.lines().at(-1)).toMatchObject({ value: { features: { osToolSandbox: false, pluginWorkerConfinement: true, a2aRemoteReceiver: false } } });
     expect(stream.text.value).not.toContain("mine alone");
+  });
+
+  it("does not restart this computer's app, and says so to the dialog that offers it", async () => {
+    const { windows, call, open } = setup();
+    const { stream } = await open();
+    await call(CHANNELS.app.relaunch);
+    await vi.waitFor(() => expect(stream.lines()).toHaveLength(1));
+    const { value } = stream.lines()[0] as { value: { ok: boolean; error: AppRelaunchError } };
+    expect([value.ok, APP_RESTART_ERROR_KEYS[value.error]]).toEqual([false, "formatIpcError.onlyAtThisComputer"]);
+    expect(windows[0]?.webContents.send).not.toHaveBeenCalled();
   });
 
   it("takes no settings change but a layout of its own", async () => {

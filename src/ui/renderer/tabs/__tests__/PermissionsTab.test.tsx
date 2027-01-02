@@ -1037,11 +1037,14 @@ describe("PermissionsTab — OS sandbox toggle and capability rendering", () => 
     expect(screen.getAllByRole("alert").find((el) => !el.hasAttribute("data-notice-live"))).toHaveTextContent("Ave를 다시 시작하고 있습니다. 잠시 기다려 주세요.");
   });
 
-  it("keeps a refused restart open with the localized reason", async () => {
+  it.each([
+    ["update-install-in-progress", "앱 업데이트를 설치 중입니다. 완료될 때까지 기다려 주세요."],
+    ["only-at-this-computer", "연결한 컴퓨터 앞에서만 할 수 있습니다."],
+  ] as const)("keeps a refused restart open with the localized reason: %s", async (error, reason) => {
     const api = await togglePending("shell");
-    api.relaunchApp.mockResolvedValue({ ok: false, error: "update-install-in-progress" });
+    api.relaunchApp.mockResolvedValue({ ok: false, error });
     await act(async () => { fireEvent.click(screen.getByRole("button", { name: t("permissionsTab.sandboxRestartNow") })); });
-    expect(screen.getByRole("dialog", { name: "샌드박스 변경 사항을 적용하려면 Ave를 다시 시작할까요?" })).toHaveTextContent("앱 업데이트를 설치 중입니다. 완료될 때까지 기다려 주세요.");
+    expect(screen.getByRole("dialog", { name: "샌드박스 변경 사항을 적용하려면 Ave를 다시 시작할까요?" })).toHaveTextContent(reason);
   });
 
   it("rolls back optimistic enable when settings IPC returns an error", async () => {
