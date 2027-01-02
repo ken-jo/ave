@@ -1,6 +1,6 @@
 import { keepsIsolatedCommands, onlyFileReads, onlyReadContent, readInPersonsTurn, type TurnContent } from "../shared/turn-content.js";
 import { projectRootEquals } from "../shared/project-identity.js";
-import { isLoopbackUrlHostname } from "../shared/loopback-url.js";
+import { isOwnNetworkHostname } from "../shared/typed-own-address.js";
 import { beganUnseen, nobodyToAsk, startedOnCommandLine, type TurnStart } from "../shared/turn-start.js";
 import { hostFolderHoldsNoRepository, hostPathIsAbsent } from "./new-repository.js";
 import { recordPolicyExplanation } from "./decision-pipeline.js";
@@ -287,7 +287,7 @@ export interface PermissionCheckContext {
   content?: TurnContent;
   /** What the turn read does not close an address of this computer that the user wrote; absent where another agent or an app speaks. */
   typedAddressesHold?: true;
-  /** The call opens an address of this computer that the user wrote, so nobody has to see the chat for it. */
+  /** The call opens an address of this computer or the home network that the user wrote, so nobody has to see the chat for it. */
   ownAddress?: true;
   /** Whether the user wrote this address, for a command that only gets what it holds. */
   isOwnAddress?: (url: string) => boolean;
@@ -2986,9 +2986,9 @@ export class PermissionManager {
       plainTransfer !== undefined && (sendsProjectFile || plainTransfer.does === "fetch" && exfiltration === undefined) && !plainTransfer.savesAnswer
       // As for `web_fetch`: an address that carries a secret or hidden data is not opened.
       && URL.canParse(plainTransfer.address) && screenEgressRequest({ url: plainTransfer.address, allowPrivateNetwork: false }).outcome !== "screened";
-    // One plain command that only gets an address of this computer: with the same address check as `web_fetch`, it runs where the user wrote that address.
+    // One plain command that only gets an address of this computer or the home network runs where the user wrote that address.
     const getsOwnAddress = nobodySends && !brokerGuestRoute && !secretRead && exfiltration === undefined && plainTransfer?.does === "fetch" && !plainTransfer.savesAnswer
-      && isLoopbackUrlHostname(URL.parse(plainTransfer.address)?.hostname ?? "") && screenEgressRequest({ url: plainTransfer.address, allowPrivateNetwork: true }).outcome !== "screened"
+      && isOwnNetworkHostname(URL.parse(plainTransfer.address)?.hostname ?? "")
       ? context.isOwnAddress?.(plainTransfer.address) ? "written" as const : "other" as const : undefined;
     if (getsOwnAddress === "written" && floor?.code === "other-principal") floor = undefined;
     const sendAlone = nobodySends && !unattended && !sendsProjectFile && !brokerGuestRoute && context.headless !== true && this.modeFor(context) !== "strict" && (context.floor === undefined || context.start?.commandLineAllow === true)

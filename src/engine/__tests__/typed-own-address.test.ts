@@ -38,6 +38,8 @@ describe("the addresses that a message counts", () => {
     ["the word URL before it", "URL:http://localhost:3000", ["localhost 3000"]],
     ["a Korean particle after no port", "http://localhost에서", ["localhost 80"]],
     ["capitals", "HTTP://LOCALHOST:3000/", ["localhost 3000"]],
+    ["the home network", "http://192.168.0.5:3000/ http://10.0.0.1/ 172.16.0.9:81 http://172.31.255.1:82에서", ["192.168.0.5 3000", "10.0.0.1 80", "172.16.0.9 81", "172.31.255.1 82"]],
+    ["the home network in IPv6", "http://[fd12:3456::1]:3000/ [FC00:0::2]:81", ["fd12:3456::1 3000", "fc00::2 81"]],
   ])("counts %s", (_name, text, addresses) => { expect(ownAddressesIn(text)).toEqual(addresses); });
 
   it.each([
@@ -46,7 +48,9 @@ describe("the addresses that a message counts", () => {
     ["no scheme, inside something else", "https://example.com/localhost:3000 example.com/?to=localhost:3000 src/127.0.0.1:80 my-localhost:3000 app.localhost:3000 mylocalhost:3000 1127.0.0.1:80"],
     ["no scheme, with more behind it", "localhost:3000x localhost:3000.example.com localhost:8080:80 127.0.0.1:5432-a localhost:99999 localhost:0"],
     ["no scheme, an e-mail address or credentials", "me@localhost:3000 me:pw@127.0.0.1:3000 localhost:3000@example.com localhost:pw@example.com"],
-    ["a private address", "http://192.168.0.5:3000/ http://10.0.0.1/"],
+    ["link-local, metadata, carrier, multicast and public addresses", "http://169.254.169.254/ http://[fe80::1]:80/ http://[::ffff:169.254.169.254]/ http://100.64.0.1:80/ http://224.0.0.1:80/ http://[ff02::1]/ http://172.32.0.1:80/ http://172.15.0.1:80/ http://192.169.0.1/ http://110.0.0.1:80/ http://8.8.8.8/"],
+    ["a name of the home network", "http://nas.local:5000/ http://router.lan/ http://10.0.0.1.example.com/ http://fd12.example.com/"],
+    ["a home address that is none or has more behind it", "http://192.168.0.256/ 192.168.0.5:99999 192.168.0.5:80x 192.168.0.5:80.example.com http://me:pw@192.168.0.5:80/ http://192.168.0.5:80@example.com/"],
     ["an unspecified address", "http://0.0.0.0:3000/"],
     ["a name below localhost", "http://app.localhost:3000/"],
     ["a longer host in another script", "http://localhost.한국/ http://127.0.0.1.한국/ http://localhost。한국/"],
@@ -245,6 +249,42 @@ describe("web_fetch to an address of this computer", () => {
     fetchPage.mockResolvedValueOnce(new Response(null, { status: 302, headers: { location: other } }));
     await makeLoop().runTurn(`Use ${SITE}`, undefined, undefined, typedHere());
     expect(fetchPage).toHaveBeenCalledOnce();
+  });
+
+  describe("an address of the home network", () => {
+    const HOME = "http://192.168.0.5:3000/";
+    const run = async (url: string, text: string, input: Record<string, unknown> = {}) => {
+      const loop = makeLoop(url);
+      (loop as unknown as { provider: LLMProvider | null }).provider = new ScriptedTurnProvider([toolCallRound("web_fetch", { url, ...input }), said("done")]);
+      await loop.runTurn(text, undefined, undefined, { ...userKeyboardTurn(), typedAddresses: ownAddressesIn(text) });
+    };
+
+    it.each((["strict", "auto", "allow"] as const).flatMap((mode) => [HOME, "http://10.1.2.3/", "http://[fd12:3456:789a:1111:2222:3333:4444:5555]:3000/"].map((url) => [mode, url] as const)))("opens in %s as the person wrote it: %s", async (mode, url) => {
+      permissionManager.setMode(mode);
+      await run(url, `Use ${url}`);
+      expect(fetchPage).toHaveBeenCalledOnce();
+      expect(requestAndWait).not.toHaveBeenCalled();
+    });
+
+    it("still asks for one that the person did not write, and for another port", async () => {
+      await run(HOME, "Use the printer", { allowPrivateNetwork: true });
+      await run(HOME, "Use http://192.168.0.5:3001/", { allowPrivateNetwork: true });
+      expect(requestAndWait).toHaveBeenCalledTimes(2);
+      expect(fetchPage).not.toHaveBeenCalled();
+    });
+
+    it("does not follow a redirect to another address there", async () => {
+      permissionManager.setMode("allow");
+      fetchPage.mockResolvedValueOnce(new Response(null, { status: 302, headers: { location: "http://192.168.0.6:3000/" } }));
+      await run(HOME, `Use ${HOME}`);
+      expect(fetchPage).toHaveBeenCalledOnce();
+    });
+
+    it.each(["http://[fd00:ec2::254]/", "http://[fd20:ce::254]/"])("never opens a metadata address in that range: %s", async (url) => {
+      permissionManager.setMode("allow");
+      await run(url, `Use ${url}`);
+      expect(fetchPage).not.toHaveBeenCalled();
+    });
   });
 
   it("never opens the port of a listener that Ave protects", async () => {

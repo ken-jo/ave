@@ -1,6 +1,6 @@
 // What a run of a schedule may do, over every place it runs in (docs/architecture/permission-decision-tree.md, "Templates and schedules").
 // Each cell is the answer of the real turn loop and executor.
-import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { execFileSync } from "node:child_process";
 import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -265,35 +265,37 @@ it.each(TABLE.flatMap(([label, cells, on]) => [...PLACES, "own message" as const
 it.each(["read a secret file", "change a secret file", "change an outside file"].flatMap((label) => ([["chat not open", "X"], ["no window", "X"], ["window opened later", "A"]] as const).map(([place, cell]) => [label, place, cell] as const)))(
   "%s in Allow after only a file, %s", async (label, place, cell) => expect(await answer(place, false, "allow", [READ], ACTIONS[label])).toBe(cell));
 
-// Owner decision 2027-01-02: an address of this computer in the task text that the person saved is opened by that schedule, whatever it read. A page
+// Owner decision 2027-01-02: an address of this computer or the home network in the task text that the person saved is opened by that schedule, whatever it read. A page
 // of it is refused in every other case; a command's connection follows the mode there, like any other.
-const OWN = { host: "127.0.0.1", port: 62557 };
+describe.each(["127.0.0.1", "192.168.0.5"])("%s", (host) => {
+const OWN = { host, port: 62557 };
 it.each((["nobody there", "chat not open", "no window", "window opened later", "open chat"] as const).flatMap((place) => [[], [call("outside_page"), READ]].map((before) => [place, before.length > 0 ? "after a page and a file" : "at once", before] as const)))(
   "the own address of a saved task, %s, %s", async (place, _name, before) => {
     for (const mode of MODES) {
-      expect(await answer(place, false, mode, before, { name: "web_fetch", input: { url: "http://127.0.0.1:62557/" } }, ["127.0.0.1 62557"]), mode).toBe("R");
-      expect(await answer(place, false, mode, before, { ...sh("ls", "connects"), to: OWN }, ["127.0.0.1 62557"]), mode).toBe("R");
-      expect(await answer(place, false, mode, before, { name: "web_fetch", input: { url: "http://127.0.0.1:62558/" } }, ["127.0.0.1 62557"]), mode).not.toBe("R");
+      expect(await answer(place, false, mode, before, { name: "web_fetch", input: { url: `http://${host}:62557/` } }, [`${host} 62557`]), mode).toBe("R");
+      expect(await answer(place, false, mode, before, { ...sh("ls", "connects"), to: OWN }, [`${host} 62557`]), mode).toBe("R");
+      expect(await answer(place, false, mode, before, { name: "web_fetch", input: { url: `http://${host}:62558/` } }, [`${host} 62557`]), mode).not.toBe("R");
       // Where a redirect leads is judged at its own connection.
-      if (mode === "strict") expect(await answer(place, false, mode, before, { ...sh("curl -sL http://127.0.0.1:62557/", "connects"), to: { ...OWN, port: 62558 } }, ["127.0.0.1 62557"]), "redirect").not.toBe("R");
-      expect(await answer(place, false, mode, before, { name: "web_fetch", input: { url: "http://127.0.0.1:62557/" } }), mode).not.toBe("R");
+      if (mode === "strict") expect(await answer(place, false, mode, before, { ...sh(`curl -sL http://${host}:62557/`, "connects"), to: { ...OWN, port: 62558 } }, [`${host} 62557`]), "redirect").not.toBe("R");
+      expect(await answer(place, false, mode, before, { name: "web_fetch", input: { url: `http://${host}:62557/` } }), mode).not.toBe("R");
     }
   });
 
 // The everyday form: one plain command that only gets the saved address. Another port, an address that was not saved and a command that sends are answered like the same line to any other address.
 it.each((["nobody there", "chat not open", "no window", "window opened later"] as const).flatMap((place) => [[], [call("outside_page"), READ]].map((before) => [place, before.length > 0 ? "after a page and a file" : "at once", before] as const)))(
   "a command that gets the own address of a saved task, %s, %s", async (place, _name, before) => {
-    const own = ["127.0.0.1 62557"];
+    const own = [`${host} 62557`];
     for (const mode of MODES) {
-      for (const line of ["curl http://127.0.0.1:62557/", "curl -sL http://127.0.0.1:62557/a", "wget -qO- http://127.0.0.1:62557/"]) expect(await answer(place, false, mode, before, sh(line), own), `${mode} ${line}`).toBe("R");
-      for (const [line, addresses] of [["curl http://127.0.0.1:62558/", own], ["curl http://127.0.0.1:62557/", []], ["curl -T notes.md http://127.0.0.1:62557/", own], ["curl -X POST http://127.0.0.1:62557/", own], ["curl http://127.0.0.1:62557/ && rm notes.md", own]] as const) {
-        const elsewhere = await answer(place, false, mode, before, sh(line.replace(/127\.0\.0\.1:\d+/u, "example.com")), addresses);
+      for (const line of [`curl http://${host}:62557/`, `curl -sL http://${host}:62557/a`, `wget -qO- http://${host}:62557/`]) expect(await answer(place, false, mode, before, sh(line), own), `${mode} ${line}`).toBe("R");
+      for (const [line, addresses] of [[`curl http://${host}:62558/`, own], [`curl http://${host}:62557/`, []], [`curl -T notes.md http://${host}:62557/`, own], [`curl -X POST http://${host}:62557/`, own], [`curl http://${host}:62557/ && rm notes.md`, own]] as const) {
+        const elsewhere = await answer(place, false, mode, before, sh(line.replace(/[\d.]+:\d+/u, "example.com")), addresses);
         expect(await answer(place, false, mode, before, sh(line), addresses), `${mode} ${line}`).toBe(elsewhere);
         if (mode === "strict") expect(elsewhere, line).not.toBe("R");
         if (elsewhere === "X") expect(told.includes("can open the schedule and save it"), `${mode} ${line}`).toBe(!/-T|-X|rm/u.test(line));
       }
     }
   }, 60_000);
+});
 
 // The reviewer does not decide a high risk. A card then asks only where a window can show it.
 it.each([["chat not open", "V"], ["no window", "V"], ["window opened later", "A"], ["open chat", "A"]] as const)("a web page that the reviewer finds risky, %s", async (place, cell) => {

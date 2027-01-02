@@ -9,7 +9,7 @@ import { closeEgressConnections, normalizeEgressUnion } from "./os-sandbox.js";
 import type { ListedEgressGrant, RevocableEgressGrant } from "../shared/egress-grant-scopes.js";
 import { createApprovalGateEgressRequester, createShellNetworkPermissionEvaluator } from "./egress-approval.js";
 import { createEgressAskCallback } from "./egress-ask.js";
-import { canonicalEgressHost, EgressGrantStore, egressGrantFilePath } from "./egress-grants.js";
+import { canonicalEgressHost, egressDestinationNetwork, EgressGrantStore, egressGrantFilePath } from "./egress-grants.js";
 import { isEgressRelayListener } from "./egress-relay/relay.js";
 import { isTailnetListenerPort } from "../shared/tailnet-listener-port.js";
 import { maskSensitiveData } from "../audit/dlp-filter.js";
@@ -52,17 +52,17 @@ export async function listEgressGrants(): Promise<readonly ListedEgressGrant[]> 
   return [...store.listSession(), ...(await store.listPersistent())];
 }
 
-// Rule "An address of this computer that the user wrote": what the conversation's messages hold now, set before its tools run.
+// Rule "Addresses the person wrote": what the conversation's messages hold now, set before its tools run.
 // `ofSchedule`: the addresses in the task text of the schedule whose turn this is.
 export function setTypedOwnAddresses(sessionId: string, addresses: readonly string[], ofSchedule: readonly string[] = []): void {
   if (addresses.length + ofSchedule.length > 0 || grantStore !== undefined) egressGrantStore().setTypedOwnAddresses(sessionId, addresses, ofSchedule);
 }
 
-// Whether the user wrote this exact host and port in the conversation. The listeners Ave protects stay closed.
+// Whether the user wrote this exact host and port in the conversation. The listeners Ave protects and reserved addresses stay closed.
 export function isTypedOwnAddress(sessionId: string | undefined, host: string, port: number): boolean {
   const canonical = canonicalEgressHost(host);
   return grantStore !== undefined && sessionId !== undefined && canonical !== undefined && !isTailnetListenerPort(port)
-    && !isEgressRelayListener(canonical, port) && grantStore.isTypedOwnAddress(sessionId, { host: canonical, port, network: "local" });
+    && !isEgressRelayListener(canonical, port) && egressDestinationNetwork(canonical) === "local" && grantStore.isTypedOwnAddress(sessionId, { host: canonical, port, network: "local" });
 }
 
 export function isTypedOwnAddressUrl(sessionId: string | undefined, url: URL | null): boolean {

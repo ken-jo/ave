@@ -1,5 +1,5 @@
 import { NO_APPROVER_MESSAGE } from "../permissions/headless-decisions.js";
-import { isLoopbackUrlHostname } from "../shared/loopback-url.js";
+import { isOwnNetworkHostname } from "../shared/typed-own-address.js";
 import { turnExtensionPolicyContext } from "../shared/turn-extension-policy.js";
 
 /** Evidence from a host validation or scope check inside a tool. The executor
@@ -30,4 +30,4 @@ export const SAVE_SCHEDULE_HINT = "If the task text of this schedule holds this 
 export const LOCAL_FETCH_REFUSAL_IN_SCHEDULE = Object.freeze(markHostRefusal({ output: JSON.stringify({ error: `${LOCAL_FETCH_REFUSED} ${SAVE_SCHEDULE_HINT}` }), isError: true }));
 export const runsSchedule = (): boolean => turnExtensionPolicyContext.getStore()?.scheduleOwnAddresses !== undefined;
 export const isOwnAddressInSchedule = (url: unknown): boolean =>
-  runsSchedule() && typeof url === "string" && isLoopbackUrlHostname(URL.parse(url)?.hostname ?? "");
+  runsSchedule() && typeof url === "string" && isOwnNetworkHostname(URL.parse(url)?.hostname ?? "");

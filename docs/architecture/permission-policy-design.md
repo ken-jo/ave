@@ -1398,7 +1398,9 @@ requests can proceed without another ask. Grants retain the destination's
 network class and shell origin; they do not authorize plugin or terminal
 traffic. Persistent scopes require verified public destinations and sufficient
 invocation attribution. Local or private-network and unverified destinations
-offer only allow once or deny; reserved destinations remain denied. The store
+offer only allow once or deny, except that an address of this computer or the
+home network which the person wrote needs no answer (decision tree, "Addresses
+the person wrote"); reserved destinations remain denied. The store
 retains other scopes for its existing consumers, but builtin shell prompts
 offer only once and always.
 Deny, approval failure and timeout return a clear network access error to the
