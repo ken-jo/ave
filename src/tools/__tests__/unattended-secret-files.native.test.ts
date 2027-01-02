@@ -183,7 +183,7 @@ describe.runIf(process.platform === "darwin" || process.platform === "linux")("s
       [".gitignore", "*\n!/src/**\n!/src\n!/package.json\n"], [".npmrc", "//registry.example.test/:_authToken=made-up\n"],
       ["src/index.js", "exports.add = (a, b) => a + b;\n"], ["test/fixtures/server.pem", KEY.privateKey],
       ["test/a.test.js", `require("node:test")("adds, with a key of its own", () => { require("node:crypto").createPrivateKey(require("node:fs").readFileSync(__dirname + "/fixtures/server.pem")); if (require("../src").add(1, 2) !== 3) throw new Error("sum"); });\n`],
-      ["package.json", JSON.stringify({ name: "x", version: "1.0.0", scripts: { test: "node --test test/", build: "cp -r src dist", pack: "mkdir out && cp -r . out/copy" } })],
+      ["package.json", JSON.stringify({ name: "x", version: "1.0.0", scripts: { test: "node --test test/a.test.js", build: "cp -r src dist", pack: "mkdir out && cp -r . out/copy" } })],
     ] as const) put(file, text);
     git("add", "."); git("commit", "-qm", "first");
     writeFileSync(join(project, "src/index.js"), "exports.add = (a, b) => b + a;\n");
