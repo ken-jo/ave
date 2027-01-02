@@ -1190,6 +1190,208 @@ describe("builtin shell — Windows MXC containers", () => {
     }
   });
 
+  describe("a command prepared on its parser's complete answer", () => {
+    const ANSWER = `${PARSED}\r\n`;
+    const REFUSED = `${JSON.stringify({ errors: [], redirections: [], unsupported: [], members: [], commands: [{ name: "Get-Content", text: "Get-Content $n",
+      arguments: [{ kind: "literal", text: "Get-Content", value: "Get-Content" }, { kind: "dynamic", text: "$n" }] }] })}\r\n`;
+    type HeldParser = { write(text: string): void; end(code: number): void; readonly stopped: () => void };
+
+    /** Every parser stays open until its row ends it; a stop ends it with code 1, as the real one does. */
+    function holdParsers(): HeldParser[] {
+      const launch = childProcessMock.spawn.getMockImplementation();
+      if (launch === undefined) throw new Error("Expected the launch mock");
+      const parsers: (HeldParser & { readonly pid: number })[] = [];
+      childProcessMock.spawn.mockImplementation((file: string, args: readonly string[], options: unknown) => {
+        if (/taskkill\.exe$/iu.test(file)) parsers.find(({ pid }) => args.includes(String(pid)))?.stopped();
+        if (!args.includes(PARSER_REQUEST)) return launch(file, args, options);
+        const pid = MADE_UP_PID + 1 + parsers.length;
+        const child = Object.assign(hangingChild(), { pid });
+        const end = (code: number) => {
+          (child["stdout"] as PassThrough).end();
+          (child["stderr"] as PassThrough).end();
+          Object.assign(child, { exitCode: code });
+          child.emit("exit", code, null);
+          child.emit("close", code, null);
+        };
+        parsers.push({ pid, write: (text) => { (child["stdout"] as PassThrough).write(text); }, end,
+          stopped: vi.fn(() => { queueMicrotask(() => { end(1); }); }) });
+        return child;
+      });
+      return parsers;
+    }
+    const launches = (parser: boolean) => mxcLaunchMock.prepare.mock.calls
+      .filter(([input]) => isParserLaunch(input as { commandLine: string }) === parser).length;
+    const homes = () => sandboxHomeMock.onCreate.mock.calls.length;
+    const parserStarted = (parsers: HeldParser[], count = 1) => vi.waitFor(() => { expect(parsers).toHaveLength(count); });
+    /** The command has its home and its folder hold, and waits for the parser's end. */
+    const prepared = async (count = 2) => {
+      await vi.waitFor(() => { expect(holds.taken).toBe(count); });
+      await afterQueuedCallbacks();
+      await new Promise((resolve) => { setTimeout(resolve, 50); });
+    };
+
+    const holds = { taken: 0, given: 0 };
+    let cwd: string;
+    beforeEach(() => {
+      bootMxcShells();
+      cwd = realpathSync(mkdtempSync(join(tmpdir(), "ave-mxc-workspace-")));
+      Object.assign(holds, { taken: 0, given: 0 });
+      vi.mocked(holdHostShellSpawnDirectory).mockImplementation(async () => {
+        holds.taken += 1;
+        return { assertHeld() {}, command: (executable, args) => ({ executable, args: [...args] }), launcherArgs: ["--hold"],
+          stdio: ["pipe", "pipe", "pipe", "pipe", "pipe"], bind: () => undefined, dispose() { holds.given += 1; } };
+      });
+    });
+    afterEach(() => { rmSync(cwd, { recursive: true, force: true }); });
+
+    function nothingStarted(): void {
+      expect(launches(false)).toBe(0);
+      expect(sandboxHomeMock.onCleanup).toHaveBeenCalledTimes(homes());
+      expect(holds.given).toBe(holds.taken);
+    }
+
+    it("starts after the parser's clean end, and is not launched before it", async () => {
+      const parsers = holdParsers();
+      const executing = executePowerShell({ ...context("early-clean"), cwd });
+      await parserStarted(parsers);
+      parsers[0]!.write(ANSWER);
+      await prepared();
+      expect(homes()).toBe(2);
+      expect(launches(false)).toBe(0);
+      parsers[0]!.end(0);
+      expect(await executing).toMatchObject({ isError: false, metadata: { sandboxed: true } });
+      expect([launches(true), launches(false), homes()]).toEqual([1, 1, 2]);
+      expect(holds.given).toBe(holds.taken);
+    });
+
+    it.each([
+      { what: "ends uncleanly", late: "", code: 1, message: "PowerShell parser exited with code 1." },
+      { what: "writes more after it", late: "more\r\n", code: 0, message: "PowerShell parser failed: PowerShell parser response is not valid JSON" },
+    ])("starts nothing when the parser $what after a good answer", async ({ late, code, message }) => {
+      const parsers = holdParsers();
+      const executing = executePowerShell({ ...context("early-unclean"), cwd });
+      await parserStarted(parsers);
+      parsers[0]!.write(ANSWER);
+      await prepared();
+      parsers[0]!.write(late);
+      parsers[0]!.end(code);
+      expect(await executing).toMatchObject({ isError: true, output: message });
+      nothingStarted();
+    });
+
+    it("gives back what it prepared when the parser hangs after a good answer, and shows the parser's limit", async () => {
+      const parsers = holdParsers();
+      const executing = new PowerShellTool().execute({ command: "Write-Output hi", timeoutSeconds: 4 }, { ...context("early-hang"), cwd });
+      await parserStarted(parsers);
+      parsers[0]!.write(ANSWER);
+      await prepared();
+      // The parser still has its folder hold and its HOME.
+      await vi.waitFor(() => { expect(holds.given).toBe(1); }, { timeout: 3_000 });
+      expect(sandboxHomeMock.onCleanup).toHaveBeenCalledOnce();
+      expect(parsers[0]!.stopped).not.toHaveBeenCalled();
+      expect(await executing).toMatchObject({ isError: true, output: "PowerShell parser timed out after 4 seconds." });
+      nothingStarted();
+    }, 15_000);
+
+    it("prepares afresh when the parser ends cleanly after the wait", async () => {
+      const parsers = holdParsers();
+      const executing = executePowerShell({ ...context("early-late"), cwd });
+      await parserStarted(parsers);
+      parsers[0]!.write(ANSWER);
+      await prepared();
+      await vi.waitFor(() => { expect(holds.given).toBe(1); }, { timeout: 3_000 });
+      parsers[0]!.end(0);
+      expect(await executing).toMatchObject({ isError: false });
+      expect([launches(true), launches(false), homes()]).toEqual([1, 1, 3]);
+    }, 15_000);
+
+    it("starts nothing when the request is cancelled between the answer and the end", async () => {
+      const abort = new AbortController();
+      const parsers = holdParsers();
+      const executing = executePowerShell({ ...context("early-cancel"), cwd, abortSignal: abort.signal });
+      await parserStarted(parsers);
+      parsers[0]!.write(ANSWER);
+      await prepared();
+      abort.abort(new Error("stopped"));
+      expect(await executing).toMatchObject({ isError: true, output: "Shell command cancelled." });
+      expect(parsers[0]!.stopped).toHaveBeenCalled();
+      nothingStarted();
+    });
+
+    it("keeps two commands at once to their own parsers", async () => {
+      const parsers = holdParsers();
+      const first = executePowerShell({ ...context("early-first"), cwd });
+      await parserStarted(parsers);
+      const second = executePowerShell({ ...context("early-second"), cwd });
+      await parserStarted(parsers, 2);
+      parsers[0]!.write(ANSWER);
+      parsers[1]!.write(ANSWER);
+      await prepared(4);
+      parsers[1]!.end(0);
+      expect(await second).toMatchObject({ isError: false });
+      expect(launches(false)).toBe(1);
+      parsers[0]!.end(1);
+      expect(await first).toMatchObject({ isError: true, output: "PowerShell parser exited with code 1." });
+      expect(launches(false)).toBe(1);
+    });
+
+    it.each([
+      { what: "its end mark", part: PARSED, rest: "\r\n" },
+      { what: "its last part", part: `${PARSED.slice(0, 40)}\n`, rest: PARSED.slice(40) },
+    ])("prepares nothing on an answer without $what", async ({ part, rest }) => {
+      const parsers = holdParsers();
+      const executing = executePowerShell({ ...context("early-part"), cwd });
+      await parserStarted(parsers);
+      parsers[0]!.write(part);
+      await new Promise((resolve) => { setTimeout(resolve, 100); });
+      expect([homes(), holds.taken]).toEqual([1, 1]);
+      parsers[0]!.write(rest);
+      parsers[0]!.end(0);
+      await executing;
+    });
+
+    it("waits for the end of a parse that began before the card", async () => {
+      const parsers = holdParsers();
+      const ctx = { ...context("early-card"), cwd };
+      let running: RunningPowerShellParse | undefined;
+      _setPreCardParseBudgetForTest(50);
+      try {
+        expect(await parsePowerShellAstBeforeCard("Write-Output hi", cwd, ctx.hostShellExecutionPlan!, undefined, undefined,
+          { timeoutSeconds: 7, keep: (kept) => { running = kept; } })).toBeUndefined();
+      } finally { _setPreCardParseBudgetForTest(); }
+      await parserStarted(parsers);
+      const executing = executePowerShell({ ...ctx, runningPowerShellParse: running! });
+      parsers[0]!.write(ANSWER);
+      await new Promise((resolve) => { setTimeout(resolve, 100); });
+      expect([homes(), holds.taken]).toEqual([1, 1]);
+      parsers[0]!.end(0);
+      expect(await executing).toMatchObject({ isError: false });
+      expect([launches(true), launches(false)]).toEqual([1, 1]);
+    });
+
+    it.each([
+      { end: 0, reason: "denied" },
+      { end: 1, reason: "container-refused" },
+    ])("reports a refusal only after the parser's end ($reason)", async ({ end, reason }) => {
+      const finish = vi.fn();
+      setAgentTerminalObservationSink({ start: () => ({ signal: new AbortController().signal, write: vi.fn(), finish, bindEgress: vi.fn(),
+        releaseHeldOutput: vi.fn(), revoke: vi.fn() }), egress: vi.fn(), releaseSessions: vi.fn() });
+      const identity = { sessionId: "early-refusal", turnId: "early-turn", toolUseId: "early-refused" };
+      const parsers = holdParsers();
+      const executing = runWithAgentObservationTurn(identity, () => runWithAgentObservationInvocation(
+        { ...identity, commandRoute: { kind: "contained", backend: "process-container" } },
+        () => executePowerShell({ ...context(identity.toolUseId), cwd }, "Get-Content $n")));
+      await parserStarted(parsers);
+      parsers[0]!.write(REFUSED);
+      await new Promise((resolve) => { setTimeout(resolve, 100); });
+      expect(finish).not.toHaveBeenCalled();
+      parsers[0]!.end(end);
+      expect((await executing).isError).toBe(true);
+      expect(finish).toHaveBeenCalledExactlyOnceWith({ kind: "not-run", reason });
+      nothingStarted();
+    });
+  });
+
   describe("a parse that outlasts the wait before the card", () => {
     const command = "Write-Output hi";
 

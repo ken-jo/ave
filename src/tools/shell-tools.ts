@@ -115,6 +115,7 @@ import {
 export type { PowerShellAstSummary } from "./powershell-ast.js";
 import { createSandboxProcessHome } from "../permissions/sandbox-process-home.js";
 import { preparePowerShellLaunch, retainPowerShellLaunchUntilExit } from "./powershell-launch.js";
+import { ParserEndUnprovenError, parserCleanEnd } from "./parser-clean-end.js";
 import { createPowerShellParserResponse, writePowerShellParserText, type PowerShellParserResponse } from "./powershell-parser-response.js";
 import { containedCommandLengthRefusal } from "./contained-command-length.js";
 import { hasVerifiedHostRead, holdVerifiedShellInputs, verifiedShellEnvironment, verifiedShellExecution, verifiedShellLaunchRefusal, verifiedShellRequiresResultCheck, verifiedShellResultRefusal, type VerifiedShellCommand, type VerifiedShellIdentity } from "../permissions/verified-shell-command.js";
@@ -4592,6 +4593,26 @@ export function isCanonicalPowerShellTool(tool: unknown): tool is Tool & PowerSh
   return typeof tool === "object" && tool !== null && canonicalPowerShellTools.has(tool);
 }
 
+/** What `PowerShellTool` admitted before its command was parsed. */
+interface AdmittedPowerShellCommand {
+  readonly resolvedCwd: string;
+  readonly hostShellPlan: HostShellExecutionPlan;
+  readonly executionAuthority: ReturnType<typeof consumeShellExecutionRoute>;
+  readonly disposableExecution: boolean;
+  readonly verified: VerifiedPowerShellExecution | undefined;
+  readonly verifiedIdentity: VerifiedShellIdentity;
+  readonly outputCapture: BoundOutputCaptureFactory | undefined;
+  readonly outputProgress: ToolOutputProgressSink | undefined;
+  readonly startupPinned: boolean;
+  authorizeHostSpawn(this: void): void;
+  hostSpawnAuthorization(this: void): HostShellSpawnAuthorization | undefined;
+  readonly mxcCwdIdentity: ShellWorkingDirectoryIdentity | null | undefined;
+  readonly markMxcTiming: MxcPowerShellTiming | undefined;
+  readonly protectedReadPayload: PreparedPowerShellVariableRead | undefined;
+  /** Gives a command that ends before its own launch its row in the chat. */
+  notStarted(this: void, result: ToolExecutionResult, reason: CommandNotRunReason): Promise<ToolExecutionResult>;
+}
+
 export class PowerShellTool extends ZodTool<typeof PowerShellToolInputSchema> {
   readonly awaitCancellationSettlement = true;
   constructor() {
@@ -4794,8 +4815,14 @@ export class PowerShellTool extends ZodTool<typeof PowerShellToolInputSchema> {
     if (powerShellProviderVariable(input.command) !== undefined) {
       return notStarted({ output: `PowerShell command blocked: ${POWERSHELL_PROVIDER_VARIABLE_REASON}`, isError: true }, "denied");
     }
+    const parserFailed = (error: unknown): ToolExecutionResult => {
+      if (error instanceof UnattendedShellIsolationError || error instanceof ConversationShellRouteChangedError) throw error;
+      return notStarted({ output: `PowerShell parser failed: ${(error as Error).message}`, isError: true,
+        metadata: { sandboxed: false, sandboxAttempted: true, isolation: "unavailable" } }, ctx.abortSignal?.aborted ? "cancelled-before-start" : parsesInMxc ? "container-refused" : "denied");
+    };
     let commandAst: PowerShellAstSummary;
     let protectedReadPayload: PreparedPowerShellVariableRead | undefined;
+    let ending: Promise<PowerShellAstSummary | { failure: ToolExecutionResult }> | undefined;
     try {
       if (parsesInMxc && mxcCwdIdentity == null) return notStarted(mxcSpawnFailure("working directory admission is unavailable"), "container-refused");
       // The parser's summary depends only on the text, so a pre-card parse of the same text, cwd and plan stands in for a second launch.
@@ -4812,16 +4839,63 @@ export class PowerShellTool extends ZodTool<typeof PowerShellToolInputSchema> {
         protectedReadPayload = protectedRead;
       }
       if (preCardAst === undefined && mxcCwdIdentity != null) await adoptOfferedWindowsInstallation(ctx.abortSignal);
-      const parsed = preCardAst ?? (mxcCwdIdentity != null
-        ? await parsePowerShellAstInMxc(input.command, resolvedCwd, mxcCwdIdentity, ctx, input.timeoutSeconds, hostShellPlan, markMxcTiming)
-        : await parsePowerShellAst(input.command, startupPinned || hostSpawnAuthorization !== undefined));
+      let parsed: PowerShellAstSummary | { failure: ToolExecutionResult } | undefined = preCardAst;
+      if (parsed === undefined && mxcCwdIdentity != null) {
+        // A one-shot permit or a verified command is tied to one launch, so those wait for the parser's end.
+        const preparesOnAnswer = ctx.hostShellExecutionPermit === undefined && verified === undefined;
+        let tell: (ast: PowerShellAstSummary) => void = () => undefined;
+        const answered = new Promise<PowerShellAstSummary>((resolve) => { tell = resolve; });
+        const ended = parsePowerShellAstInMxc(input.command, resolvedCwd, mxcCwdIdentity, ctx, input.timeoutSeconds, hostShellPlan, markMxcTiming,
+          preparesOnAnswer ? (answer) => {
+            markMxcTiming?.("parser-answer");
+            // An answer of another shape is refused where the parser's end is read.
+            try { tell(normalizePowerShellAstSummary(answer)); } catch { /* No early answer. */ }
+          } : undefined);
+        parsed = await Promise.race([ended, answered]);
+        ending = ended;
+      }
+      parsed ??= await parsePowerShellAst(input.command, startupPinned || hostSpawnAuthorization !== undefined);
       if ("failure" in parsed) return notStarted(parsed.failure, "container-refused");
       commandAst = parsed;
     } catch (error) {
-      if (error instanceof UnattendedShellIsolationError || error instanceof ConversationShellRouteChangedError) throw error;
-      return notStarted({ output: `PowerShell parser failed: ${(error as Error).message}`, isError: true,
-        metadata: { sandboxed: false, sandboxAttempted: true, isolation: "unavailable" } }, ctx.abortSignal?.aborted ? "cancelled-before-start" : parsesInMxc ? "container-refused" : "denied");
+      return parserFailed(error);
     }
+    const admitted = { resolvedCwd, hostShellPlan, executionAuthority, disposableExecution, verified, verifiedIdentity, outputCapture, outputProgress,
+      startupPinned, authorizeHostSpawn, hostSpawnAuthorization: () => hostSpawnAuthorization, mxcCwdIdentity, markMxcTiming, protectedReadPayload };
+    if (ending !== undefined) {
+      const cleanEnd = parserCleanEnd(ending.then((ended) => !("failure" in ended)));
+      try {
+        const result = await this.executeParsed(input, ctx, commandAst, { ...admitted, notStarted: async (refusal, reason) => {
+          await cleanEnd();
+          return notStarted(refusal, reason);
+        } }, cleanEnd);
+        await cleanEnd();
+        return result;
+      } catch (error) {
+        // After a clean end this is the command's own outcome. Otherwise nothing was started, and the parser's end decides.
+        if (await cleanEnd().then(() => true, () => false)) throw error;
+      }
+      try {
+        const ended = await ending;
+        if ("failure" in ended) return notStarted(ended.failure, "container-refused");
+        commandAst = ended;
+      } catch (error) {
+        return parserFailed(error);
+      }
+    }
+    return this.executeParsed(input, ctx, commandAst, { ...admitted, notStarted: async (refusal, reason) => notStarted(refusal, reason) });
+  }
+
+  /** Judges a parsed command and starts it. With `cleanEnd` its parser may still be ending: nothing is reported or started before that resolves. */
+  private async executeParsed(
+    input: z.infer<typeof PowerShellToolInputSchema>,
+    ctx: ToolExecutionContext,
+    commandAst: PowerShellAstSummary,
+    admitted: AdmittedPowerShellCommand,
+    cleanEnd?: () => Promise<void>,
+  ): Promise<ToolExecutionResult> {
+    const { resolvedCwd, hostShellPlan, executionAuthority, disposableExecution, verified, verifiedIdentity, outputCapture, outputProgress,
+      startupPinned, authorizeHostSpawn, mxcCwdIdentity, markMxcTiming, protectedReadPayload, notStarted } = admitted;
     const structuralViolation = validatePowerShellAstStructure(commandAst);
     if (structuralViolation !== null) {
       return notStarted({ output: `PowerShell command blocked: ${structuralViolation}`, isError: true }, "denied");
@@ -4869,6 +4943,7 @@ export class PowerShellTool extends ZodTool<typeof PowerShellToolInputSchema> {
         return { output: `PowerShell spawn failed: ${(error as Error).message}`, isError: true, metadata: { sandboxed: false, isolation: "none" } };
       }
     }
+    const hostSpawnAuthorization = admitted.hostSpawnAuthorization();
     markMxcTiming?.("permit-checked");
     if (!disposableExecution && hostShellPlan.mode === "blocked") {
       return {
@@ -4928,7 +5003,7 @@ export class PowerShellTool extends ZodTool<typeof PowerShellToolInputSchema> {
           outputProgress,
           typeof ctx.metadata.toolUseId === "string" ? ctx.metadata.toolUseId : undefined,
           undefined, [...runtimeReads, ...currentGit.reads], verified, sessionId, hostSpawnAuthorization, commandReadPaths, markMxcTiming, workbookIdentity,
-          ctx.cwd, protectedReadPayload, enclosingRepository, ctx.windowsNativeInvocation, input.command, ctx.privateRead,
+          ctx.cwd, protectedReadPayload, enclosingRepository, ctx.windowsNativeInvocation, input.command, ctx.privateRead, cleanEnd,
         ), ctx.verifiedShellCommand, verifiedIdentity, ctx.abortSignal,
           { command: input.command, cwd: spawnCwd, plan: hostShellPlan });
         const block = sandboxBlockForResult(checked.result);
@@ -5683,7 +5758,7 @@ export function resolvePowerShellExecutable(): string {
 type MxcPowerShellParserStage = MxcParserPreparationStage | "write-roots-ready" | "installation-ready" | "home-ready" | "cwd-hold-ready"
   | "powershell-ready" | "read-policy-ready" | "sensitive-write-floor-ready" | "write-policy-ready" | "launch";
 type MxcPowerShellStage = MxcShellPreparationStage | `parser-${MxcPowerShellParserStage}`
-  | "parser-exit" | "ast-checks-done" | "permit-checked" | "cwd-hold-ready" | "write-policy-ready" | "launch";
+  | "parser-answer" | "parser-exit" | "parser-clean-end" | "ast-checks-done" | "permit-checked" | "cwd-hold-ready" | "write-policy-ready" | "launch";
 type MxcPowerShellTiming = (stage: MxcPowerShellStage) => void;
 
 let mxcTimingId = 0;
@@ -5698,13 +5773,13 @@ function startMxcPowerShellTiming(): MxcPowerShellTiming | undefined {
 }
 
 /** The answer of a parser launched for `command`, whose text waits in its HOME before its container starts. */
-function parserResponseTo(command: string): PowerShellParserResponse {
-  return { ...createPowerShellParserResponse(), inHome: !mayParseFromWorkingDirectory(command), homeReady: (home) => writePowerShellParserText(home, command) };
+function parserResponseTo(command: string, onAnswer?: (answer: object) => void): PowerShellParserResponse {
+  return { ...createPowerShellParserResponse(onAnswer), inHome: !mayParseFromWorkingDirectory(command), homeReady: (home) => writePowerShellParserText(home, command) };
 }
 
-async function parsePowerShellAstInMxc(command: string, cwd: string, identity: ShellWorkingDirectoryIdentity, ctx: ToolExecutionContext, timeoutSeconds: number, plan: HostShellExecutionPlan, markTiming?: MxcPowerShellTiming): Promise<PowerShellAstSummary | { failure: ToolExecutionResult }> {
+async function parsePowerShellAstInMxc(command: string, cwd: string, identity: ShellWorkingDirectoryIdentity, ctx: ToolExecutionContext, timeoutSeconds: number, plan: HostShellExecutionPlan, markTiming?: MxcPowerShellTiming, onAnswer?: (answer: object) => void): Promise<PowerShellAstSummary | { failure: ToolExecutionResult }> {
   const sessionId = boundarySessionOf(ctx);
-  const response = parserResponseTo(command);
+  const response = parserResponseTo(command, onAnswer);
   // Derived for every text, because it also refuses what may not run; a parser in its HOME is given none of them.
   const writePaths = withLocalityDecision(() => deriveSandboxWritePaths({
     ...(ctx.ownerPluginSandboxRoot !== undefined ? { ownerPluginSandboxRoot: ctx.ownerPluginSandboxRoot } : {}),
@@ -6398,6 +6473,8 @@ async function spawnPowerShellInMxc(
   /** What the model wrote, when `command` already carries Ave's additions. */
   modelCommand = command,
   privateRead?: PrivateReadGrant,
+  /** Set while the parser that gave this command's answer may still be ending: the launch is not prepared further before it resolves. */
+  cleanEnd?: () => Promise<void>,
 ): Promise<ToolExecutionResult> {
   if (detectMxcShellCapability() === undefined) {
     return mxcSpawnFailure("container shell route is no longer available");
@@ -6554,6 +6631,11 @@ async function spawnPowerShellInMxc(
     deniedWriteRows = [...filesystem.denyWrite];
     if (parserResponse === undefined) markTiming?.("write-policy-ready");
     else markParserTiming?.("write-policy-ready");
+    if (cleanEnd !== undefined) {
+      await cleanEnd();
+      signal?.throwIfAborted();
+      markTiming?.("parser-clean-end");
+    }
     launch = await boundarySnapshot.run(() => prepareMxcShellLaunch({
       egressToken: token,
       commandLine: powerShellMxcCommandLine(systemRoot, powerShellLaunch.args.at(-1)!, cwd),
@@ -6654,7 +6736,7 @@ async function spawnPowerShellInMxc(
       ? { kind: "ran", exitCode: null, status: "failed" }
       : { kind: "not-run", reason: cancelled ? "cancelled-before-start" : "container-refused" })]);
     const released = [...ended, ...await lifecycle.dispose()];
-    if (error === controllerRevoked || error instanceof ConversationShellRouteChangedError) {
+    if (error === controllerRevoked || error instanceof ConversationShellRouteChangedError || error instanceof ParserEndUnprovenError) {
       logReleaseFailures(MXC_SHELL_LABEL, released);
       throw error;
     }

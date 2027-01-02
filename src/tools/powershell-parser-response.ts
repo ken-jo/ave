@@ -26,11 +26,27 @@ export function writePowerShellParserText(home: string, command: string): void {
   }
 }
 
-/** A parser protocol response has its own byte bound, independent of display. */
-export function createPowerShellParserResponse(): PowerShellParserResponse {
+/** A parser prints one line of JSON, in which every line break is escaped. So its line end is the end mark: nothing before it is an answer. */
+const END_MARK = 0x0a;
+
+function completeAnswer(text: string): object | undefined {
+  try {
+    const answer: unknown = JSON.parse(text);
+    return typeof answer === "object" && answer !== null ? answer : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * A parser protocol response has its own byte bound, independent of display.
+ * `onAnswer` is told a complete answer once, while the parser may still be ending.
+ */
+export function createPowerShellParserResponse(onAnswer?: (answer: object) => void): PowerShellParserResponse {
   const chunks: Buffer[] = [];
   let size = 0;
   let exceeded = false;
+  let answered = false;
   return {
     collect(chunk): void {
       if (exceeded) return;
@@ -41,6 +57,11 @@ export function createPowerShellParserResponse(): PowerShellParserResponse {
       }
       chunks.push(Buffer.from(chunk));
       size += chunk.length;
+      if (onAnswer === undefined || answered || chunk.at(-1) !== END_MARK) return;
+      const answer = completeAnswer(Buffer.concat(chunks, size).toString("utf8"));
+      if (answer === undefined) return;
+      answered = true;
+      onAnswer(answer);
     },
     read(): string {
       if (exceeded) throw new Error("PowerShell parser response exceeds the internal byte limit");
