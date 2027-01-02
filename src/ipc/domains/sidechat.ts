@@ -56,7 +56,7 @@ const MAX_PANE_TAB_ID_LENGTH = 256;
 const DEADLINE_MS = Number.MAX_SAFE_INTEGER;
 const log = createLogger("sidechat");
 
-export function registerSideChatHandlers(deps: IpcDeps): import("./transcript.js").PaneAdmission | undefined {
+export function registerSideChatHandlers(deps: IpcDeps): void {
   const { sideChatConversationLoop, paneChatLoops, settingsService } = deps;
   let railShellOwnerId: number | undefined;
   const shellTaskSession = (sender: WebContents, expectedSessionId: unknown): string | null => {
@@ -849,18 +849,6 @@ export function registerSideChatHandlers(deps: IpcDeps): import("./transcript.js
     }
     return null;
   });
-
-  return (windowId, tabId, sessionId) => {
-    if (!store || !paneTabId({ tabId }) || heldByAnotherWindow(windowId, tabId)) return;
-    const holder = panes.holding(sessionId);
-    if (holder && (holder.windowId !== windowId || holder.tabId !== tabId)) return;
-    const loop = panes.get(windowId, tabId);
-    if (loop?.isSessionTransitioning()) return;
-    const restored = loop && turnsOf(loop).restored;
-    const current = restored ? loop.getSessionId() : storedPaneSession(windowId, tabId);
-    if (current !== sessionId) return;
-    return { repository: store.sessions, active: !!(restored && loop.hasActiveTurn()) };
-  };
 }
 
 // Persist originSessionId at first turn and pane row facts host-side without exposing renderer write authority.
