@@ -385,6 +385,8 @@ describe("rules and the commands a text starts", () => {
       expect(await decide("powershell", other("git"), "allow", false, { pattern: "PowerShell(git)", action })).toBe(await decide("powershell", other("git"), "allow", false));
       expect(await decide("powershell", other("git"), "allow", false, { pattern: "PowerShell(node *)", action })).toBe(action);
       expect(await decide("powershell", 'return & "git" push', "allow", false, { pattern: "PowerShell(git push *)", action })).toBe(action);
+      expect(await decide("powershell", 'throw & "git" push', "allow", false, { pattern: "PowerShell(git push *)", action })).toBe(action);
+      expect(await decide("powershell", 'exit & "git" push', "allow", false, { pattern: "PowerShell(git push *)", action })).toBe(action);
     }
   });
 });

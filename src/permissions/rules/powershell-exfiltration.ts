@@ -1754,7 +1754,7 @@ export function powerShellStartedCommands(parsed: ParsedPowerShellCommand, depth
     const called = tokens[0]?.raw === "&" || tokens[0]?.raw === ".";
     const words = called ? tokens.slice(1) : tokens;
     const argv = words.map((token) => literalWordValue(token) ?? null);
-    const starts = called || split && index === 0 && (argv[0] === null || /(?:=|^return)$/iu.test(pipelines[at - 1]?.stages.at(-1)?.tokens.at(-1)?.raw ?? ""));
+    const starts = called || split && index === 0 && (argv[0] === null || /(?:=|^(?:return|throw|exit))$/iu.test(pipelines[at - 1]?.stages.at(-1)?.tokens.at(-1)?.raw ?? ""));
     if (starts && argv[0] === null) argv[0] = nameBehindFolder(words[0]) ?? null;
     // `& { … }` names no program of its own: its commands are read below.
     const block = words[0]?.kind === "group" && words[0].open === "{" && !words[0].unread;
