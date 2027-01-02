@@ -28,7 +28,7 @@ import { DocumentToolLink } from "./DocumentToolLink.js";
 import { ScheduleToolResultLine } from "./schedule/ScheduleChatChip.js";
 import { WorkflowTemplateProposalCard } from "./work-board/WorkflowTemplateProposalCard.js";
 import { useOptionalChatContext } from "../context/ChatContext.js";
-import { PermissionReviewStatusCard } from "./PermissionReviewStatusCard.js";
+import { PermissionReviewDetail, PermissionReviewStatusCard } from "./PermissionReviewStatusCard.js";
 import { commandRouteBackendDetail, commandRouteLabel } from "../../../shared/shell-execution-environment.js";
 import type { CommandRoute, TerminalObservedCommand } from "../../../shared/agent-observation.js";
 import { useEntersLive } from "../../../components/ui/motion/enter-scope.js";
@@ -304,6 +304,38 @@ function fileDiffFor(tool: ToolItem) {
   return diff;
 }
 
+/** Everything after the name of a tool row, for a row of its own and a row inside an open group alike. */
+function ToolRowTail({ tool, open, review, sandbox }: {
+  tool: Extract<ChatEntry, { kind: "tool_group" }>["tools"][number];
+  open: boolean;
+  review: PermissionReviewEntry | undefined;
+  sandbox: ToolSandboxDisplay | undefined;
+}) {
+  const isRunning = tool.status === "running";
+  return (
+    <>
+      {/* What comes later stands after what is already there, in the order it comes: the verdict, then where the call runs.
+          So neither pushes anything aside when it arrives. */}
+      {review && <PermissionReviewStatusCard entry={review} variant="attached" />}
+      <ToolSandboxBadge mode={sandbox} />
+      {open ? null : <LiveOutputLine tools={[tool]} />}
+      {/* State, time and the fold mark keep the row's right end from the first moment: a late label on the left cannot move them. */}
+      {/* As tall as the verdict chip, so the row has its height before the chip comes. */}
+      <span className="ml-auto flex min-h-[calc(1lh+--spacing(1)+2px)] shrink-0 items-center gap-2 text-tiny">
+        {isRunning ? (
+          <Loader size={12} />
+        ) : (
+          tool.safetyFilter ? <SafetyFilterBadge mark={tool.safetyFilter} /> : <ToolStatusBadge status={tool.status} />
+        )}
+        {isRunning
+          ? <RunningDurationBadge startedAt={tool.startedAt} />
+          : <ToolDurationBadge durationMs={tool.durationMs} />}
+        {open ? <ChevronDown className="h-3 w-3 flex-shrink-0" /> : <ChevronRight className="h-3 w-3 flex-shrink-0" />}
+      </span>
+    </>
+  );
+}
+
 /** Single-tool inline indicator — no collapsible wrapper */
 function SingleToolInline({
   control,
@@ -365,43 +397,27 @@ function SingleToolInline({
   const fileDiff = fileDiffFor(tool);
   return (
     <div ref={transcriptRow(control)} data-chat-entry-index={entryIndex} data-transcript-row={control.key} className="min-w-0 w-full max-w-full rounded-md text-dense text-muted-foreground">
-      {/* The header is a wrapping flex surface rather than one <button>: the
+      {/* The header is a flex surface rather than one <button>: the
           review chip is a focusable tooltip trigger, and interactive content
           cannot nest inside a button. The name group stays the real button
           (keyboard toggle, aria-expanded); its click bubbles up to the row,
-          which is the pointer target. Cells wrap in DOM order when the row is
-          too narrow — the chip is the widest cell, so it drops first. */}
+          which is the pointer target. The row stays one line: when it is too
+          narrow the chip shrinks first, then the name. */}
       <div
-        className="flex w-full min-w-0 flex-wrap items-center gap-x-2 gap-y-1 px-3 py-1.5 hover:bg-muted/(--opacity-muted)"
+        className="flex w-full min-w-0 items-center gap-2 px-3 py-1.5 hover:bg-muted/(--opacity-muted)"
         onClick={toggle}
         data-testid="tool-row-header"
       >
         <button
           type="button"
-          className="flex min-w-0 max-w-full items-center gap-2 text-left"
+          className="flex min-w-0 max-w-full items-center gap-2 overflow-hidden text-left"
           aria-expanded={open}
         >
           <Wrench className="h-3 w-3 flex-shrink-0" />
           <span className="min-w-0 truncate font-medium">{getToolCallLabel(tool.name, tool.input)}</span>
           <ToolSourceBadge tool={tool} />
         </button>
-        {/* What comes later stands after what is already there, in the order it comes: the verdict, then where the call runs.
-            So neither pushes anything aside when it arrives. */}
-        {review && <PermissionReviewStatusCard entry={review} variant="attached" />}
-        <ToolSandboxBadge mode={sandbox} />
-        {open ? null : <LiveOutputLine tools={[tool]} />}
-        {/* State, time and the fold mark keep the row's right end from the first moment: a late label on the left cannot move them. */}
-        <span className="ml-auto flex shrink-0 items-center gap-2">
-          {isRunning ? (
-            <Loader size={12} />
-          ) : (
-            tool.safetyFilter ? <SafetyFilterBadge mark={tool.safetyFilter} /> : <ToolStatusBadge status={tool.status} />
-          )}
-          {isRunning
-            ? <RunningDurationBadge startedAt={tool.startedAt} />
-            : <ToolDurationBadge durationMs={tool.durationMs} />}
-          {open ? <ChevronDown className="h-3 w-3 flex-shrink-0" /> : <ChevronRight className="h-3 w-3 flex-shrink-0" />}
-        </span>
+        <ToolRowTail tool={tool} open={open} review={review} sandbox={sandbox} />
       </div>
       <WorkflowOutputRefusal tool={tool} />
       <SafetyFilterNote mark={tool.safetyFilter} sessionId={sessionId} open={open} />
@@ -419,6 +435,7 @@ function SingleToolInline({
               <ToolPayloadBlock source={tool.input} value={tool.input} />
             </div>
           )}
+          {review && <PermissionReviewDetail entry={review} />}
           {tool.result !== undefined && (
             <div>
               <div className={`mb-0.5 text-tiny uppercase opacity-60 ${isError ? "ave-mark-destructive" : ""}`}>{isError ? t("toolGroupCard.error") : t("toolGroupCard.result")}</div>
@@ -583,30 +600,19 @@ export const ToolGroupCard = memo(function ToolGroupCard({
               <div key={tool.toolUseId} ref={transcriptRow(control.calls?.[index])} data-transcript-row={control.calls?.[index]?.key} className="min-w-0 rounded border border-dashed/50">
                 {/* Same row contract as the single-tool header above. */}
                 <div
-                  className="flex w-full min-w-0 flex-wrap items-center gap-x-2 gap-y-1 px-2 py-1 hover:bg-muted/(--opacity-light)"
+                  className="flex w-full min-w-0 items-center gap-2 px-2 py-1 hover:bg-muted/(--opacity-light)"
                   onClick={() => control.view.toggleCall(control, index)}
                   data-testid="tool-row-header"
                 >
                   <button
                     type="button"
-                    className="flex min-w-0 max-w-full items-center gap-2 text-left"
+                    className="flex min-w-0 max-w-full items-center gap-2 overflow-hidden text-left"
                     aria-expanded={isExpanded}
                   >
-                    {isExpanded ? <ChevronDown className="h-3 w-3 flex-shrink-0" /> : <ChevronRight className="h-3 w-3 flex-shrink-0" />}
                     <span className="min-w-0 truncate">{getToolCallLabel(tool.name, tool.input)}</span>
                     <ToolSourceBadge tool={tool} />
-                    <ToolSandboxBadge mode={sandboxModes?.get(tool.toolUseId)} />
                   </button>
-                  {review && <PermissionReviewStatusCard entry={review} variant="attached" />}
-                  {tool.status === "running" ? (
-                    <Loader size={12} />
-                  ) : (
-                    tool.safetyFilter ? <SafetyFilterBadge mark={tool.safetyFilter} /> : <ToolStatusBadge status={tool.status} />
-                  )}
-                  {tool.status === "running"
-                    ? <RunningDurationBadge startedAt={tool.startedAt} />
-                    : <ToolDurationBadge durationMs={tool.durationMs} />}
-                  {isExpanded ? null : <LiveOutputLine tools={[tool]} />}
+                  <ToolRowTail tool={tool} open={isExpanded} review={review} sandbox={sandboxModes?.get(tool.toolUseId)} />
                 </div>
                 <SafetyFilterNote mark={tool.safetyFilter} sessionId={sessionId} open={isExpanded} />
                 {isExpanded ? <LiveToolOutput tool={tool} /> : null}
@@ -623,6 +629,7 @@ export const ToolGroupCard = memo(function ToolGroupCard({
                         <ToolPayloadBlock source={tool.input} value={tool.input} />
                       </div>
                     )}
+                    {review && <PermissionReviewDetail entry={review} />}
                     {tool.result !== undefined && (
                       <div>
                         <div className={`mb-0.5 text-tiny uppercase opacity-60 ${tool.status === "error" ? "ave-mark-destructive" : ""}`}>

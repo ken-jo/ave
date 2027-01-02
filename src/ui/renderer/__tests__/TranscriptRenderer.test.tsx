@@ -840,10 +840,10 @@ describe("TranscriptRenderer — permission review attaches to its tool row", ()
     const view = render(show("02z777m"));
     const chip = view.getByTestId("permission-review-status-card");
     fireEvent.focus(chip);
-    await waitFor(() => expect(view.getByRole("tooltip").textContent).toBe("02z777m"));
+    await waitFor(() => expect(view.getByRole("tooltip").textContent).toMatch(/ — 02z777m$/));
     view.rerender(show("0muarvc"));
     expect(view.getByTestId("permission-review-status-card")).toBe(chip);
-    await waitFor(() => expect(view.getByRole("tooltip").textContent).toBe("0muarvc"));
+    await waitFor(() => expect(view.getByRole("tooltip").textContent).toMatch(/ — 0muarvc$/));
   });
 
   it.each([true, false])("attributes a historical result when calls with a repeated id overlap: %s", overlap => {

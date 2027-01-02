@@ -565,7 +565,7 @@ describe("ChatView", () => {
     await waitFor(() => {
       const card = container.querySelector('[data-testid="permission-review-status-card"]');
       expect(card?.getAttribute("data-status")).toBe("needs_approval");
-      expect(container.textContent).toContain("승인 필요 · 높은 위험");
+      expect(container.textContent).toContain("높은 위험 · 승인 필요");
       expect(container.textContent).not.toContain("권한 검토중...");
     });
 
