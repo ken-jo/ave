@@ -2,7 +2,7 @@ import { runIndexTransaction, indexTransactionsIdle } from "./session-index-queu
 import { SearchReconciliationInterrupted } from "./session-search-reconcile.js";
 import { WindowsSearchAdmission, type SearchIndexWork } from "./session-search-admission-win32.js";
 import { lstatSync, readFileSync, statSync } from "node:fs";
-import { bindWindowsActiveSession, bindWindowsCheckpointRetirement, bindWindowsCheckpointSnapshot, bindWindowsDeletionMarker, bindWindowsJournal, bindWindowsMetadataOwner, bindWindowsMetadataWrite, bindWindowsSearchRepair, bindWindowsSessionAppend, bindWindowsSessionDeletion, bindWindowsSessionRecovery, bindWindowsSessionSearch, bindWindowsSessionTouch, bindWindowsSessionWrite, bindWindowsToolResult, hasWindowsSessionOwner, windowsJournalIdentity, withRestoredSessionOwner } from "../shared/ave-home-configuration-access.js";
+import { sessionTurnOwner, bindWindowsActiveSession, bindWindowsCheckpointRetirement, bindWindowsCheckpointSnapshot, bindWindowsDeletionMarker, bindWindowsJournal, bindWindowsMetadataOwner, bindWindowsMetadataWrite, bindWindowsSearchRepair, bindWindowsSessionAppend, bindWindowsSessionDeletion, bindWindowsSessionRecovery, bindWindowsSessionSearch, bindWindowsSessionTouch, bindWindowsSessionWrite, bindWindowsToolResult, hasWindowsSessionOwner, windowsJournalIdentity, withRestoredSessionOwner } from "../shared/ave-home-configuration-access.js";
 import { publishWindowsIndex, readWindowsSearchIndex, readWindowsSessionCatalog, type SearchOwner } from "./session-search-core-win32.js";
 import { join } from "node:path";
 import { isValidSessionId } from "../shared/session-id.js";
@@ -76,7 +76,7 @@ export class WindowsSessionRepository extends SessionRepository {
   private readonly foldedJournals = new Map<string, string>();
 
   constructor(options?: { aveDir?: string } & SessionSearchIndexPolicySource) {
-    super(options);
+    super({ ...options, turnOwner: sessionTurnOwner });
     this.getSearchIndexPolicy = options?.getSearchIndexPolicy ?? (() => "enabled");
     if (options?.refreshSearchIndexPolicy) {
       this.currentInteractiveSearchPolicy = options.currentInteractiveSearchPolicy;

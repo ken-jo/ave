@@ -13,7 +13,6 @@ import { ToolOutputArtifactStore } from "./tool-output-artifact-store.js";
 import { deleteCodeCheckpoints } from "./code-checkpoints.js";
 import { deleteHeldResults, forgetHeldResults } from "./held-results.js";
 import { MAX_TOOL_RESULT_ARTIFACT_BYTES, MAX_TOOL_OUTPUT_PREVIEW_CHARS, normalizeToolOutputArtifactInfo, type ToolOutputCapture, type ToolOutputArtifactInfo } from "../shared/tool-output-artifact.js";
-import { beginOwnedSessionTurn, sessionTurnOwnerSignal } from "../shared/ave-home-configuration-access.js";
 import { isValidSessionId, SESSION_ID_NAMESPACE_KINDS } from "../shared/session-id.js";
 import type { BackgroundShellHandle, BackgroundShellRecovery } from "../shared/shell-tasks.js";
 import { withFileLock, withInProcessFileQueue } from "../lib/with-file-lock.js";
@@ -1121,10 +1120,16 @@ export interface TranscriptReplacement {
   verifyUnchanged?(): void;
 }
 
+interface SessionTurnOwner {
+  begin(home: string, sessionId: string): Promise<() => Promise<void>> | undefined;
+  signal(): AbortSignal | undefined;
+}
+
 export class SessionRepository {
+  private readonly turnOwner?: SessionTurnOwner;
   /** Hold the service ticket until the turn settles, including publication. */
   beginOwnedTurn(sessionId: string): Promise<() => Promise<void>> | undefined {
-    return beginOwnedSessionTurn(this.aveDir, sessionId);
+    return this.turnOwner?.begin(this.aveDir, sessionId);
   }
 
   private readonly sessionNamespace: ReturnType<typeof openFeatureNamespace>;
@@ -1163,7 +1168,8 @@ export class SessionRepository {
   protected readonly aveDir: string;
   private readonly childStore: boolean;
 
-  constructor(options?: { aveDir?: string }) {
+  constructor(options?: { aveDir?: string; turnOwner?: SessionTurnOwner }) {
+    this.turnOwner = options?.turnOwner;
     this.aveDir = resolve(options?.aveDir ?? aveHome());
     this.childStore = basename(this.aveDir) === SUBAGENT_SESSION_NAMESPACE
       && this.aveDir === join(aveHome(), SUBAGENT_SESSION_NAMESPACE);
@@ -1357,7 +1363,7 @@ export class SessionRepository {
 
   /** A store without a separate runtime has no additional turn lifetime. */
   get turnOwnerSignal(): AbortSignal | undefined {
-    return sessionTurnOwnerSignal();
+    return this.turnOwner?.signal();
   }
 
   /** Join a profile writer's existing per-transcript queue. An asynchronous

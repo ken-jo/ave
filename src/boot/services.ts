@@ -1,7 +1,9 @@
 import type { MainWindow } from "../main/main-window-host.js";
 import { configureMarketplaceProxyResolver } from "../marketplace/net/host-network-gate.js";
 import type { BootHost } from "./host-runtime.js";
-import { isAveHomeConfigurationOwner } from "../shared/ave-home-configuration-access.js";
+import { SessionRepository } from "../memory/session-repository.js";
+import { sessionCore } from "../main/session-runtime.js";
+import { isAveHomeConfigurationOwner, sessionTurnOwner } from "../shared/ave-home-configuration-access.js";
 /** Create core services before loading plugins. */
 
 import type { SettingsService } from "../data/settings-store.js";
@@ -235,12 +237,13 @@ export async function bootstrapCoreServices(mainWindow: MainWindow | null, host:
 }
 
 export function selectBootSessionRepositoryFactory(settingsService: Pick<SettingsService, "get">): MemoryManagerOptions["createSessionRepository"] {
-  return process.platform === "win32"
-    ? aveDir => new WindowsSessionRepository({
+  if (process.platform === "win32") {
+    return aveDir => new WindowsSessionRepository({
       aveDir,
       ...sessionSearchIndexPolicySource(() => settingsService.get("features")?.sessionIndexingWithoutContainment),
-    })
-    : undefined;
+    });
+  }
+  return sessionCore() ? aveDir => new SessionRepository({ aveDir, turnOwner: sessionTurnOwner }) : undefined;
 }
 
 export async function verifySessionSearchIndex(memoryManager: MemoryManager): Promise<void> {

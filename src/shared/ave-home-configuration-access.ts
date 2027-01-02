@@ -326,7 +326,9 @@ export function hasWindowsSessionOwner(home: string): boolean {
   return windowsQueryCore() !== undefined && home === aveHome();
 }
 
-export function beginOwnedSessionTurn(home: string, sessionId: string) {
+export const sessionTurnOwner = Object.freeze({ begin: beginOwnedSessionTurn, signal: sessionTurnOwnerSignal });
+
+function beginOwnedSessionTurn(home: string, sessionId: string) {
   const core = sessionCore();
   if (!core) return;
   if (core === windowsQueryCore()) {
