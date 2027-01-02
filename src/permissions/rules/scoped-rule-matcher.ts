@@ -218,9 +218,9 @@ export async function extensionFileDenies(): Promise<readonly IsolatedFileDeny[]
 }
 
 /** Such a process starts with the closed files closed. It cannot start when a rule closes its program or its whole folder. */
-export function assertExtensionFoldersOpen(denies: readonly IsolatedFileDeny[], needed: readonly string[]): void {
-  for (const path of needed) {
-    const rule = denies.find(deny => deny.access === "read" && (denyCovers(deny, path) || withLocalityDecision(() => denyCovers(deny, resolvePathForPolicy(path)))))?.rule;
+export function assertExtensionFoldersOpen(denies: readonly IsolatedFileDeny[], needed: readonly string[], written: readonly string[] = []): void {
+  for (const path of [...needed, ...written]) {
+    const rule = denies.find(deny => (deny.access === "read" || written.includes(path)) && (denyCovers(deny, path) || withLocalityDecision(() => denyCovers(deny, resolvePathForPolicy(path)))))?.rule;
     if (rule !== undefined) throw new Error(t("sandboxPolicy.savedRuleStopsExtension", { rule, path }));
   }
 }

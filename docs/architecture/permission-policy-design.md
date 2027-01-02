@@ -3303,7 +3303,9 @@ paths with it, and the composers of the isolation turn the same list into rows, 
   (`src/shared/test-folder-names.ts`), `.env` files do not. A command that names a secret file is refused before it starts, as before, `.npmrc` included. The result names the file
   a program was refused; if the output names none and the command failed, it names the `.env` files beside it. With a person there nothing changes.
 - **Windows.** The file tools hold these rules, a command that names a closed file is refused, with isolation or without, and what an isolated command's
-  programs open is held. What extensions and servers open is not held yet. The container closes real paths, so patterns are looked up when the command
+  programs open is held. So is what an extension or server opens: it starts with these files
+  closed, and does not start when a rule closes its program, its start folder or a folder approved for it. With a saved pattern it is started with fewer
+  places when their paths fill half of its start message. One that the person approved to run without isolation does not hold single files. The container closes real paths, so patterns are looked up when the command
   starts, in all folders it may read. A rule that names a path always holds, or the command is refused with the rule's name.
   The container holds places and no links: what a rule, a pattern or a secret file names through a link is closed at the link's target, and the link itself
   can still be replaced. Of a place that is not there yet the first missing folder is closed, so it cannot be made; a drive that is not connected holds nothing to close.
@@ -3314,7 +3316,8 @@ paths with it, and the composers of the isolation turn the same list into rows, 
   The rows are made once for a start, and the check before the command's release uses the same ones. The result names the closed files that the output of a
   failed command names, by Ave's own record of them: Windows reports a refusal in the language of the computer.
   On Windows a saved file deny holds for an isolated command at the path the rule names. It does not follow the file when a folder above it gets another name.
-  To be sure, close the folder directly inside the project: it is then closed as a whole.
+  To be sure, close the folder directly inside the project: it is then closed as a whole. The same goes for extensions and servers, also when another one
+  that may write the folder gives that other name: two of them may use one folder with a closed file in it at the same time.
 
 Unenforceable Windows deny: every Windows deny row is admitted to the object it names before any later lookup. A row that cannot
 be admitted (a share, mapped drive or link to a remote target, a device, an unclassifiable reparse point, an incomplete walk, a

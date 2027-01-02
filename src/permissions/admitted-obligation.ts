@@ -46,7 +46,7 @@ type ObligationScope = Readonly<{
   boundBase: `${string}:` | null;
 }>;
 
-type Origin = Readonly<{ row: string; source: ObligationSource; kind: "floor" | "user" | "product"; glob?: string }>;
+type Origin = Readonly<{ row: string; source: ObligationSource; kind: "floor" | "user" | "product"; glob?: string; savedRule?: true }>;
 
 export interface AdmittedObligation {
   /** The final path of the object (or, for `missing`, of its anchor joined with the literal remainder). */
@@ -91,12 +91,13 @@ export type ObligationRow = Readonly<{
   spelling: string | Readonly<{ path: string; literal: true }>;
   polarity: Polarity;
   source: ObligationSource;
+  savedRule?: true;
 }>;
 
 function originOf(row: ObligationRow, glob?: string): Origin {
-  const { source, spelling } = row;
+  const { source, spelling, savedRule } = row;
   const kind = source === "floor" ? "floor" : source === "settings" || source === "saved-system-file" ? "user" : "product";
-  return { row: typeof spelling === "string" ? spelling : spelling.path, source, kind, ...(glob === undefined ? {} : { glob }) };
+  return { row: typeof spelling === "string" ? spelling : spelling.path, source, kind, ...(glob === undefined ? {} : { glob }), ...(savedRule === undefined ? {} : { savedRule }) };
 }
 
 export interface ObligationRequest {

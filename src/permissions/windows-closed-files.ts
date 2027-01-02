@@ -101,6 +101,8 @@ export async function closeWindowsFiles(input: {
   /** Folders of a repository around the project, which are granted apart from the lists. */
   readonly around?: { readonly reads: readonly string[]; readonly writes: readonly string[] };
   readonly signal: AbortSignal;
+  /** How many bytes the places may take as JSON text. What patterns find beyond it is not held, as beyond the number of places. */
+  readonly room?: number;
   /** What the same start has read already: each folder is looked at once for it. */
   readonly round?: LookUpRound;
 }): Promise<WindowsClosedFiles> {
@@ -131,6 +133,8 @@ export async function closeWindowsFiles(input: {
 
   const rows: PolicyFloorRow[] = [], closed: ClosedPlace[] = [];
   const held = { read: new Set<string>(), edit: new Set<string>() };
+  const sizeOf = (at: string): number => Buffer.byteLength(JSON.stringify(native(at))) + 1;
+  let used = 0;
   const isHeld = (access: IsolatedFileDeny["access"], path: string): boolean => {
     for (let at = closedPathKey(path); ; at = at.slice(0, at.lastIndexOf("/"))) {
       if (held.read.has(at) || access === "edit" && held.edit.has(at)) return true;
@@ -140,12 +144,14 @@ export async function closeWindowsFiles(input: {
   const openRoots = (access: IsolatedFileDeny["access"]) => access === "edit" ? writable : granted;
   const close = (access: IsolatedFileDeny["access"], by: HeldBy, at: string): void => {
     held[access].add(closedPathKey(at));
+    used += sizeOf(at);
     // A folder above the run's own is closed so that the run's own stays open in it.
     const aboveOwn = own.some(root => atOrUnder(root, at));
     const outside = !aboveOwn && !inSystemFolder(at) && !granted.some(root => atOrUnder(at, root) || atOrUnder(root, at));
     closed.push({ ...by, at, ...(outside ? { outside: true as const } : {}) });
-    rows.push(access === "edit" && !aboveOwn ? policyFloorRow(native(at), "ro", "protected-name", true)
-      : { ...policyFloorRow(native(at), "denied", aboveOwn ? "read-boundary" : "user-deny", true), ...(!aboveOwn && by.rule !== undefined && isSystemFile(at) ? { openToEveryContainer: true as const } : {}) });
+    const mark = by.rule === undefined ? {} : { savedRule: true as const };
+    rows.push(access === "edit" && !aboveOwn ? { ...policyFloorRow(native(at), "ro", "protected-name", true), ...mark }
+      : { ...mark, ...policyFloorRow(native(at), "denied", aboveOwn ? "read-boundary" : "user-deny", true), ...(!aboveOwn && by.rule !== undefined && isSystemFile(at) ? { openToEveryContainer: true as const } : {}) });
   };
   // What lies in no folder that can be written cannot be changed.
   const matters = (access: IsolatedFileDeny["access"], path: string) => !isOwn(path)
@@ -237,7 +243,7 @@ export async function closeWindowsFiles(input: {
         if (at === undefined || !matters(access, at) || isHeld(access, at) || !openRoots(access).some(root => atOrUnder(at, root))) continue;
         places.add(`${access} ${closedPathKey(path)}`);
         // A link to a whole granted folder is left open and counted as not held: a pattern keeps no command from starting.
-        if (closed.length >= MAX_WINDOWS_CLOSED_FILES || link && granted.some(root => atOrUnder(root, at))) continue;
+        if (closed.length >= MAX_WINDOWS_CLOSED_FILES || used + sizeOf(at) > (input.room ?? Infinity) || link && granted.some(root => atOrUnder(root, at))) continue;
         close(access, { rule, path }, at);
       }
     })(), signal);

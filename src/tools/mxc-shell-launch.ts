@@ -18,7 +18,6 @@ import { assertWriteGrantsOutsideConfinementState, declaredConfinementStatePaths
 import { detectMxcShellCapability } from "../permissions/sandbox-capability.js";
 import { observeWindowsBackend, parserStartsWithoutProxy, reportWindowsBackendLoss, type WindowsBackendObservation } from "../permissions/windows-confinement-evidence.js";
 import {
-  admitMxcFilesystem,
   buildMxcShellRequest,
   getHostWxcExecIdentity,
   isWindowsPathAtOrUnder,
@@ -34,7 +33,7 @@ import {
   resolveHostWxcExecPath,
   selectMxcEnclosingRequest,
 } from "../permissions/mxc-windows.js";
-import { requireEnforceable } from "../permissions/admitted-obligation.js";
+import { withPlacesTaken } from "../permissions/extension-closed-files.js";
 import { matchesAdmittedPath, MxcPolicyRecord, policyPathFacts } from "../permissions/mxc-policy-record.js";
 import { buildPolicyModel, isPolicyFloorRow, isPolicyGrantRow, policyFloorRow, policyGrantRow, requiredWriteDenyRow, type PolicyFloorRow, type PolicyModel } from "../permissions/policy-model.js";
 import { SANDBOX_BARE_REPOSITORY_ENTRIES } from "../permissions/sensitive-paths.js";
@@ -48,7 +47,7 @@ import { openShellEgressAdmission } from "./shell-egress-admission.js";
 import { isolatedFileDenies, type SavedFileDenies } from "../permissions/rules/scoped-rule-matcher.js";
 import { MAX_WINDOWS_CLOSED_FILES } from "../shared/windows-closed-files-limit.js";
 import { newLookUpRound, type LookUpRound } from "../permissions/kept-pattern-look-up.js";
-import { closeWindowsFiles, WindowsClosedFilesRefusal, type ClosedPlace, type WindowsClosedFiles } from "../permissions/windows-closed-files.js";
+import { closeWindowsFiles, type ClosedPlace, type WindowsClosedFiles } from "../permissions/windows-closed-files.js";
 import { currentAveHomeBoundarySnapshot } from "../permissions/ave-home-boundary-snapshot.js";
 import { unattendedShellProfileOf } from "../permissions/unattended-lane-registry.js";
 
@@ -425,24 +424,8 @@ export function observeMxcShellFilesystem(input: MxcShellFilesystemInput, assert
  */
 function observeWithClosedFiles(...[input, ...rest]: Parameters<typeof observeMxcShellFilesystem>): ReturnType<typeof observeMxcShellFilesystem> {
   const { closedFiles } = input;
-  return withWindowsRuntimePathFacts(() => {
-    try { return observeMxcShellFilesystem(input, ...rest); }
-    catch (error) {
-      if (closedFiles === undefined) throw error;
-      const unheld = new Set(closedFiles.rows.flatMap((row, index) => {
-        if (closedFiles.closed[index]?.rule === undefined) return [];
-        try {
-          requireEnforceable(admitMxcFilesystem(buildPolicyModel({ floors: [row], userGrants: [], extensionManifests: [], launchGrants: [] })));
-          return [];
-        } catch { return [index]; }
-      }));
-      if (unheld.size === 0) throw error;
-      const stopping = closedFiles.closed.flatMap(({ rule, outside }, index) => rule !== undefined && outside !== true && unheld.has(index) ? [rule] : []);
-      if (stopping.length > 0) throw WindowsClosedFilesRefusal.ofRules(stopping, error);
-      const taken = (_: unknown, index: number): boolean => !unheld.has(index);
-      return observeMxcShellFilesystem({ ...input, closedFiles: { ...closedFiles, rows: closedFiles.rows.filter(taken), closed: closedFiles.closed.filter(taken) } }, ...rest);
-    }
-  });
+  return withWindowsRuntimePathFacts(() => closedFiles === undefined ? observeMxcShellFilesystem(input, ...rest)
+    : withPlacesTaken(closedFiles, taken => observeMxcShellFilesystem({ ...input, closedFiles: taken }, ...rest)));
 }
 
 /**

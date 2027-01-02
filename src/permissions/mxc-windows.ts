@@ -1448,8 +1448,9 @@ function obligationRowsOf(model: PolicyModel): {
   for (const row of model.rows) {
     const spelling = { path: expandMxcPolicyPath(row.path), literal: true } as const;
     if (isPolicyFloorRow(row)) {
+      const mark = row.savedRule === undefined ? {} : { savedRule: row.savedRule };
       if (row.access === "ro") {
-        rows.push({ spelling, polarity: { effect: "deny", access: "write" }, source: "per-command" });
+        rows.push({ spelling, polarity: { effect: "deny", access: "write" }, source: "per-command", ...mark });
         if (row.reason === "required-write-deny") required.add(spelling.path);
         else otherWriteDenies.add(foldPath(spelling.path));
         if (row.ownWorktreeConfig === true) ownWorktreeConfigs.add(foldPath(spelling.path));
@@ -1459,7 +1460,7 @@ function obligationRowsOf(model: PolicyModel): {
         if (row.reason === "user-deny") userPatterns.add(patternSpelling(row.path));
       } else {
         const source = row.reason === "secrets" ? "floor" : row.reason !== "user-deny" ? "read-mask" : row.openToEveryContainer ? "saved-system-file" : "settings";
-        rows.push({ spelling, polarity: { effect: "deny", access: "read" }, source });
+        rows.push({ spelling, polarity: { effect: "deny", access: "read" }, source, ...mark });
       }
     } else if (row.reason === "floor-pierce") {
       // The saved-session read exception is withheld on Windows.

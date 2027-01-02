@@ -54,6 +54,8 @@ export interface PolicyFloorRow extends PolicyRowPath {
   readonly ownWorktreeConfig?: true;
   /** A file that a saved rule closes where every Windows container may read, so the container is told of it although no grant reaches it. */
   readonly openToEveryContainer?: true;
+  /** Made from a saved `Read(...)` or `Edit(...)` rule. Two checks on extensions ask for it, and it goes with the row into the ranking. */
+  readonly savedRule?: true;
 }
 
 export function requiredWriteDenyRow(path: string): PolicyFloorRow {
