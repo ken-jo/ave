@@ -430,6 +430,12 @@ function inspectShellExecutionInDecision(command: string, cwd: string, facts: Sh
       }
       return [word];
     }
+    // An unquoted variable of several plain words gives each as a word of its own. `IFS` keeps its value: a line that sets it is not read.
+    const value = part?.kind === "parameter" && part.index === undefined && !part.quoted ? state.variables.get(part.name) : undefined;
+    if (value !== undefined && /[ \t\n]/u.test(value) && !/[*?[\]]/u.test(value)) {
+      inspector.word?.(word);
+      return value.split(/[ \t\n]+/u).filter(Boolean).map((each) => literalWord(each, word.source));
+    }
     let resolved: string | undefined;
     try { resolved = resolveWord(word, state, depth, evaluation); }
     catch (error) {

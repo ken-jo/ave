@@ -752,6 +752,10 @@ describe("permission manager pipeline integration", () => {
     ["rm .mcp.json", ["find . -name .mcp.json -exec rm {} +", "find . -path ./.mcp.json -exec rm {} +", "find . -type f -name .mcp.json -exec rm {} ';'"]],
     ["rm -rf .git", ["find . -name .git -exec rm -rf {} +", "find . -name .git -prune -exec rm -rf {} +", "find . '(' -name a -o -name .git ')' -exec rm -rf {} +"]],
     ["rm -rf ./x", ["find . -name .git -prune -o -name '*.pyc' -exec rm {} +", "find . -path ./.git -prune -o -type f -name '*.pyc' -exec rm {} +", "find . -not -path './.git/*' -name '*.pyc' -exec rm {} +"]],
+    // The shell splits an unquoted value into words.
+    ["rm -rf .", ["X='rm -rf .'; $X", "X='rm -rf'; $X .", "X='-rf .'; rm $X"]],
+    ["rm -rf .git", ["X='rm -rf .git'; $X"]],
+    ["cat .env", ["X='cat .env'; $X"]],
     // These filters leave nothing out.
     ["rm -rf .", ["find . -name '*' -exec rm -rf {} +", "find . ! -name keep -exec rm -rf {} +", "find . -not -name keep -type d -exec rm -rf {} +"]],
   ])("answers %s like the line that a runner completes", (bare, lines) => {
