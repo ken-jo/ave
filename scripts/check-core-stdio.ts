@@ -473,16 +473,36 @@ async function exercisePausedCore(image: string, sha256: string) {
   const stop = new AbortController();
   const input = new AbortController();
   let stopMs: number;
+  let lossMs: number;
   try {
     await service.attachHostLock(() => true);
     const finish = await service.beginTurn(id, stop.signal);
+    const other = await service.beginTurn("00000000-0000-0000-0000-000000000002");
     const initial = service.profileSignal;
     assert(children[0]?.kill("SIGSTOP"));
     const start = performance.now();
     stop.abort();
     await finish();
     stopMs = performance.now() - start;
-    assert(initial.aborted && stopMs < deadlineMs);
+    assert(!initial.aborted && stopMs < deadlineMs);
+    await delay(Math.max(0, 800 - stopMs));
+    assert(children[0]?.kill("SIGCONT"));
+    await other();
+    const stalled = new AbortController();
+    const releaseStalled = await service.beginTurn(id, stalled.signal);
+    assert.equal(service.profileEpoch, 1);
+    assert.equal(children.length, 1);
+    assert(!initial.aborted);
+
+    // A permanent hang still expires at the normal transport deadline.
+    assert(children[0]?.kill("SIGSTOP"));
+    const stalledAt = performance.now();
+    stalled.abort();
+    await releaseStalled();
+    assert(!initial.aborted);
+    await waitUntil(() => initial.aborted);
+    lossMs = performance.now() - stalledAt;
+    assert(lossMs >= deadlineMs - 100);
     assert(await service.profileRestored());
     for (const epoch of [2, 3, 4]) {
       assert.equal(service.profileEpoch, epoch);
@@ -496,7 +516,8 @@ async function exercisePausedCore(image: string, sha256: string) {
     assert.equal(children.length, 4);
     let checked = false;
     assert(await service.recoverForInput(input.signal, () => { checked = true; }));
-    assert(checked && service.profileEpoch === 5);
+    assert(checked);
+    assert.equal(service.profileEpoch, 5);
     const release = await service.beginTurn(id);
     await finish();
     await assert.rejects(service.beginTurn(id));
@@ -506,7 +527,7 @@ async function exercisePausedCore(image: string, sha256: string) {
   }
   assert.equal(children.length, 5);
   assert(children.every(child => child.exitCode !== null || child.signalCode !== null));
-  console.log(JSON.stringify({ stopMs: Math.round(stopMs), recoveredEpoch: 5, remaining: 0 }));
+  console.log(JSON.stringify({ stopMs: Math.round(stopMs), survivorEpoch: 1, lossMs: Math.round(lossMs), recoveredEpoch: 5, remaining: 0 }));
 }
 
 async function checkHostLockedSession() {

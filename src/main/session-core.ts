@@ -3,6 +3,7 @@
 import { setTimeout as delay } from "node:timers/promises";
 import type { CoreWindowsLocalApiOperation, CoreWindowsRemoteTurnOperation } from "../core-protocol/messages.js";
 import { recordCoreTransport } from "../lib/core-lifecycle.js";
+import { raceWithAbort } from "../shared/abortable-deadline.js";
 import { HostExitAbortError, SessionOwnerLostError } from "../shared/host-exit-abort.js";
 import type { CoreProcess } from "./core-process.js";
 
@@ -66,6 +67,7 @@ export class SessionCore {
     if (this.closed || this.#hostLock?.() === false || this.core !== core || core.state !== "ready" || core.epoch !== epoch) {
       throw new Error("Profile owner lost");
     }
+    this.#transfers.clear();
     this.#profileEpoch = epoch;
     this.#profileLifetime = new AbortController();
   }
@@ -114,6 +116,11 @@ export class SessionCore {
     return this.#restoring;
   }
 
+  get canResumeOnInput(): boolean {
+    return !this.closed && this.#profileEpoch !== undefined && !this.#resumeFailed &&
+      this.core?.state === "paused" && (this.#hostLock?.() ?? true);
+  }
+
   // Only the caller of a new local input can authorize this restart. Check
   // again after the old pipes drain, immediately before spawning a new epoch.
   async recoverForInput(signal: AbortSignal, current: () => void): Promise<boolean> {
@@ -139,7 +146,7 @@ export class SessionCore {
     while (!this.closed && !reader.aborted) {
       if (await (this.#manualRestart ?? this.profileRestored())) return true;
       if (this.#manualRestart) continue;
-      if (this.closed || reader.aborted || this.core?.state !== "paused" || this.#resumeFailed || this.#hostLock?.() === false) return false;
+      if (reader.aborted || !this.canResumeOnInput) return false;
       this.#inputWake ??= new AbortController();
       const changed = AbortSignal.any([reader, this.#inputWake.signal]);
       await new Promise<void>(resolve => changed.addEventListener("abort", () => resolve(), { once: true }));
@@ -158,23 +165,56 @@ export class SessionCore {
     return true;
   }
 
+  // Stop ends only the caller's wait. Keep each conversation's next claim
+  // behind the outstanding receipt and any release owed for a late ticket.
+  readonly #transfers = new Map<string, Promise<void>>();
+
+  async #transfer<T>(sessionId: string, stop: AbortSignal | undefined, send: () => Promise<T>, discard?: (value: T) => Promise<void>): Promise<T> {
+    const previous = this.#transfers.get(sessionId);
+    const receipt = previous ? previous.then(send) : send();
+    let resolve!: () => void;
+    const promise = new Promise<void>(release => { resolve = release; });
+    this.#transfers.set(sessionId, promise);
+    const done = () => {
+      if (this.#transfers.get(sessionId) === promise) this.#transfers.delete(sessionId);
+      resolve();
+    };
+    try {
+      const value = await raceWithAbort(receipt, stop);
+      stop?.throwIfAborted();
+      done();
+      return value;
+    } catch (error) {
+      void receipt.then(discard).then(done, done);
+      throw error;
+    }
+  }
+
   async beginTurn(sessionId: string, stop?: AbortSignal): Promise<() => Promise<void>> {
     const core = this.core;
     const epoch = this.#profileEpoch;
     if (!core || epoch === undefined || !this.ownsProfile) throw new Error("Turn owner unavailable");
-    const ticket = await core.sessionTurn(epoch, sessionId, 0, stop);
     const current = () => core === this.core && epoch === this.#profileEpoch && this.ownsProfile;
-    if (!current()) throw new Error("Turn owner changed");
-    return async () => {
-      // Losing the writer already discarded its turns. Never send an old
-      // ticket to its replacement, even if that process issued the same number.
+    const release = async (ticket: number) => {
+      // Never return a ticket to a replacement, even if its numbers repeat.
       if (!current()) return;
       try {
-        await core.sessionTurn(epoch, sessionId, ticket, stop);
+        await core.sessionTurn(epoch, sessionId, ticket);
       } catch (error) {
-        // Losing the epoch while awaiting the receipt retires the ticket.
-        // A refusal from the same live writer is still an error.
         if (current()) throw error;
+      }
+    };
+    const ticket = await this.#transfer(sessionId, stop, () => {
+      stop?.throwIfAborted();
+      if (!current()) throw new Error("Turn owner changed");
+      return core.sessionTurn(epoch, sessionId, 0);
+    }, release);
+    if (!current()) throw new Error("Turn owner changed");
+    return async () => {
+      try {
+        await this.#transfer(sessionId, stop, () => release(ticket));
+      } catch (error) {
+        if (!stop?.aborted) throw error;
       }
     };
   }

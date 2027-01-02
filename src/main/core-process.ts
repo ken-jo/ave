@@ -208,8 +208,8 @@ export class CoreProcess {
     return this.#active.transport.sendUploadPart(transaction, index, part, signal, scratch);
   }
 
-  sessionTurn(epoch: number, sessionId: string, ticket: number, stop?: AbortSignal): Promise<number> {
-    return this.#control(epoch, session => session.sessionTurn(sessionId, ticket, this.deadlineMs, stop));
+  sessionTurn(epoch: number, sessionId: string, ticket: number): Promise<number> {
+    return this.#control(epoch, session => session.sessionTurn(sessionId, ticket, this.deadlineMs));
   }
 
   sessionLocalApi(epoch: number, operation: CoreWindowsLocalApiOperation, digest: string): Promise<boolean> {

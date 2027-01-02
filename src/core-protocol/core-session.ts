@@ -95,10 +95,7 @@ function configurationResult(
   throw new CoreProtocolError("frame-malformed", "Unexpected Windows configuration result");
 }
 
-const STOP_TURN_GRACE_MS = 500;
-
 interface Pending {
-  onHead?: () => void;
   receive: (reply: DecodedCoreFrame) => void;
   fail: (error: Error) => void;
 }
@@ -144,7 +141,7 @@ export class CoreSession {
     this.close({ code: "frame-malformed", message: "Unexpected core control frame" });
   }
 
-  #exchange<T>(id: number, frame: CoreOutboundFrame, deadlineMs: number, read: (reply: DecodedCoreFrame) => T, stop?: AbortSignal): Promise<T> {
+  #exchange<T>(id: number, frame: CoreOutboundFrame, deadlineMs: number, read: (reply: DecodedCoreFrame) => T): Promise<T> {
     return new Promise((resolve, reject) => {
       if (this.#state === "closed") throw new CoreProtocolError("channel-closed", "Core session ended");
       if (!Number.isSafeInteger(deadlineMs) || deadlineMs <= 0 || deadlineMs > 0x7fff_ffff) {
@@ -152,25 +149,11 @@ export class CoreSession {
       }
       const expire = () => this.close({ code: "timeout", message: "Core control timeout" });
       const timer = setTimeout(expire, deadlineMs);
-      // Stop still needs a receipt, even for a late grant that must be released.
-      // Give the serial owner a short grace period only once earlier work (in
-      // particular another session's save) has drained. The normal deadline
-      // stays in force. A missing receipt retires the epoch, never just the call.
-      let grace: ReturnType<typeof setTimeout> | undefined;
-      const onStop = () => {
-        if (stop?.aborted && grace === undefined && this.#pending.keys().next().value === id) {
-          grace = setTimeout(expire, STOP_TURN_GRACE_MS);
-        }
-      };
       const done = () => {
         clearTimeout(timer);
-        if (grace !== undefined) clearTimeout(grace);
-        stop?.removeEventListener("abort", onStop);
         this.#pending.delete(id);
-        if (this.#pending.size && this.#state !== "closed") this.#pending.values().next().value?.onHead?.();
       };
       this.#pending.set(id, {
-        ...(stop && { onHead: onStop }),
         receive: reply => {
           const result = read(reply);
           done();
@@ -182,8 +165,6 @@ export class CoreSession {
         },
       });
       try {
-        if (stop?.aborted) onStop();
-        else stop?.addEventListener("abort", onStop, { once: true });
         this.#channel.send(frame);
       } catch (error) {
         done();
@@ -294,11 +275,11 @@ export class CoreSession {
     return this.#turn("core/windowsTurn", sessionId, ticket, deadlineMs);
   }
 
-  sessionTurn(sessionId: string, ticket: number, deadlineMs: number, stop?: AbortSignal): Promise<number> {
-    return this.#turn("core/sessionTurn", sessionId, ticket, deadlineMs, stop);
+  sessionTurn(sessionId: string, ticket: number, deadlineMs: number): Promise<number> {
+    return this.#turn("core/sessionTurn", sessionId, ticket, deadlineMs);
   }
 
-  async #turn(method: "core/windowsTurn" | "core/sessionTurn", sessionId: string, ticket: number, deadlineMs: number, stop?: AbortSignal): Promise<number> {
+  async #turn(method: "core/windowsTurn" | "core/sessionTurn", sessionId: string, ticket: number, deadlineMs: number): Promise<number> {
     const enabled = method === "core/sessionTurn" ? this.#sessionControl : this.#windowsTurn;
     if (!enabled || this.#state !== "ready") throw new CoreProtocolError("channel-closed", "Turn owner unavailable");
     if (typeof sessionId !== "string" || !sessionId || sessionId.length > 249 ||
@@ -307,7 +288,7 @@ export class CoreSession {
     }
     const id = this.#nextId++;
     const issued = await this.#exchange(id, coreRequest("main", id, method, { sessionId, ticket, deadlineMs }),
-      deadlineMs, reply => turnReceipt(reply, ticket), stop);
+      deadlineMs, reply => turnReceipt(reply, ticket));
     if (issued === null) throw new CoreProtocolError("core-internal", "Turn ownership refused");
     return issued;
   }

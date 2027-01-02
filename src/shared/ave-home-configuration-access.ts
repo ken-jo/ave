@@ -297,6 +297,18 @@ export function sessionTurnOwnerSignal(): AbortSignal | undefined {
   return AbortSignal.abort(new SessionOwnerLostError("Profile owner unavailable"));
 }
 
+/** A paused core can resume on keyboard input only under the original host lock. */
+export function sessionTurnOwnerPaused(): boolean {
+  const core = sessionCore();
+  if (!core?.canResumeOnInput) return false;
+  try {
+    if (core === windowsQueryCore() && captureSessionAuthority(aveHome())?.core !== core) return false;
+    return !retainedSessionLock().aborted;
+  } catch {
+    return false;
+  }
+}
+
 /** A replacement process may reacquire the profile only while the host
  * retains its original reader. Changing the host ends this lifetime too. */
 export function retainedSessionLock(): AbortSignal {

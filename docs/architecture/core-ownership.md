@@ -36,10 +36,18 @@ before launching and before admitting that send. The automatic budget
 stays spent. A previously published loopback listener waits for recovery
 and rotates its credential. It cannot initiate recovery.
 
-Stopping a turn allows 500 ms for the pending admission or release receipt
-once earlier requests have drained. The original deadline still applies.
-A timeout retires the epoch. No pending call transfers to the next epoch. Each credential is
+Stopping a turn ends the caller's wait without shortening the transport
+deadline. A late admission is released in the same epoch. The next turn
+for that conversation waits for cleanup while unrelated conversations
+can continue. Only failure of the shared transport or its original
+deadline retires the epoch. No pending call transfers to the next epoch. Each credential is
 valid for one child only. A fresh connection starts with no pending grant.
+
+Before enabling this by default on Windows, verify that stopping during
+an answer cannot stall the final transcript save for the full write
+deadline, and that a stalled shared service (not just its client relay)
+can recover without restarting the application. Neither case is covered
+by the direct-child cancellation check.
 
 ## Session control on Windows, macOS and Linux
 
