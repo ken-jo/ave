@@ -618,7 +618,8 @@ async function runTurnInSpan(
         })()
       : null;
     if (inputOrigin === "agent-message" || options.continuesGoal) {
-      agentMessageInputId = options?.hostInjectionId ?? randomUUID();
+      // The id handed in belongs to the report that comes with a goal's turn, not to the goal's own row.
+      agentMessageInputId = (options.continuesGoal ? undefined : options.hostInjectionId) ?? randomUUID();
     }
     // Show typed resource markers rather than server attachment bodies in the user transcript bubble.
     const carriesResourceAttachment = countResourceAttachmentFences(attachmentParts) > 0;
