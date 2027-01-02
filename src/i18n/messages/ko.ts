@@ -4036,7 +4036,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "storageRecovery.telegram-bridgeTitle": "Telegram 기록 손상",
   "storageRecovery.local-modelsTitle": "로컬 모델 기록 손상",
   "storageRecovery.permissionsTitle": "권한 기록 손상",
-  "storageRecovery.pluginsTitle": "플러그인 기록 손상",
+  "storageRecovery.pluginsTitle": "확장 기능 기록 손상",
   "storageRecovery.a2a-remoteTitle": "원격 작업 기록 손상",
   "storageRecovery.savedTitle": "저장 기록 일부 손상",
   "storageRecovery.saved": "일부 기록을 읽지 못했습니다. 원본 사본을 보관했습니다.",

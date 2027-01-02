@@ -4034,7 +4034,7 @@ export const en = {
   "storageRecovery.telegram-bridgeTitle": "Damaged Telegram data",
   "storageRecovery.local-modelsTitle": "Damaged model records",
   "storageRecovery.permissionsTitle": "Damaged permissions",
-  "storageRecovery.pluginsTitle": "Damaged plugin records",
+  "storageRecovery.pluginsTitle": "Damaged extension records",
   "storageRecovery.a2a-remoteTitle": "Damaged remote tasks",
   "storageRecovery.savedTitle": "Damaged records",
   "storageRecovery.saved": "Unreadable data. Saved a copy of the original.",
