@@ -42,11 +42,7 @@ function checkMetadata(home: string, point: string) {
   assert.equal(readFileSync(join(home, "sessions", `${id}.meta.json`), "utf8"), JSON.stringify(expected, null, 2));
 }
 
-async function host() {
-  const [, , image, point, stage] = process.argv;
-  assert(points.some(item => item === point));
-  assert(process.send && process.versions.electron);
-  process.once("disconnect", () => process.exit(1));
+export async function configureTrialResources(image: string): Promise<void> {
   const resources = resolve("resources");
   const helper = join(resources, "windows-path-kind", process.arch);
   Object.assign(globalThis, {
@@ -60,6 +56,14 @@ async function host() {
   const { configureHostResources } = await import("../../src/main/host-resources.js");
   configureHostResources({ resourcePath: resources, isPackaged: false });
   getRuntimePaths().mainDir = resolve("dist/src/main");
+}
+
+async function host() {
+  const [, , image, point, stage] = process.argv;
+  assert(points.some(item => item === point));
+  assert(process.send && process.versions.electron);
+  process.once("disconnect", () => process.exit(1));
+  await configureTrialResources(image);
   const { configureWindowsQueryCore, windowsQueryCore } = await import("../../src/main/windows-paths/query-core.js");
   const { aveHome, ensureAveHomePrivate, setAveHomePrivacyAtBoot } = await import("../../src/shared/ave-home.js");
   const { acquireHostInstanceLock } = await import("../../src/main/host-instance-lock.js");
@@ -79,6 +83,15 @@ async function host() {
   }
   await acquireHostInstanceLock();
   assert(owner.ownsProfile);
+  // Test crash recovery against the same private directory setup as the
+  // sharing trial, regardless of the runner token's default group owner.
+  if (stage === "create") {
+    const { createWindowsPrivateDirectory } = await import("../../src/shared/ave-home.js");
+    assert(privacy.rootIdentity);
+    for (const dir of ["sessions", "search"]) {
+      assert.equal(createWindowsPrivateDirectory(join(home, dir), privacy.rootIdentity), "verified");
+    }
+  }
   const repo = new WindowsSessionRepository({ aveDir: home, getSearchIndexPolicy: () => "enabled" });
   const deleted = point === "session-delete-v1";
   const metadata = point.startsWith("metadata-");

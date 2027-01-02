@@ -208,19 +208,29 @@ async function checkWindowsSharing(recovery = false) {
   }
   try {
     await copyFile(resolve(executable), image);
+    const { checkSessionRecovery, configureTrialResources } = await import("./lib/windows-session-recovery.js");
     if (recovery) {
-      const { checkSessionRecovery } = await import("./lib/windows-session-recovery.js");
       return await checkSessionRecovery(image, pids, drained);
     }
     const sid = await powershell("[Security.Principal.WindowsIdentity]::GetCurrent().User.Value");
     assert.match(sid, /^S-1-[0-9-]+$/u);
+    // A runner can create directories owned by Administrators. Changing a
+    // DACL alone does not set their owner. Use the same creation and
+    // read-back as the application, for these fresh fixture names only.
+    await configureTrialResources(image);
+    const { createWindowsPrivateDirectory } = await import("../src/shared/ave-home.js");
+    const { readWindowsDacls, admitWindowsReparse } = await import("../src/shared/windows-path-facts.js");
     async function profile(name: string) {
       const home = join(scratch, name);
-      await mkdir(home);
-      await promisify(execFile)(join(system, "icacls.exe"), [
-        home, "/inheritance:r", "/grant:r", `*${sid}:(OI)(CI)F`, "*S-1-5-18:(OI)(CI)F",
-      ], { windowsHide: true });
-      await mkdir(join(home, "sessions"));
+      const folders = [home, join(home, "sessions")];
+      for (const dir of folders) assert.equal(createWindowsPrivateDirectory(dir), "verified");
+      const facts = readWindowsDacls(folders);
+      assert.equal(facts.length, folders.length);
+      for (const row of facts) {
+        assert(row.directory && admitWindowsReparse(row, "evidence") === true, "Invalid fixture directory or link");
+        assert(row.currentUserSid === sid && row.dacl?.owner === sid, "Fixture owner mismatch");
+        assert(row.dacl.protected, "Unprotected fixture DACL");
+      }
       return client(home);
     }
     function identity(dir: string) {
