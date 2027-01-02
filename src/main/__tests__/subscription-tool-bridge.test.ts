@@ -261,7 +261,7 @@ describe("SubscriptionToolBridge remote tool aliases", () => {
     }])).toThrow("subscription-host-tool-schema-invalid");
   });
 
-  it("rejects arguments larger than the MCP shim limit before invoking Ave", async () => {
+  it("hands on arguments over the limit only as a call that cannot run", async () => {
     const bridge = new SubscriptionToolBridge([{
       name: "write_large_payload",
       description: "Write a governed payload.",
@@ -276,13 +276,15 @@ describe("SubscriptionToolBridge remote tool aliases", () => {
     bridges.push(bridge);
     const [remoteTool] = bridge.tools;
     if (!remoteTool) throw new Error("missing bridged tool");
-    const handler = vi.fn(async () => "must not execute");
+    const handler = vi.fn(async () => "held");
     bridge.setHandler(handler);
 
-    await expect(bridge.invoke(remoteTool.name, {
+    await bridge.invoke(remoteTool.name, {
       first: "x".repeat(64 * 1024),
       second: "y".repeat(64 * 1024),
-    })).rejects.toThrow("subscription-host-tool-invalid");
-    expect(handler).not.toHaveBeenCalled();
+    });
+    expect(handler).toHaveBeenCalledWith({
+      id: expect.any(String), name: "write_large_payload", input: {}, invalidInput: { raw: "", rawChars: 0, reason: "not-run" },
+    });
   });
 });

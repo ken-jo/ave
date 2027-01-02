@@ -1507,9 +1507,9 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
 
       harness.setAnswer("deny");
       if (!homeVerified) setAveHomePrivacyAtBoot({ enforcement: "none", home: join(testRoot, "home"), category: "read-back-failed", reason: "fixture" });
-      // What the engine hands over once the turn read a page: the content origin, and answers that hold more than file reads.
+      // What the engine hands over once the turn read a page: the content origin, and the answers of the conversation.
       const result = await harness.run("web", command, { context: { trustOrigin: "file-content", conversationAnswers: {
-        onlyFileReads: false, sessionIds: () => ["web"], folders: () => [], directories: () => [], allowFolder: () => { throw new Error("No folder is asked for"); },
+        sessionIds: () => ["web"], folders: () => [], directories: () => [], allowFolder: () => { throw new Error("No folder is asked for"); },
       } } });
       expect(result?.is_error).toBe(asks ? true : undefined);
       expect(harness.cards).toHaveLength(asks ? 2 : 1);

@@ -2,7 +2,7 @@ import { windowsNativeInvocationFor, type WindowsNativeInvocation } from "../win
 import { admitLocalRoute, localFs, withLocalityDecision } from "../../shared/local-path-io.js";
 import { literalGitRevisionArgv } from "./git-readonly-argv.js";
 import { effectiveShellWords } from "../../shared/shell-effective-command.js";
-import { analyzeShell, literalWord } from "../../shared/shell-analysis.js";
+import { analyzeShell, literalWord, type ShellStatement, type ShellWord } from "../../shared/shell-analysis.js";
 import { literalShellBodies, literalShellFlow, recordLiteralShellFlow, type LiteralShellArgument, type LiteralBodyBudget } from "../../shared/shell-literal-bodies.js";
 // One bounded parse supplies both exact raw identity and a single static floor pass.
 // Runtime values, generated code, callbacks and file mutation are never simulated.
@@ -1970,6 +1970,8 @@ function inspectPowerShellPermissionPathsInDecision(input: PowerShellCommandInpu
   /** A connection opens, and a file read beside it lies in a folder that the text does not name. */
   sendsFromUnknownFolder?: true;
   credentialStore: string | null;
+  /** As `isOnePlainSend` for a Bash line. */
+  onePlainSend?: true;
   unknownProtectedWrite?: string;
   evidenceLimitExceeded?: true;
   /** A stage runs git init or git clone. */
@@ -2359,7 +2361,7 @@ function inspectPowerShellPermissionPathsInDecision(input: PowerShellCommandInpu
   const code = reading !== undefined && holdsCode(reading.plan);
   return { paths, commandPaths: code ? commandPaths : paths, unproven: unproven || nativeUnproven || bodyUnproven, credentialStore, ...(unknownProtectedWrite ? { unknownProtectedWrite } : {}),
     ...(plan ? { plan } : {}), ...(unknownFolder && reading && plansConnection(reading.plan) ? { sendsFromUnknownFolder: true as const } : {}),
-    ...(evidenceLimitExceeded ? { evidenceLimitExceeded: true as const } : {}), ...(createsRepository ? { createsRepository: true as const } : {}), ...(deletesDriveRoot ? { deletesDriveRoot: true as const } : {}),
+    ...(isOnePlainPowerShellSend(parsed.command, program.stages) ? { onePlainSend: true as const } : {}), ...(evidenceLimitExceeded ? { evidenceLimitExceeded: true as const } : {}), ...(createsRepository ? { createsRepository: true as const } : {}), ...(deletesDriveRoot ? { deletesDriveRoot: true as const } : {}),
     ...(gitWorkOnly && !unknownProtectedWrite ? { gitWorkOnly: true as const } : {}) };
 }
 
@@ -2672,4 +2674,99 @@ export function powerShellDriveMutation(input: PowerShellCommandInput): "alias" 
     return false;
   });
   return found;
+}
+
+const PLAIN_FLAGS: ReadonlySet<string> = new Set(["--silent", "--show-error", "--fail", "--location", "--disable", "--quiet"]);
+const FILE_OPTIONS: ReadonlySet<string> = new Set(["-T", "--upload-file", "--post-file", "--body-file"]);
+const DATA_OPTIONS: ReadonlySet<string> = new Set(["-d", "--data", "--data-ascii", "--data-binary", "--json"]);
+const TEXT_OPTIONS: ReadonlySet<string> = new Set(["-X", "--request", "--method", "-H", "--header", "--data-raw", "--form-string", "--post-data", "--body-data"]);
+
+/** A plain send names its file plainly: no option, no folder, no data stream, and no name that Windows opens as another one. */
+function isPlainFileName(path: string): boolean {
+  return path !== "" && path !== "." && !path.startsWith("-") && !/[^\\/. ][. ]+(?:[\\/]|$)|[\\/]$|(?<!^[A-Za-z]):/u.test(path);
+}
+
+/** One curl or wget that sends a file, in the short form below. Every option that is not in these lists is out. */
+function isPlainTransfer(argv: readonly string[], piped: boolean): boolean {
+  const name = argv[0]?.replace(/\.exe$/u, "");
+  if (name !== "curl" && name !== "wget") return false;
+  let sends = false, address = false;
+  const file = (path: string): boolean => {
+    sends = true;
+    return path === "-" ? piped && name === "curl" : isPlainFileName(path);
+  };
+  for (let index = 1; index < argv.length; index += 1) {
+    const word = argv[index] ?? "";
+    if (PLAIN_FLAGS.has(word) || /^-[sSfLq]+$/u.test(word)) continue;
+    if (/^https?:\/\//iu.test(word)) {
+      if (address) return false;
+      address = true;
+      continue;
+    }
+    const equals = name === "wget" && word.startsWith("--") ? word.indexOf("=") : -1;
+    const option = equals < 0 ? word : word.slice(0, equals), value = equals < 0 ? argv[index + 1] : word.slice(equals + 1);
+    if (equals < 0) index += 1;
+    if (value === undefined) return false;
+    if (FILE_OPTIONS.has(option)) { if (!file(value)) return false; }
+    else if (DATA_OPTIONS.has(option)) { if (value.startsWith("@") && !file(value.slice(1))) return false; }
+    else if (option === "--data-urlencode") {
+      const named = /^[^=@]*@(.*)$/su.exec(value)?.[1];
+      if (named !== undefined && !file(named)) return false;
+    } else if (option === "-F" || option === "--form") {
+      const field = /^[\w.-]+=([@<]?)([^;,"]*)$/u.exec(value);
+      if (!field || field[1] !== "" && !file(field[2] ?? "")) return false;
+    } else if (!TEXT_OPTIONS.has(option) || value.startsWith("@")) return false;
+  }
+  return sends && address;
+}
+
+/** The same for a web cmdlet, with its parameters written in full. */
+function isPlainWebCmdlet(argv: readonly string[], piped: boolean): boolean {
+  let sends = piped, address = false;
+  for (let index = 1; index < argv.length; index += 1) {
+    const word = argv[index] ?? "", parameter = word.toLowerCase();
+    if (parameter === "-usebasicparsing") continue;
+    const value = word.startsWith("-") ? argv[index + 1] : word;
+    if (word.startsWith("-")) index += 1;
+    if (value === undefined || word.startsWith("-") && !["-uri", "-method", "-infile", "-contenttype"].includes(parameter)) return false;
+    if (parameter === "-uri" || !word.startsWith("-")) {
+      if (address || !/^https?:\/\//iu.test(value)) return false;
+      address = true;
+    } else if (parameter === "-infile") {
+      if (piped || !isPlainFileName(value)) return false;
+      sends = true;
+    }
+  }
+  return sends && address;
+}
+
+/** Whether a Bash line is one curl or wget that sends files it names, alone or behind `cat FILE |`, or with `< FILE`.
+ * It does not follow a line: with any other command, a variable, a substitution or a pattern the answer is no. */
+export function isOnePlainSend(program: ShellStatement): boolean {
+  const word = ({ parts, source }: ShellWord): string | undefined => parts.every((part) => part.kind === "literal") && !/[[\]{}~$`\\]|\.\./u.test(source.raw)
+    ? parts.map((part) => part.kind === "literal" ? part.value : "").join("") : undefined;
+  const line = program.kind === "sequence" && program.statements.length === 1 ? program.statements[0] : program;
+  const stages = line?.kind === "pipeline" ? line.statements : [line];
+  const commands = stages.flatMap((stage) => stage?.kind === "command" && stage.assignments.length === 0 && stage.testForm === undefined ? [stage] : []);
+  const sender = commands.at(-1);
+  if (sender === undefined || commands.length !== stages.length || commands.length > 2) return false;
+  const argvs = commands.map(({ words }) => words.map(word));
+  if (argvs.some((argv) => argv.includes(undefined))) return false;
+  const [input] = sender.redirects, source = argvs.length === 2 ? argvs[0] : undefined;
+  if (source && (source.length !== 2 || source[0] !== "cat" || !isPlainFileName(source[1] ?? "") || commands[0]?.redirects.length !== 0)) return false;
+  if (input && (source || sender.redirects.length > 1 || input.effect !== "read" || input.descriptor || input.data || input.fileDescriptor || input.target === undefined || !isPlainFileName(word(input.target) ?? ""))) return false;
+  return isPlainTransfer(argvs.at(-1)?.flatMap((value) => value ?? []) ?? [], source !== undefined || input !== undefined);
+}
+
+/** The same for a PowerShell line, with `Get-Content FILE |` as the one pipe. */
+function isOnePlainPowerShellSend(text: string, stages: readonly { readonly argv: readonly (string | undefined)[] }[]): boolean {
+  const shown = text.trim().replace(/(['"])https?:\/\/[^'"$`{}[\]\\]*\1/iu, "https://address");
+  if (/[;&\r\n$`*?[\]{}()~,>]|\.\./u.test(shown) || shown.split("|").length !== stages.length || stages.length > 2) return false;
+  const argvs = stages.map(({ argv }) => argv.flatMap((value) => value ?? []));
+  if (argvs.some((argv, index) => argv.length !== stages[index]?.argv.length)) return false;
+  const source = argvs.length === 2 ? argvs[0] : undefined, sender = argvs.at(-1) ?? [];
+  if (source && (source.length !== 2 || source[0]?.toLowerCase() !== "get-content" || !isPlainFileName(source[1] ?? ""))) return false;
+  const name = sender[0]?.toLowerCase() ?? "";
+  return ["invoke-webrequest", "invoke-restmethod", "iwr", "irm"].includes(name) ? isPlainWebCmdlet(sender, source !== undefined)
+    : name.endsWith(".exe") && isPlainTransfer([name, ...sender.slice(1)], source !== undefined);
 }

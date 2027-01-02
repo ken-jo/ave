@@ -180,12 +180,15 @@ describe("ConversationLoop — eager active-plugin tool exposure (#1176)", () =>
     let saved: SessionMetadata = { title: "Notes" };
     Object.assign(memoryManager.sessions, {
       loadSessionMetadata: () => saved,
-      saveSessionMetadata: async (_id: string, metadata: SessionMetadata) => { saved = metadata; },
+      updateSessionMetadata: async (_id: string, edit: (current: SessionMetadata | null) => SessionMetadata | undefined) => {
+        saved = edit(saved) ?? saved;
+      },
     });
     first.deps.postTurnHookChain = new PostTurnHookChain({ memoryManager });
     await first.runTurn("Take notes", undefined, undefined, { ...userKeyboardTurn() });
     expect(first.extensionToolsHeldBack).toBe(true);
     expect(saved.title).toBe("Notes");
+    expect(saved.extensionToolsHeldBack).toBe(true);
 
     const resumed = makeLoop({ provider: new RecordingProvider(endTurnScript("ok")) });
     Object.assign(resumed.deps.memoryManager.sessions, {

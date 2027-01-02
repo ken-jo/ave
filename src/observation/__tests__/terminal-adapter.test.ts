@@ -274,12 +274,14 @@ describe("terminal observation adapter", () => {
     for (let index = 0; index < TERMINAL_OBSERVATION_LIMITS.maxDecisions + 5; index += 1) {
       adapter.recordEgress(TOKEN, { ...DECISION, host: `host-${index}.test`, reason: `password=${SECRET}` });
     }
+    adapter.recordEgress(TOKEN, { ...DECISION, unansweredHost: `service.test password=${SECRET}` });
     adapter.recordEgress("b".repeat(32), { ...DECISION, decision: "allow", scope: "session" });
     first.finish({ kind: "ran", exitCode: 0 });
     adapter.recordEgress(TOKEN, { ...DECISION, host: "late.test" });
     await flush();
     expect(commands()[0].decisions).toHaveLength(TERMINAL_OBSERVATION_LIMITS.maxDecisions);
-    expect(commands()[0].decisions[0].host).toBe("host-5.test");
+    expect(commands()[0].decisions[0].host).toBe("host-6.test");
+    expect(commands()[0].decisions.at(-1)?.unansweredHost).toContain("service.test");
     expect(commands()[0].decisions.every((decision) => decision.attribution === "command")).toBe(true);
     expect(JSON.stringify(commands()[0].decisions)).not.toContain(SECRET);
     expect(JSON.stringify(commands()[0].decisions)).not.toContain("late.test");

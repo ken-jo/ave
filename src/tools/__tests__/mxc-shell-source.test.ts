@@ -92,7 +92,7 @@ describe("macOS container spawn directory contract", () => {
     const posixRunner = shellTools.slice(shellTools.indexOf("async function runPosixContainerShell("), shellTools.indexOf("export async function spawnWithSandbox("));
     expect(posixRunner).toContain("const assertLaunchAvailable = (): void => {");
     expect(posixRunner).toMatch(/authorize\(\(\) => \{\s*assertLaunchAvailable\(\);\s*return grant\(\);\s*\}\)/u);
-    expect(posixRunner).toMatch(/routeChanged = authorizeShellStart\(input\.plan\) === "route-changed";\s*if \(routeChanged\) return false;\s*assertLaunchAvailable\(\);\s*return true;/u);
+    expect(posixRunner).toMatch(/routeChanged = authorizeShellStart\(input\.plan\) === "route-changed";\s*if \(routeChanged\) return false;\s*assertLaunchAvailable\(\);\s*startLimit\(\);\s*return true;/u);
     const bashRoute = shellTools.slice(shellTools.indexOf("export async function spawnWithSandbox("), shellTools.indexOf("async function spawnWithTimeout("));
     expect(bashRoute).toContain("assertLaunchAvailable: () => assertPreparedShellAvailable(prepared)");
   });

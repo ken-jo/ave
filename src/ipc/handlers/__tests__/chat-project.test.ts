@@ -75,8 +75,7 @@ describe("markMainActiveAfterTurn across chat tiles", () => {
       },
       memoryManager: {
         sessions: {
-          loadSessionMetadata: vi.fn(() => ({})),
-          saveSessionMetadata: vi.fn(async () => {}),
+          updateSessionMetadata: vi.fn(async () => {}),
           markMainActiveResume,
           markMainActiveFresh: vi.fn(async () => {}),
         },
@@ -91,8 +90,10 @@ describe("markMainActiveAfterTurn across chat tiles", () => {
 });
 
 describe("markMainActiveAfterTurn project metadata", () => {
+  type UpdateMetadata = MemoryManager["sessions"]["updateSessionMetadata"];
+
   it("persists the current main session project identity without a no-project scope", async () => {
-    const saveSessionMetadata = vi.fn(async () => {});
+    const updateSessionMetadata = vi.fn<UpdateMetadata>(async () => {});
     const markMainActiveResume = vi.fn(async () => {});
     const deps = {
       conversationLoop: {
@@ -107,8 +108,7 @@ describe("markMainActiveAfterTurn project metadata", () => {
       },
       memoryManager: {
         sessions: {
-          loadSessionMetadata: vi.fn(() => ({ title: "Existing title" })),
-          saveSessionMetadata,
+          updateSessionMetadata,
           markMainActiveResume,
           markMainActiveFresh: vi.fn(async () => {}),
         },
@@ -117,19 +117,23 @@ describe("markMainActiveAfterTurn project metadata", () => {
 
     await markMainActiveAfterTurn(deps, "hello", "user-keyboard");
 
-    expect(saveSessionMetadata).toHaveBeenCalledWith("session-1", {
+    expect(updateSessionMetadata).toHaveBeenCalledWith("session-1", expect.any(Function), { projectRoot: "C:\\workspace\\alpha" });
+    const update = updateSessionMetadata.mock.calls[0]?.[1];
+    const next = update?.({ title: "Existing title" });
+    expect(next).toEqual({
       title: "Existing title",
       sessionKind: "main",
       projectRoot: "C:\\workspace\\alpha",
       projectName: "alpha",
     });
-    expect(saveSessionMetadata.mock.calls[0]?.[1]).not.toHaveProperty("projectScope");
+    expect(next).not.toHaveProperty("projectScope");
+    expect(update?.(next ?? null)).toBeUndefined();
     expect(markMainActiveResume).toHaveBeenCalledWith("session-1");
   });
 
   it("does NOT persist project metadata when the session's project is the default binding (no explicit selection)", async () => {
     // Default-directory access must not persist explicit project metadata after a turn.
-    const saveSessionMetadata = vi.fn(async () => {});
+    const updateSessionMetadata = vi.fn<UpdateMetadata>(async () => {});
     const markMainActiveResume = vi.fn(async () => {});
     const deps = {
       conversationLoop: {
@@ -144,8 +148,7 @@ describe("markMainActiveAfterTurn project metadata", () => {
       },
       memoryManager: {
         sessions: {
-          loadSessionMetadata: vi.fn(() => null),
-          saveSessionMetadata,
+          updateSessionMetadata,
           markMainActiveResume,
           markMainActiveFresh: vi.fn(async () => {}),
         },
@@ -154,12 +157,12 @@ describe("markMainActiveAfterTurn project metadata", () => {
 
     await markMainActiveAfterTurn(deps, "hello", "user-keyboard");
 
-    expect(saveSessionMetadata).not.toHaveBeenCalled();
+    expect(updateSessionMetadata).not.toHaveBeenCalled();
     expect(markMainActiveResume).toHaveBeenCalledWith("session-1");
   });
 
   it("still persists project metadata for an explicit (non-default) project after a turn", async () => {
-    const saveSessionMetadata = vi.fn(async () => {});
+    const updateSessionMetadata = vi.fn<UpdateMetadata>(async () => {});
     const markMainActiveResume = vi.fn(async () => {});
     const deps = {
       conversationLoop: {
@@ -174,8 +177,7 @@ describe("markMainActiveAfterTurn project metadata", () => {
       },
       memoryManager: {
         sessions: {
-          loadSessionMetadata: vi.fn(() => null),
-          saveSessionMetadata,
+          updateSessionMetadata,
           markMainActiveResume,
           markMainActiveFresh: vi.fn(async () => {}),
         },
@@ -184,7 +186,8 @@ describe("markMainActiveAfterTurn project metadata", () => {
 
     await markMainActiveAfterTurn(deps, "hello", "user-keyboard");
 
-    expect(saveSessionMetadata).toHaveBeenCalledWith("session-1", {
+    expect(updateSessionMetadata).toHaveBeenCalledWith("session-1", expect.any(Function), { projectRoot: "C:\\workspace\\alpha" });
+    expect(updateSessionMetadata.mock.calls[0]?.[1](null)).toEqual({
       sessionKind: "main",
       projectRoot: "C:\\workspace\\alpha",
       projectName: "alpha",

@@ -257,6 +257,9 @@ const PARSED = JSON.stringify({
   }],
 });
 
+/** For rows that check what a completed parse gives: a busy machine may outlast the product budget. */
+const COMPLETED_PARSE_BUDGET_MS = 60_000;
+
 let confirmationClock = 0;
 /** Moves past any interval an earlier shared-backend confirmation left behind, and holds the clock there. */
 function passConfirmationInterval(): void {
@@ -453,6 +456,7 @@ describe("builtin shell — Windows MXC containers", () => {
     const lookup = vi.spyOn(pathKindLauncher, "queryWindowsOemCodePage").mockResolvedValue(949);
     const cwd = realpathSync(mkdtempSync(join(tmpdir(), "ave-mxc-workspace-")));
     try {
+      _setPreCardParseBudgetForTest(COMPLETED_PARSE_BUDGET_MS);
       const plan = context("parser-code-page").hostShellExecutionPlan;
       if (!plan) throw new Error("Expected the container plan");
       expect(await parsePowerShellAstBeforeCard("Write-Output hi", cwd, plan, "parser-code-page")).toBeDefined();
@@ -617,6 +621,8 @@ describe("builtin shell — Windows MXC containers", () => {
   });
 
   afterEach(() => {
+    _setPreCardParseBudgetForTest();
+    vi.useRealTimers();
     setAgentTerminalObservationSink(undefined);
     vi.unstubAllEnvs();
     __resetActiveSandboxCapabilityForTest();
@@ -785,15 +791,17 @@ describe("builtin shell — Windows MXC containers", () => {
   function pauseParserDirectoryHold() {
     const entered = deferred<void>();
     const resume = deferred<void>();
+    const cleaned = deferred<void>();
     const hold = vi.mocked(holdHostShellSpawnDirectory);
     const holdDirectory = hold.getMockImplementation();
     if (holdDirectory === undefined) throw new Error("Expected the directory hold fixture");
+    sandboxHomeMock.onCleanup.mockImplementationOnce(() => cleaned.resolve());
     hold.mockImplementationOnce(async (...args) => {
       entered.resolve();
       await resume.promise;
       return holdDirectory(...args);
     });
-    return { entered: entered.promise, release: () => resume.resolve() };
+    return { entered: entered.promise, release: () => { resume.resolve(); return cleaned.promise; } };
   }
 
   it.runIf(ORIGINAL_PLATFORM === "win32")("skips directory acquisition helper spawn for a pre-aborted signal", async () => {
@@ -869,6 +877,8 @@ describe("builtin shell — Windows MXC containers", () => {
     const paused = pauseParserDirectoryHold();
     const parent = new AbortController();
     const cancelled = new Error("Parent cancelled");
+    // The budget stands still, so only the parent can end this parse.
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const parsing = parsePowerShellAstBeforeCard("Get-Content $n", cwd, plan, "cancelled-parse", parent.signal);
     try {
       await paused.entered;
@@ -876,8 +886,8 @@ describe("builtin shell — Windows MXC containers", () => {
       paused.release();
       await expect(parsing).rejects.toBe(cancelled);
     } finally {
-      paused.release();
-      await parsing.catch(() => undefined);
+      vi.useRealTimers();
+      await Promise.all([parsing.catch(() => undefined), paused.release()]);
       rmSync(cwd, { recursive: true, force: true });
     }
     expect(childProcessMock.spawn).not.toHaveBeenCalled();
@@ -955,6 +965,7 @@ describe("builtin shell — Windows MXC containers", () => {
       }
       return prepare?.(input, ...rest);
     });
+    _setPreCardParseBudgetForTest(COMPLETED_PARSE_BUDGET_MS);
     const plan = context("parser-text").hostShellExecutionPlan;
     if (plan === undefined) throw new Error("Expected the container plan");
     const parse = async (text: string) => launch === "before the card"
@@ -1192,6 +1203,7 @@ describe("builtin shell — Windows MXC containers", () => {
     let cwd: string;
     beforeEach(() => {
       bootMxcShells();
+      _setPreCardParseBudgetForTest(COMPLETED_PARSE_BUDGET_MS);
       cwd = realpathSync(mkdtempSync(join(tmpdir(), "ave-mxc-workspace-")));
     });
     afterEach(() => {
@@ -1765,13 +1777,18 @@ describe("builtin shell — Windows MXC containers", () => {
 
   it("runs one confirmation for overlapping and repeated ambiguous completions, and still revokes once the interval has passed", async () => {
     const { checkStart, owner, receipt, lossEpoch } = await issuedContainerEvidence();
-    const requested = vi.spyOn(backendEvidence, "recheckWindowsContainerBackendAfterShellFailure");
+    const recheck = backendEvidence.recheckWindowsContainerBackendAfterShellFailure;
+    const bothRequested = deferred<void>();
+    const requested = vi.spyOn(backendEvidence, "recheckWindowsContainerBackendAfterShellFailure").mockImplementation((dispatch) => {
+      if (requested.mock.calls.length === 2) bothRequested.resolve();
+      return recheck(dispatch);
+    });
+    const confirming = deferred<void>();
     let settleConfirmation!: (support: typeof START_OK) => void;
-    checkStart.mockImplementationOnce(() => new Promise((resolve) => { settleConfirmation = resolve; }));
+    checkStart.mockImplementationOnce(() => new Promise((resolve) => { settleConfirmation = resolve; confirming.resolve(); }));
     ambiguousCompletion();
     const overlapping = [executePowerShell(context("ps-mxc-overlap-1")), executePowerShell(context("ps-mxc-overlap-2"))];
-    await vi.waitFor(() => expect(requested).toHaveBeenCalledTimes(2));
-    await vi.waitFor(() => expect(checkStart).toHaveBeenCalled());
+    await Promise.all([bothRequested.promise, confirming.promise]);
     expect(checkStart).toHaveBeenCalledOnce();
     settleConfirmation(START_OK);
     for (const result of await Promise.all(overlapping)) expect(result.isError).toBe(true);
@@ -2163,6 +2180,56 @@ describe("builtin shell — Windows MXC containers", () => {
       await command.disposed();
       expect(mxcLaunchMock.release).toHaveBeenCalledTimes(2);
       expect(command.homeExists()).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("ends a container that never runs its command at the plain limit, with a person there", async () => {
+    bootMxcShells();
+    const command = captureCommandLaunch();
+    const launcher = runningLauncher([], command);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    try {
+      const execution = runWithEffectGateContext({ headless: false, toolName: "powershell", sessionId: "main" }, () => executePowerShell(context("ps-mxc-hangs")));
+      await launcher.started;
+      await vi.advanceTimersByTimeAsync(7_000);
+      expect(command.revoked()).toBe(true);
+      await launcher.killed;
+      launcher.exit(1);
+      expect((await execution).output).toContain("timed out after 7 seconds");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([1, 20])("does not count a wait of %i minutes for a person, and ends after the working time alone", async (minutes) => {
+    bootMxcShells();
+    const command = captureCommandLaunch();
+    const launcher = runningLauncher([], command);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    try {
+      const execution = runWithEffectGateContext({ headless: false, toolName: "powershell", sessionId: "main" }, () => executePowerShell(context("ps-mxc-card")));
+      await launcher.started;
+      const launch = mxcLaunchMock.prepare.mock.lastCall?.[0] as PrepareMxcShellLaunchInput;
+      expect(launch.timeoutMs).toBe(7_000 + TOOL_TIMEOUT_POLICY.commandQuestionWaitMs);
+      const owner = egressInvocationOwner(launch.egressToken);
+      if (owner?.kind !== "shell") throw new Error("No shell invocation");
+      const answered = deferred<void>();
+      const asked = owner.context.toolApprovalWait?.(() => answered.promise);
+      owner.context.onUnanswered?.("github.com", "person");
+      await vi.advanceTimersByTimeAsync(minutes * 60_000);
+      answered.resolve();
+      await asked;
+      await vi.advanceTimersByTimeAsync(6_999);
+      expect(command.revoked()).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(command.revoked()).toBe(true);
+      await launcher.killed;
+      launcher.exit(1);
+      const { output } = await execution;
+      expect(output).toContain(t("sandboxPolicy.connectionUnanswered", { host: "github.com" }));
+      expect(output).toContain("timed out after 7 seconds");
     } finally {
       vi.useRealTimers();
     }

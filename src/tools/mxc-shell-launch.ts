@@ -1,6 +1,7 @@
 // Prepare invocation-scoped container launch resources. The invocation's lifecycle closes the proxy only after the launcher and its job
 // have exited, so a surviving process can never reach a port reused by another invocation.
-import { sealTargetObservation } from "../permissions/target-seal.js";
+import { createLogger } from "../lib/logger.js";
+import { TargetIdentityChangedError, type TargetSeal } from "../permissions/target-seal.js";
 import { discoverEnclosingRepository, enclosingRepositoryEnvironment, enclosingRepositoryFitsWrites, type EnclosingRepositoryGrant } from "../permissions/enclosing-repository-discovery.js";
 import { gitDiscoveryParentRefused, hostSupportsVacantGitRows } from "../permissions/mxc-git-discovery.js";
 import { resolvePathForPolicy } from "../permissions/sensitive-paths.js";
@@ -10,7 +11,7 @@ import { withLocalityDecision } from "../shared/local-path-io.js";
 import { withWindowsRuntimePathFacts } from "../shared/windows-boot-path-facts.js";
 import { holdSandboxGitWrites } from "../shared/host-git.js";
 import { windowsSystemRoot } from "../shared/windows-system-path.js";
-import { admitWindowsReparse, holdWindowsDirectory, pinWindowsPaths, windowsObjectKey, windowsPathKey, type WindowsPathFacts } from "../shared/windows-path-facts.js";
+import { holdWindowsDirectory, pinWindowsPaths, windowsPathKey, type WindowsPathFacts } from "../shared/windows-path-facts.js";
 
 import { appOwnedSandboxPrivateRoots, aveHomeReadBoundaryCovering, getProtectedReadDenyFloor, getUserReadDenies, getUserWriteDenies, insideOwnWindowsSandboxHome, protectedReadDenyMatcher } from "../permissions/os-sandbox.js";
 import { assertWriteGrantsOutsideConfinementState, declaredConfinementStatePaths } from "../permissions/confinement-state-paths.js";
@@ -22,6 +23,7 @@ import {
   isWindowsPathAtOrUnder,
   MxcLauncherIntegrityError,
   type MxcRankedPath,
+  mxcPolicyQuestion,
   mxcRankedGrantIdentity,
   openMxcRequestTransport,
   type MxcMatchedFolder,
@@ -30,6 +32,7 @@ import {
   resolveHostWxcExecPath,
   selectMxcEnclosingRequest,
 } from "../permissions/mxc-windows.js";
+import { matchesAdmittedPath, MxcPolicyRecord, policyPathFacts } from "../permissions/mxc-policy-record.js";
 import { buildPolicyModel, isPolicyFloorRow, isPolicyGrantRow, policyFloorRow, policyGrantRow, requiredWriteDenyRow, type PolicyFloorRow, type PolicyModel } from "../permissions/policy-model.js";
 import { requireMxcContainerStartRoot } from "../permissions/mxc-runtime-root.js";
 import { assertIssuedContainerHomeInPlace, claimPrivateRead, heldIssuedContainerHome, heldPrivateRead, isIssuedContainerHome, issuedContainerHome,
@@ -40,6 +43,8 @@ import type { ContainedShellLifecycle } from "./contained-shell-lifecycle.js";
 import { openShellEgressAdmission } from "./shell-egress-admission.js";
 import { currentAveHomeBoundarySnapshot } from "../permissions/ave-home-boundary-snapshot.js";
 import { unattendedShellProfileOf } from "../permissions/unattended-lane-registry.js";
+
+const log = createLogger("mxc-shell-launch");
 
 export interface MxcShellLaunch extends Pick<MxcRequestTransport, "bindChild" | "bindHeldPolicy"> {
   /** `wxc-exec.exe` followed by its arguments; spawn with `shell: false`. */
@@ -156,24 +161,13 @@ function grantsWithinLaunchScope(grants: readonly string[], roots: readonly stri
   return grants.filter(path => roots.some(root => isWindowsPathAtOrUnder(path, root)));
 }
 
-function matchesRankedPath({ path, obligation }: MxcRankedPath, facts: WindowsPathFacts | undefined): boolean {
-  if (!facts || admitWindowsReparse(facts, "grant") !== true) return false;
-  if (obligation.kind === "missing" ? facts.exists !== false : facts.exists !== true
-    || facts.directory !== obligation.directory || facts.canonical === null || windowsPathKey(facts.canonical) !== windowsPathKey(path)) return false;
-  const existing = [...facts.ancestors, facts].filter(component => component.exists === true);
-  const anchor = existing.at(-1)?.canonical;
-  return anchor != null && windowsPathKey(anchor) === windowsPathKey(obligation.anchorTarget)
-    && existing.length === obligation.chain.length
-    && existing.every((component, index) => {
-      const identity = obligation.chain[index];
-      return identity !== undefined && windowsObjectKey(identity) === windowsObjectKey(component);
-    });
-}
-
 type MxcShellFilesystemInput = Pick<PrepareMxcShellLaunchInput,
   "cwd" | "filesystem" | "sandboxHome" | "rowScope" | "gitDiscovery" | "matchedFolders" | "assertWorkingDirectory" | "privateRead"> & {
   readonly enclosingRepository?: EnclosingRepositoryGrant;
 };
+
+/** How often the check before a release held, built the policy again, or refused, since start. */
+const releaseChecks = { held: 0, rebuilt: 0, refused: 0 };
 
 function bindMxcShellRuntimeRoot() {
   const runtimeRoot = requireMxcContainerStartRoot();
@@ -185,6 +179,10 @@ function bindMxcShellRuntimeRoot() {
   };
 }
 
+/**
+ * The container policy of one launch, built once. `seal.verify` proves the live state again and compares everything the build was read from
+ * with its record. Only when something differs, or the record cannot tell, is the policy built again: the same rows pass, others refuse.
+ */
 export function observeMxcShellFilesystem(input: MxcShellFilesystemInput, assertRuntimeRoot = bindMxcShellRuntimeRoot().assertRuntimeRoot,
   issuedHome = issuedContainerHome(input.sandboxHome)) {
   // The invocation's own HOME lies in the runtime root's state; it is passed only while live and still the issuance held.
@@ -202,12 +200,12 @@ export function observeMxcShellFilesystem(input: MxcShellFilesystemInput, assert
       try { current = pinWindowsPaths(paths, { batch: true }); }
       catch { throw gitDiscoveryParentRefused(paths.join(", ")); }
       initialGitPaths.forEach((proof, index) => {
-        if (!matchesRankedPath(proof, current[index])) throw gitDiscoveryParentRefused(proof.path);
+        if (!matchesAdmittedPath(proof.path, proof.obligation, current[index])) throw gitDiscoveryParentRefused(proof.path);
       });
     }
   };
-  const sealed = sealTargetObservation(() => {
-    assertGitPathsCurrent();
+  // The live state and the rows it asks for.
+  const ask = () => {
     assertRuntimeRoot();
     // A grant would carve the Ave home deny open, so inside that home only a re-allowed child is granted.
     const insideBoundary = (path: string): boolean => aveHomeReadBoundaryCovering(path) !== undefined;
@@ -239,8 +237,6 @@ export function observeMxcShellFilesystem(input: MxcShellFilesystemInput, assert
       ...(requiredWriteDenies === undefined ? {} : { requiredWriteDenies: scopedRows(requiredWriteDenies) }),
       ...(floorPierces === undefined ? {} : { floorPierces: scopedGrants(floorPierces) }),
     };
-    let rankedPaths: readonly MxcRankedPath[] = [];
-    let gitCeiling: string | undefined;
     const enclosing = input.enclosingRepository;
     enclosing?.verify();
     const extraRead = [...(enclosing === undefined ? [] : [enclosing.root]),
@@ -272,14 +268,27 @@ export function observeMxcShellFilesystem(input: MxcShellFilesystemInput, assert
       launchGrants: [...model.rows.filter(isPolicyGrantRow), ...[...extraRead, ...privateRows].map(path => policyGrantRow(path, "ro", "launch-grant", true)),
         ...extraWrite.map(path => policyGrantRow(path, "rw", "launch-grant", true))],
     });
-    const grants = rankMxcFilesystem(overlayModel,
+    return { home, statePaths, enclosing, extraRead, extraWrite, independentWriteDenies, privateRows, model: overlayModel };
+  };
+  const workingDirectory = () => {
+    const cwd = resolvePathForPolicy(input.cwd);
+    input.assertWorkingDirectory?.();
+    const directory = process.platform === "win32" ? captureShellWorkingDirectoryIdentity(input.cwd) : undefined;
+    return { cwd, cwdIdentity: directory === undefined ? undefined : [directory.realpath, String(directory.dev), String(directory.ino)] };
+  };
+  const build = ({ home, statePaths, enclosing, extraRead, extraWrite, independentWriteDenies, privateRows, model }: ReturnType<typeof ask>) => {
+    assertGitPathsCurrent();
+    const record = new MxcPolicyRecord();
+    let rankedPaths: readonly MxcRankedPath[] = [];
+    let gitCeiling: string | undefined;
+    const grants = rankMxcFilesystem(model,
       paths => { rankedPaths = paths; },
       gitDiscovery === undefined ? undefined : {
         ...gitDiscovery, cwd: input.cwd, independentWriteDenies: independentWriteDenies ?? [],
         ...(enclosing === undefined ? {} : { enclosingRepository: enclosing }),
         onCeiling: directory => { gitCeiling = directory; },
       },
-      input.matchedFolders);
+      input.matchedFolders, record);
     for (const folder of privateRows) {
       if (!grants.readonly.some(row => windowsPathKey(row) === windowsPathKey(folder)) || grants.denied.some(row => isWindowsPathAtOrUnder(row, folder))
         || grants.readwrite.some(row => isWindowsPathAtOrUnder(row, folder) || isWindowsPathAtOrUnder(folder, row))) {
@@ -311,30 +320,60 @@ export function observeMxcShellFilesystem(input: MxcShellFilesystemInput, assert
     const facts = pinWindowsPaths(paths, { batch: true });
     const byPath = new Map(paths.map((path, index) => [windowsPathKey(path), facts[index]]));
     const witnessed = new Set(rankedPaths.map(({ path }) => windowsPathKey(path)));
-    const changedGitPath = gitPaths.find(proof => !matchesRankedPath(proof, byPath.get(windowsPathKey(proof.path))));
+    const changedGitPath = gitPaths.find(proof => !matchesAdmittedPath(proof.path, proof.obligation, byPath.get(windowsPathKey(proof.path))));
     if (changedGitPath !== undefined) throw gitDiscoveryParentRefused(changedGitPath.path);
     if ([...allowed, ...grants.denied].some(path => !witnessed.has(windowsPathKey(path)))
-      || rankedPaths.some(proof => !matchesRankedPath(proof, byPath.get(windowsPathKey(proof.path))))) {
+      || rankedPaths.some(proof => !matchesAdmittedPath(proof.path, proof.obligation, byPath.get(windowsPathKey(proof.path))))) {
       throw new Error("Container filesystem grant changed before spawn");
     }
-    const grantFacts = facts.map(row => [...row.ancestors, row].map(part => [part.exists,
-      part.exists === true ? windowsObjectKey(part) : null, part.canonical, part.directory, part.reparseTag, part.reparseTarget]));
+    record.complete(paths, facts);
     assertWriteGrantsOutsideConfinementState(grants.readwrite, statePaths, undefined, home);
-    const cwd = resolvePathForPolicy(input.cwd);
-    input.assertWorkingDirectory?.();
-    const directory = process.platform === "win32" ? captureShellWorkingDirectoryIdentity(input.cwd) : undefined;
-    return {
+    const { cwd, cwdIdentity } = workingDirectory();
+    return { record, observation: {
       cwd,
-      cwdIdentity: directory === undefined ? undefined : [directory.realpath, String(directory.dev), String(directory.ino)],
+      cwdIdentity,
       home,
       grants,
       grantIdentity: mxcRankedGrantIdentity(grants),
-      grantFacts,
+      grantFacts: policyPathFacts(facts),
       gitDiscovery,
       gitCeiling,
-    };
-  }, JSON.stringify);
-  return { ...sealed, assertGitPathsCurrent };
+    } };
+  };
+  const first = withLocalityDecision(() => build(ask()));
+  const { observation } = first;
+  const expected = JSON.stringify(observation);
+  let { record } = first;
+  const difference = (asked: ReturnType<typeof ask>): string | undefined => {
+    if (asked.home !== observation.home) return "home";
+    const differs = record.difference(mxcPolicyQuestion(asked.model));
+    if (differs !== undefined) return differs;
+    assertWriteGrantsOutsideConfinementState(observation.grants.readwrite, asked.statePaths, undefined, asked.home);
+    const { cwd, cwdIdentity } = workingDirectory();
+    return cwd === observation.cwd && JSON.stringify(cwdIdentity) === JSON.stringify(observation.cwdIdentity) ? undefined : "working directory";
+  };
+  const seal: TargetSeal = {
+    verify: () => withLocalityDecision(() => {
+      let reason: string | undefined;
+      try {
+        const asked = ask();
+        reason = difference(asked);
+        if (reason !== undefined) {
+          const again = build(asked);
+          if (JSON.stringify(again.observation) !== expected) throw new TargetIdentityChangedError();
+          record = again.record;
+        }
+      } catch (error) {
+        releaseChecks.refused += 1;
+        log.warn({ check: "refused", reason, ...releaseChecks }, "container policy check");
+        throw error;
+      }
+      const check = reason === undefined ? "held" : "rebuilt";
+      releaseChecks[check] += 1;
+      log.info({ check, reason, ...releaseChecks }, "container policy check");
+    }),
+  };
+  return { observation, seal, assertGitPathsCurrent };
 }
 
 /** Margin MXC's own timeout keeps behind the host's lifetime watch. */
@@ -408,12 +447,14 @@ export async function prepareMxcShellLaunch(input: PrepareMxcShellLaunchInput, l
     });
   };
   let selected = baseline;
+  let enclosed = false;
   let request = requestFor(baseline);
   const holds: NonNullable<Awaited<ReturnType<typeof holdWindowsDirectory>>>[] = [];
   if (accepted !== undefined && input.gitDiscovery !== undefined && hostSupportsVacantGitRows()
     && enclosingRepositoryFitsWrites(accepted, input.gitDiscovery.project, input.filesystem.allowWrite)) {
     try {
-      const candidate = withWindowsRuntimePathFacts(() =>
+      // A repository that was handed over is in the first policy already: that policy is checked below, not built again.
+      const candidate = handedOver !== undefined && !overlapped ? baseline : withWindowsRuntimePathFacts(() =>
         observeMxcShellFilesystem({ ...input, enclosingRepository: accepted }, assertRuntimeRoot, issuedHome));
       const candidateRequest = requestFor(candidate, accepted);
       if (selectMxcEnclosingRequest(request, candidateRequest) === candidateRequest) {
@@ -430,13 +471,14 @@ export async function prepareMxcShellLaunch(input: PrepareMxcShellLaunchInput, l
         });
         if (holds.some(hold => !hold.isHeld())) throw new Error("Enclosing repository directory hold was lost");
         selected = candidate;
+        enclosed = true;
         request = candidateRequest;
       }
     } catch {
       await Promise.all(holds.splice(0).map(hold => hold.release()));
     }
   }
-  if (selected !== baseline && accepted !== undefined) {
+  if (enclosed && accepted !== undefined) {
     lifecycle.defer(holdSandboxGitWrites([accepted.root, ...accepted.rows.writableRoots]));
     for (const hold of holds) {
       const stop = hold.onLoss(() => {

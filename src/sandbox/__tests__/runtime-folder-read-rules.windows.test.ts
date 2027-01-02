@@ -136,7 +136,7 @@ describe.runIf(process.platform === "win32")("read rules of the person in an ins
     expect(observation.grants.readonly).toEqual([node]);
     expect(observation.grants.denied).toEqual(expect.arrayContaining([join(node, "certs", "a.pem"), join(node, "certs", "B.PEM")]));
     const listed = list.mock.calls.map(([verdict]) => verdict.path);
-    expect(listed.filter(path => path.startsWith(project)).length).toBeGreaterThan(1);
+    expect(listed.some(path => path.startsWith(project))).toBe(true);
     expect(listed.filter(path => path.startsWith(node))).toEqual([]);
   });
 

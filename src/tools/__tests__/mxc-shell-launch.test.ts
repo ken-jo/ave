@@ -32,6 +32,10 @@ const h = vi.hoisted(() => ({
   drive: new Map<string, { path: string; kind: DriveKind; target?: string }>(),
   listed: [] as string[],
   replaced: new Set<string>(),
+  // The volume's file system, and the change time of each entry that is not the settled one. A volume without a name keeps no times.
+  fileSystem: null as string | null,
+  changed: new Map<string, bigint>(),
+  settled: 1_000_000_000_000_000n,
   afterRanking: vi.fn(),
   gitServicingSupported: vi.fn(() => true),
   gitProbe: vi.fn(),
@@ -121,7 +125,8 @@ vi.mock("node:fs", async (importOriginal) => {
       if (!synthetic(path)) return actual.lstatSync(path as string, options as never);
       const found = lookup(path);
       if (found !== undefined) return options?.bigint
-        ? { ...stats(found.kind), nlink: 1n, dev: 1n, ino: BigInt(found.path.length), ctimeNs: 1n, size: 1n }
+        ? { ...stats(found.kind), nlink: 1n, dev: h.fileSystem === null ? 1n : 7n, ino: BigInt(found.path.length), size: 1n,
+          ctimeNs: h.fileSystem === null ? 1n : h.changed.get(key(found.path)) ?? h.settled }
         : stats(found.kind);
       if (options?.throwIfNoEntry === false) return undefined;
       throw missing(path);
@@ -166,7 +171,7 @@ vi.mock("../../shared/windows-path-facts.js", async (importOriginal) => {
     const volume = id === null ? null : "0x0000000000000007";
     return { exists: canonical !== null, canonical, directory, attributes: (directory ? 0x10 : 0) | (reparseTag === 0 ? 0 : 0x400),
       volumeSerial: volume, volumeSerialNumber: volume, fileId: id, fileIndex: id, changeTime: id === null ? null : "0x0000000000000001",
-      fileSystemName: null, reparseTag, reparseTarget: link ? listed?.target ?? null : null, ancestors: [] };
+      fileSystemName: id === null ? null : h.fileSystem, reparseTag, reparseTarget: link ? listed?.target ?? null : null, ancestors: [] };
   };
   const pin = (path: string): Facts => {
     const ancestors: Facts[] = [];
@@ -208,6 +213,10 @@ function onDrive(path: string, kind: DriveKind = "dir", target?: string): void {
     if (!h.drive.has(parent.toLowerCase())) h.drive.set(parent.toLowerCase(), { path: parent, kind: "dir" });
   }
   h.drive.set(path.toLowerCase(), { path, kind, ...(target === undefined ? {} : { target }) });
+}
+/** A change of a folder's entries moves the folder's time, as NTFS does. */
+function later(folder: string): void {
+  h.changed.set(folder.toLowerCase(), BigInt(Date.now()) * 1_000_000n);
 }
 vi.mock("../../permissions/egress-host-listener.js", () => ({
   openHostEgressListener: h.openRelay,
@@ -289,6 +298,7 @@ import * as sandboxCapability from "../../permissions/sandbox-capability.js";
 import { forgetIssuedContainerHome, issuePrivateRead, liveSandboxProcessHomes, recordIssuedContainerHome } from "../../permissions/sandbox-home-registry.js";
 import { decisionMemo } from "../../shared/local-path-io.js";
 import * as windowsDriveLocality from "../../shared/windows-drive-locality.js";
+import * as gitDiscovery from "../../permissions/mxc-git-discovery.js";
 import * as windowsPathFacts from "../../shared/windows-path-facts.js";
 import { _retireWindowsRuntimePathFactsForTest } from "../../shared/windows-boot-path-facts.js";
 import { holdGitFolders } from "../../permissions/windows-directory-hold.js";
@@ -310,6 +320,8 @@ beforeEach(() => {
   h.drive.clear();
   h.replaced.clear();
   h.afterRanking.mockReset();
+  h.fileSystem = null;
+  h.changed.clear();
   h.listed.length = 0;
   onDrive(WS);
   return () => { setLocale(locale); };
@@ -674,6 +686,212 @@ describe("prepareMxcShellLaunch", () => {
       h.replaced.clear();
       await lifecycle.dispose();
     }
+  });
+  describe.runIf(process.platform === "win32").each(["NTFS", null])("a change between preparation and release on a volume named %s", (fileSystem) => {
+    const pattern = `${WS}\\**\\*.pem`;
+    const changes: ReadonlyArray<readonly [string, { denyRead?: string[]; denyWrite?: string[] }, () => void, string]> = [
+      ["a missing denied name appears", { denyWrite: [`${WS}\\.envrc`] }, () => onDrive(`${WS}\\.envrc`, "file"), "Target identity changed"],
+      ["a new file matches a closed pattern", { denyRead: [pattern] }, () => { onDrive(`${WS}\\keys\\new.pem`, "file"); later(`${WS}\\keys`); }, "Target identity changed"],
+      ["a new link matches a closed pattern", { denyRead: [pattern] },
+        () => { onDrive(`${WS}\\keys\\linked.pem`, "link", String.raw`C:\elsewhere`); later(`${WS}\\keys`); }, "Windows sandbox obligations cannot be enforced"],
+      ["the user closes a folder", {}, () => h.userDenies.mockReturnValue([`${WS}\\keys`]), "Target identity changed"],
+      ["a folder above the grant is replaced", {}, () => h.replaced.add(winPath.dirname(WS).toLowerCase()), "Target identity changed"],
+    ];
+    const prepare = async (piped: boolean, denies: { denyRead?: string[]; denyWrite?: string[] }, lifecycle: ReturnType<typeof createContainedShellLifecycle>) => {
+      h.fileSystem = fileSystem;
+      relay();
+      onDrive(`${WS}\\keys`);
+      onDrive(String.raw`C:\elsewhere`);
+      return prepareMxcShellLaunch({ ...INPUT, ...(piped ? { commandLine: "x".repeat(25_000) } : {}),
+        filesystem: { ...INPUT.filesystem, ...denies } }, lifecycle);
+    };
+    afterEach(() => { h.userDenies.mockReturnValue([]); });
+
+    it.each(changes)("refuses each policy write of a piped launch when %s", async (_name, denies, change, refusal) => {
+      const pipe = vi.spyOn(policyPipe, "openMxcPolicyPipe").mockResolvedValue({ bindChild: () => {}, release: async () => {} });
+      const lifecycle = createContainedShellLifecycle();
+      try {
+        const launch = await prepare(true, denies, lifecycle);
+        launch.activate();
+        const admission = pipe.mock.calls[0]?.[2];
+        if (typeof admission !== "object") throw new Error("missing policy admission");
+        expect(() => admission.assertBeforeRelease?.()).not.toThrow();
+        change();
+        expect(() => admission.assertBeforeRelease?.()).toThrow(refusal);
+        expect(() => admission.assertBeforeRelease?.()).toThrow(refusal);
+      } finally { await lifecycle.dispose(); }
+    });
+
+    it.each(changes)("refuses activation of an inline launch when %s", async (_name, denies, change, refusal) => {
+      const lifecycle = createContainedShellLifecycle();
+      try {
+        const launch = await prepare(false, denies, lifecycle);
+        expect(launch.argv[1]).toBe("--config-base64");
+        change();
+        expect(() => launch.activate()).toThrow(refusal);
+      } finally { await lifecycle.dispose(); }
+    });
+  });
+  describe.runIf(process.platform === "win32")("the check before a release", () => {
+    const pem = `${WS}\\**\\*.pem`;
+    const keys = `${WS}\\keys`;
+    beforeEach(() => { h.fileSystem = "NTFS"; });
+    // Each release of a prepared piped launch, and how often the policy was ranked so far.
+    const withRelease = async (input: Partial<PrepareMxcShellLaunchInput>, use: (release: () => number) => void): Promise<void> => {
+      relay();
+      onDrive(keys);
+      const pipe = vi.spyOn(policyPipe, "openMxcPolicyPipe").mockResolvedValue({ bindChild: () => {}, release: async () => {} });
+      const lifecycle = createContainedShellLifecycle();
+      try {
+        const launch = await prepareMxcShellLaunch({ ...INPUT, commandLine: "x".repeat(25_000),
+          filesystem: { ...INPUT.filesystem, denyRead: [pem] }, ...input }, lifecycle);
+        launch.activate();
+        const admission = pipe.mock.calls[0]?.[2];
+        if (typeof admission !== "object") throw new Error("missing policy admission");
+        use(() => { admission.assertBeforeRelease?.(); return h.afterRanking.mock.calls.length; });
+      } finally { await lifecycle.dispose(); }
+    };
+
+    it("does not rank or list again while nothing changed, and reads the recorded paths in one batch", async () => {
+      await withRelease({}, release => {
+        const listed = h.listed.length;
+        const pin = vi.spyOn(windowsPathFacts, "pinWindowsPaths");
+        expect([release(), release()]).toEqual([1, 1]);
+        expect(h.listed).toHaveLength(listed);
+        expect(pin.mock.calls.filter(([, options]) => options?.batch)).toHaveLength(2);
+      });
+    });
+
+    it("ranks once more for each release after a folder changed without a new match", async () => {
+      await withRelease({}, release => {
+        expect(release()).toBe(1);
+        onDrive(`${keys}\\output.log`, "file");
+        later(keys);
+        expect([release(), release()]).toEqual([2, 3]);
+        h.changed.set(keys.toLowerCase(), h.settled + 1n);
+        expect([release(), release()]).toEqual([4, 4]);
+      });
+    });
+
+    it("finds a second change in the clock tick of the first", async () => {
+      h.changed.set(keys.toLowerCase(), BigInt(Date.now()) * 1_000_000n);
+      await withRelease({}, release => {
+        expect(release()).toBe(2);
+        onDrive(`${keys}\\new.pem`, "file");
+        expect(release).toThrow("Target identity changed");
+      });
+    });
+
+    it.each([["a folder time cannot be read", () => h.changed.set(keys.toLowerCase(), 0n)],
+      ["the volume is not NTFS", () => { h.fileSystem = "exFAT"; }]] as const)("ranks for every release when %s", async (_name, arrange) => {
+      arrange();
+      await withRelease({}, release => {
+        expect([release(), release()]).toEqual([2, 3]);
+        onDrive(`${keys}\\new.pem`, "file");
+        expect(release).toThrow("Target identity changed");
+      });
+    });
+
+    it("ranks again when a path cannot be read for the check, and refuses when the helper does not answer", async () => {
+      await withRelease({}, release => {
+        const pin = vi.spyOn(windowsPathFacts, "pinWindowsPaths");
+        pin.mockImplementationOnce(() => { throw Object.assign(new Error("unreadable path"), { status: 4 }); });
+        expect(release()).toBe(2);
+        pin.mockImplementationOnce(() => { throw windowsPathKindHelperUnavailable("Path facts unavailable", "EIO"); });
+        expect(release).toThrow("Path facts unavailable");
+      });
+    });
+
+    it("refuses when a granted folder is renamed in letter case alone", async () => {
+      const shared = String.raw`C:\work\shared`;
+      onDrive(shared);
+      await withRelease({ filesystem: { ...INPUT.filesystem, allowRead: [shared] } }, release => {
+        expect(release()).toBe(1);
+        onDrive(String.raw`C:\work\Shared`);
+        expect(release).toThrow("Target identity changed");
+      });
+    });
+
+    it("refuses when a granted folder that was missing appears", async () => {
+      const added = String.raw`C:\work\added`;
+      await withRelease({ filesystem: { ...INPUT.filesystem, allowRead: [added] } }, release => {
+        expect(release()).toBe(1);
+        onDrive(added);
+        expect(release).toThrow("Target identity changed");
+      });
+    });
+
+    it("finds a match in a listed link that became a folder in place", async () => {
+      const link = `${WS}\\linked`;
+      onDrive(String.raw`C:\elsewhere`);
+      onDrive(link, "link", String.raw`C:\elsewhere`);
+      await withRelease({}, release => {
+        expect(release()).toBe(1);
+        onDrive(link);
+        onDrive(`${link}\\new.pem`, "file");
+        later(link);
+        expect(release).toThrow("Target identity changed");
+      });
+    });
+
+    it("refuses a grant whose link leads elsewhere", async () => {
+      const alias = String.raw`C:\work\alias`;
+      for (const name of ["first", "second"]) onDrive(`C:\\work\\${name}`);
+      onDrive(alias, "link", String.raw`C:\work\first`);
+      await withRelease({ filesystem: { ...INPUT.filesystem, allowRead: [alias] } }, release => {
+        expect(release()).toBe(1);
+        onDrive(alias, "link", String.raw`C:\work\second`);
+        expect(release).toThrow("Target identity changed");
+      });
+    });
+
+    describe("with a repository around the project handed over", () => {
+      const root = String.raw`C:\work`;
+      const store = `${root}\\.git`;
+      const repository = { root, marker: store, markerFile: false, gitdir: store, common: store, movementPins: [], verify: () => {},
+        rows: { writableRoots: [], readonlyCarrier: undefined, controls: [], fileSlots: [], subtreeSlots: [] } };
+      const handedOver = { filesystem: INPUT.filesystem, gitDiscovery: { project: WS, vacantWriteDenies: [] }, enclosingRepository: repository };
+      beforeEach(() => {
+        onDrive(store);
+        vi.spyOn(gitDiscovery, "hostSupportsVacantGitRows").mockReturnValue(true);
+      });
+      const hold = () => {
+        const lost: Array<() => void> = [];
+        const release = vi.fn(async () => {});
+        return { lost, release, held: { isHeld: () => true, onLoss: (run: () => void) => { lost.push(run); return () => {}; }, release } as unknown as windowsPathFacts.HeldWindowsDirectory };
+      };
+
+      it("ranks once, checks that policy under the directory holds, and ends the launch when a hold is lost", async () => {
+        const { lost, release, held } = hold();
+        vi.spyOn(windowsPathFacts, "holdWindowsDirectory").mockResolvedValue(held);
+        const onEnclosingHoldLoss = vi.fn();
+        await withRelease({ ...handedOver, onEnclosingHoldLoss }, next => {
+          expect(next()).toBe(1);
+          expect(lost).toHaveLength(1);
+          lost[0]?.();
+          expect(onEnclosingHoldLoss).toHaveBeenCalledOnce();
+        });
+        expect(release).toHaveBeenCalledOnce();
+      });
+
+      it("finds a change made before the directories were held", async () => {
+        const { lost, release, held } = hold();
+        vi.spyOn(windowsPathFacts, "holdWindowsDirectory").mockImplementation(async () => { h.replaced.add(WS.toLowerCase()); return held; });
+        await expect(withRelease(handedOver, next => { next(); })).rejects.toThrow();
+        expect(lost).toHaveLength(0);
+        expect(release).toHaveBeenCalledOnce();
+      });
+    });
+
+    it("refuses when the project's own Git marker is gone", async () => {
+      onDrive(`${WS}\\.git`);
+      await withRelease({ filesystem: INPUT.filesystem, gitDiscovery: { project: WS, vacantWriteDenies: [] } }, release => {
+        expect(release()).toBe(1);
+        h.drive.delete(`${WS}\\.git`.toLowerCase());
+        later(WS);
+        expect(release).toThrow("Target identity changed");
+      });
+    });
   });
   it.runIf(process.platform === "win32")("refuses activation of an inline launch when a granted directory is replaced at the same path", async () => {
     relay();
