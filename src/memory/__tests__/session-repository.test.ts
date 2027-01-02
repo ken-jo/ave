@@ -822,7 +822,7 @@ describe("SessionRepository", () => {
       const transcript = join(dir, "sessions", `${id}.jsonl`);
       const marker = join(dir, "sessions", `.${id}.deleted`);
       const metadata = join(dir, "sessions", `${id}.meta.json`);
-      const body = JSON.stringify({ role: "user", content: "preserve" }) + "\n";
+      const body = `${JSON.stringify({ role: "user", content: "preserve" })}\n`;
       writeFileSync(transcript, body);
       const cleanup = vi.spyOn(undo, "deleteCodeCheckpoints");
       try {
