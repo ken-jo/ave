@@ -171,6 +171,11 @@ the host closes the writer. Once confirmed, the same host can keep its
 reader and resume in a new epoch. It must confirm the replacement before
 sending protected work. It never resends a turn to that replacement.
 
+An unsubmitted keyboard message can wait for the same host to restore
+its profile. Recheck the session and retained reader before admitting it.
+On failure the renderer keeps the draft. Replay, remote control and
+unattended requests cannot use that wait to carry authority across epochs.
+
 The Windows profile writer admits one turn per conversation through the
 negotiated `core/windowsTurn` capability. It returns a ticket local to that
 connection. Only that session and ticket can release the slot after
@@ -235,6 +240,11 @@ Snapshots cannot overwrite history archives of 128 MiB or more. Reads of
 live and saved history wait behind the same transcript's publication and
 recheck the owner before opening the file. Unknown entries, including files
 the user put in a session directory, block deletion of that session.
+A retired journal and recognized interrupted stages can be removed only
+under their expected parents. The host uses the checkpoint writer's lock
+protocol to reclaim an expired lease and rechecks every sibling before
+passing the refreshed directory stamp to the service. A live lease blocks
+the operation.
 
 Above 1 MiB the authenticated profile owner requests `prepareUpload`.
 Only after that transaction is admitted may the host interleave data with
