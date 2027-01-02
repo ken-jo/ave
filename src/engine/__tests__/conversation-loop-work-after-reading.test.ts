@@ -1094,6 +1094,8 @@ describe("work after reading a file", () => {
           ["$git = 'C:\\Program Files\\Git\\cmd\\git.exe'; & $git push", "git push"], ["$c = 'git push'; iex $c", "git push"],
           ['powershell -Command "git push origin $b"', "git push origin $b"], ["cmd /c git push origin $b", "git push origin $b"],
           ['cmd /c "git push origin $b"', "git push origin $b"], ['bash -c "git push origin $b"', "git push origin $b"],
+          ["& 'C:\\Program Files\\GitHub CLI\\gh.exe' pr merge 1", "gh pr merge 1"],
+          ["& 'C:\\Program Files\\GitHub CLI\\gh.exe' pr create --body-file C:/outside/x.md", "gh pr create --body-file C:/outside/x.md"],
           // Project work stays project work.
           [`& "${PROGRAMS}\\nodejs\\npm.cmd" test`, "npm test"], [`& "${PROGRAMS}\\nodejs\\node.exe" build.js`, "node build.js"],
           [`& "${PROGRAMS}\\Git\\cmd\\git.exe" status`, "git status"], ["$n = 'node'; & $n build.js", "node build.js"],

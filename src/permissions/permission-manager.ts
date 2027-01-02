@@ -2984,7 +2984,7 @@ export class PermissionManager {
     // An outside file that the isolation lets a command read must not leave beside a connection without an answer.
     if (isolatedPowerShell && powerShellPaths?.plan && plansConnection(powerShellPaths.plan) && analysisCwd !== undefined) {
       const inside = createProjectMembership(context.invocationCwd ?? analysisCwd);
-      if (powerShellPaths.sendsFromUnknownFolder && powerShellPaths.paths.length > 0 || powerShellPaths.paths.some((path) => path.effect === "read" && !inside(path.canonical))) {
+      if (powerShellPaths.sendsFromUnknownFolder && powerShellPaths.paths.length > 0 || powerShellPaths.paths.some((path) => path.effect === "read" && path.startsProgram !== true && !inside(path.canonical))) {
         exfiltration ??= { reason: "The command opens a connection and names a file outside the project." };
       }
     }
