@@ -40,7 +40,8 @@ import { createKeyMaterialPathMatcher, createPermissionPathEvidence, keepProject
 import { aveHome } from "../../shared/ave-home.js";
 import { isPowerShellFilesystemSyntax, localDriveAlias, modelShellPath, powerShellProviderPathReadings } from "../../shared/shell-native-path.js";
 import { resolveShellFilesystemPath } from "../../shared/shell-filesystem-path.js";
-import { archiveProgram, CURRENT_BRANCH, type FolderListings, inspectImplicitGitWriteTargets, inspectPosixShellPermissionPaths, reachesDriveRoot, inspectUnknownNativeWriteArguments, inspectUnknownNativeWriteLocation, isProjectGitRead, isProvenGitRead, protectedFilesFound, wildcardFilePattern } from "../../tools/shell-path-policy.js";
+import { isHarmlessGitVariable } from "../reviewer/host-risk-inspector.js";
+import { archiveProgram, CURRENT_BRANCH, type FolderListings, keepsGitVariables, inspectImplicitGitWriteTargets, inspectPosixShellPermissionPaths, reachesDriveRoot, inspectUnknownNativeWriteArguments, inspectUnknownNativeWriteLocation, isProjectGitRead, isProvenGitRead, protectedFilesFound, wildcardFilePattern } from "../../tools/shell-path-policy.js";
 import { shellQuote } from "../../lib/shell-resolver.js";
 import { homedir } from "node:os";
 import { posix, win32 } from "node:path";
@@ -921,25 +922,38 @@ function workArgv(argv: (string | undefined)[], raw: readonly string[]): (string
 /** The next statement runs whether or not this one failed, however they are joined: the order is all that is read here. */
 function planPowerShellWork(pipelines: readonly PsPipeline[]): WorkPlan | undefined {
   const parts: WorkPlan[] = [];
+  const variables: Record<string, string> = {};
+  let readsGit = false, gitOnly = false, unknown = false;
   for (const { stages, assign, compound, key, container } of pipelines) {
     if (compound || key !== undefined || container !== undefined) return undefined;
     if (assign.length > 0) {
       const [stage, ...others] = stages;
       const [, name, single, double, digits] = (others.length === 0 && stage && ENVIRONMENT_VALUE.exec(stage.tokens.map(token => token.raw).join(" "))) || [];
-      const plan = name && planWorkCommand([], [], "powershell", false, [], [[name, single ?? double ?? digits ?? ""]]);
+      const value = single ?? double ?? digits ?? "";
+      if (!name) return undefined;
+      let plan = planWorkCommand([], [], "powershell", false, [], [[name, value]]);
+      // `$env:GIT_PAGER = 'cat'` is harmless for git alone.
+      if (!plan && isHarmlessGitVariable(name.toUpperCase(), value)) {
+        plan = { kind: "command", argv: [], unknown: false, targets: [], values: [value] };
+        gitOnly = true;
+      }
       if (!plan) return undefined;
+      variables[name.toUpperCase()] = value;
       parts.push(plan);
       continue;
     }
     const commands = stages.map((stage, index) => {
       const raw = stage.tokens.map(token => token.raw);
       const argv = workArgv(literalCommandArgv(stage), raw);
+      readsGit ||= isProvenGitRead(argv);
       return ruleArgv(stage) !== null && argv[0] === raw[0] && argv.every((word): word is string => word !== undefined)
         ? planWorkCommand(argv, raw, "powershell", index > 0) : undefined;
     });
     if (!commands.every(command => command !== undefined)) return undefined;
+    unknown ||= commands.some((command) => command.unknown);
     parts.push({ kind: "pipeline", parts: commands });
   }
+  if (readsGit ? !keepsGitVariables(variables) || gitOnly && unknown : gitOnly) return undefined;
   return parts.length > 0 ? { kind: "sequence", parts } : undefined;
 }
 

@@ -188,6 +188,18 @@ const EXECUTION_SELECTING_ENV_NAMES: ReadonlySet<string> = new Set([
   "GREP_OPTIONS", "TAR_OPTIONS", "POSIXLY_CORRECT_EXEC",
 ]);
 
+// Everyday settings of a git command, by name and value: they choose its output, its language or its time zone, start at most `cat`, and name no file.
+const HARMLESS_GIT_VARIABLES: ReadonlyMap<string, RegExp> = new Map([
+  ["GIT_PAGER", /^(?:cat)?$/u], ["PAGER", /^(?:cat)?$/u], ["LESS", /^-?[FRSX]+$/u],
+  ["GIT_TERMINAL_PROMPT", /^[01]$/u], ["GIT_OPTIONAL_LOCKS", /^[01]$/u],
+  ["LANG", /^[\w.-]+$/u], ["LC_ALL", /^[\w.-]+$/u], ["LANGUAGE", /^[\w:.-]+$/u],
+  ["TZ", /^[A-Za-z]+(?:\/[A-Za-z_]+)*$/u], ["TERM", /^[\w-]+$/u], ["NO_COLOR", /^\w*$/u], ["CI", /^\w*$/u],
+]);
+
+export function isHarmlessGitVariable(name: string, value: string): boolean {
+  return HARMLESS_GIT_VARIABLES.get(name)?.test(value) === true;
+}
+
 // True when the long option spelling abbreviates (or equals) one of the names.
 export function longOptionAbbreviates(arg: string, names: readonly string[]): boolean {
   if (!arg.startsWith("--") || arg === "--") return false;
@@ -289,7 +301,8 @@ export function isReadOnlyShellLeaf(
   }
 
   // An assignment that selects the interpreter/pager/diff-driver the verb then runs is the execution, not a detail of it. The tokenizer strips assignments to expose the verb; discarding them silently is what let `LESSOPEN='|/bin/sh %s' less f` read as `less`.
-  if (leaf.assignments.some(selectsExecutionTarget)) return false;
+  if (leaf.assignments.some((assignment) => selectsExecutionTarget(assignment)
+    && !(leaf.argv[0] === "git" && isHarmlessGitVariable(...assignment.split(/=(.*)/su) as [string, string])))) return false;
 
   const argv = leaf.argv;
   if (argv.length === 0) {

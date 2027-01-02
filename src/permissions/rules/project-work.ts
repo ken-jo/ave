@@ -5,7 +5,7 @@ import { expandShellTildePaths } from "../../shared/home-tilde.js";
 import { analyzeShell, staticShellWord, type ShellCommand, type ShellRedirect, type ShellStatement } from "../../shared/shell-analysis.js";
 import { commandLeaf } from "../../shared/shell-effective-command.js";
 import { resolveShellFilesystemPath } from "../../shared/shell-filesystem-path.js";
-import { isReadOnlyGitLeaf, isReadOnlyShellLeaf, selectsExecutionTarget } from "../reviewer/host-risk-inspector.js";
+import { isHarmlessGitVariable, isReadOnlyGitLeaf, isReadOnlyShellLeaf, selectsExecutionTarget } from "../reviewer/host-risk-inspector.js";
 import { createPermissionPathEvidence, createProjectMembership, protectedControlEntryFor } from "../sensitive-paths.js";
 import { isPlainProjectPath } from "../touches.js";
 import { ENVIRONMENT_SELECTORS } from "./git-readonly-argv.js";
@@ -615,7 +615,7 @@ export function planWorkCommand(
   targets: readonly string[] = [], assignments: readonly (readonly [name: string, value: string])[] = [], reads = false, input: readonly string[] = [],
   standard: Input = stdin ? "unread" : undefined,
 ): WorkCommand | undefined {
-  if (assignments.some(([name, value]) => STARTUP_VARIABLE.test(name) || ENVIRONMENT_SELECTORS.test(name) || selectsExecutionTarget(`${name}=${value}`))) return undefined;
+  if (assignments.some(([name, value]) => !(reads && argv[0] === "git" && isHarmlessGitVariable(name, value)) && (STARTUP_VARIABLE.test(name) || ENVIRONMENT_SELECTORS.test(name) || selectsExecutionTarget(`${name}=${value}`)))) return undefined;
   const command: WorkCommand = { kind: "command", argv, unknown: false, targets, values: assignments.map(([, value]) => value) };
   if (argv.length === 0) return command;
   if (SHELLS.includes(plainName(argv[0] ?? ""))) return planShellCommand(argv, command, standard);

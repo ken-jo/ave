@@ -2990,7 +2990,7 @@ export class PermissionManager {
     const containedProjectWork = commandLineWork || isolatedRootCommand && (attendedCommand || literalCommandHere && (isOwnComputerJob(context.remoteControllerAuthority) || isOwnersConnection(context.remoteControllerAuthority))) && !routineTurn && !approvalUnavailable &&
       // With a person here Allow answers project work after content from outside as Default does; the command-line run has its own conditions above.
       (this.modeFor(context) !== "allow" || context.floorSetAside === true && context.start?.commandLineAllow !== true) &&
-      workPlan !== undefined &&
+      workPlan !== undefined && !shellPaths?.otherGitVariables &&
       (shellSignals?.unregisteredProgramOnly === true || shellSignals?.outcome === "static-complete" && hasTransfer(workPlan, workDialect)) &&
       // After a file read, a part that edits files keeps the question it has on its own.
       (context.trustOrigin !== "file-content" || onlyRunsAndTransfers(workPlan, workDialect)) && staysInProject();
@@ -3043,8 +3043,8 @@ export class PermissionManager {
       !headlessTargetBlocked && !readsBeyondProject && isConfinedHostShellExecution(hostPlan, context.disposableSubstrate) && pinnedPowerShellRead &&
       insideApprovedRoot(requestedRuleSubject.cwd, context.approvedRoots ?? []) &&
       insideApprovedRoot(conversationCwd, context.approvedRoots ?? []);
-    const readOnlyProven = context.shellReadOnlyProven ?? (headlessPinnedRead || containedReadAnalysis !== undefined ||
-      (command !== undefined && !analysisLimited && !ruleProofLimited && isReadOnlyCommand(command, parsed, ruleSubject?.kind === "shell" ? ruleSubject.dialect : "bash")));
+    const readOnlyProven = context.shellReadOnlyProven ?? (!shellPaths?.otherGitVariables && (headlessPinnedRead || containedReadAnalysis !== undefined ||
+      (command !== undefined && !analysisLimited && !ruleProofLimited && isReadOnlyCommand(command, parsed, ruleSubject?.kind === "shell" ? ruleSubject.dialect : "bash"))));
     // The tree has one row for reading outside the project: a command that only reads gets the answer of read_file. A job from the owner's other
     // computer and a template stage keep to their folder.
     headlessTargetBlocked ||= readsProtected && !readOnlyProven || readsBeyondProject && (!readOnlyProven || unattended !== undefined || turnPolicy?.unattendedStage === true

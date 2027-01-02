@@ -738,8 +738,43 @@ describe("contained project work", () => {
       });
     });
 
-    it.each(["tool log leads-out", "git log ../outside", "git -C ../outside status", "git -C sub diff -- ../../outside/x", "cd ../outside; git status", "$env:GIT_DIR='x'; git status", "$env:GIT_PAGER='x'; git log", "git diff 'a\" \"--output=x'", "git grep 'a\" \"-Oless' foo"])(
+    it.each(["tool log leads-out", "ssh log x", "git log ../outside", "git -C ../outside status", "git -C sub diff -- ../../outside/x", "cd ../outside; git status", "$env:GIT_DIR='x'; git status", "$env:GIT_PAGER='x'; git log", "git diff 'a\" \"--output=x'", "git grep 'a\" \"-Oless' foo"])(
       "still asks in powershell: %s", command => { expect(projectCommand(command, {}, "powershell").decision).not.toBe("allow"); });
+
+    describe.each(["bash", "powershell"] as const)("one table of git reads in %s", dialect => {
+      const off = { shellExecution: { runsSandboxed: false }, hostShellExecutionPlan: buildHostShellExecutionPlan({ platform: "win32", requestedSandbox: false, activeCapability: { kind: "none", confidence: "verified", platform: "win32", reason: "fixture unavailable" } }) };
+      const nobodyOff = { ...off, headless: true };
+      const places = [{}, { headless: true }, off, nobodyOff];
+      const answersOf = (command: string, place: PermissionCheckContext) => (["strict", "auto", "allow"] as const).map(mode => {
+        manager.setMode(mode);
+        return projectCommand(command, place, dialect).decision;
+      });
+      beforeEach(() => manager.ensureProjectRulesLoaded(dir));
+      it.each(["show HEAD:.env", "show :.env", "grep '' HEAD:.env", "grep foo HEAD:id_rsa", "grep foo :0:.env", "grep foo HEAD~1:.env", "-C sub grep foo HEAD:.env", "log -p -- ':(glob).env'", "grep foo -- ':(top).env'",
+        "grep foo -- ':(icase).ENV'", "grep foo -- ':(glob)**/.env'", "diff ':/.env'", "show 'HEAD^{/a:b}:.env'", "log -L1,5:.env", "stash list -p HEAD:.env", "stash list -p -- ':(top).env'"])("does not run git %s, which names a secret file, by itself", read => {
+        for (const [index, place] of places.entries()) expect(answersOf(`git ${read}`, place).slice(0, index % 2 === 0 ? 2 : 3), String(index)).not.toContain("allow");
+      });
+      it.each([
+        ["GIT_PAGER", "cat", true], ["GIT_PAGER", "", true], ["PAGER", "cat", true], ["LESS", "-FRX", true], ["LC_ALL", "C", true], ["LANG", "en_US.UTF-8", true], ["GIT_TERMINAL_PROMPT", "0", true],
+        ["GIT_OPTIONAL_LOCKS", "0", true], ["TZ", "UTC", true], ["TERM", "dumb", true], ["NO_COLOR", "1", true], ["CI", "1", true],
+        ["GIT_PAGER", "less", false], ["GIT_TRACE", "x", false], ["GIT_DIR", "$X", false], ["GIT_EXTERNAL_DIFF", "~/x", false], ["HOME", "sub", false], ["XDG_CONFIG_HOME", "sub", false], ["LESS", "-oout", false], ["TZ", ":/x", false], ["FOO", "1", false],
+      ] as const)("judges a git read with %s=%s by name and value", (name, value, runs) => {
+        const command = dialect === "bash" ? `${name}=${value} git grep foo` : `$env:${name}=${value === "$X" ? value : `'${value}'`}; git grep foo`;
+        expect(answersOf(command, {}).slice(0, 2)).toEqual(runs ? ["allow", "allow"] : ["ask", "ask"]);
+        expect(answersOf(command, { headless: true })).toEqual(Array(3).fill(runs && dialect === "bash" ? "allow" : "deny"));
+        expect(answersOf(command, off).slice(0, 2)).toEqual(["ask", "ask"]);
+        expect(answersOf(command, nobodyOff)).toEqual(["deny", "deny", "deny"]);
+      });
+      it.each(dialect === "bash"
+        ? ["GIT_EXTERNAL_DIFF=~/x git diff", "export XDG_CONFIG_HOME=sub; git grep foo", "env XDG_CONFIG_HOME=sub git grep foo", "unset HOME; git grep foo"]
+        : ["$env:GIT_PAGER='cat'; git log; make", "$env:XDG_CONFIG_HOME='sub'; cd sub; git log | Select-Object -First 3"])("asks for %s", command => {
+        expect(answersOf(command, nobodyOff)).toEqual(["deny", "deny", "deny"]);
+        expect(answersOf(command, {}).slice(0, 2)).toEqual(["ask", "ask"]);
+      });
+      it.each(["show HEAD:a.txt", "grep foo -- ':!.env'", "grep foo -- ':(exclude).env'", "grep foo -- ':(glob)a.txt'"])("judges git %s by the file it names", read => {
+        expect(answersOf(`git ${read}`, {})).toEqual(dialect === "bash" ? ["allow", "allow", "allow"] : ["ask", "ask", "allow"]);
+      });
+    });
 
     it("keeps the settings of another repository away from git without isolation and a person", async () => {
       const plan = buildHostShellExecutionPlan({ platform: "win32", requestedSandbox: false, activeCapability: { kind: "none", confidence: "verified", platform: "win32", reason: "fixture unavailable" } });
