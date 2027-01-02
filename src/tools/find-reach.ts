@@ -11,13 +11,13 @@ const not = (answer: Answer): Answer => answer === "yes" ? "no" : answer === "no
 
 const PATH_TESTS = new Set(["-path", "-ipath", "-wholename", "-iwholename"]);
 const NAME_TESTS = new Set(["-name", "-iname", ...PATH_TESTS]);
-const ALWAYS_TRUE = new Set(["-true", "-ls", "-depth", "-xdev", "-mount", "-noleaf", "-maxdepth", "-mindepth"]);
+const ALWAYS_TRUE = new Set(["-true", "-prune", "-ls", "-depth", "-xdev", "-mount", "-noleaf", "-maxdepth", "-mindepth"]);
 
 export interface FindReach {
   readonly roots: readonly string[];
   /** The text of every test of a name or a path. */
   readonly names: readonly string[];
-  /** Whether the tests let this action run for the path, as `find` prints it. Actions count from 0, each `-delete` and `-exec` one. */
+  /** Whether the tests let this action run for the path, as `find` prints it, with a `/` behind a folder. Actions count from 0, each `-delete` and `-exec` one. */
   answer(action: number, path: string): Answer;
   /** The actions that are a `-delete`, those that start a command, and those that print; a `find` without an action prints at its end. */
   readonly deletions: readonly number[];
@@ -89,11 +89,11 @@ export function readFindReach(args: readonly string[], operands: (primary: strin
     const value = args[at] ?? "";
     at += count;
     if (name === "-false") return () => "no";
-    if (name === "-type" || name === "-xtype") return () => "kind";
+    if (name === "-type" || name === "-xtype") return (path) => value === "f" && path.endsWith("/") ? "no" : "kind";
     if (!NAME_TESTS.has(name)) return ALWAYS_TRUE.has(name) ? () => "yes" : () => "maybe";
     names.push(value);
     const matches = patternTest(value, name.startsWith("-i"));
-    return PATH_TESTS.has(name) ? matches : (path) => matches(path.replace(/^.*\//su, ""));
+    return (path) => matches(PATH_TESTS.has(name) ? path.replace(/\/$/u, "") : path.replace(/\/$/u, "").replace(/^.*\//su, ""));
   };
   const failing = (): Test => { failed = true; at = args.length; return () => "maybe"; };
   const conjunction = (): Test => {
@@ -130,6 +130,12 @@ export function readFindReach(args: readonly string[], operands: (primary: strin
     return left;
   };
 
+  // `-path P -prune -o` in front: `find` does not enter P. Any other use of `-prune` is read as a word that changes nothing.
+  const pruned: ((path: string) => Answer)[] = [];
+  for (let from = at; /^-(?:name|path)$/u.test(args[from] ?? "") && args[from + 2] === "-prune" && /^-or?$/u.test(args[from + 3] ?? ""); from += 4) {
+    const matches = patternTest(args[from + 1] ?? "", false), ofName = args[from] === "-name";
+    pruned.push((path) => matches(ofName ? path.replace(/^.*\//su, "") : path));
+  }
   const expression = at < args.length ? list() : (): Answer => "yes";
   if (failed || at < args.length) return undefined;
   const atEnd = actions === 0 ? actions++ : undefined;
@@ -140,7 +146,9 @@ export function readFindReach(args: readonly string[], operands: (primary: strin
     answer(action, path) {
       const known = reachedBy.get(path), reached: Reached = known ?? new Map();
       if (known === undefined) {
-        const passes = expression(path, "yes", reached);
+        // With `-delete` or `-depth` the folders come last, so there nothing is left out.
+        const folders = deletions.length > 0 || args.includes("-depth") ? [] : path.replace(/\/$/u, "").split("/").map((_, index, parts) => parts.slice(0, index).join("/")).slice(1);
+        const passes = folders.some((folder) => pruned.some((matches) => matches(folder) === "yes")) ? "no" : expression(path, "yes", reached);
         if (atEnd !== undefined) reached.set(atEnd, passes);
         reachedBy.set(path, reached);
       }

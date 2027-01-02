@@ -2622,9 +2622,9 @@ export function reachesDriveRoot(target: string, directory: string | null, guest
 const ANY_NAME = "\u0001";
 const PROTECTED_NAMES: ReadonlySet<string> = new Set([...PROTECTED_ROOT_ENTRIES.filter((entry) => !entry.includes("/")), ".ave"]);
 /** Git's objects are too many to list; one of each kind stands for them. */
-const GIT_OBJECTS: readonly string[] = [`00/${"0".repeat(38)}`, "pack/pack-0.pack", "pack/pack-0.idx"].map((name) => `.git/objects/${name}`);
+const GIT_OBJECTS: readonly string[] = [`00/${"0".repeat(38)}`, "pack/pack-0.pack", "pack/pack-0.idx"];
 /** What stands for a project whose files cannot be looked at. */
-const PROTECTED_UNSEEN: readonly string[] = [...PROTECTED_NAMES, ...GIT_OBJECTS, ...[...GIT_CONTROL_ENTRIES, ...SANDBOX_BARE_REPOSITORY_ENTRIES, "index"].map((name) => `.git/${name}`)];
+const PROTECTED_UNSEEN: readonly string[] = [...PROTECTED_NAMES, ...[...GIT_OBJECTS.map((name) => `objects/${name}`), ...GIT_CONTROL_ENTRIES, ...SANDBOX_BARE_REPOSITORY_ENTRIES, "index"].map((name) => `.git/${name}`)];
 const MAX_LISTED_PROTECTED = 2_000;
 
 /** The protected files that are in a folder now, with everything in its protected folders. Undefined when that is too much to list. */
@@ -2632,15 +2632,19 @@ function protectedFilesIn(project: string): string[] | undefined {
   const found: string[] = [];
   const open: string[] = [];
   try {
-    for (const { name } of localFs.entries(admitLocalRoute(project).verdict)) if (PROTECTED_NAMES.has(name.toLowerCase())) { found.push(name); open.push(name); }
+    for (const entry of localFs.entries(admitLocalRoute(project).verdict)) {
+      if (!PROTECTED_NAMES.has(entry.name.toLowerCase())) continue;
+      found.push(entry.isDirectory() ? `${entry.name}/` : entry.name);
+      if (entry.isDirectory()) open.push(entry.name);
+    }
   } catch { return undefined; }
   for (let folder = open.pop(); folder !== undefined; folder = open.pop()) {
     let entries: readonly LocalEntry[];
     try { entries = localFs.entries(admitLocalRoute(join(project, folder)).verdict); } catch { continue; }
     for (const entry of entries) {
       const path = `${folder}/${entry.name}`;
-      found.push(path);
-      if (path === ".git/objects") found.push(...GIT_OBJECTS);
+      found.push(entry.isDirectory() ? `${path}/` : path);
+      if (/^\.git\/(?:modules\/.+\/)?objects$/u.test(path)) found.push(...GIT_OBJECTS.map((name) => `${path}/${name}`));
       else if (entry.isDirectory()) open.push(path);
     }
     if (found.length > MAX_LISTED_PROTECTED) return undefined;
@@ -2880,7 +2884,9 @@ function findShellPathPolicyViolationInDecision(
       },
       /** What a command gets for `{}` that it must not change unasked. A condition without a name that only some files meet says nothing of these. */
       handsOn: (action: number): readonly string[] => reach.roots.flatMap((root) => reach.names.length === 0
-        && !["yes", "kind"].includes(reach.answer(action, `${root.replace(/\/+$/u, "")}/${ANY_NAME}`)) ? [] : result.reached(root, [action]) ?? []),
+        && !["yes", "kind"].includes(reach.answer(action, `${root.replace(/\/+$/u, "")}/${ANY_NAME}`)) ? []
+        // What cannot be looked up counts as reached.
+        : result.reached(root, [action]) ?? [root, `${root.replace(/\/+$/u, "")}/.git`]),
     };
     return result;
   };

@@ -154,6 +154,30 @@ describe("what a find deletes", () => {
     "find . -name '*.ts' -exec sed -i s/a/b/ {} +", "find . -name '*.pyc' | xargs rm", "find src -type f -exec sed -i s/a/b/ {} +", "find . -type f | xargs grep x", "find . -type f -exec grep -l x {} +", "find . -name '*.json' | xargs cat",
   ])("lets the mode answer when it changes none: %s", (command) => { expect(asks(command)).toBeUndefined(); });
 
+  it("leaves the excluded .git out of what a careful line changes", () => {
+    for (const file of [".mcp.json", ".vscode"]) rmSync(join(project, file), { recursive: true });
+    const change = ["-exec sed -i s/a/b/ {} +", "| xargs sed -i s/a/b/"];
+    for (const tests of ["-type f -not -path './.git/*'", "-path ./.git -prune -o -type f", "-name .git -prune -o -type f"]) for (const end of change) {
+      const line = `find . ${tests} ${end.startsWith("|") && tests.includes("prune") ? "-print " : ""}${end}`;
+      expect(asks(line), line).toBeUndefined();
+    }
+    for (const end of change) expect(asks(`find . -type f ${end}`), end).toBe("protected-path");
+    expect(asks("find . -path ./.git -prune -o -depth -type f -exec sed -i s/a/b/ {} +")).toBe("protected-path");
+  });
+
+  it("asks when there is too much to look up, but never counts Git's objects, also those of a submodule", () => {
+    rmSync(join(project, ".mcp.json"));
+    const fill = (folder: string) => {
+      mkdirSync(join(project, folder), { recursive: true });
+      for (let index = 0; index <= 2_000; index++) writeFileSync(join(project, folder, `${index}`), "");
+    };
+    const lines = ["find . -name '*.ts' -exec sed -i s/a/b/ {} +", "find . -name '*.ts' -exec rm {} +", "find . -name '*.ts' -delete"];
+    fill(".git/modules/sub/objects/00");
+    for (const line of lines) expect(asks(line), line).toBeUndefined();
+    fill(".git/refs/tags");
+    for (const line of lines) expect(asks(line), line).toMatch(/^(?:critical-delete|protected-path)$/u);
+  });
+
   it("answers a start folder outside the project like the bare rm there", () => {
     expect(asks("find .. -name '*.pyc' -exec rm {} +")).toBe(asks("rm ../a.pyc"));
   });
