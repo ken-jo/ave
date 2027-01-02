@@ -14,6 +14,7 @@ const SIDE_CHAT_REFUSAL_CODES: ReadonlySet<string> = new Set([
   "empty-text",
   "session-open-in-pane",
   "session-unreadable",
+  "session-damaged",
   "streaming-active",
   "pane-chat-ended",
   "session-not-found",

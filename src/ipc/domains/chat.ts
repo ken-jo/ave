@@ -147,8 +147,7 @@ import { readModelCatalogRefreshPolicy } from "../../core/model-catalog/refresh-
 import { getAdminPolicyPath } from "../../permissions/policy-store.js";
 import { parseFileMentionReferences } from "../../shared/file-mention-reference.js";
 import { expandFileMentionContext } from "../handlers/file-mention-context.js";
-import { SessionMetadataUnreadableError, cannotBeRead, knownMetadata, metadataIfReadable } from "../../memory/session-metadata-read.js";
-import { SESSION_UNREADABLE } from "../../shared/session-unreadable.js";
+import { SessionMetadataUnreadableError, knownMetadata, metadataIfReadable, openForPerson, unreadableCode } from "../../memory/session-metadata-read.js";
 
 const SESSION_OPEN_IN_OTHER_GROUP = "session-open-in-other-group";
 const log = createLogger("chat");
@@ -1911,10 +1910,11 @@ export function registerChatHandlers(deps: IpcDeps): ChatRegistration {
       }) };
     }
     const mutation = group.turns.trackSessionMutation(async () => {
-      const result = await conversationLoop.resetAndResume(sessionId).catch((error: unknown) => {
-        if (!(error instanceof SessionMetadataUnreadableError)) throw error;
-        return { ok: false, compacted: false, compactedAt: null, removedMessageCount: 0, error: SESSION_UNREADABLE };
-      });
+      const result = await openForPerson(memoryManager.sessions, sessionId, () => conversationLoop.resetAndResume(sessionId))
+        .then(({ opened, ...copy }) => ({ ...opened, ...copy }), (error: unknown) => {
+          if (!(error instanceof SessionMetadataUnreadableError)) throw error;
+          return { ok: false, compacted: false, compactedAt: null, removedMessageCount: 0, error: error.code };
+        });
       if (result.ok) registerGroupApprovalOwner(group);
       if (result.ok && conversationLoop.getSessionKind() === "main" && isPrimaryGroup(group)) {
         await memoryManager.sessions.markMainActiveResume(sessionId).catch((err: unknown) => {
@@ -2236,7 +2236,8 @@ export function registerChatHandlers(deps: IpcDeps): ChatRegistration {
       const sourceSessionId = conversationLoop.getSessionId();
       // Read before anything is saved: a branch without it would lose its project, summary and model for good.
       const read = memoryManager.sessions.readSessionMetadataStrict(sourceSessionId);
-      if (cannotBeRead(read)) return { ok: false, sessionId: null, error: SESSION_UNREADABLE };
+      const unreadable = unreadableCode(read);
+      if (unreadable) return { ok: false, sessionId: null, error: unreadable };
       const currentMeta = knownMetadata(read);
       if (current.length > 0) {
         await memoryManager.sessions.saveSession(sourceSessionId, current);
@@ -2618,7 +2619,7 @@ export function registerChatHandlers(deps: IpcDeps): ChatRegistration {
     try {
       return loop.enterViewMode(compactNum) ?? { error: "checkpoint-not-found" };
     } catch (error) {
-      if (error instanceof SessionMetadataUnreadableError) return { error: SESSION_UNREADABLE };
+      if (error instanceof SessionMetadataUnreadableError) return { error: error.code };
       throw error;
     }
   });

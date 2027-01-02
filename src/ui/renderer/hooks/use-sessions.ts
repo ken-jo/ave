@@ -15,7 +15,7 @@ import {
   type SessionListQuery,
   type SessionListResult,
 } from "../../../shared/session-lookup.js";
-import { SESSION_UNREADABLE } from "../../../shared/session-unreadable.js";
+import { isSessionUnreadable, SESSION_UNREADABLE } from "../../../shared/session-unreadable.js";
 
 /**
  * One conversation the window lists. The row main assembled, under the name
@@ -217,6 +217,8 @@ export interface CurrentSessionDeps {
   /** Main refused the `chatNew` hydration asked for (e.g. the project left the workspace). The loop stays where it was and so
    * does the tile; this says why, so the refusal is not a silently blank tile. */
   onChatNewRefused?: (error: string, retry?: () => void) => void;
+  /** The opened chat's saved details were damaged: where the copy of them is. */
+  onSavedDetailsCopied?: (sessionId: string, path: string) => void;
   /** A session this tile asked for is held by another chat group — one that may be folded away on a narrow canvas, so the
    * renderer's mounted tiles cannot find it. Returns whether that group was brought forward. */
   focusSessionHolder?: (chatGroupId: string) => boolean;
@@ -235,6 +237,8 @@ export function useCurrentSession(api: AveApi, deps: CurrentSessionDeps = {}) {
   freshProjectRef.current = deps.freshProject;
   const onChatNewRefusedRef = useRef(deps.onChatNewRefused);
   onChatNewRefusedRef.current = deps.onChatNewRefused;
+  const onSavedDetailsCopiedRef = useRef(deps.onSavedDetailsCopied);
+  onSavedDetailsCopiedRef.current = deps.onSavedDetailsCopied;
   const [currentSessionId, setCurrentSessionId] = useState(deps.initialHistory?.sessionId ?? "");
   const appliedSessionIdRef = useRef(currentSessionId);
   const sessionVerifiedRef = useRef(Boolean(currentSessionId));
@@ -425,9 +429,10 @@ export function useCurrentSession(api: AveApi, deps: CurrentSessionDeps = {}) {
       if (!resumed?.ok) {
         if (resumed?.heldBy !== undefined) onHeldElsewhere?.(activeState.mainActiveSessionId, resumed.heldBy);
         await applyFreshMain(h);
-        if (resumed?.error === SESSION_UNREADABLE) onChatNewRefusedRef.current?.(SESSION_UNREADABLE);
+        if (resumed?.error && isSessionUnreadable(resumed.error)) onChatNewRefusedRef.current?.(resumed.error);
         return;
       }
+      if (resumed.savedDetailsCopy) onSavedDetailsCopiedRef.current?.(activeState.mainActiveSessionId, resumed.savedDetailsCopy);
       const persisted = await api.chatSessionHistory(activeState.mainActiveSessionId);
       if (token !== sessionReadTokenRef.current) return;
       if (!persisted.ok) {
@@ -481,13 +486,14 @@ export function useCurrentSession(api: AveApi, deps: CurrentSessionDeps = {}) {
         if (res?.moved) return true;
         if (!res?.ok) {
           if (res?.heldBy !== undefined) onHeldElsewhere?.(sessionId, res.heldBy);
-          if (res?.error === SESSION_UNREADABLE) onChatNewRefusedRef.current?.(SESSION_UNREADABLE);
+          if (res?.error && isSessionUnreadable(res.error)) onChatNewRefusedRef.current?.(res.error);
           if (!sessionVerifiedRef.current) {
             if (appliedSessionIdRef.current) await reconcileHeldSession(applyLoadedSession);
             else await hydrateInitialSession();
           }
           return false;
         }
+        if (res.savedDetailsCopy) onSavedDetailsCopiedRef.current?.(sessionId, res.savedDetailsCopy);
         invalidateSession();
         const h = await api.chatSessionHistory(sessionId);
         if (h.ok) {
@@ -525,7 +531,7 @@ export function useCurrentSession(api: AveApi, deps: CurrentSessionDeps = {}) {
           await onSessionsChanged?.();
           return { ok: true };
         }
-        if (res.error === SESSION_UNREADABLE) onChatNewRefusedRef.current?.(SESSION_UNREADABLE);
+        if (res.error && isSessionUnreadable(res.error)) onChatNewRefusedRef.current?.(res.error);
         return { ok: false };
       } catch (err) {
         console.warn("[useSessions] fork failed", err);

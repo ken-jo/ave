@@ -22,8 +22,7 @@ import { isSuggestionsSession } from "../shared/suggestions-session.js";
 import type { AgentActionApprover } from "../permissions/agent-action-approver.js";
 import type { ExternalOrigin } from "../contract/trust-origin.js";
 import type { AppCommandResult } from "./app-command-runner.js";
-import { cannotBeRead, knownMetadata } from "../memory/session-metadata-read.js";
-import { SESSION_UNREADABLE } from "../shared/session-unreadable.js";
+import { knownMetadata, unreadableCode } from "../memory/session-metadata-read.js";
 
 /**
  * The desktop cores behind the risky commands, handed in by the desktop host (the same ones the sidebar and Settings call).
@@ -86,7 +85,8 @@ export function sidebarConversation(ipc: IpcDeps, id: string): AppCommandResult 
   const sessions = ipc.memoryManager.sessions;
   if (!sessions.hasSessionMetadataFile(id) && !Array.isArray(sessions.loadSession(id))) return { ok: false, error: "not-found" };
   const read = sessions.readSessionMetadataStrict(id);
-  if (cannotBeRead(read)) return { ok: false, error: SESSION_UNREADABLE };
+  const unreadable = unreadableCode(read);
+  if (unreadable) return { ok: false, error: unreadable };
   const kind = knownMetadata(read)?.sessionKind ?? "main";
   if (kind !== "main") return { ok: false, error: APP_COMMAND_CHANGE_IN_APP, where: SIDEBAR_ONLY_WHERE };
   return undefined;

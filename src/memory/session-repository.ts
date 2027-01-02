@@ -82,9 +82,10 @@ import {
 } from "./session-turn-journal.js";
 
 import { isSuggestionsSession } from "../shared/suggestions-session.js";
-import { openFeatureNamespace, preparePrivateFileDirectory, reportTranscriptRecovery } from "../main/storage/feature-namespace.js";
+import { openFeatureNamespace, preparePrivateFileDirectory, preserveDamagedFile, reportTranscriptRecovery } from "../main/storage/feature-namespace.js";
 import { platformHost } from "../main/platform-host.js";
-import { SessionMetadataUnreadableError, knownMetadata, metadataIfReadable, type SessionMetadataRead } from "./session-metadata-read.js";
+import { SESSION_DAMAGED } from "../shared/session-unreadable.js";
+import { SessionMetadataUnreadableError, knownMetadata, metadataIfReadable, unreadableCode, type SessionMetadataRead } from "./session-metadata-read.js";
 
 const log = createLogger("memory");
 const SCHEDULE_RUN_MARKER = '"schedule-run"';
@@ -1028,6 +1029,15 @@ export function parseCheckedSessionMetadata(raw: string): Record<string, unknown
     throw new SessionMetadataCorruptError("session metadata must be an object");
   }
   return parsed;
+}
+
+function isDamagedActiveState(raw: string): boolean {
+  try {
+    const mode = (JSON.parse(raw) as Record<string, unknown>).mainActiveMode;
+    return mode !== "resume" && mode !== "fresh";
+  } catch {
+    return true;
+  }
 }
 
 function parseSessionMetadataObject(raw: string): Record<string, unknown> {
@@ -2762,11 +2772,33 @@ export class SessionRepository {
     return this.writeMetadata(sessionId, edit, options.projectRoot, options.hint);
   }
 
+  /** For a chat the person opens: keeps a copy of its damaged record and puts a plain one in its place, so that the chat works again.
+   * Returns where the copy is, or undefined when the record is not damaged any more. Throws, with the record untouched, without a copy. */
+  async replaceDamagedMetadata(sessionId: string): Promise<string | undefined> {
+    // A helper's record also says who owns it. Only its own store decides about that.
+    if (SESSION_ID_NAMESPACE_KINDS.some(kind => sessionId.startsWith(`${kind}-`))) throw new SessionMetadataUnreadableError(true);
+    let copy: string | undefined;
+    try {
+      await this.writeMetadata(sessionId, () => copy === undefined ? undefined : { sessionKind: "main" }, undefined, undefined,
+        async (targetPath) => {
+          // The chat's own folder goes with the chat when it is deleted.
+          const first = join(this.sessionsDir, sessionId, "record.damaged.bak");
+          copy = await preserveRecoveryCopy(first, await readFile(targetPath), target =>
+            preparePrivateFileDirectory(target, () => this.assertSessionWritable(sessionId))) ?? first;
+        });
+    } catch (error) {
+      log.warn({ sessionId, error }, "Damaged session record was not replaced");
+      throw new SessionMetadataUnreadableError();
+    }
+    return copy;
+  }
+
   private async writeMetadata(
     sessionId: string,
     change: SessionMetadata | ((current: SessionMetadata | null) => SessionMetadata | undefined),
     projectRoot?: string,
     hint?: "before-journal",
+    keepDamaged?: (targetPath: string) => Promise<void>,
   ): Promise<void> {
     const targetPath = join(this.sessionsDir, `${sessionId}.meta.json`);
     // Detach followed by re-add must still invalidate a binding requested before the lock.
@@ -2779,7 +2811,9 @@ export class SessionRepository {
       let safe: SessionMetadata;
       const source = typeof change === "function" ? fileVersion(targetPath) : undefined;
       // Even fresh-id creation must not replace an unreadable sidecar.
-      const raw = this.readMetadataObject(targetPath);
+      const damaged = keepDamaged && unreadableCode(this.readSessionMetadataStrict(sessionId)) === SESSION_DAMAGED;
+      if (damaged) await keepDamaged(targetPath);
+      const raw = damaged ? null : this.readMetadataObject(targetPath);
       if (typeof change === "function") {
         const current = raw === null ? null : normalizeSessionMetadata(raw);
         // Keep fields written by newer clients opaque. toolHelp is a known,
@@ -3162,6 +3196,10 @@ export class SessionRepository {
             : null,
       updatedAt: state.updatedAt,
     };
+    const stored = await readFile(targetPath).catch((error: unknown) => {
+      if (!isMissingPathError(error)) throw error;
+    });
+    if (stored && isDamagedActiveState(stored.toString("utf8"))) await preserveDamagedFile(targetPath, stored);
     await this.saveActiveStateDocument(targetPath, JSON.stringify(safe, null, 2));
   }
 

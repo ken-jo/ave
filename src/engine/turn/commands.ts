@@ -26,7 +26,7 @@ import {
   conversationRouteWithModel,
 } from "../conversation-route.js";
 import { cleanModelOverride, subscriptionAcceptsModelOverride } from "./provider.js";
-import { SessionMetadataUnreadableError } from "../../memory/session-metadata-read.js";
+import { openForPerson, SessionMetadataUnreadableError } from "../../memory/session-metadata-read.js";
 
 function toolProvenanceLabel(tool: {
   source: ToolSource;
@@ -262,8 +262,10 @@ export async function handleCommand(
         const match = findSessionByIdPrefix(sessions, targetId);
         if (!match) { result = t("be_conversationLoop.cmdLoadNotFound", { id: targetId }); break; }
         let loaded: boolean;
+        let savedDetailsCopy: string | undefined;
         try {
-          loaded = await self.loadSession(match.id);
+          ({ opened: loaded, savedDetailsCopy } = await openForPerson(
+            self.deps.memoryManager.sessions, match.id, () => self.loadSession(match.id)));
         } catch (error) {
           if (!(error instanceof SessionMetadataUnreadableError)) throw error;
           result = error.message;
@@ -272,6 +274,7 @@ export async function handleCommand(
         result = loaded
           ? t("be_conversationLoop.cmdLoadSuccess", { id: match.id.slice(0, 8), count: self.history.length })
           : t("be_conversationLoop.cmdLoadFailed", { id: match.id });
+        if (savedDetailsCopy) result += `\n${t("be_memoryManager.sessionDetailsCopied", { path: savedDetailsCopy })}`;
         break;
       }
       case "model":

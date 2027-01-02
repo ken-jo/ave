@@ -284,6 +284,17 @@ describe("useCurrentSession — what a tile holds on mount", () => {
     expect(result.current.currentSessionId).toBe("loop-fresh");
   });
 
+  it("says once where the copy is when the chat of the last run opens with damaged details", async () => {
+    const { api } = makeMockAveApi({ mainActiveState: resumeState, history: { sessionId: "held", messages: [] } });
+    api.chatSessionResume.mockResolvedValue({
+      ok: true, compacted: false, compactedAt: null, removedMessageCount: 0, savedDetailsCopy: "/copy.bak",
+    });
+    const onSavedDetailsCopied = vi.fn();
+    const { result } = renderHook(() => useCurrentSession(api as unknown as AveApi, { applyInitialSession: vi.fn(), onSavedDetailsCopied }));
+    await waitFor(() => expect(result.current.currentSessionId).toBe(resumeState.mainActiveSessionId));
+    expect(onSavedDetailsCopied.mock.calls).toEqual([[resumeState.mainActiveSessionId, "/copy.bak"]]);
+  });
+
   it("a refused history read on mount applies nothing and is never read as a history", async () => {
     const { api } = makeMockAveApi({ mainActiveState: resumeState, history: { sessionId: "loop-fresh", messages: [] } });
     api.chatGetHistory.mockResolvedValue({ ok: false, error: "unauthorized-frame" });

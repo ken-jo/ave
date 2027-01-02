@@ -71,7 +71,7 @@ import { userContentText } from "../../../engine/llm/types.js";
 import { runWithToolExecutionCwd } from "../../../tools/execution-context.js";
 import { __resetTerminalBlocksForTest } from "../../../main/terminal/terminal-blocks.js";
 import { USER_KEYBOARD_REQUIRED } from "../../../shared/chat-origin.js";
-import { metadataIfReadable, type SessionMetadataRead } from "../../../memory/session-metadata-read.js";
+import { metadataIfReadable, SessionMetadataUnreadableError, type SessionMetadataRead } from "../../../memory/session-metadata-read.js";
 import { storedMetadata } from "../../../__tests__/support/stored-metadata.js";
 
 function rendererContents(senderId = 1) {
@@ -1122,6 +1122,20 @@ describe("pane chats are their own conversations", () => {
     await expect(handlers.get(CHANNELS.sidechat.load)?.(ev("file:///index.html"), STORED_PANE_SESSION))
       .resolves.toEqual({ ok: false, error: "session-unreadable", messages: [] });
     expect(rail.loadSession).not.toHaveBeenCalled();
+  });
+
+  it("opens a conversation with a damaged record in the rail and says where the copy is, but sends nothing to it unopened", async () => {
+    const { rail, store } = setup({ [STORED_PANE_SESSION]: [] });
+    const replaceDamagedMetadata = vi.fn(async () => "C:\\copy.bak");
+    Object.assign(store.sessions, { replaceDamagedMetadata });
+    store.sessions.readSessionMetadataStrict.mockReturnValue({ failure: "damaged" });
+    await expect(sendFrom({ input: "rail", sessionId: STORED_PANE_SESSION, originSessionId: RAIL_SESSION }))
+      .resolves.toEqual({ ok: false, error: "session-damaged" });
+    expect(replaceDamagedMetadata).not.toHaveBeenCalled();
+    rail.loadSession.mockRejectedValueOnce(new SessionMetadataUnreadableError(true));
+    await expect(handlers.get(CHANNELS.sidechat.load)?.(ev("file:///index.html"), STORED_PANE_SESSION))
+      .resolves.toMatchObject({ ok: true, savedDetailsCopy: "C:\\copy.bak" });
+    expect(replaceDamagedMetadata).toHaveBeenCalledWith(STORED_PANE_SESSION);
   });
 
   it("keeps an unarchived pane conversation out of the rail when no pane holds it", async () => {
