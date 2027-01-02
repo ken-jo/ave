@@ -7,8 +7,8 @@ import { cmdRunText, cmdTextPrograms } from "../shared/windows-native-command-op
 import { classifySedArgumentSlots } from "../shared/shell-sed-arguments.js";
 import { literalShellBodies, packageCallBodies, type LiteralBodyBudget } from "../shared/shell-literal-bodies.js";
 import { basename as hostBasename, dirname as hostDirname, isAbsolute, join, posix, sep, win32 } from "node:path";
-import { gitRevisionOperandIndices, readOnlyGitArguments } from "../permissions/rules/git-readonly-argv.js";
-import { isReadOnlyGitLeaf } from "../permissions/reviewer/host-risk-inspector.js";
+import { ENVIRONMENT_SELECTORS, gitRevisionOperandIndices, readOnlyGitArguments } from "../permissions/rules/git-readonly-argv.js";
+import { isHarmlessGitVariable, isJudgedGitVariable, isReadOnlyGitLeaf, PROJECT_GIT_READS } from "../permissions/reviewer/host-risk-inspector.js";
 import { hostScriptInvocationReadPaths, isHostScriptReadPath, isWindowsWorkbookScript, WINDOWS_WORKBOOK_LITERAL_REQUIRED } from "../main/host-script-runtime.js";
 import { t } from "../i18n/index.js";
 import { analyzeShell, displayShellWord, shellWordHasSingleField, staticShellWord, type PreparedShellAnalysis, type ShellWord } from "../shared/shell-analysis.js";
@@ -31,7 +31,7 @@ import { CURL_OPTION_TABLE, WGET_OPTION_TABLE, WGETRC_COMMAND_TABLE, type ShellO
 import { shellFloorParserBudgetExceeded } from "../permissions/rules/shell-floor-policy.js";
 import { MAX_SHELL_ANALYSIS_TOKENS } from "../shared/shell-analysis-limits.js";
 import { POWERSHELL_COMMAND_POLICIES } from "../permissions/rules/powershell-command-policy.js";
-import { codeArgumentPlaces, codeNamesKeptFile } from "../permissions/rules/project-work.js";
+import { codeArgumentPlaces, codeNamesKeptFile, STARTUP_VARIABLE } from "../permissions/rules/project-work.js";
 import { wrapperCommand, wrapperOptions } from "../permissions/rules/shell-prefix-policy.js";
 import { shellQuote } from "../lib/shell-resolver.js";
 
@@ -1853,6 +1853,11 @@ export function isProvenGitRead(argv: readonly (string | undefined)[]): boolean 
     && (readOnlyGitArguments(argv, true) !== null || isReadOnlyGitLeaf(argv) || CURRENT_BRANCH.test(`$(${argv.join(" ")})`));
 }
 
+/** A proven git read that without isolation and a person runs only in the project: the settings of another repository can name programs. */
+export function isProjectGitRead(argv: readonly (string | undefined)[]): boolean {
+  return isProvenGitRead(argv) && (argv[1]?.startsWith("-") === true || PROJECT_GIT_READS.has(argv[1] ?? ""));
+}
+
 /** Whether these arguments are everyday work of `verb`: nothing is deleted, overwritten or thrown away, and no program is named. "settings" when it also writes the repository's settings. */
 function isEverydayGit(verb: string, args: readonly (string | undefined)[], written: readonly (string | undefined)[], facts: EverydayGitFacts, pathOf: (operand: string) => string): boolean | "settings" {
   const table = EVERYDAY_GIT[verb];
@@ -2674,6 +2679,10 @@ interface ShellWriteTargetProof {
   simpleDataCommand: boolean;
   /** Every command is everyday git work, the creation of a repository, or a `cd` between them. */
   gitWorkOnly: boolean;
+  /** One of them is a git read that isProjectGitRead keeps to the project. */
+  projectGitRead?: true;
+  /** That read gets other variables than the shell was started with. */
+  otherGitVariables?: true;
   /** A file it names has no place that can be resolved, so it may be a key. */
   unresolvedFile?: true;
   /** It names an absolute path that is no folder of this computer, such as `/etc/passwd` on Windows. */
@@ -2707,10 +2716,26 @@ function sameBoundValue(name: string, incoming: string, current: string | undefi
 
 const GIT_AUTHOR_VARIABLE = /^GIT_(?:AUTHOR|COMMITTER)_(?:NAME|EMAIL|DATE)$/u;
 
+/**
+ * Whether git gets the variables the shell was started with. Another one can name a program, a settings file or a file to write, so a git read
+ * needs this to go without a question, in Bash and in PowerShell. A value that is not known counts as another one.
+ */
+export function keepsGitVariables(
+  environment: Readonly<Record<string, string | undefined>>, started: Readonly<Record<string, string | undefined>> = {}, unset: readonly string[] = [],
+  accepts: (name: string, value: string | undefined) => boolean = (name, value) => value !== undefined && isHarmlessGitVariable(name, value),
+): boolean {
+  return unset.every((name) => started[name] === undefined) && Object.entries(environment).every(([name, value]) => name === "PWD" || name === "OLDPWD"
+    || GIT_AUTHOR_VARIABLE.test(name) || value !== undefined && value === started[name] || accepts(name, value));
+}
+
+/** Whether a variable of this name can choose a program, a folder, a file or a connection of git. The value of another one need not be known. */
+function choosesForGit(name: string): boolean {
+  return name === "XDG_CONFIG_HOME" || isJudgedGitVariable(name) || ENVIRONMENT_SELECTORS.test(name) || STARTUP_VARIABLE.test(name);
+}
 /** Whether the command is exactly `git` or `cd`, started as the shell itself would: no wrapper, function or changed variable stands between. */
 function runsAsPlainGit(event: ShellCommandEvent, started: Readonly<Record<string, string | undefined>>): boolean {
   return (event.argv[0] === "git" || event.argv[0] === "cd") && !event.functionCall && event.definedFunctions.length === 0 && event.effective.wrappers.length === 0
-    && Object.entries(event.environment).every(([name, value]) => value === started[name] || name === "PWD" || name === "OLDPWD" || GIT_AUTHOR_VARIABLE.test(name));
+    && keepsGitVariables(event.environment, started, event.unsetVariables, (name, value) => value === undefined && started[name] === undefined && !choosesForGit(name));
 }
 
 function hostBoundPathWord(word: ShellWord, incoming: Readonly<Record<string, string | undefined>>, current: Readonly<Record<string, string | undefined>>): boolean {
@@ -3061,6 +3086,10 @@ function findShellPathPolicyViolationInDecision(
           { inspectHostFiles: facts.guestPosixPaths !== true, holdsNoRepository: holdsNoRepositoryNow(event.removedFolders ?? []), everydayGit: facts.everydayGit, written: words.map((word) => word.source.raw), repositories, onRepositoryCreation: () => { if (targetProof) targetProof.createsRepository = true; },
             onGitWork: () => { gitWork = true; } });
         if (targetProof) targetProof.gitWorkOnly &&= gitWork;
+        if (targetProof && isProjectGitRead(["git", ...argv.slice(1)])) {
+          targetProof.projectGitRead = true;
+          if (!keepsGitVariables(event.environment, facts.environment, event.unsetVariables)) targetProof.otherGitVariables = true;
+        }
         if (unknownTarget) onUnknownWrite?.(unknownTarget);
       }
       // Text checks protect startup config paths and refuse selector overrides without rewriting commands.
@@ -3182,7 +3211,10 @@ function findShellPathPolicyViolationInDecision(
         const noteTouches = (index: number, from: number): void => {
           if (evidence && (transfer || verb === "mv" || verb === "ln") && evidence.length > from) operandTouches.set(index, [...operandTouches.get(index) ?? [], ...evidence.slice(from)]);
         };
-        const filesFound = (pattern: FilePattern, index: number): string[] => protectedFilesFound(pattern, projectedCwd, listings, effect === "write" && !["rm", "rmdir", "unlink", "mv"].includes(verb)
+        // A git read enters each `-C` folder from the one before and finds its operands there, as after `cd`.
+        const entersFolders = isGit && argv.includes("-C") && isProvenGitRead(["git", ...argv.slice(1)]) ? gitSubcommandIndex(argv) : 0;
+        let operandCwd = projectedCwd;
+        const filesFound = (pattern: FilePattern, index: number): string[] => protectedFilesFound(pattern, operandCwd, listings, effect === "write" && !["rm", "rmdir", "unlink", "mv"].includes(verb)
           && !(verb === "git" && ["add", "rm", "mv", "checkout", "restore"].includes(gitSubcommand(argv) ?? ""))
           && (verb !== "cp" || index === knownArgv.length - 1 || knownArgv.some((value) => /^-[^-]*t|^--target/u.test(value))));
         // A word that only the program expands stays the argument it is, beside the protected files it finds. Git leaves its own folder out.
@@ -3224,11 +3256,15 @@ function findShellPathPolicyViolationInDecision(
             const operandEffect = evidence ? isUnknownWriteTarget(verb, index, argv, knownArgv, projectedSlots, words[index]) ? "write" : "read" : effect;
             const target = isGit && isGitOutputOperand(argv, index) ? gitOutputPath(argv, path) : path;
             const from = evidence?.length ?? 0;
-            checkPath(target ?? path, words[index]!.source.raw, target === undefined ? null : projectedCwd,
+            checkPath(target ?? path, words[index]!.source.raw, target === undefined ? null : operandCwd,
               copySource || inputFile || (index === 1 && hostScriptReads.includes(path)) ? "read" : operandEffect,
               ["rm", "rmdir", "unlink"].includes(verb),
               path === argument && gitRevisions?.has(index) ? "git-revision" : undefined);
             noteTouches(index, from);
+          }
+          if (index < entersFolders && argv[index - 1] === "-C" && operandCwd !== null) {
+            try { operandCwd = facts.guestPosixPaths ? resolveGuestShellPath(argument, operandCwd) : resolveShellFilesystemPath(argument, operandCwd, { dialect: "bash" }); }
+            catch { operandCwd = null; }
           }
         }
         for(const path of projectedSlots.extraCandidates){
@@ -3282,6 +3318,9 @@ export function inspectPosixShellPermissionPaths(command: string, cwd: string, f
   deletesDriveRoot?: true;
   /** Nothing but everyday git work and the creation of repositories, by the rules of Allow mode. */
   gitWorkOnly?: true;
+  projectGitRead?: true;
+  /** That read gets other variables than the shell was started with. */
+  otherGitVariables?: true;
   /** A file it names has no place that can be resolved, so a git read of it is not proven. */
   unresolvedFile?: true;
   /** It names an absolute path that is no folder of this computer, so it lies outside every project. */
@@ -3307,7 +3346,8 @@ export function inspectPosixShellPermissionPaths(command: string, cwd: string, f
     ...(targetProof.unresolvedFile ? { unresolvedFile: true as const } : {}),
     ...(targetProof.unmappedFile ? { unmappedFile: true as const } : {}),
     ...(targetProof.composedTransfer ? { composedTransfer: true as const } : {}),
-    ...(targetProof.gitWorkOnly && !targetProof.unresolvedFile && targetProof.commands > 0 && !unknownProtectedWrite ? { gitWorkOnly: true as const } : {}) };
+    ...(targetProof.gitWorkOnly && !targetProof.otherGitVariables && !targetProof.unresolvedFile && targetProof.commands > 0 && !unknownProtectedWrite ? { gitWorkOnly: true as const } : {}),
+    ...(targetProof.projectGitRead ? { projectGitRead: true as const } : {}), ...(targetProof.otherGitVariables ? { otherGitVariables: true as const } : {}) };
 }
 
 function operandPaths(value: string, option: boolean, verb: string): string[] {

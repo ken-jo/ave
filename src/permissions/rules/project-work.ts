@@ -6,7 +6,7 @@ import { analyzeShell, staticShellWord, type ShellCommand, type ShellRedirect, t
 import { commandLeaf } from "../../shared/shell-effective-command.js";
 import { resolveShellFilesystemPath } from "../../shared/shell-filesystem-path.js";
 import { LANGUAGE_PROGRAMS, literalShellBodies } from "../../shared/shell-literal-bodies.js";
-import { isReadOnlyShellLeaf, selectsExecutionTarget } from "../reviewer/host-risk-inspector.js";
+import { isHarmlessGitVariable, isReadOnlyGitLeaf, isReadOnlyShellLeaf, selectsExecutionTarget } from "../reviewer/host-risk-inspector.js";
 import { createPermissionPathEvidence, createProjectMembership, protectedControlEntryFor } from "../sensitive-paths.js";
 import { isPlainProjectPath } from "../touches.js";
 import { ENVIRONMENT_SELECTORS } from "./git-readonly-argv.js";
@@ -632,15 +632,20 @@ const PRINTS_NAMES = new Set(["ls", "pwd", "cd", "echo", "printf", "true", "fals
 const READS_FILES = new Set(["cat", "head", "tail", "wc", "nl", "cut", "sort", "uniq", "tr", "sed"]);
 const SEARCHES_TEXT = new Set(["grep", "egrep", "fgrep", "rg"]);
 
+/** Whether a word names a file among `paths`. */
+export function fileAmong(paths: readonly { canonical: string; runtimePath?: string }[]): (word: string) => boolean {
+  return (word) => {
+    const named = paths.map((path) => path.runtimePath ?? path.canonical).filter((path) => basename(path) === basename(word));
+    return word !== "" && named.length > 0 && named.every((path) => { try { return statSync(path).isFile(); } catch { return false; } });
+  };
+}
+
 /**
  * Whether every command surely reads nothing but the files it names: what is not certain is not. A search counts where each place it
  * searches is a file of `paths`, or a pipe; with a folder, or with nothing named, it may read files that nobody saw.
  */
 export function readsOnlyNamedFiles(command: string, paths: readonly { canonical: string; runtimePath?: string }[]): boolean {
-  const isFile = (word: string): boolean => {
-    const named = paths.map((path) => path.runtimePath ?? path.canonical).filter((path) => basename(path) === basename(word));
-    return word !== "" && named.length > 0 && named.every((path) => { try { return statSync(path).isFile(); } catch { return false; } });
-  };
+  const isFile = fileAmong(paths);
   const analysis = analyzeShell(command);
   return analysis.ok && readCommandLineText(analysis.program).commands.every(([name = "", ...args]) => {
     if (PRINTS_NAMES.has(name) || READS_FILES.has(name)) return true;
@@ -721,7 +726,7 @@ export type WorkPlan = WorkCommand
   | { kind: "and" | "or"; left: WorkPlan; right: WorkPlan };
 
 // Names that decide which program starts, what it loads first, or where its connections go.
-const STARTUP_VARIABLE = /^(?:PATH|PATHEXT|COMSPEC|SHELL|HOME|USERPROFILE|HOMEDRIVE|HOMEPATH|APPDATA|LOCALAPPDATA|PWD|PSMODULEPATH|BASH_.*|.*_PROXY|(?:GNU)?MAKEFLAGS|MAKEFILES|NPM_CONFIG_.*|(?:JAVA_TOOL|_JAVA|JDK_JAVA)_OPTIONS|RUSTC.*|CARGO_(?:HOME|BUILD_RUSTC.*|TARGET_.*_(?:RUNNER|LINKER))|RUSTFLAGS|GOFLAGS|CLASSPATH|CC|CXX|EDITOR|VISUAL|BROWSER|.*_OPTS|DOTNET_STARTUP_HOOKS)$/i;
+export const STARTUP_VARIABLE = /^(?:PATH|PATHEXT|COMSPEC|SHELL|HOME|USERPROFILE|HOMEDRIVE|HOMEPATH|APPDATA|LOCALAPPDATA|PWD|PSMODULEPATH|BASH_.*|.*_PROXY|(?:GNU)?MAKEFLAGS|MAKEFILES|NPM_CONFIG_.*|(?:JAVA_TOOL|_JAVA|JDK_JAVA)_OPTIONS|RUSTC.*|CARGO_(?:HOME|BUILD_RUSTC.*|TARGET_.*_(?:RUNNER|LINKER))|RUSTFLAGS|GOFLAGS|CLASSPATH|CC|CXX|EDITOR|VISUAL|BROWSER|.*_OPTS|DOTNET_STARTUP_HOOKS)$/i;
 
 // Keywords, and the built-in functions and aliases of Windows PowerShell 5.1 that have no policy: the shell's own commands, no programs.
 const POWERSHELL_OWN_NAMES = new Set(("begin break catch class continue data do dynamicparam else elseif end enum exit filter finally for function if in param process return switch throw trap try until using while workflow "
@@ -775,7 +780,7 @@ export function planWorkCommand(
   targets: readonly string[] = [], assignments: readonly (readonly [name: string, value: string])[] = [], reads = false, input: readonly string[] = [],
   standard: Input = stdin ? "unread" : undefined,
 ): WorkCommand | undefined {
-  if (assignments.some(([name, value]) => STARTUP_VARIABLE.test(name) || ENVIRONMENT_SELECTORS.test(name) || selectsExecutionTarget(`${name}=${value}`))) return undefined;
+  if (assignments.some(([name, value]) => !(reads && argv[0] === "git" && isHarmlessGitVariable(name, value)) && (STARTUP_VARIABLE.test(name) || ENVIRONMENT_SELECTORS.test(name) || selectsExecutionTarget(`${name}=${value}`)))) return undefined;
   const command: WorkCommand = { kind: "command", argv, unknown: false, targets, values: assignments.map(([, value]) => value) };
   if (argv.length === 0) return command;
   if (SHELLS.includes(plainName(argv[0] ?? ""))) return planShellCommand(argv, command, standard);
@@ -788,7 +793,8 @@ export function planWorkCommand(
     const folder = argv[1];
     return argv.length === 2 && folder !== undefined && !folder.startsWith("-") ? { ...command, enters: folder } : undefined;
   }
-  if (reads) return command;
+  // Bash hands its answer in; PowerShell asks the same check here.
+  if (reads || dialect === "powershell" && argv[0] === "git" && namesProgram(argv, dialect) && isReadOnlyGitLeaf(argv)) return command;
   if (proof.kind !== "unproven" || !proof.unregisteredProgram || !namesUnknownProgram(argv, dialect) || unknownProgramAsks(argv, stdin)) return undefined;
   const read = codeRead(argv, stdin);
   const shell = read.shell.map(planShellText);

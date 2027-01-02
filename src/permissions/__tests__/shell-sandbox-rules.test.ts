@@ -1,5 +1,5 @@
 import { readFiles } from "../../__tests__/support/turn-content.js";
-import { COMMAND_LINE } from "../../__tests__/support/turn-start.js";
+import { COMMAND_LINE, COMMAND_LINE_ALLOW } from "../../__tests__/support/turn-start.js";
 import { testSurface } from "../../__tests__/support/approval-surface.js";
 import "../../__tests__/support/trusted-powershell.js";
 import { _resetAveHomePrivacyForTest, setAveHomePrivacyAtBoot } from "../../shared/ave-home.js";
@@ -702,7 +702,7 @@ describe("contained project work", () => {
         "tool /p:OutDir=..\\z", "make > ../log.txt", "cd ..; make", "cd sub; tool ../../z", "cd missing; tool ../z", "cd sub && tool --out=../z", "cd sub; tool -vo../z", "mkdir out; Copy-Item a.txt ../z",
         "$env:OUT='../z'; make", "$env:PATH='../bin'; make", "$env:PATH='sub'; make", "$env:NODE_OPTIONS='--require=./build.js'; npm test",
         "Remove-Item -Recurse sub; make", "make; git clean -fd", "make; curl https://example.invalid", "$env:PATH='sub'; python -c run",
-        "../outside/check.ps1", ".\\.git\\check.ps1", "git status", "git status; make", "spps x; make", "C:/tools/tool.exe $X", "tool ../z $X", "cd sub; cd..; cd..; cp a.txt b.txt", "cd..", "cd..; cp a.txt b.txt", "cd..; tool --out=z", "C:; cp a.txt b.txt", "C:; make", "$env:LESSOPEN='./a.txt'; less a.txt", "mount x",
+        "../outside/check.ps1", ".\\.git\\check.ps1", "spps x; make", "C:/tools/tool.exe $X", "tool ../z $X", "cd sub; cd..; cd..; cp a.txt b.txt", "cd..", "cd..; cp a.txt b.txt", "cd..; tool --out=z", "C:; cp a.txt b.txt", "C:; make", "$env:LESSOPEN='./a.txt'; less a.txt", "mount x",
         "cd sub; Copy-Item ../a.txt ../../z; make", "cd sub; Get-Content ../../z | make", "cd leads-out; make", "cd .git; tool config", "make > .git/config", "make; ssh host", "New-Item -ItemType SymbolicLink -Path l -Target ../outside; tool l/z",
         "Copy-Item a.txt b.txt; git clean -fd", "Copy-Item a.txt b.txt; Copy-Item .env c.txt",
       ].map(command => ["powershell", command] as const),
@@ -710,6 +710,159 @@ describe("contained project work", () => {
       for (const mode of ["strict", "auto"] as const) {
         manager.setMode(mode);
         expect(projectCommand(command, {}, dialect).decision, mode).not.toBe("allow");
+      }
+    });
+
+    describe.each(["bash", "powershell"] as const)("git reads in %s", dialect => {
+      const answers = (command: string, extra: PermissionCheckContext = {}) => (["strict", "auto"] as const).map(mode => {
+        manager.setMode(mode);
+        return projectCommand(command, extra, dialect).decision;
+      });
+
+      it.each([
+        "git status", "git status --short", "git log --oneline -5", "git log -p -1", "git diff", "git diff --stat HEAD~1", "git diff HEAD~3..HEAD -- a.txt", "git show HEAD^", "git rev-parse HEAD",
+        "git branch --show-current", "git blame a.txt", "git ls-files", "git remote -v", "git rev-list --count HEAD", "git merge-base --is-ancestor a b", "git --version",
+        "git worktree list --porcelain", "git stash list", "git grep -n foo", "git grep -C3 foo -- sub", "git --no-pager log -1",
+        "git -C sub status", "git -C sub --no-pager diff -- ../a.txt", "git -C sub -C .. log",
+        "git status; git log -1", "git status; make", "cd sub; git status", "git diff | make",
+      ])("runs: %s", command => { expect(answers(command)).toEqual(["allow", "allow"]); });
+
+      it.each([
+        "git -c alias.x=!y x", "git -c core.pager=x log", "git -C sub -c core.pager=x log", "git --git-dir=x log", "git -p log", "git -C -C --git-dir=x log", "git -C sub", "git --version log", "git lg",
+        "git diff --output=x", "git --no-pager diff --output=../x", "git stash list --output=x", "git diff --ext-diff", "git grep --ext-diff foo", "git diff --textconv", "git log --textconv",
+        "git grep -O foo", "git grep -Oless foo", "git grep -nOless foo", "git grep --open-files-in-pager=x foo", "git grep --open foo", "git grep --no-index foo", "git grep -f a.txt", "git grep --textconv foo",
+        "git diff -- .env", "git -C sub diff -- ../.env", "git show HEAD:key.pem", "git grep foo -- .env", "git -C ~/.ssh log", "git -C $X status", "git -C leads-out status", "git -C sub diff -- ../leads-out/x",
+        "git worktree add ../w", "git worktree prune", "git stash", "git stash drop", "git -C sub add c.txt", "git --no-pager push", "git branch new", "git status; git push",
+      ])("still asks: %s", command => { expect(answers(command)).not.toContain("allow"); });
+
+      it("finds each `-C` folder from the one before", () => {
+        symlinkSync(join(root, "outside"), join(dir, "sub", "out"), "junction");
+        expect(answers("git -C sub -C out log")).not.toContain("allow");
+        expect(answers("git -C sub diff -- out/x")).not.toContain("allow");
+      });
+    });
+
+    it.each(["tool log leads-out", "ssh log x", "docker diff x", "podman diff x", "git log ../outside", "git -C ../outside status", "git -C sub diff -- ../../outside/x", "cd ../outside; git status", "$env:GIT_DIR='x'; git status", "$env:GIT_PAGER='x'; git log", "git diff 'a\" \"--output=x'", "git grep 'a\" \"-Oless' foo"])(
+      "still asks in powershell: %s", command => { expect(projectCommand(command, {}, "powershell").decision).not.toBe("allow"); });
+
+    describe.each(["bash", "powershell"] as const)("one table of git reads in %s", dialect => {
+      const off = { shellExecution: { runsSandboxed: false }, hostShellExecutionPlan: buildHostShellExecutionPlan({ platform: "win32", requestedSandbox: false, activeCapability: { kind: "none", confidence: "verified", platform: "win32", reason: "fixture unavailable" } }) };
+      const nobodyOff = { ...off, headless: true };
+      const places = [{}, { headless: true }, off, nobodyOff];
+      const answersOf = (command: string, place: PermissionCheckContext) => (["strict", "auto", "allow"] as const).map(mode => {
+        manager.setMode(mode);
+        return projectCommand(command, place, dialect).decision;
+      });
+      beforeEach(async () => { writeFileSync(join(dir, ".env"), "fixture"); await manager.ensureProjectRulesLoaded(dir); });
+      it.each(["show HEAD:.env", "show :.env", "grep '' HEAD:.env", "grep foo HEAD:id_rsa", "grep foo :0:.env", "grep foo HEAD~1:.env", "-C sub grep foo HEAD:.env", "log -p -- ':(glob).env'", "grep foo -- ':(top).env'",
+        "grep foo -- ':(icase).ENV'", "grep foo -- ':(glob)**/.env'", "diff ':/.env'", "show 'HEAD^{/a:b}:.env'", "log -L1,5:.env", "stash list -p HEAD:.env", "stash list -p -- ':(top).env'", "grep foo '.e*'", "grep foo -- ':(top).e*'", "-C sub grep foo ':(top).e*'", "stash list -p -- '.[e]nv'"])("does not run git %s, which names a secret file, by itself", read => {
+        for (const [index, place] of places.entries()) expect(answersOf(`git ${read}`, place).slice(0, index % 2 === 0 ? 2 : 3), String(index)).not.toContain("allow");
+      });
+      it.each([
+        ["GIT_PAGER", "cat", true], ["GIT_PAGER", "", true], ["PAGER", "cat", true], ["LESS", "-FRX", true], ["LC_ALL", "C", true], ["LANG", "en_US.UTF-8", true], ["GIT_TERMINAL_PROMPT", "0", true],
+        ["GIT_OPTIONAL_LOCKS", "0", true], ["TZ", "UTC", true], ["TERM", "dumb", true], ["NO_COLOR", "1", true], ["CI", "1", true],
+        ["GIT_PAGER", "less", false], ["GIT_TRACE", "x", false], ["GIT_DIR", "$X", false], ["GIT_EXTERNAL_DIFF", "~/x", false], ["HOME", "sub", false], ["XDG_CONFIG_HOME", "sub", false], ["LESS", "-oout", false], ["TZ", ":/x", false], ["FOO", "1", false],
+      ] as const)("judges a git read with %s=%s by name and value", (name, value, runs) => {
+        const command = dialect === "bash" ? `${name}=${value} git grep foo` : `$env:${name}=${value === "$X" ? value : `'${value}'`}; git grep foo`;
+        expect(answersOf(command, {}).slice(0, 2)).toEqual(runs ? ["allow", "allow"] : ["ask", "ask"]);
+        expect(answersOf(command, { headless: true })).toEqual(Array(3).fill(runs && dialect === "bash" ? "allow" : "deny"));
+        expect(answersOf(command, off).slice(0, 2)).toEqual(["ask", "ask"]);
+        expect(answersOf(command, nobodyOff)).toEqual(["deny", "deny", "deny"]);
+      });
+      it.each(dialect === "bash"
+        ? ["GIT_EXTERNAL_DIFF=~/x git diff", "XDG_CONFIG_HOME=$Y git grep foo", "X=$Y git grep foo", "X=1 git grep foo", "export XDG_CONFIG_HOME=sub; git grep foo", "env XDG_CONFIG_HOME=sub git grep foo", "unset HOME; git grep foo"]
+        : ["$env:GIT_PAGER='cat'; git log; make", "$env:XDG_CONFIG_HOME='sub'; cd sub; git log | Select-Object -First 3"])("asks for %s", command => {
+        expect(answersOf(command, nobodyOff)).toEqual(["deny", "deny", "deny"]);
+        expect(answersOf(command, {}).slice(0, 2)).toEqual(["ask", "ask"]);
+      });
+      it.each(["git --no-pager status", "git worktree list", "git rev-list HEAD", "git grep foo", "git stash list", "git --version"])("runs %s without isolation and a person only when it starts in the project", async command => {
+        const started = async (cwd: string, extra: PermissionCheckContext = {}) => { await manager.ensureProjectRulesLoaded(cwd); manager.setMode("allow"); return projectCommand(command, { ...nobodyOff, projectRulesCwd: cwd, ...extra, ruleSubject: { kind: "shell", dialect, command, cwd } }, dialect).decision; };
+        expect(await started(dir)).toBe(dialect === "bash" ? "allow" : "deny");
+        expect(await started(join(dir, "sub"))).toBe(dialect === "bash" ? "allow" : "deny");
+        const outside = join(root, "outside");
+        for (const part of ["objects", "refs"]) mkdirSync(join(outside, ".git", part), { recursive: true });
+        writeFileSync(join(outside, ".git", "HEAD"), "ref: refs/heads/main\n");
+        writeFileSync(join(outside, ".git", "config"), "");
+        expect(await started(outside)).toBe("deny");
+        expect(await started(outside, { invocationCwd: undefined })).toBe("deny");
+      });
+      if (dialect === "bash") it.each([["X=$Y", "allow"], ["X=~/a", "allow"], ["GIT_EDITOR=$Y", "deny"], ["LC_ALL=$Y", "deny"], ["HOME=~/a", "deny"], ["XDG_CONFIG_HOME=$Y", "deny"]])("looks at the name of %s, whose value is not known, before git commit", (variable, decision) => {
+        expect(answersOf(`${variable} git commit -m x`, nobodyOff)[2]).toBe(decision);
+      });
+      it.each(["OPENSSL_CONF", "GNUPGHOME"])("does not let an unknown value replace %s, which the shell was started with", name => {
+        const command = dialect === "bash" ? `${name}=$Y git commit -m x` : `$env:${name}=$Y; git commit -m x`;
+        const started = (environmentSnapshot: Record<string, string>) => answersOf(command, { ...nobodyOff, shellExecution: { runsSandboxed: false, environmentSnapshot } })[2];
+        expect(started({ [name]: "set" })).toBe("deny");
+        expect(started({})).toBe(dialect === "bash" ? "allow" : "deny");
+      });
+      it.each(["grep foo '**/.e*'", "grep foo 's*/.e*'", "grep -e foo '**/.e*'", "grep '**/.e*' -e foo", "grep -e -e '**/.e*'", "grep foo -- ':(glob)**/.e*'", "grep foo -- ':(glob)s*/.e*'", "grep foo -- ':(icase).E*'",
+        "grep foo -- ':(attr:x).'", "grep foo -- ':!**/a*'", "grep foo -- ':^s*/a*'", "-C sub grep foo ':/a*'", "--no-pager log -p -- '**/.e*'", "rev-list HEAD -- '**/.e*'", "stash list -p -- 's*/.e*'"])("does not take git %s, whose pattern has no written folder, as a known read", read => {
+        for (const [index, place] of places.entries()) expect(answersOf(`git ${read}`, place).slice(0, index % 2 === 0 ? 2 : 3), String(index)).not.toContain("allow");
+      });
+      it.each(["grep foo -- src", "grep foo '*.ts'", "grep foo 'src/*.ts'", "log -- '*.md'", "grep 'a.*/b' src", "grep -e 'a.*/b' -- src", "grep '.*'", "--no-pager log -- 'src/*.ts'", "rev-list HEAD -- '*.md'"])("answers git %s like git grep foo", read => {
+        for (const place of places) expect(answersOf(`git ${read}`, place)).toEqual(answersOf("git grep foo", place));
+      });
+      it.each(["show HEAD:a.txt", "grep foo -- ':!.env'", "grep foo -- ':(exclude).env'", "grep foo -- ':(glob)a.txt'"])("judges git %s by the file it names", read => {
+        expect(answersOf(`git ${read}`, {})).toEqual(dialect === "bash" ? ["allow", "allow", "allow"] : ["ask", "ask", "allow"]);
+      });
+    });
+
+    it("keeps the settings of another repository away from git without isolation and a person", async () => {
+      const plan = buildHostShellExecutionPlan({ platform: "win32", requestedSandbox: false, activeCapability: { kind: "none", confidence: "verified", platform: "win32", reason: "fixture unavailable" } });
+      await manager.ensureProjectRulesLoaded(dir);
+      manager.setMode("allow");
+      for (const dialect of ["bash", "powershell"] as const) {
+        const runs = (command: string) => projectCommand(command, { headless: true, shellExecution: { runsSandboxed: false }, hostShellExecutionPlan: plan }, dialect).decision;
+        if (dialect === "bash") for (const command of ["git grep foo", "git -C sub log", "git rev-list HEAD", "cd ../outside; git log"]) expect(runs(command), `${dialect} ${command}`).toBe("allow");
+        for (const command of ["git -C ../outside status", "git -C ../outside log", "git -C ../outside grep foo", "cd ../outside; git grep foo", "cd ../outside; git --no-pager log", "cd ../outside; git stash list"]) expect(runs(command), `${dialect} ${command}`).toBe("deny");
+      }
+    });
+
+    it("takes a git read of a repository with its own programs as a read only in the isolation", async () => {
+      const off = { shellExecution: { runsSandboxed: false }, hostShellExecutionPlan: buildHostShellExecutionPlan({ platform: "win32", requestedSandbox: false, activeCapability: { kind: "none", confidence: "verified", platform: "win32", reason: "fixture unavailable" } }) };
+      const settings = join(root, "outside", ".git");
+      for (const part of ["objects", "refs"]) mkdirSync(join(settings, part), { recursive: true });
+      writeFileSync(join(settings, "HEAD"), "ref: refs/heads/main\n");
+      await manager.ensureProjectRulesLoaded(dir);
+      // [shell, mode, isolated with a person, isolated without, not isolated with a person, not isolated without]
+      const table = [
+        ["bash", "strict", "allow", "allow", "ask", "deny"], ["bash", "auto", "allow", "allow", "ask", "deny"], ["bash", "allow", "allow", "allow", "allow", "deny"],
+        ["powershell", "strict", "ask", "deny", "ask", "deny"], ["powershell", "auto", "ask", "deny", "ask", "deny"], ["powershell", "allow", "allow", "allow", "allow", "deny"],
+      ] as const;
+      for (const config of ["[core]\n\tfsmonitor = tool\n", "[diff \"x\"]\n\ttextconv = tool\n", "[diff]\n\texternal = tool\n", "[filter \"x\"]\n\tclean = tool\n"]) {
+        writeFileSync(join(settings, "config"), config);
+        for (const [dialect, mode, ...answers] of table) for (const verb of ["status", "diff"]) {
+          manager.setMode(mode);
+          expect([{}, { headless: true }, off, { ...off, headless: true }].map(place => projectCommand(`git -C ../outside ${verb}`, place, dialect).decision), `${config} ${dialect} ${mode} ${verb}`).toEqual(answers);
+        }
+      }
+    });
+    it("answers a git read outside the project like cat of the same place, or stricter in PowerShell", () => {
+      const allowed: PermissionCheckContext = { start: COMMAND_LINE_ALLOW, headless: true };
+      const outside: PermissionCheckContext = { trustOrigin: "file-content", content: readFiles({ external: true }) };
+      const cells = [["allow", allowed], ["allow", { ...allowed, ...outside }], ["strict", { headless: true }], ["allow", { headless: true }]] as const;
+      const answers = (command: string, dialect: "bash" | "powershell") => cells.map(([mode, place]) => {
+        manager.setMode(mode);
+        return projectCommand(command, place, dialect).decision;
+      });
+      const expected = { bash: Array(4).fill("allow"), powershell: ["allow", "allow", "deny", "allow"] };
+      for (const dialect of ["bash", "powershell"] as const) {
+        expect(answers("cat ../outside/a.txt", dialect), dialect).toEqual(Array(4).fill("allow"));
+        for (const command of ["git -C ../outside status", "git grep foo ../outside", "cd ../outside; git grep foo", "cd ../outside; git log"]) expect(answers(command, dialect), `${dialect} ${command}`).toEqual(expected[dialect]);
+      }
+    });
+
+    it("follows a saved deny before it takes git as a read, also behind -C", () => {
+      manager.setRules(["Bash(git log *)", "PowerShell(git log *)"].map(pattern => withCurrentShellRuleVersion({ pattern, action: "deny" })));
+      for (const command of ["git log -1", "git -C ../outside log -1", "git --no-pager log -1"]) {
+        expect(projectCommand(command).decision, command).toBe("deny");
+        expect(projectCommand(command, {}, "powershell").decision, command).toBe("deny");
+      }
+    });
+
+    it("does not run a git read in PowerShell for nobody there or outside the isolation", () => {
+      for (const extra of [{ headless: true }, { start: COMMAND_LINE }, { trustOrigin: "file-content" }, { shellExecution: { runsSandboxed: false }, hostShellExecutionPlan: undefined }] satisfies PermissionCheckContext[]) {
+        expect(projectCommand("git status", extra, "powershell").decision, JSON.stringify(extra)).not.toBe("allow");
       }
     });
 
