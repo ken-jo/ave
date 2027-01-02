@@ -7,6 +7,8 @@ export const MCP_ACCESS_AVE_HOME = "mcp-access-ave-home";
 export const MCP_ACCESS_FOLDER_MISSING = "mcp-access-folder-missing";
 export const MCP_ISOLATED_EXIT = "mcp-isolated-exit";
 export const MCP_ISOLATION_REFUSED = "mcp-isolation-refused";
+/** Followed by the connection diagnostic of a package's server. */
+export const MCP_PACKAGE_START_FAILED = "mcp-package-start-failed";
 
 /** Remove only the explicitly supported leading code, preserving the localized detail. */
 export function stripMcpErrorCode(message: string): string {

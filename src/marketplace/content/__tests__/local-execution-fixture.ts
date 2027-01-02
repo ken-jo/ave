@@ -1,4 +1,5 @@
 import { existsSync } from "node:fs";
+import { wirePackageGenerations } from "../../../__tests__/support/package-generations.js";
 import { mkdtemp, mkdir, readFile, readdir, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -89,7 +90,7 @@ export function createLocalExecutionFixture(calls: LocalExecutionMockCalls) {
         deleteSecret: async (key) => { secrets.delete(key); },
       },
     );
-    runtime = new LocalExecution(manager, hooks, activity, () => workspace);
+    runtime = new LocalExecution(manager, hooks, wirePackageGenerations(manager, hooks), activity, () => workspace);
   }
 
   const generationRoot = () => join(home, "runtime", "local-generations");

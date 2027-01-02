@@ -1,4 +1,5 @@
 import { ipc } from "./mutation-admission-mocks.js";
+import { wirePackageGenerations } from "./package-generations.js";
 import { execFileSync } from "node:child_process";
 import { useConfigurationOwner as registerConfigurationOwner } from "./configuration-owner.js";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -92,7 +93,7 @@ export async function recoveryRuntime(
   settings: SettingsService, packageRoot: string, mcpManager = new McpManager(new McpGovernance(), new ToolRegistry(), fetch),
 ) {
   const deps = { settingsService: settings, mcpManager,
-    getMainWindow: () => null, pluginBundleLifecycle: { listRoutineTemplates: () => [] } } as unknown as IpcDeps;
+    getMainWindow: () => null, pluginBundleLifecycle: wirePackageGenerations(mcpManager) } as unknown as IpcDeps;
   const token = `t${"a".repeat(32)}`;
   const load = registerMarketplaceContentHandlers(deps, token, () => loadInstalledContent(deps, token, packageRoot));
   try {

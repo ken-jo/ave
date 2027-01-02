@@ -4583,7 +4583,9 @@ Until then the route is unproven and an extension start is the tree's
 질문† ask. Each holder reads `/` minus the read floor and writes only its
 own roots and private temp. A Settings-approved MCP holder can add its reviewed write folders and its own persistent HOME to those roots. Other holders use a staging HOME. A root of another live
 holder and an executable inside any writable root or authorized workspace
-are refused before anything starts. Offline holders get no network. A
+are refused before anything starts. Programs of one package share its data
+folder: an equal writable root is admitted, and so are the protected names
+inside it that every one of the holders keeps in place itself. Offline holders get no network. A
 networked holder reaches the network only through its own relay lease: a
 direct connect, another holder's proxy port and a reserved Tailnet port are
 refused. Holders cannot start programs through launchd or Launch Services,

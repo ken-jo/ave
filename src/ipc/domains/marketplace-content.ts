@@ -372,10 +372,12 @@ export async function loadInstalledContent(deps: IpcDeps, assetToken: string, ro
     import("../../marketplace/content/agent-plugin-mcp-runtime.js"),
     deps.scriptHookManager ? import("../../marketplace/content/agent-plugin-hook-runtime.js") : undefined,
   ]);
-  const mcpRuntime = new AgentPluginMcpRuntime(deps.mcpManager, {
+  const generations = deps.pluginBundleLifecycle;
+  if (!generations) throw new Error("installed content requires the extension generation lifecycle");
+  const mcpRuntime = new AgentPluginMcpRuntime(deps.mcpManager, generations, {
     onConnectionChanged: () => announceExtensionChange(deps, { change: "content" }),
   });
-  const hookRuntime = hooks && deps.scriptHookManager ? new hooks.AgentPluginHookRuntime(deps.scriptHookManager) : undefined;
+  const hookRuntime = hooks && deps.scriptHookManager ? new hooks.AgentPluginHookRuntime(deps.scriptHookManager, generations) : undefined;
   let service: InstalledContentService;
   const store = await ContentStore.open({
     root,

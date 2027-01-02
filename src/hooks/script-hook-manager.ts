@@ -72,8 +72,7 @@ export class ScriptHookManager {
   private matcherGuards: readonly HookRegistryEntry[] = [];
   private pluginRegistries = new Map<string, readonly HookRegistryEntry[]>();
   private generation = 0;
-  private generationAccess: PluginRuntimeGenerationAccess | undefined;
-  private readonly generationLeaseSources = new Map<string, (pluginId: string, activationId: string) => Promise<{ release(): void }>>();
+  private generationAccess: Pick<PluginRuntimeGenerationAccess, "acquireExact"> | undefined;
   private commandAuthorizer: HookCommandAuthorizer | undefined;
 
   setCommandAuthorizer(authorizer: HookCommandAuthorizer): void {
@@ -131,13 +130,8 @@ export class ScriptHookManager {
     return registry;
   }
 
-  setPluginGenerationAccess(access: PluginRuntimeGenerationAccess): void {
+  setPluginGenerationAccess(access: Pick<PluginRuntimeGenerationAccess, "acquireExact">): void {
     this.generationAccess = access;
-  }
-
-  registerGenerationLeaseSource(prefix: string, acquireExact: (pluginId: string, activationId: string) => Promise<{ release(): void }>): void {
-    if (!prefix || this.generationLeaseSources.has(prefix)) throw new Error("hook generation lease source is already registered or invalid");
-    this.generationLeaseSources.set(prefix, acquireExact);
   }
 
   // Legacy adapter for callers without config entries.
@@ -486,12 +480,9 @@ export class ScriptHookManager {
         const activationId = owner.activationId;
         const key = `${owner.pluginId}\0${activationId}`;
         if (acquiredOwnerKeys.has(key)) continue;
-        const source = [...this.generationLeaseSources.entries()]
-          .filter(([prefix]) => owner.pluginId.startsWith(prefix))
-          .sort(([a], [b]) => b.length - a.length)[0]?.[1];
-        const acquire = source ?? this.generationAccess?.acquireExact.bind(this.generationAccess);
-        if (!acquire) throw new Error(`plugin hook '${entry.id}' cannot run without generation leasing for '${owner.pluginId}' generation '${owner.generationId}'`);
-        leases.set(key, await acquire(owner.pluginId, activationId));
+        const access = this.generationAccess;
+        if (!access) throw new Error(`plugin hook '${entry.id}' cannot run without generation leasing for '${owner.pluginId}' generation '${owner.generationId}'`);
+        leases.set(key, await access.acquireExact(owner.pluginId, activationId));
         acquiredOwnerKeys.add(key);
       }
       return await operation([...entries]);

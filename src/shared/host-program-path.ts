@@ -13,6 +13,11 @@ export class HostProgramNotFoundError extends Error {
   }
 }
 
+/** Whether a start failed because its program is not there, also when an isolated start refused it for that. */
+export function isHostProgramNotFound(error: unknown): boolean {
+  return error instanceof HostProgramNotFoundError || (error instanceof Error && error.cause instanceof HostProgramNotFoundError);
+}
+
 function isFullyQualified(entry: string, platform: NodeJS.Platform): boolean {
   return platform === "win32"
     ? /^(?:[A-Za-z]:[\\/]|[\\/]{2}[^\\/]+[\\/][^\\/]+)/u.test(entry)
