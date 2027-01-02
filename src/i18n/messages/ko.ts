@@ -4023,7 +4023,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "homePrivacy.configurationPreservedTitle": "설정 복사본 보존됨",
   "homePrivacy.configurationPreserved": "{file}: 마이그레이션 후 루트 설정 파일이 변경되었습니다. 보존된 복사본: {path}",
   "homePrivacy.settingsUnreadableTitle": "권한 설정을 읽을 수 없음",
-  "homePrivacy.settingsUnreadable": "{path}: 읽기 제한 유지. 파일을 고쳐 주세요.",
+  "homePrivacy.settingsUnreadable": "읽기 제한 유지. 고칠 파일: {path}",
   "homePrivacy.configurationUntrustedTitle": "Ave 설정을 신뢰할 수 없습니다",
   "homePrivacy.configurationUntrusted": "설정 경계의 보호 상태를 확인할 수 없어 Ave를 중지했습니다.\n\n경로: {path}\n원인: {reason}\n\nhome 및 config 디렉터리의 소유권을 이 계정으로 복원하세요. home에서 다른 계정의 쓰기 및 삭제 권한을 제거하고 config에서는 다른 계정의 모든 접근 권한을 제거하세요. 이전 완료 마커가 없거나 손상되었다면 신뢰할 수 있는 백업에서 복원한 뒤 Ave를 다시 시작하세요.",
   "storageRecovery.deviceTitle": "기기 승인 기록 읽기 실패",

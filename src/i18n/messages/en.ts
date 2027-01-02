@@ -4021,7 +4021,7 @@ export const en = {
   "homePrivacy.configurationPreservedTitle": "Configuration copy preserved",
   "homePrivacy.configurationPreserved": "{file}: a root configuration file changed after migration. Review the copy at {path}.",
   "homePrivacy.settingsUnreadableTitle": "Permission settings unreadable",
-  "homePrivacy.settingsUnreadable": "{path}: read limits kept. Repair the file.",
+  "homePrivacy.settingsUnreadable": "Read limits kept. Repair {path}",
   "homePrivacy.configurationUntrustedTitle": "Ave cannot trust its configuration",
   "homePrivacy.configurationUntrusted": "Ave stopped because its configuration boundary could not be verified.\n\nPath: {path}\nCause: {reason}\n\nRestore this account's ownership of the home and config directories. Remove other accounts' write and delete access to the home and all access to config. Restore the migration marker from a trusted backup if it is missing or damaged, then restart Ave.",
   "storageRecovery.deviceTitle": "Device record unreadable",

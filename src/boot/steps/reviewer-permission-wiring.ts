@@ -22,6 +22,7 @@ import {
   manifestIntegrityState,
 } from "../../permissions/manifest-integrity.js";
 import { createLogger } from "../../lib/logger.js";
+import { registerShutdownHook } from "../../main/app-shutdown.js";
 import type { BootContext } from "../context.js";
 import { createRecentlyDeniedReplayResolver } from "../../permissions/reviewer/recently-denied-replay.js";
 import { errorMessage } from "../../shared/error-message.js";
@@ -146,29 +147,46 @@ export async function wireReviewerAndPermissions(ctx: BootContext): Promise<void
   let knownBlockReads = true;
   let settingsUnreadable = false;
   let retry: ReturnType<typeof setTimeout> | undefined;
+  let quitting = false;
+  const stopRetry = () => {
+    clearTimeout(retry);
+    retry = undefined;
+  };
+  registerShutdownHook("permission-settings-retry", () => {
+    quitting = true;
+    stopRetry();
+  });
   /** Wire again only once the file can be read: each rewire withdraws decisions in flight. */
   const retryWhenReadable = () => {
-    clearTimeout(retry);
-    retry = setTimeout(async () => {
+    stopRetry();
+    if (quitting) return;
+    const due = setTimeout(async () => {
+      let readable = false;
       try {
-        if ((await inspectReviewerSettings()).unreadable) retryWhenReadable();
-        else await rewireReviewerAgent();
+        readable = !(await inspectReviewerSettings()).unreadable;
       } catch (err) {
         log.warn({ err: errorMessage(err) }, "Permission settings could not be read again");
+      }
+      // A newer read or the quit came first: this one says nothing any more.
+      if (retry !== due) return;
+      if (!readable) return retryWhenReadable();
+      try {
+        await rewireReviewerAgent();
+      } catch (err) {
+        log.warn({ err: errorMessage(err) }, "Permission settings could not be applied again");
         retryWhenReadable();
       }
     }, SETTINGS_RETRY_MS);
-    retry.unref?.();
+    due.unref?.();
+    retry = due;
   };
-  const applyBlockReads = (read: boolean | undefined) => {
-    knownBlockReads = read ?? knownBlockReads;
-    permissionManager.setBlockReadsOutsideWorkingDirectories(knownBlockReads);
-    clearTimeout(retry);
-    if (read === undefined) {
+  const settingsRead = (readable: boolean) => {
+    stopRetry();
+    if (!readable) {
       if (!settingsUnreadable) void notifyPermissionSettingsUnreadable(permissionSettingsPath(), ctx);
       retryWhenReadable();
     }
-    settingsUnreadable = read === undefined;
+    settingsUnreadable = !readable;
   };
   const rewireReviewerAgentNow = async (): Promise<void> => {
     const reconfiguration = permissionManager.beginReviewerReconfiguration();
@@ -181,11 +199,13 @@ export async function wireReviewerAndPermissions(ctx: BootContext): Promise<void
         installedProviderPresets: settingsService.get("marketplace").installedProviderPresets ?? [],
       }),
     ).catch((err: unknown) => {
-      // The place of the file could not be trusted just now.
-      applyBlockReads(undefined);
+      // The place of the file could not be trusted just now: the limit set above stays on.
+      settingsRead(false);
       throw err;
     });
-    applyBlockReads(judgeSettings.blockReads);
+    knownBlockReads = judgeSettings.blockReads ?? knownBlockReads;
+    permissionManager.setBlockReadsOutsideWorkingDirectories(knownBlockReads);
+    settingsRead(judgeSettings.blockReads !== undefined);
     for (const issue of judgeSettings.issues) {
       log.warn({ issue }, "Permission judge configuration warning");
     }

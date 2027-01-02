@@ -207,12 +207,19 @@ describe("judge configured provider wiring", () => {
         ...actual,
         permissionSettingsPath: () => settingsPath,
         inspectReviewerSettings: async (_path: string | undefined, catalog: Parameters<typeof actual.inspectReviewerSettings>[1]) => {
+          reads++;
+          await held;
           if (untrusted) throw new Error("untrusted");
-          return actual.inspectReviewerSettings(settingsPath, catalog);
+          const read = actual.inspectReviewerSettings(settingsPath, catalog);
+          lastRead = read;
+          return read;
         },
       };
     });
     let untrusted = false;
+    let reads = 0;
+    let held: Promise<void> | undefined;
+    let lastRead: Promise<unknown> | undefined;
     const start = async () => {
       const { wireReviewerAndPermissions } = await import("../reviewer-permission-wiring.js");
       const permissionManager = new PermissionManager(join(directory, "permissions.json"));
@@ -250,7 +257,7 @@ describe("judge configured provider wiring", () => {
       await missing.rewire();
       untrusted = true;
       await expect(missing.rewire()).rejects.toThrow("untrusted");
-      expect(missing.limited()).toBe(false);
+      expect(missing.limited()).toBe(true);
       await vi.waitFor(() => expect(missing.deliver).toHaveBeenCalledTimes(2));
       untrusted = false;
       await vi.advanceTimersByTimeAsync(30_000);
@@ -266,6 +273,24 @@ describe("judge configured provider wiring", () => {
       write(false);
       await vi.advanceTimersByTimeAsync(30_000);
       await vi.waitFor(() => expect(unknown.limited()).toBe(false));
+
+      const { runShutdownHooks } = await import("../../../main/app-shutdown.js");
+      writeFileSync(settingsPath, "{");
+      await unknown.rewire();
+      let release = () => {};
+      held = new Promise((done) => { release = done; });
+      reads = 0;
+      await vi.advanceTimersByTimeAsync(30_000);
+      const due = reads;
+      expect(due).toBeGreaterThan(0);
+      runShutdownHooks();
+      lastRead = undefined;
+      release();
+      held = undefined;
+      await vi.waitFor(() => expect(lastRead).toBeDefined());
+      await lastRead;
+      await vi.advanceTimersByTimeAsync(90_000);
+      expect(reads).toBe(due);
     } finally {
       vi.useRealTimers();
       vi.doUnmock("../reviewer-wiring.js");
