@@ -10,7 +10,7 @@ import * as windows from "../../main/windows-paths/query-core.js";
 import { setFixtureOwner } from "../../__tests__/support/fixture-owner.js";
 import { createCodeCheckpointEdit, createCodeCheckpointTurn } from "../../__tests__/support/code-checkpoint-turn.js";
 import * as undo from "../code-checkpoints.js";
-import { bindWindowsCheckpointRetirement, bindWindowsMetadataWrite, bindWindowsSessionDeletion, bindWindowsSessionWrite, restoreSessionInputOwner, setAveHomeConfigurationOwner } from "../../shared/ave-home-configuration-access.js";
+import { bindWindowsCheckpointRetirement, bindWindowsMetadataWrite, bindWindowsSessionDeletion, bindWindowsSessionWrite, restoreSessionInputOwner, sessionTurnOwnerPaused, setAveHomeConfigurationOwner } from "../../shared/ave-home-configuration-access.js";
 import { _resetAveHomePrivacyForTest, ensureAveHomePrivate, getWindowsConfigurationWriteSeal, requireAveHomeEffectSeal, setAveHomePrivacyAtBoot } from "../../shared/ave-home.js";
 import { sleep } from "../../shared/abortable-deadline.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -251,6 +251,16 @@ describe("SessionRepository", () => {
       vi.unstubAllEnvs();
     });
 
+    it.runIf(process.platform === "win32")("offers keyboard recovery only for a paused profile with a retained reader", () => {
+      vi.spyOn(core, "ownsProfile", "get").mockReturnValue(false);
+      const paused = vi.spyOn(core, "canResumeOnInput", "get").mockReturnValue(false);
+      expect(sessionTurnOwnerPaused()).toBe(false);
+      paused.mockReturnValue(true);
+      expect(sessionTurnOwnerPaused()).toBe(true);
+      setAveHomeConfigurationOwner({ hasSingleInstanceLock: () => false, hasProfileReader: () => false });
+      expect(sessionTurnOwnerPaused()).toBe(false);
+    });
+
     it.runIf(process.platform === "win32")("binds a turn to the confirmed profile and the exact host that admitted it", () => {
       const firstOwner = new AbortController();
       const replacement = new AbortController();
@@ -280,7 +290,7 @@ describe("SessionRepository", () => {
       const epoch = vi.spyOn(core, "profileEpoch", "get").mockReturnValue(1);
       const next = new AbortController();
       vi.spyOn(core, "profileSignal", "get").mockReturnValue(next.signal);
-      vi.spyOn(core, "profileRestored").mockImplementation(async () => {
+      vi.spyOn(core, "recoverForInput").mockImplementation(async () => {
         if (outcome === "refused") return false;
         if (outcome === "replaced") setAveHomeConfigurationOwner({ ...host });
         if (outcome !== "unchanged") epoch.mockReturnValue(2);
@@ -288,10 +298,10 @@ describe("SessionRepository", () => {
         return true;
       });
       if (outcome !== "recovered") {
-        await expect(restoreSessionInputOwner()).rejects.toThrow();
+        await expect(restoreSessionInputOwner(() => {})).rejects.toThrow();
         return;
       }
-      const signal = await restoreSessionInputOwner();
+      const signal = await restoreSessionInputOwner(() => {});
       expect(signal.aborted).toBe(false);
       next.abort();
       expect(signal.aborted).toBe(true);

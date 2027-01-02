@@ -1,4 +1,5 @@
 import { TAILNET_PAGE_BASE_STYLE } from "./tailnet-page-colours.js";
+import { sessionTurnOwnerPaused } from "../shared/ave-home-configuration-access.js";
 import { reserveTailnetListenerPort } from "../shared/tailnet-listener-port.js";
 import { MAX_FREE_TEXT_LENGTH } from "../shared/ask-user-question-limits.js";
 import { assertTailnetListenerPortAllowed } from "../permissions/tailnet-listener-policy.js";
@@ -249,6 +250,7 @@ type ControllerSubmitResult =
   | "queue-full"
   | "command-outcome-unknown"
   | "receipt-unavailable"
+  | "session-owner-paused"
   | "idempotency-capacity-reached"
   | "attachment-unavailable"
   | "turn-not-found";
@@ -1487,8 +1489,9 @@ async function routeTailnetWebCommand(
     case "idempotency-capacity-reached":
       sendTailnetWebJson(res, web, 503, { ok: false, error: "idempotency-capacity-reached" });
       return;
+    case "session-owner-paused":
     case "receipt-unavailable":
-      sendTailnetWebJson(res, web, 503, { ok: false, error: "receipt-unavailable" });
+      sendTailnetWebJson(res, web, 503, { ok: false, error: submitted });
       return;
     case "attachment-unavailable":
       sendTailnetWebJson(res, web, 409, { ok: false, error: "attachment-unavailable" });
@@ -2392,8 +2395,9 @@ async function routeControllerCommand(
     case "idempotency-capacity-reached":
       sendJson(res, 503, { ok: false, error: "idempotency-capacity-reached" });
       return;
+    case "session-owner-paused":
     case "receipt-unavailable":
-      sendJson(res, 503, { ok: false, error: "receipt-unavailable" });
+      sendJson(res, 503, { ok: false, error: submitted });
       return;
     case "attachment-unavailable":
       sendJson(res, 409, { ok: false, error: "attachment-unavailable" });
@@ -3124,7 +3128,8 @@ function createTailnetControllerBroker(
         if (started) return accept();
         if (image !== undefined) attachmentStore.release(image);
         if (!await releaseReceipt(keyDigest)) return "command-outcome-unknown";
-        return isPairedShareCurrent(pairedShare) ? "receipt-unavailable" : "authority-revoked";
+        if (!isPairedShareCurrent(pairedShare)) return "authority-revoked";
+        return sessionTurnOwnerPaused() ? "session-owner-paused" : "receipt-unavailable";
       }, () => {
         outcomeUnknownKeys.add(keyDigest);
         return "command-outcome-unknown" as const;

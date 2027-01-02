@@ -377,7 +377,11 @@ async function runTurnInSpan(
       if (turnSignal.aborted && (routeResult.route === "command" || sessions?.turnOwnerSignal)) {
         return interruptedBeforeRun();
       }
-      const admission = !turnSignal.aborted && sessions?.beginOwnedTurn?.(effectiveSessionId);
+      const admission = !turnSignal.aborted && sessions?.beginOwnedTurn?.(
+        effectiveSessionId,
+        // Turn finalization detaches the parent before we return the ticket.
+        abortSignal ? AbortSignal.any([turnSignal, abortSignal]) : turnSignal,
+      );
       if (admission) {
         // An in-flight claim can still succeed after Stop. Collect the ticket
         // so the outer finally releases it before the next turn starts.

@@ -695,7 +695,7 @@ export class McpClient {
     } catch (cause) {
       const err = describeStartFailure(cause);
       this.state.status = "error";
-      this.state.lastError = mcpStartFailureText(err);
+      this.state.lastError = mcpStartFailureText(err, [this.config.transport === "stdio" ? this.config.pluginDataDir : undefined, this.stdioAccess?.folders?.data]);
       // Manager-owned starts retire through the same slot as Stop, even before publication.
       if (!this.lifecycle?.onClose) {
         this.clearDiscoveredSurfaces();
@@ -2009,6 +2009,7 @@ class StdioTransport implements McpTransport {
       USERPROFILE: process.env.USERPROFILE,
       APPDATA: process.env.APPDATA,
       LANG: process.env.LANG,
+      LC_CTYPE: process.env.LC_CTYPE,
     }, holderEnv);
     const cwd = this.config.cwd ?? this.config.sandboxRoot;
     if (this.config.sandboxEnabled !== undefined) {

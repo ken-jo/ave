@@ -1121,15 +1121,15 @@ export interface TranscriptReplacement {
 }
 
 interface SessionTurnOwner {
-  begin(home: string, sessionId: string): Promise<() => Promise<void>> | undefined;
+  begin(home: string, sessionId: string, stop?: AbortSignal): Promise<() => Promise<void>> | undefined;
   signal(): AbortSignal | undefined;
 }
 
 export class SessionRepository {
   private readonly turnOwner?: SessionTurnOwner;
   /** Hold the service ticket until the turn settles, including publication. */
-  beginOwnedTurn(sessionId: string): Promise<() => Promise<void>> | undefined {
-    return this.turnOwner?.begin(this.aveDir, sessionId);
+  beginOwnedTurn(sessionId: string, stop?: AbortSignal): Promise<() => Promise<void>> | undefined {
+    return this.turnOwner?.begin(this.aveDir, sessionId, stop);
   }
 
   private readonly sessionNamespace: ReturnType<typeof openFeatureNamespace>;

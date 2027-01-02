@@ -23,7 +23,8 @@ export async function notifyHomeConfigurationPreserved(
     await deliverNotice(ctx.notificationService, {
       kind: "system",
       title: t("homePrivacy.configurationPreservedTitle"),
-      body: t("homePrivacy.configurationPreserved", { file: basename(path), path }),
+      body: t("homePrivacy.configurationPreserved", { file: basename(path) }),
+      file: path,
       bypassFocusGate: true,
     });
   }

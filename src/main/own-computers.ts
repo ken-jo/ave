@@ -68,6 +68,8 @@ export interface OwnComputers {
   connect(line: string): Promise<NgrokConnectResult>;
   /** Either way and either direction: ids are unique across all lists. */
   cut(id: string): Promise<boolean>;
+  /** The person switched sharing over Tailscale on, or off when nothing is given. */
+  followSharing(authorizer: TailnetPairedSharingRuntime["authorizer"] | undefined): Promise<void>;
   /** Ave is quitting: no further job starts, and none is asked about. */
   close(): void;
   subscribe(listener: () => void): () => void;
@@ -95,13 +97,14 @@ function createTailscaleSide({ authorizer, records, secrets, permitted, environm
     const login = authorizer.currentOwnerLogin();
     return login === null ? null : authorizer.actorIdFor(login);
   };
+  const stops: (() => void)[] = [];
   const receiver = createOwnComputerReceiver({
     records,
     computers: readOwnComputers,
     ownerActorId,
   });
   const sender = createOwnComputerSender({ records, computers: readOwnComputers, secrets, send: sendToOwnComputer });
-  authorizer.subscribe(receiver.prune);
+  stops.push(authorizer.subscribe(receiver.prune));
   const ownAddress = createOwnComputerAddress(readOwnComputers);
   void ownAddress.read();
   const admission = createRemoteEnvironmentAdmission({
@@ -111,9 +114,9 @@ function createTailscaleSide({ authorizer, records, secrets, permitted, environm
       return ownerActorId();
     },
   });
-  records.subscribe(admission.refresh);
+  stops.push(records.subscribe(admission.refresh));
   const views = createViews(sender);
-  records.subscribe(() => views.keep(records.current().outgoing.map(({ id }) => id)));
+  stops.push(records.subscribe(() => views.keep(records.current().outgoing.map(({ id }) => id))));
   const remoteEnvironment: RemoteEnvironmentIngress = {
     admission, origin: ownAddress.known, answer: environments.answer,
     async ticket(id) {
@@ -127,6 +130,13 @@ function createTailscaleSide({ authorizer, records, secrets, permitted, environm
     views,
     way: createTailscaleWay({ access: sender.access, address: ownAddress.known, permitted }),
     remoteEnvironment,
+    /** Ends what is open now. The pairings stay and count again at the next start. */
+    end() {
+      for (const stop of stops) stop();
+      sender.cancel();
+      admission.close();
+      views.keep([]);
+    },
     async read() {
       await authorizer.probeOwnerIdentity();
       receiver.prune();
@@ -167,7 +177,7 @@ export async function createOwnComputers({ authorizer, encryption, jobRunner, ke
   const changed = () => { for (const listener of [...listeners]) listener(); };
   records.subscribe(changed);
   environments.subscribe(changed);
-  const tailscale = authorizer && createTailscaleSide({ authorizer, records, secrets: await secrets(), permitted: (id) => work.peer(id), environments, createViews });
+  let tailscale: ReturnType<typeof createTailscaleSide> | undefined;
   const work: WorkPermissions = await openWorkPermissions({
     connectedName: ({ computerId }) => tailscale?.receiver.pairedName(computerId) ?? null,
     folderPaths: () => registeredWorkspaceRoots().filter(({ isDefault }) => !isDefault).map(({ path }) => path),
@@ -200,7 +210,6 @@ export async function createOwnComputers({ authorizer, encryption, jobRunner, ke
   // Over the tunnel the pairing is the permission, so giving one up ends both.
   tunnel?.way.receive(createOwnComputerJobAgent(jobs, tunnel.way.address, async (id) => tunnel.cut(id)));
   work.subscribe(changed);
-  tailscale?.way.receive(createOwnComputerJobAgent(jobs, tailscale.way.address, work.end));
   const overTunnel = (id: string) => tunnel?.state().outgoing.find((computer) => computer.id === id);
   // The id names the way. No answer there is never followed by a try over the other one.
   const client = createOwnComputerJobClient({
@@ -226,23 +235,34 @@ export async function createOwnComputers({ authorizer, encryption, jobRunner, ke
   records.subscribe(given.refresh);
   tunnelSource?.subscribe(given.refresh);
   given.refresh();
-  if (tailscale) {
-    // While sharing is off nothing is connected, and that takes no permission away: it counts again once sharing is on.
-    records.subscribe(work.refresh);
-    work.refresh();
-  }
-  jobs.refresh();
+  // While sharing is off nothing is connected, and that takes no permission away: it counts again once sharing is on.
+  records.subscribe(() => { if (tailscale) work.refresh(); });
+  const followSharing = async (sharing: OwnComputersOptions["authorizer"]): Promise<void> => {
+    const ended = tailscale;
+    tailscale = undefined;
+    ended?.end();
+    if (sharing) {
+      const side = createTailscaleSide({ authorizer: sharing, records, secrets: await secrets(), permitted: (id) => work.peer(id), environments, createViews });
+      side.way.receive(createOwnComputerJobAgent(jobs, side.way.address, work.end));
+      tailscale = side;
+      work.refresh();
+    }
+    jobs.refresh();
+    changed();
+  };
+  await followSharing(authorizer);
 
   return {
-    receiver: tailscale?.receiver,
+    followSharing,
+    get receiver() { return tailscale?.receiver; },
     tunnel,
     work,
-    answerJobs: tailscale?.way.answer,
+    get answerJobs() { return tailscale?.way.answer; },
     given,
     stopJob: async (id) => await jobs.stop(id, "here") !== "unknown",
     undoJob: jobs.undo,
-    views: tailscale?.views,
-    remoteEnvironment: tailscale?.remoteEnvironment,
+    get views() { return tailscale?.views; },
+    get remoteEnvironment() { return tailscale?.remoteEnvironment; },
     async snapshot() {
       const paired = await tailscale?.read() ?? NO_TAILSCALE;
       const overNgrok = tunnel?.state();

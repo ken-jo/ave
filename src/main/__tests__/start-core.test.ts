@@ -39,18 +39,19 @@ it("owns the stops before any listener starts and gives both listeners one timel
 
     await core.startLocalApi();
     // A host whose pairing setup failed passes null, which must reach the listener instead of the "build your own" default.
-    await core.startTailnetSurface({ tailnetPairedSharingRuntime: null });
+    const connections = () => ({ tailnetPairedSharingRuntime: null });
+    await core.startTailnetSurface({ connections });
     const { conversationSurfaceRuntime, conversationCommandPort } = core;
     const shared = { conversationSurfaceRuntime, conversationCommandPort };
     expect(transports.maybeStartLocalApiServer).toHaveBeenCalledExactlyOnceWith(expect.objectContaining(shared));
     // Without them the local API cannot change settings or plugins, which is the limit of `--serve`.
     for (const key of ["settings", "mutations"]) expect(transports.maybeStartLocalApiServer.mock.lastCall?.[0]).not.toHaveProperty(key);
     expect(transports.maybeStartTailnetObserverServer).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({ ...shared, tailnetPairedSharingRuntime: null }),
+      expect.objectContaining({ ...shared, connections }),
     );
 
     await core.startTailnetSurface();
-    expect(transports.maybeStartTailnetObserverServer.mock.lastCall?.[0]).not.toHaveProperty("tailnetPairedSharingRuntime");
+    expect(transports.maybeStartTailnetObserverServer.mock.lastCall?.[0]).not.toHaveProperty("connections");
   } finally {
     core.conversationSurfaceRuntime.sharedProjection.stop();
   }
