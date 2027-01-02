@@ -1,10 +1,11 @@
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { settingsFilePath } from "../../data/settings-file-path.js";
 import { settingsWereRead, unreadSettingsPath, whenSettingsRead } from "../../data/settings-read-state.js";
+import { MAIN_LAYOUT_VERSION, type MainLayoutSnapshot } from "../../shared/main-layout.js";
 import { createWebSearchTool } from "../../tools/web-search.js";
 import { openSettings, retryUnreadSettings } from "../open-settings.js";
 import { holdUntilSettingsAreRead } from "../steps/network-fetch-setup.js";
@@ -105,5 +106,47 @@ describe("settings file held by another program at the start", () => {
     await expect(providerFetch("vendor")("https://model.example")).resolves.toBeInstanceOf(Response);
     await settings.patch({ features: { onboardingCompleted: true } });
     expect(settings.get("features")).toMatchObject({ suggestedRepliesEnabled: false, onboardingCompleted: true });
+  });
+
+  it("keeps what the window read at the start and would write back from defaults", async () => {
+    const pane = (id: string): MainLayoutSnapshot => ({
+      version: MAIN_LAYOUT_VERSION, tree: { kind: "leaf", chatGroupId: id }, focusedId: id, surfaces: {}, panelOpenIds: [], thumbnailOpenIds: [],
+      panels: {}, sideTabs: {}, openSurfaces: [],
+    });
+    const stored = {
+      mainLayout: pane("group-3"), pinnedProjectRoots: ["/ave/kept"], recentProjectRoots: ["/ave/kept"], expandedProjectRoots: ["/ave/kept"],
+    };
+    writeFileSync(reads.path, JSON.stringify({ system: stored }));
+    reads.failures = 1000;
+    const settings = await open();
+    reads.failures = 0;
+    expect(await settings.readAgain(() => false)).toBe(true);
+
+    await settings.patch({ system: {
+      ...settings.get("system"), mainLayout: pane("main"), pinnedProjectRoots: [], recentProjectRoots: [], expandedProjectRoots: [],
+      launchMinimized: true,
+    } });
+    const saved = JSON.parse(readFileSync(reads.path, "utf8")).system;
+    expect(saved).toMatchObject({ ...stored, launchMinimized: true });
+    expect((await open()).loadedMainLayout()).toMatchObject({ kind: "read", layout: stored.mainLayout });
+  });
+
+  it("stays held while the file is missing and reads it once it is back", async () => {
+    const content = readFileSync(reads.path);
+    reads.failures = 1000;
+    const settings = await open();
+    reads.failures = 0;
+    rmSync(reads.path);
+    expect(await settings.readAgain(() => false)).toBe(false);
+    await expect(settings.patch({ features: { onboardingCompleted: true } })).rejects.toThrow();
+    expect(existsSync(reads.path)).toBe(false);
+
+    // Replaced between the question and the load.
+    writeFileSync(reads.path, content);
+    Object.assign(reads, { code: "ENOENT", failures: 1 });
+    await expect(settings.readAgain(() => false)).rejects.toThrow();
+    await expect(settings.patch({ features: { onboardingCompleted: true } })).rejects.toThrow();
+    expect(await settings.readAgain(() => false)).toBe(true);
+    expect(settings.get("features")?.suggestedRepliesEnabled).toBe(false);
   });
 });

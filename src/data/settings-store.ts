@@ -952,6 +952,12 @@ export type LoadedMainLayout =
   | { readonly kind: "read"; readonly layout: MainLayoutSnapshot | undefined }
   | { readonly kind: "unknown"; readonly reason: "no-file" | "unreadable" | "layout-refused" };
 
+/** The window reads these once at its start and writes them back whole, so after an unread start that would replace the stored ones. */
+const KEPT_AFTER_UNREAD_START = [
+  "mainLayout", "pinnedProjectRoots", "archivedProjectRoots", "projectLabels", "recentProjectRoots", "lastViewByProject",
+  "homeSeenAtByProject", "expandedProjectRoots",
+] as const satisfies readonly (keyof SystemSettings)[];
+
 /** What a read settings file holds of the layout: the stored system block and layout against what normalization kept of them. */
 function mainLayoutAsStored(holdsSettings: boolean, storedSystem: unknown, normalized: MainLayoutSnapshot | undefined): LoadedMainLayout {
   if (!holdsSettings) return { kind: "unknown", reason: "unreadable" };
@@ -1079,6 +1085,8 @@ export class SettingsService {
   private saved!: AppSettings;
   /** What the load found of the window layout on disk; later writes do not change it. */
   private mainLayoutAsLoaded!: LoadedMainLayout;
+  /** The start could not read the file, so the window holds defaults of {@link KEPT_AFTER_UNREAD_START} until the restart. */
+  private startUnread = false;
   /** Writes whose change is in memory but not yet on disk (see `commit`). */
   private unsaved: Array<{
     resolve: () => void;
@@ -1162,9 +1170,9 @@ export class SettingsService {
   /** Loads a file that could not be read, once it can be, and tells the observers what changed. False while it still cannot be read. */
   async readAgain(stopped: () => boolean): Promise<boolean> {
     if (this.readFailure === undefined) return true;
+    this.startUnread = true;
     // Asks without blocking; the load itself runs once.
-    try { await readFile(this.settingsPath); }
-    catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") return false; }
+    try { await readFile(this.settingsPath); } catch { return false; }
     if (stopped()) return false;
     const { readFailure, settings: before } = this;
     this.readFailure = undefined;
@@ -1501,6 +1509,11 @@ export class SettingsService {
     partial: Parameters<SettingsService["patch"]>[0],
     { admission, notifyLlmListeners = false, validateMarketplaceContent }: NonNullable<Parameters<SettingsService["patch"]>[1]>,
   ): Promise<AppSettings> {
+    if (this.startUnread && partial.system) {
+      const system = { ...partial.system };
+      for (const key of KEPT_AFTER_UNREAD_START) delete system[key];
+      partial = { ...partial, system };
+    }
     const featurePatch = partial.features;
     if (featurePatch) {
       for (const key of WORKTREE_SEED_FIELDS) {
@@ -2329,6 +2342,8 @@ export class SettingsService {
       && (retained || this.contentRepair.size > 0 || this.recoveryRecord === undefined);
     let recoveryDirectory: BigIntStats | undefined;
     const missing = () => {
+      // Another program is replacing the file; defaults are for a start that found none.
+      if (this.startUnread) throw new Error("The settings file is missing while it is read again.");
       const defaults = structuredClone(DEFAULT_SETTINGS);
       defaults.appearance.language = normalizeLocale(systemLocale);
       defaults.appliedMigrations = [...KNOWN_MIGRATIONS];
