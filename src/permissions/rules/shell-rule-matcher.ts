@@ -341,12 +341,12 @@ export type ShellRuleEvaluation = {
 );
 
 /** The commands that the line hands on, in shell text or behind a carrier such as `npx`, as the judgement of project work reads them.
- * For deny rules only (owner decision 2026-12-25); ask and allow rules judge the command as written. */
+ * For deny and ask rules (owner decision 2027-01-02); allow rules judge the command as written. */
 function handedOnCommands(program: ShellStatement): readonly ShellRuleCommand[] {
   return readCommandLineText(program).carried.map((argv) => ({ argv, rawWords: argv, raw: argv.join(" "), allowBlockers: [] }));
 }
 
-/** The commands with the values that the line itself gives its variables: `X=rm; $X a`. A value from elsewhere stays unknown. For deny rules only. */
+/** The commands with the values that the line itself gives its variables: `X=rm; $X a`. A value from elsewhere stays unknown. For deny and ask rules. */
 function withLineValues({ command, analysis, facts }: ParsedShellCommand): readonly ShellRuleCommand[] {
   const known = facts.get("line-values") as readonly ShellRuleCommand[] | undefined;
   if (known) return known;
@@ -367,7 +367,7 @@ function withLineValues({ command, analysis, facts }: ParsedShellCommand): reado
   return found;
 }
 
-/** These commands and those in the fixed text they give a nested shell. For deny rules only (owner decision 2026-12-25); ask and allow rules judge the command as written. */
+/** These commands and those in the fixed text they give a nested shell. For deny and ask rules (owner decision 2027-01-02); allow rules judge the command as written. */
 function withNestedShellText(commands: readonly ShellRuleCommand[]): readonly ShellRuleCommand[] {
   return commands.flatMap((command) => {
     const argv = command.argv.slice(wrapperPrefixLength(command.argv));
@@ -415,9 +415,10 @@ export function evaluateShellRules(input: ShellCommandInput, rules: ShellRuleSet
       });
     });
     const analysisComplete = shape.ok && shape.hidden.length === 0;
-    const deny = rules.deny.length > 0 ? matching(rules.deny, [...withNestedShellText([...visible, ...withLineValues(parsed)]), ...(parsed.analysis.ok ? handedOnCommands(parsed.analysis.program) : [])]) : undefined;
+    const started = [...withNestedShellText([...visible, ...withLineValues(parsed)]), ...(parsed.analysis.ok ? handedOnCommands(parsed.analysis.program) : [])];
+    const deny = matching(rules.deny, started);
     if (deny) return { decision: "deny", analysisComplete, pattern: deny.pattern, reason: `deny rule ${deny.pattern}` };
-    const ask = matching(rules.ask, visible);
+    const ask = matching(rules.ask, started);
     if (ask) return { decision: "ask", analysisComplete, askMatch: ask.pattern, reason: `ask rule ${ask.pattern}` };
     if (!analysisComplete) {
       return {

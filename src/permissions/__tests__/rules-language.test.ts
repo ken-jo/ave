@@ -661,10 +661,10 @@ describe("the fixed text given to a nested shell (owner decision 2026-12-25)", (
     expect(carried.some((argv) => argv[0] === "rm")).toBe(true);
   });
 
-  it("gives ask and allow rules nothing", () => {
+  it("meets ask rules with the same commands as deny rules, and gives allow rules nothing", () => {
     for (const command of ["bash -c 'npm test'", "sh -c 'npm test'", "bash -c 'npm test && echo x'", "npm test; bash -c 'npm test'", "sh <<'EOF'\nnpm test\nEOF"]) {
       for (const deny of [[], ["Bash(rm *)"]]) expect(evaluateShellRules(command, rules({ allow: ["Bash(npm test)", "Bash(npm *)", "Bash(echo *)"], deny })).decision, command).toBeNull();
     }
-    for (const command of written.slice(0, 5)) expect(evaluateShellRules(command, rules({ ask: ["Bash(rm *)"] })).decision, command).toBeNull();
+    for (const command of written) expect([command, evaluateShellRules(command, rules({ ask: ["Bash(rm *)"] })).decision]).toEqual([command, evaluateShellRules(command, rules({ deny: ["Bash(rm *)"] })).decision === "deny" ? "ask" : null]);
   });
 });

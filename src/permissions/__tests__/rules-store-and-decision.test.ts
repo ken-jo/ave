@@ -270,10 +270,17 @@ describe("decision path", () => {
     pm.setMode("allow");
     expect(pm.checkDetailed("bash", "builtin", "shell", null, ctx("git log origin/main"))).toMatchObject({ decision: "ask", reasonCode: "rule-ask" });
     expect(pm.checkDetailed("bash", "builtin", "shell", null, ctx("sudo git log --all x"))).toMatchObject({ decision: "deny" });
-    // Owner decision 2026-12-25: a deny rule also judges the fixed text given to a nested shell. An ask rule judges the command as written.
+    // Owner decision 2027-01-02: deny and ask rules also judge the text given to a nested shell.
     expect(pm.checkDetailed("bash", "builtin", "shell", null, ctx("bash -c 'git log --all x'"))).toMatchObject({ decision: "deny" });
     expect(pm.checkDetailed("bash", "builtin", "shell", null, ctx("bash -c 'git log -3'"))).toMatchObject({ decision: "allow", reasonCode: "allow-mode" });
-    expect(pm.checkDetailed("bash", "builtin", "shell", null, ctx("bash -c 'git log origin/main'"))).toMatchObject({ decision: "allow", reasonCode: "allow-mode" });
+    expect(pm.checkDetailed("bash", "builtin", "shell", null, ctx("bash -c 'git log origin/main'"))).toMatchObject({ decision: "ask", reasonCode: "rule-ask" });
+    for (const command of ["X=git; $X log origin/main", "timeout 5 git log origin/main", "watch 'git log origin/main'", "npx -c 'git log origin/main'"]) {
+      expect(pm.checkDetailed("bash", "builtin", "shell", null, ctx(command)), command).toMatchObject({ decision: "ask", reasonCode: "rule-ask" });
+      const alone = ["git log origin/main", command].map((line) => pm.checkDetailed("bash", "builtin", "shell", null, { ...ctx(line), approvalSurface: "unavailable" }));
+      expect(alone.map(({ decision }) => decision), command).toEqual(["deny", "deny"]);
+    }
+    // Words that are only text start nothing.
+    for (const command of ["echo 'git log origin/main'", "git commit -m 'git log origin/main'"]) expect(pm.checkDetailed("bash", "builtin", "shell", null, ctx(command)).reasonCode, command).not.toBe("rule-ask");
   });
 
   it("project rules live in Ave home, keyed by the canonical project root, and never in the repo", async () => {
