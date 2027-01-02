@@ -2,17 +2,17 @@ import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, realpathSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { beforeAll, afterAll, describe, expect, it, vi } from "vitest";
-import { configureHostResources } from "../../main/host-resources.js";
+import { afterAll, describe, expect, it, vi } from "vitest";
+import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import type { ActivePluginGeneration } from "../../plugins/plugin-generation-coordinator.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { setHookTrustListener, type HookTrustEvent } from "../hook-discovery.js";
 import { ScriptHookManager } from "../script-hook-manager.js";
 import { filterRegistryByEventAndTool } from "../hook-registry.js";
-import { PluginHookTrustStore, preparePluginHookGeneration as prepareWithDigests } from "../plugin-hook-projection.js";
+import { pluginHookRuns, PluginHookTrustStore, preparePluginHookGeneration as prepareWithDigests } from "../plugin-hook-projection.js";
 
 // Windows path admission pins through the shipped path-kind helper; boot configures its resources first.
-beforeAll(() => configureHostResources({ resourcePath: join(process.cwd(), "resources"), isPackaged: false }));
+withSourceHostResources();
 
 // Prepare with an approval digest per hook that follows its fingerprint, as `extensionComponentDigests` gives for changed bytes.
 function preparePluginHookGeneration(generation: ActivePluginGeneration, root: string, dataDir: string) {
@@ -186,6 +186,15 @@ describe("plugin-owned Hook projections", () => {
     expect(trust.isApproved(restored)).toBe(true);
   });
 
+  it("shows a file of the extension by its name inside the extension", () => {
+    const [projection] = preparePluginHookGeneration(generation("1.0.0", "r1"), payloadRoot, join(payloadRoot, "data"));
+    const [run] = pluginHookRuns(projection);
+    expect(run.event).toBe("pre");
+    expect(run.runs.split(" ")).toContain("hooks/policy.mjs");
+    expect(run.runs).not.toContain(realpathSync(payloadRoot));
+    expect(run.runs).not.toMatch(/[a-f0-9]{64}/u);
+  });
+
   it("tells the person once when an update brings changed hooks, and not after they turned the hook off", async () => {
     const told: HookTrustEvent[] = [];
     setHookTrustListener((event) => told.push(event));
@@ -208,12 +217,12 @@ describe("plugin-owned Hook projections", () => {
       const changed = prepare("2.0.0", "t3", "d");
       publish(changed);
       publish(changed);
-      expect(told).toEqual([{ kind: "extension-switched-off", extension: "told-hooks" }]);
+      expect(told).toEqual([{ kind: "extension-switched-off", extension: "told-hooks", version: "2.0.0", hooks: [{ name: "policy", event: "pre" }] }]);
       manager.removePluginGeneration("agent-plugin/told-hooks", "t1");
       expect(manager.hooksOfType("pre")).toEqual([]);
       await trust.approve(changed[0]);
       await trust.revoke(changed[0], true);
-      expect(trust.changedSinceApproval(changed[0])).toBe(false);
+      expect(trust.changedSince(changed[0])).toBeUndefined();
     } finally {
       setHookTrustListener(undefined);
     }

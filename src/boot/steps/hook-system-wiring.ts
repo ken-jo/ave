@@ -58,7 +58,10 @@ export async function wireHookSystem(
     ...(event.kind === "unconfirmed"
       ? { title: t("be_hooks.unconfirmedTitle"), body: t("be_hooks.unconfirmedBody") }
       : event.kind === "extension-switched-off"
-      ? { title: t("be_hooks.extensionSwitchedOffTitle", { name: event.extension }), body: t("be_hooks.extensionSwitchedOffBody") }
+      ? { title: t("be_hooks.extensionSwitchedOffTitle", { name: event.extension }), body: t("be_hooks.extensionSwitchedOffBody", {
+        hooks: event.hooks.map((hook) => hook.name ? shortHookName(hook.name) : t("hookEvent.named", { when: t(`hookEvent.${hook.event}`) })).join(", "),
+        version: event.version,
+      }) }
       : { title: t("be_hooks.switchedOffTitle", { name: shortHookName(event.fileName) }), body: t("be_hooks.switchedOffBody") }),
   })));
   if (notificationService && policy.unreadable) void postNotice(notificationService, {

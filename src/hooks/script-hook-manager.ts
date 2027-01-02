@@ -160,7 +160,8 @@ export class ScriptHookManager {
   preparePluginGeneration(
     projections: readonly PreparedPluginHookProjection[],
     trust: PluginHookTrustStore,
-    owner?: { pluginId: string; generationId: string },
+    /** `name`: what the extension is called on its page. */
+    owner?: { pluginId: string; generationId: string; name?: string },
   ): PreparedPluginHookGenerationPublication {
     for (const projection of projections) {
       if (!projection.owner.activationId) {
@@ -180,10 +181,10 @@ export class ScriptHookManager {
     generations.add(`${pluginId}\0${generationId}`);
     // Only this generation's registries: publish applies them to the live map so another plugin published in between is kept.
     const replacements = new Map<string, readonly HookRegistryEntry[]>();
-    let changed: PreparedPluginHookProjection["owner"] | undefined;
+    const changed: PreparedPluginHookProjection[] = [];
     for (const projection of projections) {
       if (!trust.isApproved(projection)) {
-        if (trust.changedSinceApproval(projection)) changed = projection.owner;
+        if (trust.changedSince(projection) !== undefined) changed.push(projection);
         continue;
       }
       const entries = buildHookRegistry([], projection.entries).map((entry) => ({
@@ -223,7 +224,13 @@ export class ScriptHookManager {
           this.generation += 1;
           published = true;
         });
-        if (changed) reportExtensionHooksOff(changed.pluginId.slice(changed.pluginId.lastIndexOf("/") + 1), changed.generationId);
+        const first = changed[0]?.owner;
+        if (first) reportExtensionHooksOff(first.pluginId, first.generationId, {
+          extension: owner?.name ?? first.pluginId.slice(first.pluginId.lastIndexOf("/") + 1),
+          version: first.pluginVersion,
+          // A package numbers its hooks; an extension names them.
+          hooks: changed.flatMap(({ owner: { localId }, entries }) => entries.slice(0, 1).map(({ event }) => /^\d+$/u.test(localId) ? { event } : { name: localId, event })),
+        });
       },
     });
   }

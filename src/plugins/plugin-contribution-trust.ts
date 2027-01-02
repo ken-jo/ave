@@ -248,10 +248,10 @@ export class PluginContributionTrustStore {
     return this.revoking.has(id) ? undefined : this.approvals.get(id);
   }
 
-  /** The person approved this component with another content, and no approval covers it as it is now. */
-  changedSinceApproval(identity: PluginContributionTrustIdentity, approvalDigest: string | null): boolean {
+  /** The version in which the person last approved this component with another content, when no approval covers it as it is now. */
+  changedSince(identity: PluginContributionTrustIdentity, approvalDigest: string | null): string | undefined {
     const earlier = [...this.approvals.values()].filter((record) => record.pluginId === identity.pluginId && record.localId === identity.localId);
-    return earlier.length > 0 && !earlier.some((record) => record.approvalDigest === approvalDigest);
+    return earlier.some((record) => record.approvalDigest === approvalDigest) ? undefined : earlier.at(-1)?.pluginVersion;
   }
 
   /** Backfill a missing digest only from its exact running generation; never replace a recorded digest. */

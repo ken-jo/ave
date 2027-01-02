@@ -1,6 +1,8 @@
 import { createHash } from "node:crypto";
 import { realpathSync } from "node:fs";
-import { dirname, resolve } from "node:path";
+import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
+import { hookRunLine } from "../shared/git-marketplace.js";
+import { homeAsTilde } from "../shared/home-tilde.js";
 import { parseHookConfig, type HookConfigEntry } from "./hook-config.js";
 import { hashHookCommandFiles } from "./hook-config-trust.js";
 import { isResolvedPathWithin } from "../plugins/plugin-storage-containment.js";
@@ -22,6 +24,26 @@ export interface PreparedPluginHookProjection {
   approvalDigest: string | null;
 }
 
+/** One call of a bundled hook as the extension's page shows it. */
+export interface PluginHookRun {
+  event: string;
+  matcher?: string;
+  runs: string;
+}
+
+/** What the hook runs now. A file of the extension keeps its name inside the extension: the folder that Ave gives a version says nothing to a person. */
+export function pluginHookRuns({ entries, confinement }: PreparedPluginHookProjection): PluginHookRun[] {
+  const root = realpathSync(confinement.generationRoot);
+  const shown = (text: string): string => isAbsolute(text) && isResolvedPathWithin(root, text)
+    ? relative(root, text).split(sep).join("/") || "." : homeAsTilde(text);
+  return entries.map((entry) => ({
+    event: entry.event,
+    ...(entry.matcher ? { matcher: entry.matcher } : {}),
+    runs: hookRunLine({ ...entry, command: entry.command.map(shown),
+      ...(entry.env ? { env: Object.fromEntries(Object.entries(entry.env).map(([name, value]) => [name, shown(value)])) } : {}) }),
+  }));
+}
+
 // Exact-generation trust records. A record names one generation; a new generation's hook is approved explicitly or carried forward by its approval digest.
 export class PluginHookTrustStore implements ProjectionTrust<PreparedPluginHookProjection> {
   private readonly store: PluginContributionTrustStore;
@@ -39,8 +61,9 @@ export class PluginHookTrustStore implements ProjectionTrust<PreparedPluginHookP
     return this.store.approve(projection.owner, projection.approvalDigest, carriedFrom, valid);
   }
 
-  changedSinceApproval(projection: PreparedPluginHookProjection): boolean {
-    return !projection.owner.localExecution && this.store.changedSinceApproval(projection.owner, projection.approvalDigest);
+  /** The version whose hook the person confirmed, when this one differs from it. */
+  changedSince(projection: PreparedPluginHookProjection): string | undefined {
+    return projection.owner.localExecution ? undefined : this.store.changedSince(projection.owner, projection.approvalDigest);
   }
 
   isApproved(projection: PreparedPluginHookProjection): boolean {

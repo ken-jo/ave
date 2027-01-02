@@ -47,6 +47,8 @@ import { errorMessage } from "../../../shared/error-message.js";
 
 import { useAlertKinds } from "../hooks/use-alert-kinds.js";
 import { hostPlatform } from "../utils/host-platform.js";
+import { hookEventLabel } from "../utils/hook-event-label.js";
+import { revealHiddenCharacters } from "../../../shared/display-safe-text.js";
 
 type KV = { key: string; value: string };
 type BannerType = "error" | "success" | "warning";
@@ -1386,25 +1388,45 @@ export function PluginConfigTab({ api, initialPluginId, onInitialPluginApplied, 
                         const approved = row.status === "approved";
                         const key = `${row.kind}:${row.localId}`;
                         return (
-                          <div key={key} className="flex items-center justify-between gap-3 rounded border border-border/(--opacity-medium) px-2 py-1.5">
-                            <div className="min-w-0">
-                              <p className="truncate font-mono text-dense font-semibold">
-                                {row.kind === "hook" ? "Hook" : "MCP"} · {row.localId}
+                          <div key={key} className="flex items-start justify-between gap-3 rounded border border-border/(--opacity-medium) px-2 py-1.5" data-testid="contribution-row">
+                            <div className="min-w-0 space-y-1 [overflow-wrap:anywhere]">
+                              <p className="text-dense font-semibold">
+                                {row.kind === "hook" ? t("pluginConfigTab.contributionHook") : "MCP"} · <span className="font-mono">{row.localId}</span>
                               </p>
-                              <p className="truncate font-mono text-tiny text-muted-foreground">
-                                v{row.pluginVersion}
-                              </p>
+                              {row.changedSince !== undefined && (
+                                <p className="text-dense" data-testid="contribution-changed">
+                                  {t("pluginConfigTab.contributionHookChanged", { from: row.changedSince, version: row.pluginVersion })}
+                                </p>
+                              )}
+                              {row.runs ? (
+                                <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 text-dense">
+                                  {row.runs.map((run) => (
+                                    <div key={`${run.event}:${run.matcher ?? ""}:${run.runs}`} className="contents">
+                                      <dt className="whitespace-nowrap text-muted-foreground">{t("permissionsTab.hookRowWhen")}</dt>
+                                      <dd>{hookEventLabel(t, run.event)}{run.matcher ? ` (${run.matcher})` : ""}</dd>
+                                      <dt className="whitespace-nowrap text-muted-foreground">{t("permissionsTab.hookRowRuns")}</dt>
+                                      <dd className="font-mono text-micro">{revealHiddenCharacters(run.runs, { lineBreaks: true })}</dd>
+                                    </div>
+                                  ))}
+                                  <dt className="whitespace-nowrap text-muted-foreground">{t("permissionsTab.hookRowSource")}</dt>
+                                  <dd>{selectedPlugin.name} {row.pluginVersion}</dd>
+                                </dl>
+                              ) : (
+                                <p className="truncate font-mono text-tiny text-muted-foreground">v{row.pluginVersion}</p>
+                              )}
                             </div>
-                            <Button
-                              size="sm"
-                              variant={approved ? "outline" : "default"}
-                              disabled={trustUpdating === key}
-                              onClick={() => void handleContributionTrust(row, !approved)}
-                            >
-                              {approved
-                                ? t("pluginConfigTab.contributionTrustRevoke")
-                                : t("pluginConfigTab.contributionTrustApprove")}
-                            </Button>
+                            <div className="flex shrink-0 flex-wrap justify-end gap-2">
+                              {!approved && (
+                                <Button size="sm" disabled={trustUpdating === key} onClick={() => void handleContributionTrust(row, true)}>
+                                  {t("pluginConfigTab.contributionTrustApprove")}
+                                </Button>
+                              )}
+                              {(approved || row.changedSince !== undefined) && (
+                                <Button size="sm" variant="outline" disabled={trustUpdating === key} onClick={() => void handleContributionTrust(row, false)}>
+                                  {t("pluginConfigTab.contributionTrustRevoke")}
+                                </Button>
+                              )}
+                            </div>
                           </div>
                         );
                       })}

@@ -4,7 +4,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { readFile, readdir } from "node:fs/promises";
 import { resolve } from "node:path";
 import type { ScriptHookManager } from "../hooks/script-hook-manager.js";
-import { PluginHookTrustStore, preparePluginHookGeneration, type PreparedPluginHookProjection } from "../hooks/plugin-hook-projection.js";
+import { pluginHookRuns, PluginHookTrustStore, preparePluginHookGeneration, type PluginHookRun, type PreparedPluginHookProjection } from "../hooks/plugin-hook-projection.js";
 import type { SkillStore } from "../main/skill-store.js";
 import type { SkillOverlay } from "../main/skill-overlay.js";
 import type { PersonaPromptStore } from "../main/persona-prompt-store.js";
@@ -165,6 +165,10 @@ export interface PluginContributionTrustRow {
   /** Null means approval coverage cannot be determined. */
   approvalDigest: string | null;
   status: "approved" | "approval_required";
+  /** What a hook runs, and when. */
+  runs?: PluginHookRun[];
+  /** The version whose hook the person confirmed, when this version changed it. */
+  changedSince?: string;
 }
 
 /** Bind approval to the reviewed artifact generation and component digest. */
@@ -434,6 +438,8 @@ export class PluginBundleLifecycle implements PluginBundleLifecycleHandler {
         ...trustRowOwner(projection.owner),
         approvalDigest: projection.approvalDigest,
         status: this.hookTrust.isApproved(projection) ? "approved" : "approval_required",
+        runs: pluginHookRuns(projection),
+        changedSince: this.hookTrust.changedSince(projection),
       })),
       ...generation.state.mcpServers.map((projection): PluginContributionTrustRow => ({
         kind: "mcpServer",
@@ -475,7 +481,7 @@ export class PluginBundleLifecycle implements PluginBundleLifecycleHandler {
         const preparedHooks = this.deps.hookManager.preparePluginGeneration(
           generation.state.hooks,
           this.hookTrust,
-          { pluginId, generationId: generation.generationId },
+          { pluginId, generationId: generation.generationId, name: generation.state.runtime.manifest.name },
         );
         await this.coordinator.quiesce(
           pluginId,
@@ -811,7 +817,7 @@ export class PluginBundleLifecycle implements PluginBundleLifecycleHandler {
           this.deps.hookManager.preparePluginGeneration(
             candidate.state.hooks,
             this.hookTrust,
-            { pluginId, generationId: candidate.generationId },
+            { pluginId, generationId: candidate.generationId, name: candidate.state.runtime.manifest.name },
           );
         preparedLoopback =
           await this.deps.loopbackManager.prepareGeneration(
