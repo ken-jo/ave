@@ -49,6 +49,13 @@ function readSessionMetadataObject(path: string): Record<string, unknown> | null
   return parsed;
 }
 
+// The probe epoch belongs to the process, not the repository. runWindowsIndex
+// serializes native transactions, so at most one can be publishing at a time.
+let publishingIndex = false;
+function waitForPublication(): Promise<void> | undefined {
+  return publishingIndex ? windowsIndexIdle() : undefined;
+}
+
 export class WindowsSessionRepository extends SessionRepository {
   protected override readonly reuseIndex = false;
   private readonly getSearchIndexPolicy: () => SessionSearchIndexPolicy;
@@ -74,7 +81,7 @@ export class WindowsSessionRepository extends SessionRepository {
     if (options?.refreshSearchIndexPolicy) {
       this.admission = new WindowsSearchAdmission(options.refreshSearchIndexPolicy,
         () => this.searchSourceWrites ? undefined : this.searchSourceRevision,
-        () => this.searchIndexState === "publishing" ? windowsIndexIdle() : undefined);
+        waitForPublication);
     }
   }
 
@@ -523,6 +530,7 @@ export class WindowsSessionRepository extends SessionRepository {
     const owed = new Map(this.pendingSearchWrites);
     this.pendingSearchWrites.clear();
     this.searchIndexState = "publishing";
+    publishingIndex = true;
     try {
       await publish([...owed.keys()]);
       if (this.searchIndexState === "publishing") this.searchIndexState = "current";
@@ -530,6 +538,8 @@ export class WindowsSessionRepository extends SessionRepository {
       for (const [id, due] of owed) this.pendingSearchWrites.set(id, due || this.pendingSearchWrites.get(id) === true);
       this.searchIndexState = "stale";
       throw error;
+    } finally {
+      publishingIndex = false;
     }
   }
 
