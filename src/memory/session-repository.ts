@@ -1356,6 +1356,13 @@ export class SessionRepository {
     return undefined;
   }
 
+  /** Join a profile writer's existing per-transcript queue. An asynchronous
+   * replacement can temporarily deny opens even to readers in this process. */
+  readAfterPublication<T>(sessionId: string, read: () => T): Promise<T> {
+    if (!isValidSessionId(sessionId)) throw new Error("Invalid session id");
+    return withInProcessFileQueue(join(this.sessionsDir, `${sessionId}.jsonl`), async () => read());
+  }
+
   /** True once for each stretch in which this conversation's saves fail. Only a store with a core of its own reports it. */
   claimUnsavedNotice(_sessionId: string): boolean {
     return false;
