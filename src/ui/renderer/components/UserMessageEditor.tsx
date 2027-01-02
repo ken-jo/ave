@@ -48,8 +48,8 @@ export function UserMessageEditor({
       />
       {!onSave && <div role="status">{t("userMessageEditor.detached")}</div>}
       <div className="mt-1 flex justify-end gap-1">
-        <Button size="sm" variant="ghost" className="h-6 text-caption text-message-user-action hover:bg-message-user-action/(--opacity-subtle) hover:text-message-user-action" onClick={onCancel} disabled={busy}>{t("userMessageEditor.cancelButton")}</Button>
-        <Button size="sm" data-testid="user-message-editor-save" className="h-6 text-caption" onClick={() => onSave?.(draft)} disabled={!onSave || busy || !draft.trim()}>{t("userMessageEditor.saveAndResendButton")}</Button>
+        <Button size="sm" variant="ghost" className="text-message-user-action hover:bg-message-user-action/(--opacity-subtle) hover:text-message-user-action" onClick={onCancel} disabled={busy}>{t("userMessageEditor.cancelButton")}</Button>
+        <Button size="sm" data-testid="user-message-editor-save" onClick={() => onSave?.(draft)} disabled={!onSave || busy || !draft.trim()}>{t("userMessageEditor.saveAndResendButton")}</Button>
       </div>
     </div>
   );

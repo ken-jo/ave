@@ -81,7 +81,7 @@ export const FolderColumn = memo(forwardRef<HTMLDivElement, FolderColumnProps>(f
       // action; for any other failure retry leads.
       return (
         <EmptyState align="center" className="flex-1 py-6" data-testid="folder-column-error"
-          icon={lockedOut ? <Lock className="h-4 w-4 text-warning" /> : <File className="h-4 w-4" />}
+          icon={lockedOut ? <Lock className="h-4 w-4 text-warning-fill" /> : <File className="h-4 w-4" />}
           title={t(lockedOut ? "folderView.lockedTitle" : column.error === "not-found" ? "folderView.goneTitle" : "folderView.failedTitle")}
           description={lockedOut ? t("folderView.lockedBody") : undefined}
           {...(lockedOut ? {
@@ -142,7 +142,7 @@ export const FolderColumn = memo(forwardRef<HTMLDivElement, FolderColumnProps>(f
                 selected && isCurrent ? "bg-foreground text-background"
                   : selected ? "bg-muted text-foreground" : "hover:bg-muted/(--opacity-muted)",
                 entry.type === "link" && "text-muted-foreground",
-                isLocked && !(selected && isCurrent) && "text-warning",
+                isLocked && !(selected && isCurrent) && "ave-mark-warning",
               )}
             >
               <EntryIcon entry={entry} locked={isLocked} />

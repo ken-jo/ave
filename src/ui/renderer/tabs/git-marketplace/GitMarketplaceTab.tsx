@@ -67,14 +67,14 @@ function stateTone(entry: CatalogEntryView): string {
     case "install":
       return "bg-primary text-primary-foreground";
     case "update":
-      return "bg-info/(--opacity-soft) text-info";
+      return "bg-info-wash text-foreground [&>svg]:text-info-fill";
     case "installed":
     case "unbound":
-      return "bg-success/(--opacity-soft) text-success";
+      return "bg-success-wash text-foreground [&>svg]:text-success-fill";
     case "requires-app":
     case "installed-elsewhere":
     case "source-removed":
-      return "bg-warning/(--opacity-soft) text-warning";
+      return "bg-warning-wash text-foreground [&>svg]:text-warning-fill";
     default:
       return "bg-muted text-muted-foreground";
   }
@@ -107,7 +107,7 @@ function PackageCard({ entry, onOpen, onReinstall, onUninstallUnbound, onExport 
   // A listed package can also be unavailable without being installed, such as one for another platform.
   const withheld = unavailable && (!bound || marketplaceRecoveryPackages?.includes(contentKey));
   const reinstall = repair && reinstallSourceId !== undefined && (
-    <Button size="sm" variant="outline" className="h-6 px-2 text-dense" onClick={() => onReinstall(reinstallSourceId)}>
+    <Button variant="outline" onClick={() => onReinstall(reinstallSourceId)}>
       {t("gitMarketplace.action.reinstall")}
     </Button>
   );
@@ -126,7 +126,7 @@ function PackageCard({ entry, onOpen, onReinstall, onUninstallUnbound, onExport 
         </span>
       </button>
       {entry.incompatibility && (
-        <p className="text-micro text-warning" data-testid="git-marketplace:card:incompatibility">{exclusionLabel(t, entry.incompatibility)}</p>
+        <p className="text-micro ave-mark-warning" data-testid="git-marketplace:card:incompatibility">{exclusionLabel(t, entry.incompatibility)}</p>
       )}
       {withheld && (
         <p className="text-micro text-muted-foreground" data-testid="git-marketplace:card:unavailable">
@@ -147,7 +147,7 @@ function PackageCard({ entry, onOpen, onReinstall, onUninstallUnbound, onExport 
         <Badge variant="secondary" className="h-5 px-1.5 text-tiny">{kindLabel(t, entry.key.kind)}</Badge>
         {!bound && unavailable && <span className={cn("rounded px-1.5 py-0.5 text-tiny font-medium", stateTone(entry))}>{stateLabel(t, entry.state)}</span>}
         {entry.key.kind === "agent-plugin" && ["installed", "unbound", "update", "installed-elsewhere", "source-removed"].includes(entry.state.state)
-          && <DropdownMenu><DropdownMenuTrigger asChild><Button size="sm" variant="outline" className="h-6 px-2 text-dense"
+          && <DropdownMenu><DropdownMenuTrigger asChild><Button variant="outline"
             data-testid={`plugin-studio:export-installed:${entry.key.name}`}>{t("pluginStudio.exportInstalled")}</Button></DropdownMenuTrigger>
             <DropdownMenuContent><DropdownMenuItem onSelect={() => onExport(false)}>{t("pluginStudio.exportPortable")}</DropdownMenuItem>
               <DropdownMenuItem onSelect={() => onExport(true)}>{t("pluginStudio.exportCompatible")}</DropdownMenuItem></DropdownMenuContent>
@@ -166,7 +166,7 @@ function PackageCard({ entry, onOpen, onReinstall, onUninstallUnbound, onExport 
         ) : (!unavailable || repair || entry.removeAllowed) && (
           <span className="ml-auto flex items-center gap-1.5">
             {reinstall}
-            <Button size="sm" variant="outline" className="h-6 px-2 text-dense" onClick={onUninstallUnbound}>
+            <Button variant="outline" onClick={onUninstallUnbound}>
               {t("gitMarketplace.uninstall.button")}
             </Button>
           </span>
@@ -493,17 +493,17 @@ export function GitMarketplaceTab({ api, initialKind = null, onOpenMcpSettings, 
               {catalog?.syncedAt ? ` · ${t("gitMarketplace.synced", { time: relativeTime(catalog.syncedAt, locale) })}` : ""}
             </p>
           ) : (
-            <Button size="sm" variant="ghost" className="mr-auto" onClick={() => setView("browse")}>
+            <Button variant="ghost" className="mr-auto" onClick={() => setView("browse")}>
               ← {t("gitMarketplace.backToBrowse")}
             </Button>
           )}
-          <Button size="sm" variant={view === "sources" ? "secondary" : "outline"} onClick={() => setView(view === "sources" ? "browse" : "sources")} data-testid="git-marketplace:open-sources">
+          <Button variant="outline" aria-pressed={view === "sources"} onClick={() => setView(view === "sources" ? "browse" : "sources")} data-testid="git-marketplace:open-sources">
             {t("gitMarketplace.sources.title")}
           </Button>
-          <Button size="sm" variant={view === "local" ? "secondary" : "outline"} onClick={() => setView("local")}>{t("pluginStudio.localDevelopment")}</Button>
+          <Button variant="outline" aria-pressed={view === "local"} onClick={() => setView("local")}>{t("pluginStudio.localDevelopment")}</Button>
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
-              <Button size="sm" data-testid="git-marketplace:add-menu">{t("gitMarketplace.addMenu")}</Button>
+              <Button data-testid="git-marketplace:add-menu">{t("gitMarketplace.addMenu")}</Button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end">
               <DropdownMenuItem onSelect={() => setAddOpen("marketplace")}>{t("gitMarketplace.addMarketplace")}</DropdownMenuItem>
@@ -528,7 +528,7 @@ export function GitMarketplaceTab({ api, initialKind = null, onOpenMcpSettings, 
         )}
 
         {view === "browse" && notice && (
-          <div className="mt-3 space-y-2 rounded-md border border-info/(--opacity-medium) bg-info/(--opacity-soft) px-3 py-2 text-micro" data-testid="git-marketplace:boot-notice">
+          <div className="mt-3 space-y-2 rounded-md border border-info-fill bg-info-wash px-3 py-2 text-micro" data-testid="git-marketplace:boot-notice">
             <div className="flex items-start justify-between gap-2">
               {/* The start-up sections are the boot pass's; revocations and automatic updates also arrive later, so alone they get a title that names no time. */}
               <p className="font-medium" data-testid="git-marketplace:boot-notice:title">
@@ -536,7 +536,7 @@ export function GitMarketplaceTab({ api, initialKind = null, onOpenMcpSettings, 
                   ? t("gitMarketplace.boot.title")
                   : t("gitMarketplace.boot.titleChanges")}
               </p>
-              <Button size="sm" variant="ghost" className="h-6 px-2 text-micro" onClick={() => void dismissNotice()} data-testid="git-marketplace:boot-notice:dismiss">
+              <Button variant="ghost" onClick={() => void dismissNotice()} data-testid="git-marketplace:boot-notice:dismiss">
                 {t("gitMarketplace.boot.dismiss")}
               </Button>
             </div>
@@ -547,7 +547,7 @@ export function GitMarketplaceTab({ api, initialKind = null, onOpenMcpSettings, 
                   {notice.forYou.map((key) => (
                     <li key={`${key.sourceId}:${key.kind}:${key.name}`} className="flex items-center gap-2">
                       <span>{kindLabel(t, key.kind)} · <span className="font-mono">{key.name}</span></span>
-                      <Button size="sm" variant="outline" className="ml-auto h-6 px-2 text-dense" onClick={() => void uninstallFromNotice(key)} data-testid={`git-marketplace:boot-notice:uninstall:${key.kind}:${key.name}`}>
+                      <Button size="sm" variant="outline" className="ml-auto" onClick={() => void uninstallFromNotice(key)} data-testid={`git-marketplace:boot-notice:uninstall:${key.kind}:${key.name}`}>
                         {t("gitMarketplace.uninstall.button")}
                       </Button>
                     </li>
@@ -593,11 +593,11 @@ export function GitMarketplaceTab({ api, initialKind = null, onOpenMcpSettings, 
                             {" · "}<span className="font-mono">{item.from} → {item.to}</span>
                             {item.state !== "applied" && <> · {updateStateLabel(t, item.state)}</>}
                           </span>
-                          <Button size="sm" variant="ghost" className="h-6 px-2 text-dense" onClick={() => setExpandedNotice((current) => (current === id ? null : id))} data-testid="git-marketplace:boot-notice:what-changed">
+                          <Button size="sm" variant="ghost" onClick={() => setExpandedNotice((current) => (current === id ? null : id))} data-testid="git-marketplace:boot-notice:what-changed">
                             {t("gitMarketplace.updates.whatChanged")}
                           </Button>
                           {item.state === "approval-pending" && (
-                            <Button size="sm" variant="outline" className="h-6 px-2 text-dense" onClick={() => reviewApplied(item)} data-testid="git-marketplace:boot-notice:review">
+                            <Button size="sm" variant="outline" onClick={() => reviewApplied(item)} data-testid="git-marketplace:boot-notice:review">
                               {t("gitMarketplace.updates.review")}
                             </Button>
                           )}
@@ -690,7 +690,7 @@ export function GitMarketplaceTab({ api, initialKind = null, onOpenMcpSettings, 
                     setInstalledOnly(false);
                     setKind(null);
                   }}
-                  className={cn("shrink-0 whitespace-nowrap rounded-md px-2.5 py-1 text-micro text-info", updatesOnly ? `${SELECTED_ROW_RAISE} font-medium` : "hover:bg-muted/(--opacity-half)")}
+                  className={cn("shrink-0 whitespace-nowrap rounded-md px-2.5 py-1 text-micro ave-mark-info", updatesOnly ? `${SELECTED_ROW_RAISE} font-medium` : "hover:bg-muted/(--opacity-half)")}
                   data-testid="git-marketplace:updates-tab"
                 >
                   {t("gitMarketplace.updatesTab")} {updateCount}
@@ -713,7 +713,7 @@ export function GitMarketplaceTab({ api, initialKind = null, onOpenMcpSettings, 
               </button>
             </div>
             {inventoryUnreadable && (
-              <p role="alert" className="text-micro text-destructive" data-testid="git-marketplace:inventory-unreadable">
+              <p role="alert" className="text-micro ave-mark-destructive" data-testid="git-marketplace:inventory-unreadable">
                 {t("gitMarketplace.installedListUnreadable")}
               </p>
             )}

@@ -1,3 +1,5 @@
+import { floorFromFileReads, onlyFileReads as readOnlyFiles, typedAddressesHoldIn } from "../shared/turn-content.js";
+import { nobodyToAsk, startedOnCommandLine } from "../shared/turn-start.js";
 import { RunTrustCell } from "../engine/turn/trust-origin.js";
 import type { ApprovalPort } from "../permissions/approval-gate.js";
 import type { CommandRoute } from "../shared/agent-observation.js";
@@ -39,7 +41,7 @@ import { runWithToolExecutionCwd } from "./execution-context.js";
 import { runWithAgentObservationInvocation } from "./agent-observation-context.js";
 import { preparedShellCommand } from "./prepared-shell-invocation.js";
 import { screenEgressRequest } from "../permissions/reviewer/risk-classifier.js";
-import { isCanonicalPowerShellTool } from "./shell-tools.js";
+import { isCanonicalBashTool, isCanonicalPowerShellTool } from "./shell-tools.js";
 import { browserActionToolOf, browserApprovalCardFacts, isBrowserActionTool, isCanonicalBrowserFetchTool, isCanonicalBrowserTool } from "./browser-tools.js";
 import { BROWSER_CODE_METHODS, BROWSER_TOOL, browserOrigin, type BrowserToolName } from "../shared/browser-tools.js";
 
@@ -53,7 +55,7 @@ import { HeadlessHostRuleRequiredError, HOST_SHELL_AUTHORIZATION_REVOKED_ERROR, 
 import { assertIssuedConversationShellRoute, ConversationShellRouteChangedError } from "../permissions/host-shell-execution-plan-issuance.js";
 import { resolveEffectiveCeilingMs, runWithCeiling, type ToolCeilingOutcome } from "./executor-ceiling.js";
 import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
-import { isTypedOwnAddressUrl, typedAddressesHoldIn } from "../permissions/egress-runtime.js";
+import { isTypedOwnAddressUrl } from "../permissions/egress-runtime.js";
 import { isRemoteControllerBoundToSession, refreshRemoteControllerBoundToSession } from "../shared/chat-origin.js";
 import {
   A2A_CAUSAL_CONTEXT_METADATA_KEY,
@@ -381,7 +383,7 @@ export async function executeAuthorizedToolInvocation(
   if (!("humanApproved" in context) || initialHumanApproved !== undefined && humanApproved === undefined) {
     throw new Error("Handler admission is missing human approval provenance");
   }
-  const typedAddressesHold = typedAddressesHoldIn(stepBasePermissionContext.trustOrigin, approvalReasonPrefix, overlayTriggerOrigin);
+  const typedAddressesHold = typedAddressesHoldIn(invocationPermissionContext);
   let approvedPolicyEpoch = context.approvedPolicyEpoch;
   const approvalMemory = invocationPermissionContext.approvalMemory;
   let terminalWriteAuthority: HostTerminalWriteAuthority | undefined;
@@ -885,7 +887,7 @@ export async function executeAuthorizedToolInvocation(
           const recipient = services.approvalGate;
           const origin = browserOrigin(url);
           if (!sessionId || origin === null || !validateExternalUrl(url).ok) throw new Error(NO_APPROVER_MESSAGE);
-          if (!manager || !recipient || invocationPermissionContext.headless || invocationPermissionContext.approvalSurface === "unavailable") {
+          if (!manager || !recipient || nobodyToAsk(invocationPermissionContext)) {
             throw new BrowserApprovalError(NO_APPROVER_MESSAGE, refusal(NO_APPROVER_MESSAGE, HOST_PROVENANCE));
           }
           siteSignal.throwIfAborted();
@@ -1108,7 +1110,7 @@ export async function executeAuthorizedToolInvocation(
         const manager = services.permissionManager;
         const check = context.checkCurrentHostTerminalPermission;
         if (!terminalWriteRefused || humanApproved || !context.onHostTerminalWriteRefused || !manager || !check ||
-            invocationPermissionContext.headless || invocationPermissionContext.approvalSurface === "unavailable" || !services.approvalGate ||
+            nobodyToAsk(invocationPermissionContext) || !services.approvalGate ||
             hostTerminalRoute.backendIdentity() !== hostTerminalRoute.decidedBackend) return false;
         const current = check();
         if (current.decision === "deny" || current.pipelineRequest?.userOwnedSurface?.kind !== "host-terminal") return false;
@@ -1279,8 +1281,7 @@ export async function executeAuthorizedToolInvocation(
       throw new Error("Late approval requires an issued human approval decision");
     }
     const reason = permissionResult.reason;
-    const userAvailable = invocationPermissionContext.headless !== true &&
-      invocationPermissionContext.approvalSurface !== "unavailable" && services.approvalGate !== undefined;
+    const userAvailable = !nobodyToAsk(invocationPermissionContext) && services.approvalGate !== undefined;
     emitPermissionReview(callbacks, {
       status: userAvailable ? "needs_approval" : "failed", toolName: toolUse.name,
       toolCategory: invocationCategory, source, reason, ...meta,
@@ -1363,7 +1364,7 @@ export async function executeAuthorizedToolInvocation(
       createdAt: Date.now(), abortSignal,
       ...browserApprovalCardFacts(tool, approvalMemory),
       ...(permissionResult.forceModal ? { forceExplicit: true as const, allowedChoices: ["allow-once", "deny-once"] as const, durableApprovalRecordAllowed: false } : {}),
-      ownerUnattended: invocationPermissionContext.ownerUnattended === true,
+      ownerUnattended: startedOnCommandLine(invocationPermissionContext.start),
       ...(approvalRequestTarget(targetFilePath, linkedTargets, permissionResult.reasonCode) ? { target: approvalRequestTarget(targetFilePath, linkedTargets, permissionResult.reasonCode) } : {}),
           ...approvalTargetAbsence(toolUse.name, source, approvalRequestTarget(targetFilePath, linkedTargets, permissionResult.reasonCode), executionCwd),
       ...approvalReasonFields(permissionResult, { fileTarget: targetFilePath !== undefined && invocationCategory !== "shell", shell: invocationCategory === "shell", commandText: { command: finalInput.command, powerShell: isCanonicalPowerShellTool(tool) },
@@ -1538,11 +1539,11 @@ export async function executeAuthorizedToolInvocation(
     if (!await refreshRemoteControllerBoundToSession(invocationPermissionContext.remoteControllerAuthority, sessionId)) throw new Error("remote-controller-revoked");
     if (context.refreshApprovedInvocation && !await context.refreshApprovedInvocation()) throw new Error("Approval authority expired");
     // Whatever lets a command start after outside content, a host it then contacts is decided with the floor of the turn.
-    const liftedFloor = invocationPermissionContext.onlyFileReads
+    const liftedFloor = readOnlyFiles(invocationPermissionContext.content)
       || permissionResult?.pipelineRequest?.shell !== undefined && invocationPermissionContext.otherPrincipal
-      ? otherPrincipalFloor("This principal requires local approval for the action.", invocationPermissionContext.floorFromFileReads) : undefined;
-    // Only a contained start keeps outside content away until a network contact reports it.
-    if (commandRoute !== undefined && commandRoute.kind !== "contained") invocationPermissionContext.onOtherCommandContent?.();
+      ? otherPrincipalFloor("This principal requires local approval for the action.", floorFromFileReads(invocationPermissionContext.content)) : undefined;
+    // Only a contained start keeps outside content away until a network contact reports it. A command whose route does not say so counts.
+    if ((commandRoute !== undefined || isCanonicalBashTool(tool) || isCanonicalPowerShellTool(tool)) && commandRoute?.kind !== "contained") invocationPermissionContext.onOtherCommandContent?.();
     let execution: ReturnType<Tool["execute"]>;
     try {
       execution = runWithToolExecutionCwd(executionCwd, () =>
@@ -1553,11 +1554,12 @@ export async function executeAuthorizedToolInvocation(
               ...(attendedHostDecision ? { assertShellAttendance } : {}),
               executionCwd,
               abortSignal: signal,
-              permissionContext: { ...(typedAddressesHold ? { typedAddressesHold } : {}), admissionDenial: permissionResult?.pipelineRequest?.admissionDenial, floor: permissionResult?.pipelineRequest?.floor ?? liftedFloor, exfiltration: permissionResult?.pipelineRequest?.exfiltration, manualRerun: invocationPermissionContext.manualRerun, ownerUnattended: invocationPermissionContext.ownerUnattended, commandLineAllow: invocationPermissionContext.commandLineAllow, remoteControllerAuthority: invocationPermissionContext.remoteControllerAuthority, permissionStoreError: invocationPermissionContext.permissionStoreError },
+              permissionContext: { ...(typedAddressesHold ? { typedAddressesHold } : {}), admissionDenial: permissionResult?.pipelineRequest?.admissionDenial, floor: permissionResult?.pipelineRequest?.floor ?? liftedFloor, exfiltration: permissionResult?.pipelineRequest?.exfiltration, manualRerun: invocationPermissionContext.manualRerun, start: invocationPermissionContext.start, remoteControllerAuthority: invocationPermissionContext.remoteControllerAuthority, permissionStoreError: invocationPermissionContext.permissionStoreError },
               ...(invocationPermissionContext.onOtherCommandContent ? { onNetworkContact: invocationPermissionContext.onOtherCommandContent } : {}),
               approvalSurface: invocationPermissionContext.approvalSurface,
               unattributedApproval: invocationPermissionContext.unattributedApproval,
               ...(permissionResult?.pipelineRequest?.ownExtensionPage ? { ownExtensionPage: true as const } : {}),
+              ...(invocationPermissionContext.content ? { content: invocationPermissionContext.content } : {}),
               toolName: toolUse.name,
               toolUseId: toolUse.id,
               ...(sessionId === undefined ? {} : { sessionId }),

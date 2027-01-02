@@ -1,3 +1,5 @@
+import { readFiles } from "../../__tests__/support/turn-content.js";
+import { COMMAND_LINE } from "../../__tests__/support/turn-start.js";
 import { testSurface } from "../../__tests__/support/approval-surface.js";
 import { EventEmitter } from "node:events";
 import { ApprovalGate } from "../../permissions/approval-gate.js";
@@ -202,7 +204,7 @@ describe("checkpointed project file writes", () => {
         for (const live of [false, true]) {
           // With someone here what the switch does not cover asks as before.
           hasToolApprovalRecipient.mockReturnValue(live);
-          for (const permissionContext of [{}, { otherPrincipal: true, trustOrigin: "file-content" as const }, { otherPrincipal: true, trustOrigin: "agent-message" as const, wokenBySchedule: true as const }]) {
+          for (const permissionContext of [{}, { otherPrincipal: true, trustOrigin: "file-content" as const, content: readFiles({ speaks: "run" }) }, { otherPrincipal: true, trustOrigin: "file-content" as const, content: readFiles({ speaks: "schedule" }) }]) {
             requestAndWait.mockClear(); execute.mockClear();
             const result = await scheduled(live, tool, input, { permissionContext });
             if (runs) {
@@ -248,7 +250,7 @@ describe("checkpointed project file writes", () => {
         const attempt = async (name: string, permissionContext = {}) => (await turn(() => run("write_file", { path: join(project, name), content: "changed" }, { permissionContext: { trustOrigin: "plugin-emitted", headless: true, ...permissionContext } })))[0];
         const inside = await attempt("out/a.md");
         expect(inside.is_error === true, String(inside.content)).toBe(!on);
-        expect((await attempt("out/b.md", { otherPrincipal: true, trustOrigin: "file-content" })).is_error === true).toBe(!on);
+        expect((await attempt("out/b.md", { otherPrincipal: true, trustOrigin: "file-content", content: readFiles({ speaks: "run" }) })).is_error === true).toBe(!on);
         expect(await attempt("notes.md")).toMatchObject({ is_error: true, hostRefused: true });
       });
     });
@@ -695,6 +697,29 @@ describe("checkpointed project file writes", () => {
     expect(await readFile(path, "utf8")).toBe("ok");
   });
 
+  // The approval card says which side of a move lies outside the project from the paths the host found outside, compared with
+  // the move's remembered source and destination. The gate hands both to the card as the runner made them, so they must
+  // be spelled alike here, and the list must name every side that is outside, not only the one the host asks about.
+  it.each([
+    ["the file to move", "../outside.md", "moved.md", ["sourcePath"]],
+    ["the place it moves to", "notes.md", "../moved.md", ["destinationPath"]],
+    ["both", "../outside.md", "../moved.md", ["sourcePath", "destinationPath"]],
+  ] as const)("names the sides of a move that lie outside the project in the move's own spelling: %s", async (_name, from, to, sides) => {
+    manager.setMode("strict");
+    for (const file of ["../outside.md", "notes.md"]) await writeFile(join(project, file), "kept");
+    vi.spyOn(MoveFileTool.prototype, "execute").mockResolvedValue({ output: "done", isError: false });
+    await turn(() => run("move_file", { sourcePath: from, destinationPath: to }));
+    const request = requestAndWait.mock.calls[0]?.[0] as unknown as {
+      kind?: string; outOfAllowedDir?: { candidatePath: string; outsidePaths?: readonly string[] };
+      approvalMemory?: { kind: string; scope?: { kind: string; sourcePath?: string; destinationPath?: string } };
+    } | undefined;
+    expect(request?.kind).toBe("out-of-allowed-dir");
+    expect(request?.approvalMemory?.scope?.kind).toBe("transfer");
+    // The host asks about the first path outside, and lists all of them for the card.
+    expect(request?.outOfAllowedDir?.candidatePath).toBe(request?.approvalMemory?.scope?.[sides[0]]);
+    expect(request?.outOfAllowedDir?.outsidePaths).toEqual(sides.map((side) => request?.approvalMemory?.scope?.[side]));
+  });
+
   it.each([".git/config", ".vscode/settings.json", ".husky/pre-commit", ".zshrc"].flatMap((relative) => (["strict"] as const).map((mode) => [relative, mode] as const)))("keeps %s behind a forced modal in %s", async (relative, mode) => {
     manager.setMode(mode);
     const path = join(project, relative);
@@ -769,7 +794,7 @@ describe("checkpointed project file writes", () => {
     });
     const path = join(project, "notes.txt");
     const [result] = await run("write_file", { path, content: "reviewed" }, {
-      permissionContext: { trustOrigin: "user-keyboard", ownerUnattended: true, approvalSurface: "interactive" },
+      permissionContext: { trustOrigin: "user-keyboard", start: COMMAND_LINE, approvalSurface: "interactive" },
     });
     expect(requestAndWait).not.toHaveBeenCalled();
     if (live) {

@@ -26,6 +26,7 @@ function unansweredQuestion(refused: Refused | undefined): { code: string; reaso
 
 /** For the model: the refusal with its cause. The turn goes on, so it can take another way. */
 export function unansweredRefusal(message: string, refused: Refused | undefined): string {
+  if (refused?.pipelineRequest?.sendAlone) return `${message} Send the file in a command of its own, for example: curl -T notes.md https://example.com/`;
   const question = unansweredQuestion(refused);
   if (question?.code === "unproven-shell") {
     return `${message} ${question.reason} Use authorized file tools if they can complete and verify the task. If it requires running code, report the blocked step. Switching shells or delegating cannot grant approval.`;

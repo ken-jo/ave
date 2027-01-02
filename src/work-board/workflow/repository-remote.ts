@@ -1,6 +1,8 @@
 import { createHash } from "node:crypto";
-import { accessSync, closeSync, constants, existsSync, fchmodSync, lstatSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { accessSync, appendFileSync, closeSync, constants, createReadStream, createWriteStream, existsSync, fchmodSync, lstatSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
+import { pipeline } from "node:stream/promises";
+import { readStableRegularFileUtf8 } from "../../lib/stable-regular-file.js";
 import { hasControlChars } from "../../shared/display-safe-text.js";
 import { COMMIT_ID, type HostGit, HostGitError, pushHost, readRemoteUrl, REMOTE_NAME, remoteGitCall, SIGN_IN_FAILURE, withoutUrlSecrets } from "./host-git.js";
 import { holdDir, OwnedFsError } from "./owned-fs.js";
@@ -28,6 +30,8 @@ export interface UnattendedGitHost {
   runBegan: number | undefined;
   /** What the person's saved rules say about a connection to the host. */
   addressRule(host: string): Promise<"allow" | "refuse" | undefined>;
+  /** Called each time just before Ave's own git starts to contact the remote, so a start that fails or is cut off counts too. */
+  contacts(): void;
   /** Whether an isolated command of this conversation may have written the file. */
   isolatedCanWrite(path: string): boolean;
   /** Runs the hook in the isolation. That command alone may read the folder of `list`. */
@@ -36,8 +40,8 @@ export interface UnattendedGitHost {
   runIsolatedGit(commands: readonly (readonly string[])[], folder?: string): Promise<Ran>;
 }
 
-/** `merge`: what a pull has to merge now. */
-export interface UnattendedGitResult { ok: boolean; output: string; merge?: string }
+/** `merge`: the git command that brings what a pull fetched into the branch. */
+export interface UnattendedGitResult { ok: boolean; output: string; merge?: readonly string[] }
 
 class Refusal extends Error {}
 const refuse = (reason: string): never => { throw new Refusal(reason); };
@@ -49,9 +53,9 @@ const REF_OPERAND = /^(?![-+:])[^\s:]+(?::(?!-)[^\s:]+)?$/u;
 const KNOWN_FAILURE = new RegExp(`${SIGN_IN_FAILURE.source}|could not resolve host|repository not found|has no upstream branch|does not match any|couldn't find remote ref|refusing to fetch into|(?:connection|operation) timed out|unable to access|not currently on a branch|cannot lock ref`, "iu");
 
 interface Setting { own: boolean; origin: string; key: string; value: string }
-interface Repository { common: string; top: string; settings: Setting[]; hooks: { folder: string; own: boolean }; newAddress: string | undefined }
+interface Repository { common: string; control: string; top: string; settings: Setting[]; hooks: { folder: string; own: boolean }; newAddress: string | undefined }
 /** A repository of Ave's own. `refs`: its refs before the remote was reached. */
-interface Mirror { folder: string; remote: string; url: string; refs: readonly string[] }
+interface Mirror { folder: string; remote: string; url: string; refs: readonly string[]; format: string }
 
 // Settings files Ave wrote a name into, by what they were afterwards: that write is no change of an address.
 const writtenByAve = new Map<string, string>();
@@ -64,6 +68,8 @@ const writtenByAve = new Map<string, string>();
 export async function runUnattendedGitStep(host: UnattendedGitHost, step: UnattendedGitStep): Promise<UnattendedGitResult> {
   const run = async (args: readonly string[], cwd = host.cwd, stdin?: string) =>
     host.git.run(cwd, args, { ...remoteGitCall(host.timeoutMs), ...(stdin === undefined ? {} : { stdin }), ...(host.signal ? { signal: host.signal } : {}) });
+  /** The one place where git starts that contacts the remote. */
+  const reach = (args: readonly string[], cwd: string) => { host.contacts(); return run(args, cwd); };
   const read = async (args: readonly string[], otherwise: string, cwd = host.cwd, stdin?: string): Promise<string> => {
     const { code, stdout } = await run(args, cwd, stdin);
     return code === 0 ? stdout.replace(/\n$/u, "") : refuse(otherwise);
@@ -107,7 +113,7 @@ export async function runUnattendedGitStep(host: UnattendedGitHost, step: Unatte
     const newAddress = open ? "The settings of this repository lie where isolated commands can write"
       : !written ? undefined
         : since === 0 ? "Ave no longer knows when this conversation began" : "The settings of this repository were written during this conversation";
-    return { top, common, settings, hooks: await hooksFolder(top, common), newAddress };
+    return { top, common, control, settings, hooks: await hooksFolder(top, common), newAddress };
   }
 
   async function hooksFolder(top: string, common: string): Promise<Repository["hooks"]> {
@@ -159,7 +165,7 @@ export async function runUnattendedGitStep(host: UnattendedGitHost, step: Unatte
       ...["remote", "merge", "pushremote"].map(name => `branch.${current}.${name}`), "push.default", "remote.pushdefault"]);
     const entries = settings.filter(({ own, key }) => own && wanted.has(key));
     writeFileSync(join(control, "config"), [readFileSync(join(control, "config"), "utf8"), // A commit graph or an index over the packs says again what the objects say, and an isolated command could have written it.
-      "[core]\n\tlogAllRefUpdates = false\n\tcommitGraph = false\n\tmultiPackIndex = false\n[pack]\n\tuseBitmaps = false", ...entries.map(configLine), configLine({ key: `remote.${remote}.followremotehead`, value: "never" })].join("\n"));
+      "[core]\n\tlogAllRefUpdates = false\n\tcommitGraph = false\n\tmultiPackIndex = false\n[pack]\n\tuseBitmaps = false\n\tpackSizeLimit = 0", ...entries.map(configLine), configLine({ key: `remote.${remote}.followremotehead`, value: "never" })].join("\n"));
     writeFileSync(join(control, "objects", "info", "alternates"), `${join(common, "objects")}\n`);
     const shallow = holdDir(common).readFile("shallow")?.toString("latin1").split("\n").filter(id => COMMIT_ID.test(id)) ?? [];
     if (shallow.length > 0) writeFileSync(join(control, "shallow"), `${shallow.join("\n")}\n`);
@@ -182,34 +188,133 @@ export async function runUnattendedGitStep(host: UnattendedGitHost, step: Unatte
     if (newAddress !== undefined && rule !== "allow") {
       refuse(`${newAddress}, so its address is a new connection, and nobody is there to allow it. A saved allow rule for the host allows it: WebFetch(domain:${place.toLowerCase()})`);
     }
-    return { folder, remote, url: withoutUrlSecrets(found.url), refs: await refsIn(folder) };
+    return { folder, remote, url: withoutUrlSecrets(found.url), refs: await refsIn(folder), format };
   }
 
-  const refsIn = async (folder: string): Promise<string[]> => (await read(["for-each-ref", "--format=%(objectname) %(refname)"], "The refs could not be read.", folder)).split("\n");
+  /** `links`: also the refs that only name another one. */
+  const refsIn = async (folder: string, links = false): Promise<string[]> =>
+    (await read(["for-each-ref", "--format=%(objectname) %(refname) %(symref)"], "The refs could not be read.", folder)).split("\n")
+      .filter(line => links || line.endsWith(" ")).map(line => line.split(" ", 2).join(" "));
 
-  /** An isolated git brings into the project what changed in the private repository, and `heads` as what was fetched. */
-  async function handOver({ folder, remote, refs }: Mirror, heads: readonly string[] = []): Promise<Ran> {
-    const before = new Set(refs);
-    const tracking = `refs/remotes/${remote}/`;
-    const changed = (await refsIn(folder)).filter(line => line !== "" && !before.has(line)).map(line => line.slice(line.indexOf(" ") + 1));
-    const specs = new Set(changed.map(name => name.startsWith(tracking) ? `+${tracking}*:${tracking}*` : name.startsWith("refs/tags/") ? "refs/tags/*:refs/tags/*" : `${name}:${name}`));
-    for (const [at, id] of heads.entries()) await read(["update-ref", `refs/ave/fetched-${at}`, id], "What was fetched could not be read.", folder);
-    const fetch = ["fetch", "--quiet", "--no-prune", "--no-prune-tags", "--no-tags", "--no-recurse-submodules", "--update-shallow"];
-    const commands = [...(specs.size > 0 ? [[...fetch, "--no-write-fetch-head", folder, ...specs]] : []),
-      ...(heads.length > 0 ? [[...fetch, folder, ...heads.map((_id, at) => `refs/ave/fetched-${at}`)]] : [])];
-    return commands.length === 0 ? { ok: true, output: "", started: false } : host.runIsolatedGit(commands, folder);
+  /** The branches that are checked out somewhere or that a rebase or a bisect has in hand. Git fetches into none of them, and update-ref does not ask. */
+  async function branchesInUse({ common }: Repository): Promise<Set<string>> {
+    const unread = "The working trees of the repository could not be read.";
+    const names = (await read(["worktree", "list", "--porcelain"], unread)).split("\n").filter(line => line.startsWith("branch ")).map(line => line.slice(7));
+    const trees = join(common, "worktrees");
+    try {
+      for (const folder of [common, ...existsSync(trees) ? readdirSync(trees).map(name => join(trees, name)) : []]) {
+        for (const file of ["rebase-merge/head-name", "rebase-merge/update-refs", "rebase-apply/head-name", "BISECT_START"]) {
+          const lines = readStableRegularFileUtf8(join(folder, file), 1_000_000, file)?.trim().split("\n") ?? [];
+          names.push(...file === "BISECT_START" ? lines.map(line => `refs/heads/${line}`) : lines);
+        }
+      }
+    } catch { refuse(unread); }
+    return new Set(names);
+  }
+
+  interface Move { name: string; id: string | undefined; old: string | undefined }
+
+  /** The one place that moves refs of the project: each only from the value it had, so that what came meanwhile stays. `first` goes before them. */
+  async function moveRefs(why: string, moves: readonly Move[], folder?: string, first: readonly (readonly string[])[] = []): Promise<Ran> {
+    const done = await inParts([...first, ...moves.map(({ name, id, old }) => id === undefined ? ["update-ref", "-d", name, old ?? ""] : ["update-ref", "-m", why, name, id, old ?? "0".repeat(id.length)])], folder);
+    return done.ok ? done : { ...done, output: `${done.output.trimEnd()}\n${await whatMoved(moves)}`.trimStart() };
+  }
+
+  /** After a failure the project itself says which of its refs moved. */
+  async function whatMoved(moves: readonly Move[]): Promise<string> {
+    const there = valuesOf(await refsIn(host.cwd, true)), names = (moved: boolean): string => moves.filter(({ name, id }) => (there.get(name) === id) === moved).map(({ name }) => name).join(", ");
+    return [["Moved", names(true)], ["Not moved", names(false)]].flatMap(([what, list]) => list === "" ? [] : [`${what}: ${list}`]).join("\n");
+  }
+
+  /**
+   * An isolated git brings into the project what changed in the private repository, and `heads` as what was fetched. It reads a bundle file: from a folder
+   * git would start its other half through sh, which does not run in the isolation on Windows. Ave writes the head of that file itself, because
+   * `git bundle` leaves out a ref whose commit the project already has, as after every push. Each ref is named by itself, so nothing else in the project
+   * moves. A fetch removes no ref, whatever the settings say about pruning. `left`: refs that changed in the project meanwhile; they stay as they are.
+   */
+  async function handOver(repository: Repository, { folder, refs, format }: Mirror, heads: readonly string[] = []): Promise<Ran & { left: readonly string[] }> {
+    const unread = "What was fetched could not be read.";
+    const before = valuesOf(refs), now = valuesOf(await refsIn(folder));
+    const changed = [...now].filter(([name, id]) => before.get(name) !== id);
+    if (changed.length === 0 && heads.length === 0) return { ok: true, output: "", started: false, left: [] };
+    const own = mkdtempSync(join(host.privateFolder, "bundle-")), bundle = join(own, "fetched.bundle");
+    const ids = new Set([...changed.map(([, id]) => id), ...heads]);
+    const pack = (await read(["pack-objects", "--revs", "--delta-base-offset", "-q", join(own, "pack")], unread, folder, [...ids, ...[...before.values()].map(id => `^${id}`), ""].join("\n"))).trim();
+    // The download took its time, so the refs of the project are read once more.
+    const there = valuesOf(await refsIn(host.cwd, true)), stands = (name: string): boolean => there.get(name) === before.get(name);
+    const left = changed.map(([name]) => name).filter(name => !stands(name) && there.get(name) !== now.get(name));
+    const taken = changed.filter(([name]) => stands(name)).map(([name, id]) => ({ name, id, old: before.get(name) }));
+    const inUse = taken.some(({ name }) => name.startsWith("refs/heads/")) ? await branchesInUse(repository) : new Set<string>();
+    const held = taken.find(({ name }) => inUse.has(name));
+    if (held) return { ok: false, output: `refusing to fetch into ${held.name}: it is checked out or in use\n${await whatMoved(taken)}`, started: false, left };
+    const listed = [...taken.map(({ id }) => id), ...heads].map((id, at) => `${id} refs/ave/${at}`);
+    writeFileSync(bundle, `${format === "sha1" ? "# v2 git bundle\n" : `# v3 git bundle\n@object-format=${format}\n`}${listed.join("\n")}\n\n`);
+    if (pack === "") {
+      const none = Buffer.from("PACK\0\0\0\x02\0\0\0\0", "latin1");
+      appendFileSync(bundle, Buffer.concat([none, createHash(format).update(none).digest()]));
+    } else await pipeline(createReadStream(join(own, `pack-${pack}.pack`)), createWriteStream(bundle, { flags: "a" }));
+    // The objects first, under no name.
+    const objects = inLines(listed.map((_line, at) => [`refs/ave/${at}`])).map(part => ["fetch", "--quiet", "--no-prune", "--no-prune-tags", "--no-tags", "--no-recurse-submodules", "--no-write-fetch-head", bundle, ...part.flat()]);
+    const done = await moveRefs("fetch", taken, own, objects);
+    return { ...done, left };
+  }
+
+  /** A command line has a limit, so much work takes several. */
+  async function inParts(commands: readonly (readonly string[])[], folder?: string): Promise<Ran> {
+    let done: Ran = { ok: true, output: "", started: false };
+    for (const part of inLines(commands)) if (done.ok) done = await host.runIsolatedGit(part, folder);
+    return done;
+  }
+
+  /**
+   * FETCH_HEAD as git wrote it in the private repository, because the isolated fetch would name Ave's own file there.
+   * False where isolated commands cannot write, and where the folder changed meanwhile.
+   */
+  async function noteFetched({ control }: Repository, text: string): Promise<boolean> {
+    if (!host.isolatedCanWrite(join(control, "FETCH_HEAD")) || text.split("\n").some(line => hasControlChars(line.replaceAll("\t", "")))) return false;
+    try { await holdDir(control).writeFileAtomic("FETCH_HEAD", text); } catch (error) { if (error instanceof OwnedFsError) return false; throw error; }
+    return true;
+  }
+
+  /**
+   * What `git pull` does after its fetch. That command itself would need sh for the remote, and from a file it writes the file's private name into the
+   * merge commit. `at` has the objects of both sides. `fork`: where the branch left the remote's, by the project's reflog before the fetch.
+   */
+  async function mergeWords(flags: readonly string[], { at, id, title, fork }: { at: string; id: string; title: string; fork: string | undefined }): Promise<string[]> {
+    // Git reads the value, with its own idea of yes, no and empty.
+    const value = async (key: string, known: readonly string[]): Promise<string | undefined> => {
+      const { code, stdout } = await run(["config", "--type=bool-or-str", "--get", key]), found = stdout.replace(/\n$/u, "");
+      if (code === 1) return undefined;
+      return code === 0 && ["true", "false", ...known].includes(found) ? found : refuse(`The git setting ${shownKey(key)} has a value git does not know.`);
+    };
+    const rebases = ["merges", "m", "interactive", "i"], current = await branch();
+    const head = (await run(["rev-parse", "--verify", "--quiet", "HEAD"])).stdout.trim();
+    const holds = async (newer: string, older: string): Promise<boolean> => (await run(["merge-base", "--is-ancestor", older, newer], at)).code === 0;
+    const forward = head === "" || await holds(id, head);
+    const noRebase = flags.includes("--no-rebase"), rebase = noRebase ? "false"
+      : (current === undefined ? undefined : await value(`branch.${current}.rebase`, rebases)) ?? await value("pull.rebase", rebases);
+    const chosen = flags.findLast(flag => /^--(?:ff|no-ff|ff-only)$/u.test(flag)), setting = chosen === undefined ? await value("pull.ff", ["only"]) : undefined;
+    // A choice on the command line is stronger than pull.ff=only, and that is stronger than a rebase.
+    const ff = chosen ?? (setting === undefined ? undefined : setting === "only" ? noRebase ? "--ff" : "--ff-only" : setting === "false" ? "--no-ff" : "--ff");
+    const merge = (...how: string[]): string[] => ["merge", "--no-edit", ...flags.filter(flag => flag !== "--no-rebase" && flag !== "--no-edit" && flag !== chosen), ...how, "-m", title, id];
+    if (rebase === undefined || rebase === "false" || ff === "--ff-only") {
+      // Without any choice git pull stops where both sides have commits of their own.
+      return ff !== undefined ? merge(ff) : rebase === undefined && !forward && !await holds(head, id) ? merge("--ff-only") : merge();
+    }
+    if (forward) return merge("--ff-only");
+    const merges = ["merges", "m"].includes(rebase);
+    if (!merges && rebase !== "true") refuse("The git settings ask for a rebase that needs a person.");
+    // What the remote has taken back does not come along.
+    const onto = fork !== undefined && (await run(["merge-base", "--octopus", head, id, fork], at)).stdout.trim() !== fork ? ["--onto", id, fork] : [id];
+    return ["rebase", ...flags.filter(flag => flag === "--quiet" || flag === "--verbose"), ...(merges ? ["--rebase-merges"] : []), ...onto];
   }
 
   /** After a push the project has every object, so an isolated git only sets the remote-tracking refs that git moved in the private repository. */
   async function track({ folder, remote, refs }: Mirror): Promise<Ran> {
-    const tracked = (lines: readonly string[]) => new Map(lines.map(line => line.split(" ")).flatMap(([id = "", name = ""]) => name.startsWith(`refs/remotes/${remote}/`) ? [[name, id] as const] : []));
-    const before = tracked(refs), now = tracked(await refsIn(folder));
-    const commands = [...[...now].filter(([name, id]) => before.get(name) !== id).map(words => ["update-ref", ...words]),
-      ...[...before.keys()].filter(name => !now.has(name)).map(name => ["update-ref", "-d", name])];
-    let done: Ran = { ok: true, output: "", started: false };
-    // A command line has a limit, so many refs take several.
-    for (let at = 0; done.ok && at < commands.length; at += 100) done = await host.runIsolatedGit(commands.slice(at, at + 100));
-    return done;
+    const before = valuesOf(refs), now = valuesOf(await refsIn(folder)), there = valuesOf(await refsIn(host.cwd, true));
+    const moved = [...new Set([...before.keys(), ...now.keys()])].filter(name => name.startsWith(`refs/remotes/${remote}/`) && before.get(name) !== now.get(name)
+      && there.get(name) === before.get(name));
+    return moveRefs("push", moved.map(name => ({ name, id: now.get(name), old: before.get(name) })));
   }
 
   /**
@@ -270,11 +375,13 @@ export async function runUnattendedGitStep(host: UnattendedGitHost, step: Unatte
   async function push(asked: Extract<UnattendedGitStep, { kind: "push" }>): Promise<UnattendedGitResult> {
     if (asked.skipsHook) refuse("Ave does not push with --no-verify when nobody is there. Push without it.");
     const repository = await inspect();
-    if (process.platform === "win32" && !asked.dryRun && hasHook(repository, "pre-push")) refuse("On Windows, pushing from a project with a pre-push hook does not work yet when nobody is there. Nothing was pushed.");
+    if (process.platform === "win32" && !asked.dryRun && hasHook(repository, "pre-push") && needsSh(repository.hooks.folder, "pre-push")) {
+      refuse("The project's pre-push hook needs sh, which does not run on Windows when nobody is there. Nothing was pushed.");
+    }
     const own = await mirror(repository, await remoteOf(repository, asked.remote, "push"), "push");
     const { remote, url, folder: at } = own;
     const fixed = ["--porcelain", "--no-signed", "--recurse-submodules=no"];
-    const planned = await run(["push", "--dry-run", ...fixed, ...asked.flags, remote, ...asked.refs], at);
+    const planned = await reach(["push", "--dry-run", ...fixed, ...asked.flags, remote, ...asked.refs], at);
     const rows = pushRows(planned.stdout);
     const stopped = rows.filter(({ flag }) => "!+-".includes(flag));
     if (stopped.length > 0) {
@@ -308,12 +415,12 @@ export async function runUnattendedGitStep(host: UnattendedGitHost, step: Unatte
         output = hook.output.trim() === "" ? "" : `${hook.output.trimEnd()}\n`;
         if (!hook.ok) return { ok: false, output: `${output}${hookFailure(hook)} Nothing was pushed.` };
       }
-      const sent = await run(["push", ...fixed, "--no-follow-tags", ...asked.flags.filter(flag => flag === "--atomic"), remote, ...updates.map(({ id, to }) => `${id}:${to}`)], at);
+      const sent = await reach(["push", ...fixed, "--no-follow-tags", ...asked.flags.filter(flag => flag === "--atomic"), remote, ...updates.map(({ id, to }) => `${id}:${to}`)], at);
       const answer = pushRows(sent.stdout).map(row => ({ ...row, from: updates.find(({ to }) => to === row.to)?.from ?? row.from }));
       if (sent.code !== 0) return answer.some(({ flag }) => flag === "!") ? { ok: false, output: output + listed(url, answer) } : failed("push", url, sent.stderr, output);
       output += listed(url, answer);
       const handed = await track(own);
-      if (!handed.ok) output += `\nThe push arrived at the remote, so do not push again. Only the remote-tracking refs of the project could not be moved.\n${handed.output}`;
+      if (!handed.ok) output += `\nThe push arrived at the remote, so do not push again. Only the remote-tracking refs of the project could not all be moved.\n${handed.output}`;
     } else output = "Everything up-to-date";
     if (!asked.upstream) return { ok: true, output };
     const current = await branch();
@@ -332,26 +439,40 @@ export async function runUnattendedGitStep(host: UnattendedGitHost, step: Unatte
   }
 
   async function fetch(asked: Extract<UnattendedGitStep, { kind: "fetch" }>): Promise<UnattendedGitResult> {
-    if (process.platform === "win32") refuse("On Windows, git fetch and git pull do not work yet when nobody is there. Nothing was fetched.");
     const repository = await inspect();
     const output: string[] = [];
-    let merge: string | undefined;
+    let merge: string[] | undefined, heads = "";
     for (const name of asked.all ? remoteNames(repository) : [asked.remote]) {
       const own = await mirror(repository, await remoteOf(repository, name, "fetch"), "fetch");
       const { remote, url, folder: at } = own;
-      const { code, stderr } = await run(["fetch", "--no-recurse-submodules", ...asked.flags, remote, ...asked.refs], at);
-      if (code !== 0) return failed("fetch", url, stderr, output.map(line => `${line}\n`).join(""));
+      const { code, stderr } = await reach(["fetch", "--no-prune", "--no-prune-tags", "--no-recurse-submodules", ...asked.flags, remote, ...asked.refs], at);
+      if (code !== 0) return failed("fetch", url, stderr, output.map(line => `${line}\n`).join(""), inTheWay(own, stderr));
       const rows = stderr.split("\n").filter(line => /^ [ +*t=] \S.* -> \S+(?: {2}\([\w ]+\))?$/u.test(line) && !hasControlChars(line));
-      output.push([`From ${url}`, ...rows].join("\n"));
+      const told = output.push([`From ${url}`, ...rows].join("\n")) - 1;
+      const asks = async (key: string): Promise<string> => (await run(["config", "--type=bool", "--get", key])).stdout.trim();
+      if ((await asks(`remote.${remote}.prune`) || await asks("fetch.prune")) === "true") {
+        output.push(`The settings ask for pruning, but Ave removes no refs here. "git remote prune ${remote}" does it.`);
+      }
+      if (asked.flags.includes("--dry-run")) continue;
       const fetched = join(at, ".git", "FETCH_HEAD");
-      const wanted = (existsSync(fetched) ? readFileSync(fetched, "utf8") : "").split("\n").flatMap(line => [/^([0-9a-f]{40,64})\t\t(?:branch '(.+?)' of )?/u.exec(line) ?? []].filter(found => found.length > 0));
-      const handed = await handOver(own, wanted.map(([, id = ""]) => id));
-      if (!handed.ok) return { ok: false, output: `${output.join("\n")}\n${handed.output}\nWhat was fetched could not be brought into the project.` };
-      if (asked.merge === undefined) continue;
-      if (wanted.length !== 1) refuse("The fetch names no single branch to merge. Name the remote and the branch.");
+      const noted = existsSync(fetched) ? readFileSync(fetched, "utf8") : "";
+      const wanted = noted.split("\n").flatMap(line => [/^([0-9a-f]{40,64})\t\t(?:branch '(.+?)' of )?/u.exec(line) ?? []].filter(found => found.length > 0));
       const [, id = "", branchName] = wanted[0] ?? [];
       const tracking = `refs/remotes/${remote}/${branchName}`;
-      merge = (await refsIn(at)).includes(`${id} ${tracking}`) ? tracking : id;
+      const fork = asked.merge === undefined || branchName === undefined ? "" : (await run(["merge-base", "--fork-point", tracking, "HEAD"])).stdout.trim();
+      const handed = await handOver(repository, own, wanted.map(([, id = ""]) => id));
+      // The rows tell what the private repository did, so they stand only where the project followed.
+      if (!handed.ok) output[told] = `From ${url}`;
+      if (!handed.ok) return { ok: false, output: `${output.join("\n")}\n${handed.output}\nWhat was fetched could not all be brought into the project.` };
+      if (handed.left.length > 0) output.push(`Changed in the project meanwhile and left as it is: ${handed.left.join(", ")}`);
+      heads += noted;
+      if (!await noteFetched(repository, heads)) output.push("FETCH_HEAD was not written.");
+      if (asked.merge === undefined) continue;
+      if (wanted.length !== 1) refuse("The fetch names no single branch to merge. Name the remote and the branch.");
+      // The commit goes by its id, as a name could stand for another one by now. The title is git's own for it; the address would be read as a path.
+      const what = branchName === undefined ? noted.replace(/ of \S+\n?$/u, " of .\n") : `${id}\t\tremote-tracking branch '${remote}/${branchName}' of .\n`;
+      const title = await read(["fmt-merge-msg", "--no-log"], "What was fetched could not be read.", host.cwd, what);
+      merge = await mergeWords(asked.merge, { at, id, title, fork: COMMIT_ID.test(fork) ? fork : undefined });
     }
     return { ok: true, output: output.join("\n"), ...(merge === undefined ? {} : { merge }) };
   }
@@ -379,6 +500,36 @@ function hookFailure({ started }: Ran): string {
   return started ? "The pre-push hook could not be started or did not pass." : "The pre-push hook could not be started.";
 }
 
+// The programs of Git for Windows that start like sh, by the name git takes from a script's first line, of which it reads 99 bytes.
+const LIKE_SH = new Set(["", "sh", "bash", "dash", "ash", "ksh", "mksh", "zsh", "csh", "tcsh", "fish", "busybox", "env", "perl", "awk", "gawk", "sed"]);
+
+/** Whether git on Windows starts the hook through sh or a program of its kind. What cannot be read counts as one. */
+function needsSh(folder: string, event: string): boolean {
+  if (!existsSync(join(folder, event))) return false;
+  let bytes: Buffer | undefined;
+  try { bytes = holdDir(folder).readFile(event); } catch (error) { if (!(error instanceof OwnedFsError)) throw error; }
+  const start = bytes?.toString("latin1", 0, 99) ?? "";
+  if (start.startsWith("MZ")) return false;
+  const line = /^#!([^\r\n]*)\r?\n/u.exec(start)?.[1] ?? "";
+  const program = line.slice(Math.max(line.lastIndexOf("/"), line.includes("/") ? -1 : line.lastIndexOf("\\")) + 1).split(/[ \t]/u, 1)[0] ?? "";
+  return !/[\\/]/u.test(line) || LIKE_SH.has(program.toLowerCase().replace(/\.exe$/u, ""));
+}
+
+/** What each ref points to, from lines of `<id> <name>`. */
+const valuesOf = (refs: readonly string[]): Map<string, string> => new Map(refs.filter(line => line !== "").map(line => [line.slice(line.indexOf(" ") + 1), line.slice(0, line.indexOf(" "))]));
+
+/** The commands in parts that fit a command line of an isolated PowerShell, which travels encoded. */
+function inLines(commands: readonly (readonly string[])[]): (readonly string[])[][] {
+  const parts: (readonly string[])[][] = [];
+  let length = Infinity;
+  for (const command of commands) {
+    const own = 60 + command.reduce((sum, word) => sum + word.length + 3, 0);
+    if (length + own > 7_000) { parts.push([]); length = 0; }
+    parts.at(-1)?.push(command);
+    length += own;
+  }
+  return parts;
+}
 const versionAt = (path: string): string | undefined => holdDir(dirname(path)).fileVersion(basename(path));
 
 /** A setting by its name, without the middle part: that can be an address. */
@@ -404,7 +555,19 @@ function listed(url: string, rows: readonly PushRow[]): string {
   return [`To ${url}`, ...rows.map(({ flag, from, to, summary }) => ` ${flag} ${summary} ${from} -> ${to}`)].join("\n");
 }
 
-function failed(what: string, url: string, stderr: string, before = ""): UnattendedGitResult {
-  const phrase = KNOWN_FAILURE.exec(stderr)?.[0];
+/** A ref that the remote no longer has may block a new one: `old` and `old/x` cannot both be. Git names only the new one. */
+function inTheWay({ remote, refs }: Mirror, stderr: string): string | undefined {
+  for (const [, wanted = ""] of stderr.matchAll(/^ ! \[[^\]\n]+\] +\S+ +-> (\S+) +\(unable to update local ref\)$/gmu)) {
+    const there = [...valuesOf(refs).keys()].find(name => {
+      const short = name.replace(/^refs\/(?:heads|tags|remotes)\//u, "");
+      return short !== wanted && (`${wanted}/`.startsWith(`${short}/`) || `${short}/`.startsWith(`${wanted}/`));
+    });
+    if (there !== undefined && !hasControlChars(there + wanted)) return `${there} is in the way of ${wanted}. If the remote no longer has it, "git remote prune ${remote}" removes it.`;
+  }
+  return undefined;
+}
+
+function failed(what: string, url: string, stderr: string, before = "", reason?: string): UnattendedGitResult {
+  const phrase = reason ?? KNOWN_FAILURE.exec(stderr)?.[0];
   return { ok: false, output: `${before}git ${what} failed for ${url}${phrase === undefined ? "" : `: ${phrase}`}` };
 }

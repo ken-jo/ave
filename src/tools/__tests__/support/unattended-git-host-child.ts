@@ -8,7 +8,7 @@ process.send?.({ homes: appOwnedSandboxHomeRoot() });
 const result = await runUnattendedGitLine(
   { kind: "remote", folders: [], step: { kind: "push", remote: "origin", refs: ["HEAD:refs/heads/main"], flags: [], upstream: true, dryRun: false, skipsHook: false } },
   {
-    cwd: project, dialect: "bash", timeoutMs: 60_000, signal: undefined, folderViolation: () => null, isolatedCanWrite: () => false,
+    cwd: project, dialect: "bash", timeoutMs: 60_000, signal: undefined, folderViolation: () => null, isolatedCanWrite: () => false, contacts: () => undefined,
     work: { runBegan: Date.now(), addressRule: async () => undefined },
     execute: async (command, folder) => {
       const at = command.includes("update-ref") ? "handover" : "hook";

@@ -24,7 +24,7 @@ import { mxcShellCapability } from "../../boot/steps/windows-sandbox-plan.js";
 import { ToolRegistry } from "../../tools/registry.js";
 import type { StreamEvent } from "../llm/types.js";
 import { SubAgentRunner } from "../subagent-runner.js";
-import { makeSubagentLoopDeps, patchLoopProvider } from "./support/subagent-loop-fixtures.js";
+import { makeChildMetadataStore, makeSubagentLoopDeps, patchLoopProvider } from "./support/subagent-loop-fixtures.js";
 import { makeTurnJournalStore } from "./support/conversation-loop-fixtures.js";
 
 const NOT_OFFERED = ["ask_user_question", "memory_read", "memory_search", "memory_write", "routine_schedule", "terminal_read", "agent_spawn", "agent_send", "skill_load", "browser_execute", "app_view"];
@@ -64,7 +64,7 @@ async function runJob({ mode, window, current = () => true, onCard, calls = [["w
   const runner = new SubAgentRunner({
     parentDeps: makeSubagentLoopDeps(registry, { approvalGate: gate, permissionManager: manager, authorizeProject: (projectRoot) => ({ projectRoot, projectName: "reports", isDefault: false }) }),
     toolRegistry: registry,
-    subAgentMemoryManager: { ...makePromptMemorySource({}), sessions: { ...makeTurnJournalStore(), saveSession: async () => undefined, saveSessionMetadata: async () => undefined, listSessions: () => [], listSessionsPage: () => [] }, load: () => undefined } as never,
+    subAgentMemoryManager: { ...makePromptMemorySource({}), sessions: { ...makeTurnJournalStore(), saveSession: async () => undefined, ...makeChildMetadataStore(), listSessions: () => [], listSessionsPage: () => [] }, load: () => undefined } as never,
   });
   const refused: string[] = [];
   const running = runner.runOwnComputerJob({ id: crypto.randomUUID(), title: "laptop: June", text: "Sum up June", projectRoot: dir, authority: { kind: "own-computer", actorId: "own-computer:pairing", computer: "laptop", isCurrent: current } }, { onToolRefused: (name) => refused.push(name) });
@@ -143,7 +143,7 @@ it("writes in its folder with nobody there, also after it has read a file, never
     // Every project of this computer is registered; only one was permitted.
     parentDeps: makeSubagentLoopDeps(registry, { approvalGate: gate, permissionManager: manager, getAdditionalDirectories: () => [folder, other], authorizeProject: (projectRoot) => ({ projectRoot, projectName: "reports", isDefault: false }) }),
     toolRegistry: registry,
-    subAgentMemoryManager: { ...makePromptMemorySource({}), sessions: { ...makeTurnJournalStore(), saveSession: async () => undefined, saveSessionMetadata: async () => undefined, listSessions: () => [], listSessionsPage: () => [] }, load: () => undefined } as never,
+    subAgentMemoryManager: { ...makePromptMemorySource({}), sessions: { ...makeTurnJournalStore(), saveSession: async () => undefined, ...makeChildMetadataStore(), listSessions: () => [], listSessionsPage: () => [] }, load: () => undefined } as never,
   });
   const jobs = await openOwnComputerJobs({
     runner: () => runner, changed: () => undefined, namespace: openFeatureNamespace("jobs", join(dir, "jobs"), { role: "authority" }),
@@ -194,7 +194,7 @@ async function readsOf(calls: (paths: { folder: string; other: string; home: str
   const runner = new SubAgentRunner({
     parentDeps: makeSubagentLoopDeps(registry, { approvalGate: gate, permissionManager: new PermissionManager(join(dir, "permissions.json")), getAdditionalDirectories: () => [folder, other], authorizeProject: (projectRoot) => ({ projectRoot, projectName: "reports", isDefault: false }) }),
     toolRegistry: registry,
-    subAgentMemoryManager: { ...makePromptMemorySource({}), sessions: { ...makeTurnJournalStore(), saveSession: async () => undefined, saveSessionMetadata: async () => undefined, listSessions: () => [], listSessionsPage: () => [] }, load: () => undefined } as never,
+    subAgentMemoryManager: { ...makePromptMemorySource({}), sessions: { ...makeTurnJournalStore(), saveSession: async () => undefined, ...makeChildMetadataStore(), listSessions: () => [], listSessionsPage: () => [] }, load: () => undefined } as never,
   });
   await runner.runOwnComputerJob({ id: crypto.randomUUID(), title: "laptop: June", text: "Sum up June", projectRoot: folder, authority: { kind: "own-computer", actorId: "own-computer:pairing", computer: "laptop", isCurrent: () => true } }, {});
   gate.disposeAll();
@@ -255,7 +255,7 @@ it("does not tell a job of this computer's skills, extensions and MCP servers", 
   const runner = new SubAgentRunner({
     parentDeps: makeSubagentLoopDeps(registry, { systemPromptBuilder: { createIsolated } as never, permissionManager: new PermissionManager(join(dir, "permissions.json")), authorizeProject: (projectRoot) => ({ projectRoot, projectName: "reports", isDefault: false }) }),
     toolRegistry: registry,
-    subAgentMemoryManager: { ...makePromptMemorySource({}), sessions: { ...makeTurnJournalStore(), saveSession: async () => undefined, saveSessionMetadata: async () => undefined, listSessions: () => [], listSessionsPage: () => [] }, load: () => undefined } as never,
+    subAgentMemoryManager: { ...makePromptMemorySource({}), sessions: { ...makeTurnJournalStore(), saveSession: async () => undefined, ...makeChildMetadataStore(), listSessions: () => [], listSessionsPage: () => [] }, load: () => undefined } as never,
   });
   await runner.runOwnComputerJob({ id: crypto.randomUUID(), title: "laptop: June", text: "Sum up June", projectRoot: dir, authority: { kind: "own-computer", actorId: "own-computer:pairing", computer: "laptop", isCurrent: () => true } }, {});
   expect(Object.entries(createIsolated.mock.calls[0]?.[0] ?? {}).filter(([, value]) => value === undefined).map(([key]) => key)).toEqual(["getAvailableSkills", "getPluginCards", "mcpServerGuidanceProvider"]);
@@ -295,7 +295,7 @@ it("takes the instructions of its folder only, though a repository lies around i
       authorizeProject: (projectRoot) => ({ projectRoot, projectName: "reports", isDefault: false }),
     }),
     toolRegistry: registry,
-    subAgentMemoryManager: { ...memory, sessions: { ...makeTurnJournalStore(), saveSession: async () => undefined, saveSessionMetadata: async () => undefined, listSessions: () => [], listSessionsPage: () => [] }, load: () => undefined } as never,
+    subAgentMemoryManager: { ...memory, sessions: { ...makeTurnJournalStore(), saveSession: async () => undefined, ...makeChildMetadataStore(), listSessions: () => [], listSessionsPage: () => [] }, load: () => undefined } as never,
   });
   await runner.runOwnComputerJob({ id: crypto.randomUUID(), title: "laptop: June", text: "Sum up June", projectRoot: realpathSync(folder), authority: { kind: "own-computer", actorId: "own-computer:pairing", computer: "laptop", isCurrent: () => true } }, {});
   expect(sent).toHaveLength(2);

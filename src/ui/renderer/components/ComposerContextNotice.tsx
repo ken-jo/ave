@@ -22,7 +22,7 @@ export function ComposerContextNotice({
       aria-live="polite"
       aria-atomic="true"
     >
-      <TriangleAlert className={`mt-0.5 h-3.5 w-3.5 shrink-0 ${blocked ? "text-destructive" : "text-warning"}`} aria-hidden="true" />
+      <TriangleAlert className={`mt-0.5 h-3.5 w-3.5 shrink-0 ${blocked ? "text-destructive-fill" : "text-warning-fill"}`} aria-hidden="true" />
       <span className="min-w-0 break-words [overflow-wrap:anywhere]">
         <span className="font-medium">{t("chatView.contextUsagePercent", { pct: Math.round(percent * 100) })}</span>
         {autoCompactEnabled === true ? ` ${t(percent >= 1 ? "chatView.contextOverflowWarning" : "chatView.contextNearingWarning")}` : null}

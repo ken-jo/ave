@@ -34,7 +34,7 @@ describe("Theme snapshots — semantic-token components are mode-invariant", () 
   });
 
   it("Button variants still emit mode-agnostic class strings", async () => {
-    for (const variant of ["default", "destructive", "outline", "secondary", "ghost"] as const) {
+    for (const variant of ["default", "destructive", "outline", "ghost"] as const) {
       const first = await renderInMode("light", <Button variant={variant}>x</Button>);
       first.cleanup();
       const second = await renderInMode("dark", <Button variant={variant}>x</Button>);

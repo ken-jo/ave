@@ -2142,7 +2142,8 @@ describe("sub-agent parent mailbox on manual turns", () => {
       input: "Consume child result",
       inputOrigin: "user-keyboard",
       userActivation: true,
-    }, "main") as Promise<unknown>).rejects.toThrow("main-active-bookkeeping-failed");
+    }, "main") as Promise<unknown>).resolves.toMatchObject({ text: "parent response" });
+    expect(loop.runTurn).toHaveBeenCalledTimes(1);
 
     expect(acknowledgeParentMailbox).toHaveBeenCalledTimes(1);
     expect(acknowledgeParentMailbox).toHaveBeenCalledWith(
@@ -2295,9 +2296,8 @@ describe("sub-agent autonomous parent wake", () => {
       new Error("wake-bookkeeping-failed"),
     );
 
-    await expect(wakeHandler!("a1bdc27a-c758-4a74-8955-5e9188412366")).rejects.toThrow(
-      "wake-bookkeeping-failed",
-    );
+    await expect(wakeHandler!("a1bdc27a-c758-4a74-8955-5e9188412366")).resolves.toBeUndefined();
+    expect(loop.runTurn).toHaveBeenCalledTimes(1);
 
     expect(acknowledgeParentMailbox).toHaveBeenCalledTimes(1);
     expect(acknowledgeParentMailbox).toHaveBeenCalledWith(

@@ -50,7 +50,7 @@ export function SessionIndexingSection({ enabled, onChange }: {
           <p id={descriptionId} className="text-muted-foreground">{t("sessionIndexing.description")}</p>
         </div>
         {!enabled && <p role="status" className="text-micro">{t("sessionIndexing.disabled")}</p>}
-        {saveFailed && <p role="alert" className="text-micro text-destructive">{t("sessionIndexing.saveFailed")}</p>}
+        {saveFailed && <p role="alert" className="text-micro ave-mark-destructive">{t("sessionIndexing.saveFailed")}</p>}
         <SettingsControlActions section="session-indexing" />
       </>}
     </section>

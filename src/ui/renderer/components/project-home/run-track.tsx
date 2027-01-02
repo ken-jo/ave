@@ -28,8 +28,8 @@ export function RunMarkShape({ state }: { state: RunMarkState }) {
     case "failed":
       return (
         <span aria-hidden="true" className={`${box} justify-between`} data-mark={state} data-mark-shape="broken">
-          <span className="block h-[6px] rounded-sm bg-destructive" />
-          <span className="block h-[6px] rounded-sm bg-destructive" />
+          <span className="block h-[6px] rounded-sm bg-destructive-fill" />
+          <span className="block h-[6px] rounded-sm bg-destructive-fill" />
         </span>
       );
     case "skipped":

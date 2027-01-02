@@ -621,6 +621,7 @@ export class SubscriptionLlmProvider implements LLMProvider {
           yield {
             type: "message_complete",
             stopReason: event.stopReason,
+            ...(event.callsMayBeMissing ? { callsMayBeMissing: true as const } : {}),
             ...(subscriptionUsage ? { subscriptionUsage } : {}),
             ...(event.subscriptionContext ? { subscriptionContext: event.subscriptionContext } : {}),
           };

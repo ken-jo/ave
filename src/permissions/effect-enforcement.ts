@@ -1,3 +1,5 @@
+import { nobodyToAsk, startedOnCommandLine } from "../shared/turn-start.js";
+import type { TurnContent } from "../shared/turn-content.js";
 import type { ApprovalPort } from "./approval-gate.js";
 import { rethrowLocalityFailure, withLocalityDecision } from "../shared/local-path-io.js";
 import { assertWindowsTarget, observeWindowsTarget, TargetIdentityChangedError, type TargetSeal } from "./target-seal.js";
@@ -66,10 +68,12 @@ export interface EffectGateContext {
   readonly unattributedApproval?: true;
   /** The extension's own page made the call, so its effects pass wherever the extension's approved background work passes. */
   readonly ownExtensionPage?: true;
+  /** What the turn had taken in when this call began. A helper that the call starts takes it over; no decision of this gate reads it. */
+  readonly content?: TurnContent;
   // Invocation-scoped `allow-once` descriptor keys (discarded when the frame pops).
   readonly onceGrants: Set<string>;
   readonly executionCwd?: string;
-  readonly permissionContext?: Pick<PermissionCheckContext, "admissionDenial" | "typedAddressesHold" | "floor" | "exfiltration" | "manualRerun" | "ownerUnattended" | "commandLineAllow" | "remoteControllerAuthority" | "permissionStoreError">;
+  readonly permissionContext?: Pick<PermissionCheckContext, "admissionDenial" | "typedAddressesHold" | "floor" | "exfiltration" | "manualRerun" | "start" | "remoteControllerAuthority" | "permissionStoreError">;
   readonly abortSignal?: AbortSignal;
   /** Plugin work outside any tool call: never asks; only the background scope approved for this manifest runs. */
   readonly standalone?: true;
@@ -156,7 +160,7 @@ export function sameEffectAuthority(a: EffectGateContext | undefined, b: EffectG
     && a.unattributedApproval === b.unattributedApproval && a.ownExtensionPage === b.ownExtensionPage && a.executionCwd === b.executionCwd
     && pa.admissionDenial?.code === pb.admissionDenial?.code && pa.floor?.code === pb.floor?.code
     && (pa.exfiltration === undefined) === (pb.exfiltration === undefined)
-    && pa.manualRerun === pb.manualRerun && pa.ownerUnattended === pb.ownerUnattended && pa.commandLineAllow === pb.commandLineAllow
+    && pa.manualRerun === pb.manualRerun && startedOnCommandLine(pa.start) === startedOnCommandLine(pb.start) && pa.start?.commandLineAllow === pb.start?.commandLineAllow
     && sameRemoteController(pa.remoteControllerAuthority, pb.remoteControllerAuthority) && pa.permissionStoreError === pb.permissionStoreError;
 }
 
@@ -472,7 +476,7 @@ export async function gateMutatingEffect(params: {
   const snapshot = snapshotMethodArguments(params.methodPath, params.input ?? []);
   const executionCwd = ctx.executionCwd ?? process.cwd();
   await manager.ensureProjectRulesLoaded(executionCwd);
-  const headless = ctx.headless || ctx.approvalSurface === "unavailable";
+  const headless = nobodyToAsk(ctx);
   const windows = process.platform === "win32";
   let paths: EffectPath[] = [];
   let key = "";
@@ -638,13 +642,15 @@ export async function gateMutatingEffect(params: {
       ...(params.target !== undefined ? { target: params.target } : {}),
     },
     reason: `Plugin "${params.pluginId}" is about to perform a host-mediated ${params.effect}: ${where}`,
+    // Display data only: the card words this code in the person's language; the English text above is for the audit rows.
+    reasonCode: "plugin-effect",
     source: "plugin",
     sourcePluginId: params.pluginId,
     approvalScope: key,
     trustOrigin: "plugin-emitted",
     createdAt: Date.now(),
     ...(permission.forceModal ? { forceExplicit: true as const } : {}),
-    ownerUnattended: ctx.permissionContext?.ownerUnattended,
+    ownerUnattended: startedOnCommandLine(ctx.permissionContext?.start),
     remoteControllerAuthority: ctx.permissionContext?.remoteControllerAuthority,
     remoteControllerOrigin: remoteControllerOriginOf(ctx.permissionContext?.remoteControllerAuthority),
     ...(!reusableGrant ? { allowedChoices: ["allow-once" as const, "deny-once" as const] } : {}),

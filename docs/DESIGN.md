@@ -445,6 +445,40 @@ it is declared. Text on the fill uses `signal-foreground` (4.5:1 against the fil
 text colour has to clear the material at 4.5:1, so on dark glass it is near-white beside the
 near-white glass statuses: there the words and the graphic, not the hue, carry "needs you".
 
+### Meaning colours: danger, caution, success, information
+
+One rule for the four, and the same shape the signal already has. A meaning is shown by a **mark** and a **tint**; its
+**words are ink**.
+
+| Part | Token | What it paints | Floor |
+|---|---|---|---|
+| mark | `destructive-fill`, `warning-fill`, `success-fill`, `info-fill` | the icon, the dot, the 1px line or edge bar | 3:1 on every ground and on its own tint |
+| tint | `destructive-wash`, `warning-wash`, `success-wash`, `info-wash` | the ground of a chip, a note or a row that carries the meaning | ink 7:1 and muted text 4.5:1 on it |
+| words | `foreground`, `muted-foreground` | every word, on the tint or beside the mark | as all text |
+
+- **Why.** A colour that must be read as text is darkened until it is (or comes from the palette already dark), and a
+  darkened yellow is brown; a tint made of that brown is beige. Colours solved to one contrast floor also end at one
+  luminance, where red and green are one colour to a red-green colour-blind eye.
+- **Derivation, not values** (`statusMarks` in `resolve-theme.ts`): only the hue comes from the scheme's palette.
+  Lightness and chroma are solved: the mark starts light and vivid and darkens only to 3:1; caution is held to amber
+  (OKLCH hue 80 to 92) whatever the palette's yellow leans to; each mark after the first moves further from the ground
+  until it is 0.08 (OKLab, the least of normal, protanope and deuteranope) from the marks placed before it and from the
+  signal, where its lightness allows. The tint takes a ground's lightness and enough chroma to read as its hue.
+- **Never by colour alone.** A mark is an icon or a dot beside a word, or an edge around words; the word is always there.
+- **Few colours.** Where no meaning is carried there is no colour: a developer control, a neutral count, the asking and
+  the reviewing permission mode are ink. The mode that allows everything carries the caution mark.
+- **The text-capable colours** (`destructive`, `warning`, `success`, `info`) remain for the filled destructive button and
+  its ink, and for plugins. No word, line, glyph or loose tint of the app is drawn in them; the gate below holds that.
+- **Glass:** on the window material a mark takes its own value, derived the same way with the worst glass ground among
+  its grounds, so it is the hue it is elsewhere. Tints are opaque and are drawn on an opaque card.
+- **Plugins** keep the projected status colours; the mark and tint are not part of the plugin contract.
+- **Words without a tint or line of their own** take `ave-mark-destructive|warning|success|info`: ink, with the mark
+  before them, which is the element's own leading icon where it has one and a dot where it has none. An inner divider
+  of a box carries no meaning and is the neutral line.
+- **Gate:** `scripts/check-control-tokens.mjs` fails `bun run build` on a word written in a meaning colour, on a meaning
+  colour at a strength, on a line in the text-capable colour, and on a solid ground without its ink in the same class
+  list.
+
 ## Workbench model
 
 Benchmarked against the VS Code workbench (`code.visualstudio.com/api/references/theme-color`,
@@ -833,6 +867,43 @@ not be drawn with the same value.
   - Active/selected: primary or route-specific accent with accessible foreground.
   - Focus: shared ring token, always visible for keyboard users.
   - Empty/loading/error/success: literal operational state, not decorative copy.
+- Controls (one ladder for buttons and fields):
+  - Heights are three rem steps, so they follow the font-size setting. At the default size:
+
+    | Size | Height | Label | Use |
+    |---|---|---|---|
+    | `default` | 28px (`h-8`) | `text-body-sm` | the labelled command of a page, a dialog or a card; every field (`Input`, `NativeSelect`, the select trigger) is this tall |
+    | `sm` | 24.5px (`h-7`) | `text-micro` | a control inside a dense row, a toolbar or a tool card |
+    | `lg` | 31.5px (`h-9`) | `text-body-sm` | the decision row of a card that parks a turn |
+    | `icon`, `icon-sm` | 28px, 24.5px square | — | an icon button beside `default` or `sm` controls |
+
+  - A button that shares its row with a field is `default`, as tall as the field. A select in a dense row has its own
+    `sm`; there is no smaller text field.
+  - Where it is told apart: in a settings page, a dialog footer and a page header a command is `default`; drawn once per
+    item of a list, or inside a toolbar, a menu or a tool card, it is `sm`.
+
+  - The window chrome is the one px family (`--chrome-icon-button` 24px, `--chrome-control-height` 28px): it sits on the
+    line of the OS window controls and does not scale.
+  - One corner: `rounded-md`. A control inside a menu, a segmented track or a shell-card header takes the concentric
+    corner (`rounded-nested`, `rounded-chrome-control`). Nothing is round but a status dot, a badge and an avatar.
+  - Variants have one use each: `default` the one command of its surface; `outline` every other labelled command;
+    `ghost` icon buttons and actions inside a row or toolbar; `danger` a destructive choice beside others; `destructive`
+    the confirming button of a destructive dialog; `caution` a risky reversible choice; `link` navigation inside text,
+    a word with no box of its own. A chosen toggle is `outline` with `aria-pressed` beside `ghost` ones.
+  - A call site passes `variant` and `size` and nothing that changes the box: no height, fixed width, padding, corner or
+    type step in `className`. The exceptions: a width that fills or limits (`w-full`, `w-auto`, `flex-1`, `min-w-*`,
+    `max-w-*`), the square corner of a joined pair (`rounded-r-none`), and a row whose label wraps (`h-auto` with
+    `whitespace-normal`, `justify-start` or `text-left`), which sets its own padding. A select is the shared
+    `NativeSelect`, never a raw `<select>`. `scripts/check-control-tokens.mjs` fails `bun run build` on the rest.
+  - A raw `<button>` is for what is not a command button: a row of a list, tree or menu, a tab, an option, a swatch.
+    An icon-only action is `<Button variant="ghost" size="icon-sm">`; the few that stay raw (a key inside a 21px chip,
+    a bar too low for the box) are named in the gate with their reason.
+  - A glyph has one size per button size: 14px in `default`, `lg` and `icon`, 12.25px in `sm` and `icon-sm`. The
+    primitive sets it; a size written on the icon at the call site is not read. A drawing that is not a glyph opts out
+    with `data-own-size`.
+  - A pointer target is at least 24 by 24 CSS px (WCAG 2.2 target size): `sm` and `icon-sm` keep that floor in px at
+    every font size. Korean wraps between words (`:lang(ko)`
+    sets `word-break: keep-all`); a label that may wrap takes `break-keep`.
 - Token/component ownership:
   - Shared primitives own focus, disabled state, base radius, and control structure.
   - Feature components own domain layout and data density.

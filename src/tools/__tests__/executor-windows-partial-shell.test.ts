@@ -1,3 +1,4 @@
+import { COMMAND_LINE } from "../../__tests__/support/turn-start.js";
 import { remoteConnectionFixture } from "../../__tests__/support/remote-connection.js";
 import { testSurface } from "../../__tests__/support/approval-surface.js";
 import { trackInvocationCorrelations, collectPermissionEvents } from "../../__tests__/support/permission-events.js";
@@ -1226,7 +1227,8 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
           const card = defined(cards[1], "one-time approval card");
           expect(card.allowedChoices).toEqual(["allow-once", "deny-once"]);
           expect(card.shellRule).toMatchObject({ persistentAllowed: false });
-          expect(commandRouteLabel(defined(card.commandRoute, "host route"), t, { approvalDetail: true })).toContain("NTFS");
+          // The card says why no rule can be saved, in the catalogue's sentence; the host-execution card test holds that sentence to the disk kind.
+          expect(commandRouteLabel(defined(card.commandRoute, "host route"), t, { approvalDetail: true })).toContain(t("commandRoute.approvalReason.git-bash-host"));
         } finally {
           lookup.mockRestore();
         }
@@ -1268,7 +1270,7 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
         const cardsBefore = cards.length;
 
         hasRecipient.mockReturnValue(true);
-        const [ownerAway] = await run("owner-away-attended", command, { ownerUnattended: true });
+        const [ownerAway] = await run("owner-away-attended", command, { start: COMMAND_LINE });
         expect(ownerAway?.is_error).toBe(true);
         expect(cards).toHaveLength(cardsBefore + 1);
 
@@ -1289,7 +1291,7 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
         check.mockRestore();
 
         hasRecipient.mockReturnValue(false);
-        const [ownerAwaySaved] = await run("owner-away-detached", command, { ownerUnattended: true });
+        const [ownerAwaySaved] = await run("owner-away-detached", command, { start: COMMAND_LINE });
         const [routineSaved] = await turnExtensionPolicyContext.run(routine, () => run("routine-detached", command));
         expect(ownerAwaySaved?.is_error).toBeUndefined();
         expect(routineSaved?.is_error).toBeUndefined();
@@ -1545,11 +1547,11 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
       const latestDecision = () => check.mock.results.at(-1)?.value;
       expect((await harness.run("git-read-local", command))?.is_error).toBeUndefined();
       expect(latestDecision()).toMatchObject({ decision: "allow", reasonCode: "verified-host-read" });
-      await harness.run("git-read-away", command, { context: { ownerUnattended: true } });
+      await harness.run("git-read-away", command, { context: { start: COMMAND_LINE } });
       expect(latestDecision()).toMatchObject({ decision: "ask" });
       const cardsBeforeHeadless = harness.cards.length;
       expect((await harness.run("git-read-away-headless", command, { context: {
-        ownerUnattended: true, approvalSurface: "unavailable",
+        start: COMMAND_LINE, approvalSurface: "unavailable",
       } }))?.is_error).toBe(true);
       expect(latestDecision()).toMatchObject({ decision: "deny", reasonCode: "headless-host-rule-required" });
       expect(harness.cards).toHaveLength(cardsBeforeHeadless);
@@ -1715,9 +1717,9 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
 
       harness.setAnswer("deny");
       if (!homeVerified) setAveHomePrivacyAtBoot({ enforcement: "none", home: join(testRoot, "home"), category: "read-back-failed", reason: "fixture" });
-      // What the engine hands over once the turn read a page: the content origin, and answers that hold more than file reads.
+      // What the engine hands over once the turn read a page: the content origin, and the answers of the conversation.
       const result = await harness.run("web", command, { context: { trustOrigin: "file-content", conversationAnswers: {
-        onlyFileReads: false, sessionIds: () => ["web"], folders: () => [], directories: () => [], allowFolder: () => { throw new Error("No folder is asked for"); },
+        sessionIds: () => ["web"], folders: () => [], directories: () => [], allowFolder: () => { throw new Error("No folder is asked for"); },
       } } });
       expect(result?.is_error).toBe(asks ? true : undefined);
       expect(harness.cards).toHaveLength(asks ? 2 : 1);

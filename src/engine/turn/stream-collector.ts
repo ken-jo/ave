@@ -79,6 +79,7 @@ export type StreamCollectResult =
       thoughtVendor?: LLMVendor;
       toolCalls: ToolCallBlock[];
       stopReason: "end_turn" | "tool_use" | "max_tokens";
+      callsMayBeMissing?: true;
       usage?: TokenUsage;
       subscriptionUsage?: SubscriptionUsageTelemetry;
       subscriptionContext?: SubscriptionContextReport;
@@ -96,6 +97,8 @@ export type StreamCollectResult =
       providerError: ProviderErrorDiagnostics;
       /** Billed usage the provider reported for a failed round (a decline). */
       usage?: TokenUsage;
+      /** Tools whose calls a connected program had already handed over. None of them ran. */
+      droppedCalls?: string[];
     };
 
 /** Name the provider's own reason when the classified text would hide it (a retry wrapper reads "Provider returned error").
@@ -149,6 +152,11 @@ export async function collectRoundStream(
   // A replacement can clear a partial answer, but it cannot undo having streamed it.
   let began = false;
   let stopReason: "end_turn" | "tool_use" | "max_tokens" = "end_turn";
+  let callsMayBeMissing: true | undefined;
+  const droppedCalls = () => {
+    const names = toolCalls.filter((call) => call.invalidInput?.reason === "not-run").map((call) => call.name);
+    return names.length > 0 ? { droppedCalls: names } : {};
+  };
   let usage: TokenUsage | undefined;
   let subscriptionUsage: SubscriptionUsageTelemetry | undefined;
   let subscriptionContext: SubscriptionContextReport | undefined;
@@ -247,6 +255,7 @@ export async function collectRoundStream(
         case "message_complete":
           sawMessageComplete = true;
           stopReason = event.stopReason;
+          callsMayBeMissing = event.callsMayBeMissing;
           if (event.thinkingBlocks && event.thinkingBlocks.length > 0) {
             thinkingBlocks = event.thinkingBlocks;
           }
@@ -319,6 +328,7 @@ export async function collectRoundStream(
             classification,
             providerError,
             ...(event.usage ? { usage: event.usage } : {}),
+            ...droppedCalls(),
           };
         }
       }
@@ -351,6 +361,7 @@ export async function collectRoundStream(
       userMessage: provider.subscriptionRuntime ? classified.userMessage : withProviderReason(classified, diagnostics.providerReason),
       classification: classified.category,
       providerError: withProviderErrorClassification(diagnostics, classified.category),
+      ...droppedCalls(),
     };
   }
 
@@ -383,6 +394,7 @@ export async function collectRoundStream(
     ...(thoughtVendor ? { thoughtVendor } : {}),
     toolCalls,
     stopReason,
+    ...(callsMayBeMissing ? { callsMayBeMissing } : {}),
     usage,
     ...(subscriptionUsage ? { subscriptionUsage } : {}),
     ...(subscriptionContext ? { subscriptionContext } : {}),

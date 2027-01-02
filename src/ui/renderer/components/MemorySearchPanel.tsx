@@ -380,7 +380,7 @@ export function MemorySearchPanel({ api, project, defaultProject, onStartConvers
   if (summaries && !summaries.ok) {
     return (
       <div className="mx-auto w-full max-w-6xl" data-testid="memory-search-panel">
-        <p role="alert" className="text-micro text-destructive">{t("memorySearchPanel.summaryFailed")}</p>
+        <p role="alert" className="text-micro ave-mark-destructive">{t("memorySearchPanel.summaryFailed")}</p>
       </div>
     );
   }
@@ -396,9 +396,8 @@ export function MemorySearchPanel({ api, project, defaultProject, onStartConvers
           placeholder={t("memorySearchPanel.searchPlaceholder")}
           value={query}
           onChange={(e) => { setQuery(e.target.value); setOriginFilter(null); }}
-          className="text-body-sm"
           aria-label={t("memorySearchPanel.searchAriaLabel")}
-        />
+ />
         {toast ? (
           <div role="status" className="flex min-w-0 items-center gap-2 rounded-md border px-3 py-2 text-micro" data-testid="memory-panel-toast">
             <span className="min-w-0 flex-1 truncate">
@@ -500,7 +499,7 @@ export function MemorySearchPanel({ api, project, defaultProject, onStartConvers
               <fieldset className="flex min-w-0 flex-wrap items-center gap-1">
                 <legend className="sr-only">{t("memorySearchPanel.filterKind")}</legend>
                 <span aria-hidden="true" className="mr-1 text-micro text-muted-foreground">{t("memorySearchPanel.filterKind")}</span>
-                {[null, ...KIND_FILTERS].map((value) => <Button key={value ?? "all"} size="sm" variant={kindFilter === value ? "secondary" : "ghost"} aria-pressed={kindFilter === value}
+                {[null, ...KIND_FILTERS].map((value) => <Button key={value ?? "all"} size="sm" variant={kindFilter === value ? "outline" : "ghost"} aria-pressed={kindFilter === value}
                   onClick={() => { setKindFilter(value); setSelectedKey(null); }}>
                   {value ? t(`memorySearchPanel.kind.${value}`) : t("memorySearchPanel.filterAll")} <span className="ml-1 tabular-nums text-muted-foreground">{filterNotes.filter((note) => matchesSource(note) && (value === null || (note.kind ?? "note") === value)).length}</span>
                 </Button>)}
@@ -508,7 +507,7 @@ export function MemorySearchPanel({ api, project, defaultProject, onStartConvers
               <fieldset className="flex min-w-0 flex-wrap items-center gap-1">
                 <legend className="sr-only">{t("memorySearchPanel.filterSource")}</legend>
                 <span aria-hidden="true" className="mr-1 text-micro text-muted-foreground">{t("memorySearchPanel.filterSource")}</span>
-                {[null, ...SOURCE_FILTERS].map((value) => <Button key={value ?? "all"} size="sm" variant={sourceFilter === value ? "secondary" : "ghost"} aria-pressed={sourceFilter === value}
+                {[null, ...SOURCE_FILTERS].map((value) => <Button key={value ?? "all"} size="sm" variant={sourceFilter === value ? "outline" : "ghost"} aria-pressed={sourceFilter === value}
                   onClick={() => { setSourceFilter(value); setSelectedKey(null); }}>
                   {value ? t(`memorySearchPanel.source.${value}`) : t("memorySearchPanel.filterAll")} <span className="ml-1 tabular-nums text-muted-foreground">{filterNotes.filter((note) => matchesKind(note) && (value === null || (note.source ?? "unknown") === value)).length}</span>
                 </Button>)}

@@ -1,5 +1,7 @@
+import { COMMAND_LINE } from "../../__tests__/support/turn-start.js";
 import { chmodSync, existsSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
+import { connect } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -14,11 +16,14 @@ import { registerUnattendedStage, endUnattendedStage } from "../../permissions/u
 import { openEgressInvocation } from "../../permissions/egress-invocations.js";
 import { startEgressRelayService, stopEgressRelayService } from "../../permissions/egress-relay/relay.js";
 import * as posixPolicy from "../../permissions/mxc-posix.js";
+import { __resetActiveSandboxCapabilityForTest, setActiveSandboxCapability } from "../../permissions/sandbox-capability.js";
 import { captureShellWorkingDirectoryIdentity } from "../../permissions/shell-working-directory-identity.js";
 import * as policyHome from "../../shared/policy-home.js";
 import * as filesystem from "../../shared/shell-filesystem-path.js";
 import { createContainedShellLifecycle } from "../contained-shell-lifecycle.js";
-import { prepareMxcPosixShellLaunch } from "../mxc-posix-shell-launch.js";
+import { prepareMxcPosixShellLaunch, startWaitingPosixShell } from "../mxc-posix-shell-launch.js";
+import { createPrivateReadHome } from "../../permissions/sandbox-process-home.js";
+import { forgetIssuedContainerHome, issuePrivateRead, liveSandboxProcessHomes, recordIssuedContainerHome } from "../../permissions/sandbox-home-registry.js";
 
 const harness = vi.hoisted(() => ({
   route: { kind: "os-sandbox", platform: "darwin", confidence: "verified", reason: "Contained shell" },
@@ -105,7 +110,7 @@ afterEach(async () => {
   }
 });
 
-const prepare = (options: { backgroundable?: boolean; cwdIdentity?: ReturnType<typeof captureShellWorkingDirectoryIdentity> } = {}) =>
+const prepare = (options: Partial<Parameters<typeof prepareMxcPosixShellLaunch>[0]> = {}) =>
   prepareMxcPosixShellLaunch({
     cwd, egressToken: invocation.token, commandLine: "printf control", env: { PATH: "/usr/bin:/bin" },
     allowRead: [cwd], allowWrite: [cwd], denyRead: [], floorPierces: [], timeoutMs: 0,
@@ -121,7 +126,7 @@ function launchSession(mode: typeof MODES[number]) {
   invocation = openEgressInvocation({
     kind: "shell", toolName: "bash", toolUseId: undefined, requiresListener: true,
     context: {
-      sessionId, workspaceRoot: cwd, headless: mode === "headless", ownerUnattended: mode === "unattended",
+      sessionId, workspaceRoot: cwd, headless: mode === "headless", permissionContext: mode === "unattended" ? { start: COMMAND_LINE } : {},
       approvalSurface: mode === "attended" ? "interactive" : "unavailable",
     },
   });
@@ -256,8 +261,9 @@ describe("POSIX container launch requests and refusals", () => {
     // Captured from the macOS launch path at e9fe029116; the profile's own write denies name the wildcard alone since.
     const fixture = new URL("../../permissions/__tests__/fixtures/seatbelt-shell-request-baseline.txt", import.meta.url);
     // Unattended launches suppress system configuration even without the repository overlay.
-    const expectedEnv = mode === "unattended"
-      ? ["PATH=/usr/bin:/bin", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_SYSTEM=/dev/null"] : ["PATH=/usr/bin:/bin"];
+    const expectedEnv = ["PATH=/usr/bin:/bin", ...(mode === "unattended" ? ["GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_SYSTEM=/dev/null"] : []),
+      // Git's own clean-up ends before the command does.
+      "GIT_CONFIG_KEY_0=gc.autoDetach", "GIT_CONFIG_VALUE_0=false", "GIT_CONFIG_KEY_1=maintenance.autoDetach", "GIT_CONFIG_VALUE_1=false", "GIT_CONFIG_COUNT=2"];
     const expected = readFileSync(fixture, "utf8")
       .replace('["PATH=/usr/bin:/bin"]', JSON.stringify(expectedEnv))
       .replace("<TMP_ANCESTOR_PINS>", serializedPins)
@@ -336,6 +342,14 @@ describe("POSIX container launch requests and refusals", () => {
     const launch = await prepare();
     harness.startSupervisor.mockImplementation(() => { throw new Error("Container supervisor refused startup"); });
     expect(() => launch.start("test:refusal", authorize, () => true)).toThrow("Container supervisor refused startup");
+  });
+
+  posixIt("gives a fresh start the limit up to its go beside the command's own", async () => {
+    const launch = await prepare({ timeoutMs: 905_000, startTimeoutMs: 5_000 });
+    harness.startSupervisor.mockImplementation(() => { throw new Error("stop here"); });
+    expect(() => launch.start("test:limits", authorize, () => true)).toThrow("stop here");
+    expect(harness.startSupervisor.mock.lastCall?.[1]).toBe(905_000);
+    expect(harness.startSupervisor.mock.lastCall?.at(-1)).toBe(5_000);
   });
 
   posixIt("refuses when its runtime root is lost before start", async () => {
@@ -421,5 +435,306 @@ describe("POSIX container launch requests and refusals", () => {
     lifecycle.revoke();
     expect(() => launch.start("test:refusal", authorize, () => true)).toThrow(/aborted/iu);
     expect(harness.startSupervisor).not.toHaveBeenCalled();
+  });
+});
+
+describe("a private folder of Ave for one command", () => {
+  let home = "";
+  let folder = "";
+  const make = (parent: string): void => {
+    home = join(parent, "ave-sandbox-home-private");
+    folder = join(home, "bundle-1");
+    mkdirSync(folder, { recursive: true });
+    recordIssuedContainerHome(home, parent);
+    liveSandboxProcessHomes.add(home);
+  };
+  beforeEach(() => make(join(root, "homes")));
+  afterEach(() => { liveSandboxProcessHomes.delete(home); forgetIssuedContainerHome(home); });
+
+  posixIt("is granted to the one launch that claims it", async () => {
+    const privateRead = issuePrivateRead(home, folder);
+    await expect(prepare({ privateRead, denyRead: [dirname(home)] })).resolves.toBeDefined();
+    await expect(prepare({ privateRead, denyRead: [dirname(home)] })).rejects.toThrow("not issued for this command");
+  });
+
+  posixIt.each([
+    ["the command may write there", () => ({ allowWrite: [cwd, home] })],
+    ["a deny lies in it", () => { mkdirSync(join(folder, "closed")); return { denyRead: [join(folder, "closed")] }; }],
+    ["it lies in the runtime folder", () => { liveSandboxProcessHomes.delete(home); forgetIssuedContainerHome(home); make(join(dirname(runtimeRoot), "homes")); return {}; }],
+  ])("refuses the launch when %s", async (_case, options) => {
+    const more = options();
+    await expect(prepare({ privateRead: issuePrivateRead(home, folder), ...more })).rejects.toThrow("Private folder cannot be granted");
+  });
+
+  posixIt("is granted from a HOME Ave makes for its own files, until that is cleaned up", async () => {
+    // The temp folder is reached through a link, as on macOS.
+    mkdirSync(join(root, "real"));
+    symlinkSync(join(root, "real"), join(root, "temp"));
+    vi.stubEnv("TMPDIR", join(root, "temp"));
+    const own = createPrivateReadHome();
+    const bundle = join(own.path, "bundle-1");
+    mkdirSync(bundle);
+    const late = issuePrivateRead(own.path, bundle);
+    try { await expect(prepare({ privateRead: issuePrivateRead(own.path, bundle) })).resolves.toBeDefined(); } finally { await own.cleanup({ waitForRemoval: true }); }
+    await expect(prepare({ privateRead: late })).rejects.toThrow("Private folder");
+  });
+
+  it("refuses the launch when its HOME was given back", async () => {
+    const privateRead = issuePrivateRead(home, folder);
+    liveSandboxProcessHomes.delete(home);
+    await expect(prepare({ privateRead })).rejects.toThrow("no longer held");
+    expect(harness.startSupervisor).not.toHaveBeenCalled();
+  });
+});
+
+describe("a macOS shell that waits for its command", () => {
+  let waitingLife: ReturnType<typeof createContainedShellLifecycle>;
+  const waitingReads = (): string[] => [cwd, "/bin/bash"];
+  const waitInput = () => ({ cwd, env: { PATH: "/usr/bin:/bin" }, allowRead: waitingReads(), allowWrite: [cwd], denyRead: [], floorPierces: [] });
+
+  beforeEach(() => { waitingLife = createContainedShellLifecycle(); });
+  afterEach(async () => { expect(await waitingLife.dispose()).toEqual([]); });
+
+  /** Supervisors whose shells wait at their grant and end with their signal. */
+  function supervisors() {
+    const started: Array<{ request: string; awaitsCommand: boolean; granted: unknown[]; exit: () => void; accepts: boolean }> = [];
+    harness.startSupervisor.mockImplementation((start, _timeout, signal: AbortSignal, _revoke, _label, _metadata, authorizeRun) => {
+      const ended = deferred<{ code: number; cleanupUnverified: boolean }>();
+      const exit = (): void => ended.resolve({ code: 0, cleanupUnverified: false });
+      const one = {
+        request: readFileSync(start.requestPath, "utf8"), awaitsCommand: start.awaitsCommand === true, granted: [] as unknown[], exit, accepts: true,
+      };
+      started.push(one);
+      signal.addEventListener("abort", exit, { once: true });
+      void Promise.resolve().then(() => authorizeRun((command: unknown) => {
+        if (!one.accepts) return false;
+        one.granted.push(command);
+        return true;
+      })).then((granted: boolean) => { if (!granted) exit(); }, exit);
+      return { child: { pid: 40 + started.length }, completion: ended.promise, readiness: Promise.resolve(true) };
+    });
+    return started;
+  }
+  const command = (waiting: Awaited<ReturnType<typeof startWaitingPosixShell>>, options: { allowRead?: string[]; allowWrite?: string[]; denyRead?: string[]; programReads?: string[]; cwd?: string; privateRead?: ReturnType<typeof issuePrivateRead> } = {}) =>
+    prepareMxcPosixShellLaunch({
+      ...waitInput(), egressToken: invocation.token, commandLine: "exec /bin/bash -c ls", timeoutMs: 5000, backgroundable: true, waiting, ...options,
+    }, lifecycle);
+  /** What a connection to the shell's address gets: an answer of the proxy, or nothing. */
+  const ask = (port: number) => new Promise<string>((resolve) => {
+    const socket = connect(port, "127.0.0.1");
+    let answer = "";
+    socket.on("connect", () => socket.write("GET http://ave-made-up.invalid/ HTTP/1.1\r\nHost: ave-made-up.invalid\r\nConnection: close\r\n\r\n"));
+    socket.on("data", (bytes) => { answer += String(bytes); });
+    socket.on("error", () => {});
+    socket.on("close", () => resolve(answer.split("\r\n")[0] ?? ""));
+  });
+
+  posixIt("runs the command in the waiting shell when its rules, worked out again, are the same", async () => {
+    const started = supervisors();
+    const waiting = await startWaitingPosixShell(waitInput(), waitingLife);
+    expect(started).toHaveLength(1);
+    expect(started[0]).toMatchObject({ awaitsCommand: true, granted: [] });
+    expect(JSON.parse(started[0]?.request ?? "").process).toMatchObject({ commandLine: "", timeout: 0 });
+
+    const launch = await command(waiting);
+    expect(started[0]?.granted).toEqual([]);
+    const run = launch.start("test:waiting", authorize, () => true);
+    await expect("granted" in run && run.granted).resolves.toBe("sent");
+    expect(started).toHaveLength(1);
+    expect(started[0]?.granted).toEqual([{ commandLine: "exec /bin/bash -c ls", timeoutMs: 5000 }]);
+    started[0]?.exit();
+    await run.completion;
+  });
+
+  posixIt("refuses every connection until the go, and again after the command's end", async () => {
+    supervisors();
+    const waiting = await startWaitingPosixShell(waitInput(), waitingLife);
+    await expect(ask(waiting.proxy.port)).resolves.toBe("");
+    const launch = await command(waiting);
+    await expect(ask(waiting.proxy.port)).resolves.toBe("");
+    const run = launch.start("test:waiting", authorize, () => true);
+    await expect("granted" in run && run.granted).resolves.toBe("sent");
+    await expect(ask(waiting.proxy.port)).resolves.toMatch(/^HTTP\/1\.1 /u);
+    lifecycle.revoke();
+    await expect(ask(waiting.proxy.port)).resolves.toBe("");
+  });
+
+  posixIt("ends the waiting shell, its address too, when one rule differs, and starts the command as ever", async () => {
+    const started = supervisors();
+    const waiting = await startWaitingPosixShell(waitInput(), waitingLife);
+    const other = join(root, "other");
+    mkdirSync(other);
+    const launch = await command(waiting, { allowWrite: [cwd, other] });
+    expect(waitingLife.signal.aborted).toBe(true);
+    await expect(ask(waiting.proxy.port)).resolves.toBe("");
+    const run = launch.start("test:waiting", authorize, () => true);
+    expect("granted" in run).toBe(false);
+    await vi.waitFor(() => expect(started[1]?.granted).toEqual([undefined]));
+    expect(started[0]?.granted).toEqual([]);
+    expect(started[1]?.awaitsCommand).toBe(false);
+    expect(JSON.parse(started[1]?.request ?? "").process).toMatchObject({ commandLine: "exec /bin/bash -c ls", timeout: 5000 });
+    started[1]?.exit();
+    await run.completion;
+  });
+
+  posixIt("starts a command with a private folder on its own, even when the folder counts among its programs", async () => {
+    const started = supervisors();
+    const home = join(root, "homes", "ave-sandbox-home-private");
+    const folder = join(home, "bundle-1");
+    mkdirSync(folder, { recursive: true });
+    recordIssuedContainerHome(home, dirname(home));
+    liveSandboxProcessHomes.add(home);
+    try {
+      const closed = { denyRead: [dirname(home)] };
+      const waiting = await startWaitingPosixShell({ ...waitInput(), ...closed }, waitingLife);
+      const launch = await command(waiting, { ...closed, privateRead: issuePrivateRead(home, folder), programReads: [folder] });
+      expect(waitingLife.signal.aborted).toBe(true);
+      const run = launch.start("test:waiting", authorize, () => true);
+      expect("granted" in run).toBe(false);
+      await vi.waitFor(() => expect(started[1]?.granted).toEqual([undefined]));
+      expect(started[0]?.granted).toEqual([]);
+      expect(started[0]?.request).not.toContain("bundle-1");
+      expect(started[1]?.request).toContain("bundle-1");
+      lifecycle.revoke();
+      await run.completion;
+    } finally {
+      liveSandboxProcessHomes.delete(home);
+      forgetIssuedContainerHome(home);
+    }
+  });
+
+  posixIt("does not count the command's own programs as a difference", async () => {
+    supervisors();
+    const waiting = await startWaitingPosixShell(waitInput(), waitingLife);
+    const launch = await command(waiting, { allowRead: [cwd, "/bin/cat", "/bin/bash"], programReads: ["/bin/cat"] });
+    expect(launch.fromWaiting).toBe(true);
+  });
+
+  posixIt("is not for a command whose program its rules do not open, though the command's own line would", async () => {
+    supervisors();
+    const closed = join(root, "closed");
+    const program = join(closed, "tools", "program");
+    mkdirSync(join(closed, "tools"), { recursive: true });
+    writeFileSync(program, "");
+    const rules = { ...waitInput(), denyRead: [closed] };
+    const waiting = await startWaitingPosixShell(rules, waitingLife);
+    const launch = await command(waiting, { denyRead: [closed], allowRead: [cwd, program, "/bin/bash"], programReads: [program] });
+    expect(launch.fromWaiting).toBe(false);
+  });
+
+  posixIt.each([
+    ["a link set to another file", (program: string, other: string) => { unlinkSync(program); symlinkSync(other, program); }],
+    ["another file of the same name", (program: string, other: string) => { unlinkSync(program); renameSync(other, program); }],
+    ["no file at all", (program: string) => { unlinkSync(program); }],
+  ])("loses the command to a start of its own when its program is %s at the go", async (_name, change) => {
+    const started = supervisors();
+    const program = join(cwd, "program");
+    const other = join(cwd, "other");
+    writeFileSync(join(cwd, "first"), "one");
+    symlinkSync(join(cwd, "first"), program);
+    writeFileSync(other, "two");
+    const allowRead = [cwd, program, "/bin/bash"];
+    const launch = await command(await startWaitingPosixShell(waitInput(), waitingLife), { allowRead, programReads: [program] });
+    expect(launch.fromWaiting).toBe(true);
+    change(program, other);
+    const run = launch.start("test:waiting", authorize, () => true);
+    await expect("granted" in run && run.granted).resolves.toBe("lost");
+    await run.completion;
+    expect(started[0]?.granted).toEqual([]);
+  });
+
+  // The rules name the main repository's folders by path, so their text stays the same while another folder takes one's place.
+  posixIt.each((["take-over", "go"] as const).flatMap(moment => ([
+    ["the worktree's link names another repository", (project: string) => writeFileSync(join(project, ".git"), `gitdir: ${join(project, "elsewhere")}\n`)],
+    ["another folder lies at the place of one of the four", (_project: string, store: string) => {
+      renameSync(join(store, "refs", "heads"), join(store, "heads.old"));
+      mkdirSync(join(store, "refs", "heads"));
+    }],
+  ] as const).map(([name, change]) => [name, moment, change] as const)))("starts a shell of the command's own when %s while one waits, before the %s", async (_name, moment, change) => {
+    const started = supervisors();
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "ave-waiting-worktree-")));
+    const life = createContainedShellLifecycle();
+    try {
+      const main = join(root, "main"), project = join(root, "project"), store = join(main, ".git");
+      const git = (...args: string[]) => execFileSync("git", ["-C", main, "-c", "user.name=Alice Example", "-c", "user.email=alice@example.invalid", ...args], { stdio: "ignore" });
+      mkdirSync(main);
+      git("init", "-q");
+      git("commit", "-q", "--allow-empty", "-m", "first");
+      git("worktree", "add", "-q", "-b", "topic", project);
+      const rules = { cwd: project, allowRead: [project, "/bin/bash"], allowWrite: [project] };
+      const waiting = await startWaitingPosixShell({ ...waitInput(), ...rules }, life);
+      expect(JSON.parse(started[0]?.request ?? "").filesystem.readwritePaths).toContain(join(store, "refs", "heads"));
+      if (moment === "take-over") change(project, store);
+      const launch = await command(waiting, rules);
+      expect(launch.fromWaiting, moment).toBe(moment === "go");
+      if (moment === "go") {
+        change(project, store);
+        const run = launch.start("test:waiting", authorize, () => true);
+        await expect("granted" in run && run.granted).resolves.toBe("lost");
+        await run.completion;
+      }
+      expect(started[0]?.granted, moment).toEqual([]);
+    } finally {
+      await life.dispose();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  posixIt("ends with a change of the sandbox status that takes its route", async () => {
+    supervisors();
+    const waiting = await startWaitingPosixShell(waitInput(), waitingLife);
+    setActiveSandboxCapability({ kind: "os-sandbox", platform: "darwin", confidence: "verified", reason: "same route",
+      confines: { filesystem: true, process: true, network: true } });
+    expect(waitingLife.signal.aborted).toBe(false);
+    harness.readRoute.mockReturnValue(undefined);
+    __resetActiveSandboxCapabilityForTest();
+    setActiveSandboxCapability({ kind: "none", platform: "darwin", confidence: "verified", reason: "gone",
+      confines: { filesystem: false, process: false, network: false } });
+    expect(waitingLife.signal.aborted).toBe(true);
+    await expect(ask(waiting.proxy.port)).resolves.toBe("");
+    __resetActiveSandboxCapabilityForTest();
+  });
+
+  posixIt.each([["unattended", true], ["attended", false]] as const)("holds an unattended command to its own rules: a shell started %s", async (mode, fits) => {
+    supervisors();
+    const unattended = launchSession("unattended");
+    const starting = mode === "unattended" ? unattended : createAveHomeBoundarySnapshot("shell-attended");
+    const waiting = await starting.run(() => startWaitingPosixShell(waitInput(), waitingLife));
+    const launch = await unattended.run(() => command(waiting));
+    expect(launch.fromWaiting).toBe(fits);
+  });
+
+  posixIt("starts the command as ever when the waiting shell ended before the take-over, with the one relay it has", async () => {
+    const started = supervisors();
+    const waiting = await startWaitingPosixShell(waitInput(), waitingLife);
+    waitingLife.revoke();
+    const launch = await command(waiting, { allowRead: [cwd, "/bin/cat", "/bin/bash"], programReads: ["/bin/cat"] });
+    expect(launch.fromWaiting).toBe(false);
+    const run = launch.start("test:waiting", authorize, () => true);
+    await vi.waitFor(() => expect(started[1]?.granted).toEqual([undefined]));
+    // An ordinary start keeps the line of the command's program, under its resolved path (on Linux /bin is often a link).
+    expect(JSON.parse(started[1]?.request ?? "").filesystem.readonlyPaths).toContain(realpathSync("/bin/cat"));
+    started[1]?.exit();
+    await run.completion;
+  });
+
+  posixIt("calls the shell lost, with nothing sent, when it ends or refuses at the go, and refused when the caller says no", async () => {
+    const started = supervisors();
+    const waiting = await startWaitingPosixShell(waitInput(), waitingLife);
+    const launch = await command(waiting);
+    if (started[0]) started[0].accepts = false;
+    const run = launch.start("test:waiting", authorize, () => true);
+    await expect("granted" in run && run.granted).resolves.toBe("lost");
+    await run.completion;
+    expect(started[0]?.granted).toEqual([]);
+  });
+
+  posixIt("keeps the caller's own refusal at the go a refusal", async () => {
+    const started = supervisors();
+    const launch = await command(await startWaitingPosixShell(waitInput(), waitingLife));
+    const run = launch.start("test:waiting", async () => false, () => true);
+    await expect("granted" in run && run.granted).resolves.toBe("refused");
+    await run.completion;
+    expect(started[0]?.granted).toEqual([]);
   });
 });

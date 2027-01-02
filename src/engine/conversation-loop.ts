@@ -48,7 +48,7 @@ import {
   turnExtensionPolicyContext,
 } from "../shared/turn-extension-policy.js";
 import { execTurnRequested } from "../main/exec-mode.js";
-import { isIssuedUnattendedTurnAuthority } from "../shared/authorization-required.js";
+import { turnStartOf } from "./turn/trust-origin.js";
 import { offersFileResultRead } from "./turn/file-batch-offer.js";
 import { prepareMarkedToolResultsForWire } from "./wire-serialize.js";
 import { isToolResultStubContent } from "../shared/tool-result-stub.js";
@@ -676,11 +676,12 @@ export class ConversationLoop {
   /** Whether the next sub-agents of this conversation get their model by their task. Those that run keep theirs. */
   async pickSubAgentModels(byTask: boolean): Promise<void> {
     const { sessions } = this.deps.memoryManager;
-    await sessions.saveSessionMetadata(this.sessionId, {
-      ...(sessions.loadSessionMetadata(this.sessionId) ?? { sessionKind: this.sessionKind }),
-      ...(this.sessionToolHelp ? { toolHelp: this.sessionToolHelp } : {}),
+    const { sessionId, sessionKind, sessionToolHelp } = this;
+    await sessions.updateSessionMetadata(sessionId, (current) => ({
+      ...(current ?? { sessionKind }),
+      ...(!current?.toolHelp && sessionToolHelp ? { toolHelp: sessionToolHelp } : {}),
       subAgentsOnHard: byTask ? undefined : true,
-    });
+    }));
     this.#notifyModelPick();
   }
 
@@ -856,7 +857,7 @@ export class ConversationLoop {
       rolePrompt: view.rolePrompt ?? null,
     }, memoryQuery, originSource, memoryUse) ?? [];
     if (this.permissionManager?.conversationShellRoute(this.sessionId) !== "host") return items;
-    return [...items, { key: "hostShell", text: t("shellExecution.conversationHostContext") }];
+    return [...items, { key: "hostShell", origin: "host", text: t("shellExecution.conversationHostContext") }];
   }
 
   /** The turn-context block this turn would write, measured against the copies still in history. */
@@ -1037,13 +1038,11 @@ export class ConversationLoop {
   }
 
   /** The answers given in the conversation open now, with those of the conversation this helper works for. */
-  conversationAnswers(onlyFileReads: boolean, fileContent?: ConversationAnswers["fileContent"]): ConversationAnswers {
+  conversationAnswers(): ConversationAnswers {
     const { sessionId } = this;
     const { helpedConversation } = this.deps;
     const whileOpen = <T>(read: () => readonly T[]): readonly T[] => this.sessionId === sessionId ? read() : [];
     return {
-      onlyFileReads,
-      ...(fileContent && { fileContent }),
       sessionIds: () => whileOpen(() => [sessionId, ...(helpedConversation?.sessionIds() ?? [])]),
       folders: () => whileOpen(() => [...this.getSessionFolderGrants(), ...(helpedConversation?.folders() ?? [])]),
       directories: () => whileOpen(() => [...this.sessionAdditionalDirectories, ...(helpedConversation?.directories() ?? [])]),
@@ -1340,9 +1339,7 @@ export class ConversationLoop {
     const runWithPolicy = () => turnExtensionPolicyContext.run(
       resolveTurnExtensionPolicy(options?.remoteControllerAuthority, this.deps.headless === true, {
         // A helper inherits the owner's absence, never the single-use authority that opened the parent turn.
-        ownerUnattended: options?.unattendedAuthority !== undefined ||
-          (this.sessionKind === "subagent" && turnExtensionPolicyContext.getStore()?.ownerUnattended === true),
-        ...(isIssuedUnattendedTurnAuthority(options?.unattendedAuthority) && options.unattendedAuthority.commandLineAllow ? { commandLineAllow: true as const } : {}),
+        start: turnStartOf({ sessionId: options?.sessionIdOverride ?? this.sessionId, subagent: this.sessionKind === "subagent", host: this.deps, options }),
         approvalSurface: this.deps.approvalSurface,
         overlayTriggerOrigin: options?.originSource,
         ...(options?.approvalReasonPrefix ? { floor: {

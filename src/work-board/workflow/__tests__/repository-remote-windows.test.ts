@@ -1,4 +1,4 @@
-// What does not work on Windows yet is refused before the remote is asked. The platform is made up elsewhere, so every system runs this.
+// A hook that cannot run on Windows is refused before the remote is asked. The platform is made up elsewhere, so every system runs this.
 import { execFileSync } from "node:child_process";
 import { chmodSync, mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -10,6 +10,8 @@ import { runUnattendedGitStep, type UnattendedGitStep } from "../repository-remo
 
 const platform = process.platform;
 const as = (value: NodeJS.Platform): void => { Object.defineProperty(process, "platform", { value }); };
+const push: UnattendedGitStep = { kind: "push", remote: "origin", refs: ["HEAD:refs/heads/main"], flags: [], upstream: false, dryRun: false, skipsHook: false };
+const hook = (): string => join(project, ".git", "hooks", "pre-push");
 let root = "", project = "", asked: string[] = [];
 const run = (step: UnattendedGitStep) => {
   const git = createHostGit();
@@ -22,7 +24,7 @@ const run = (step: UnattendedGitStep) => {
   const isolated = vi.fn(async () => ({ ok: true, output: "", started: true }));
   as("win32");
   return runUnattendedGitStep({ git: counted, cwd: project, privateFolder: join(root, "private"), timeoutMs: 20_000, runBegan: undefined, addressRule: async () => "allow",
-    isolatedCanWrite: () => false, runPrePush: isolated, runIsolatedGit: isolated }, step).finally(() => {
+    isolatedCanWrite: () => false, contacts: () => undefined, runPrePush: isolated, runIsolatedGit: isolated }, step).finally(() => {
     as(platform);
     expect(isolated).not.toHaveBeenCalled();
   });
@@ -36,20 +38,21 @@ beforeEach(() => {
   execFileSync("git", ["init", "-q", project]);
   execFileSync("git", ["-C", project, "remote", "add", "origin", "ssh://git@nowhere.invalid/remote.git"]);
   mkdirSync(join(project, ".git", "hooks"), { recursive: true });
-  writeFileSync(join(project, ".git", "hooks", "pre-push"), "#!/bin/sh\nexit 0\n");
-  chmodSync(join(project, ".git", "hooks", "pre-push"), 0o755);
+  writeFileSync(hook(), "");
+  chmodSync(hook(), 0o755);
 });
 afterEach(() => cleanupTmpDir(root));
 
-it.each([["fetch", undefined], ["pull", []]])("refuses git %s", async (_name, merge) => {
-  expect(await run({ kind: "fetch", remote: "origin", refs: [], flags: [], all: false, ...(merge === undefined ? {} : { merge }) }))
-    .toEqual({ ok: false, output: "On Windows, git fetch and git pull do not work yet when nobody is there. Nothing was fetched." });
-  expect(asked).toEqual([]);
-});
+it.each([["sh", "#!/bin/sh\nexit 0\n"], ["env", "#!/usr/bin/env node\n"], ["bash", "#!C:/Program Files/Git/bin/bash.exe -e\r\n"], ["no program", "exit 0\n"], ["fish", "#!/usr/bin/fish\n"], ["busybox", "#!/bin/busybox sh\n"], ["sh and a tab", "#!/bin/sh\t-e\n"], ["a line longer than git reads", `#!/${"long/".repeat(25)}node\n`]])(
+  "refuses a push whose pre-push hook starts through %s", async (_name, text) => {
+    writeFileSync(hook(), text);
+    expect(await run(push)).toEqual({ ok: false, output: "The project's pre-push hook needs sh, which does not run on Windows when nobody is there. Nothing was pushed." });
+    expect(asked).not.toContain("push");
+    expect(asked).not.toContain("init");
+  });
 
-it("refuses a push from a project with a pre-push hook", async () => {
-  expect(await run({ kind: "push", remote: "origin", refs: ["HEAD:refs/heads/main"], flags: [], upstream: false, dryRun: false, skipsHook: false }))
-    .toEqual({ ok: false, output: "On Windows, pushing from a project with a pre-push hook does not work yet when nobody is there. Nothing was pushed." });
-  expect(asked).not.toContain("push");
-  expect(asked).not.toContain("init");
+it.each([["a program", "MZ\0"], ["another program", "#!/usr/bin/python3 -u\n"], ["a program by its Windows path", "#!C:\\tools\\node.exe\r\n"]])("goes on to the remote with a hook that is %s", async (_name, text) => {
+  writeFileSync(hook(), text);
+  expect((await run(push)).output).not.toContain("needs sh");
+  expect(asked).toContain("push");
 });

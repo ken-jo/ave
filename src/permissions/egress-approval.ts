@@ -1,4 +1,5 @@
 // Egress scopes must be among those offered by the gate. Grants belong to the egress store, never user-decision memory.
+import { nobodyToAsk, startedOnCommandLine } from "../shared/turn-start.js";
 import { isDirectRuleAsk } from "./decision-pipeline.js";
 import { bindPendingAnswerRequest, openPendingAnswerCard, personAnswerStands, saveStandingAnswerRule } from "./pending-answer-policy.js";
 import type { NetworkPermissionEvaluation, NetworkRuleScope, PermissionManager } from "./permission-manager.js";
@@ -17,7 +18,10 @@ import {
   type ApprovalGate,
   type ApprovalPort,
   isHostApprovalControllerRevoked,
+  isHostApprovalTimeoutDecision,
 } from "./approval-gate.js";
+import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
+import { approvalWaitLeftMs } from "../tools/executor-ceiling.js";
 import type { EgressApprovalAnswer, EgressApprovalRequester, ShellNetworkPermissionEvaluator } from "./egress-ask.js";
 
 // The exact host rule for one destination, or null for an address literal, which the host grammar does not name. A canonical host name that does not parse is a contract violation and throws.
@@ -28,7 +32,8 @@ function exactNetworkRule(host: string, port: number): string | null {
 
 export const EGRESS_APPROVAL_DENY_REASONS = {
   denied: "denied by the user",
-  timeout: "network approval timed out",
+  unanswered: (host: string) => `nobody answered the question about ${host}`,
+  waitUsedUp: (host: string) => `this command has already waited ${TOOL_TIMEOUT_POLICY.commandQuestionWaitMs / 60_000} minutes for answers, so Ave did not ask about ${host}`,
   rejected: "network approval answer was rejected",
   cancelled: "network approval was cancelled",
 } as const;
@@ -48,9 +53,8 @@ export function createShellNetworkPermissionEvaluator(manager?: PermissionManage
       ...own,
       // What the turn read does not close an address that the user wrote.
       ...(request.typedOwnAddress && own?.typedAddressesHold && own.floor?.code === "other-principal" ? { floor: undefined } : {}),
-      headless: request.context.headless === true || request.context.approvalSurface === "unavailable",
+      headless: nobodyToAsk(request.context),
       approvalSurface: request.context.approvalSurface,
-      ownerUnattended: request.context.ownerUnattended ?? request.context.permissionContext?.ownerUnattended,
       projectRulesCwd: cwd, sessionId: request.context.sessionId,
     };
     const snapshot = (evaluated: NetworkPermissionEvaluation, rememberedGrant: EgressGrantScope | undefined) => {
@@ -65,7 +69,7 @@ export function createShellNetworkPermissionEvaluator(manager?: PermissionManage
     return {
       ...snapshot(evaluated, request.rememberedGrant),
       recheck: (rememberedGrant, approvalSurface) => snapshot(manager.checkLoadedNetworkPermission(destination, {
-        ...context, approvalSurface, headless: request.context.headless === true || approvalSurface === "unavailable",
+        ...context, approvalSurface, headless: nobodyToAsk({ headless: request.context.headless, approvalSurface }),
       }, evaluated.permission), rememberedGrant),
     };
   };
@@ -84,10 +88,10 @@ export function createApprovalGateEgressRequester(
     let recheckedRule: NetworkPermissionEvaluation["rule"];
     if (!permissionManager) throw new Error("Shell egress requires a permission manager");
     const cwd = request.workspaceRoot ?? process.cwd();
-    const headless = request.headless === true || request.approvalSurface === "unavailable";
+    const headless = nobodyToAsk(request);
     const evaluated = request.evaluation ?? await evaluateShellPermission({ destination: request.destination, network: request.network, scopes: request.scopes,
       context: { sessionId: request.sessionId, workspaceRoot: request.workspaceRoot, headless: request.headless,
-        ownerUnattended: request.ownerUnattended, approvalSurface: request.approvalSurface ?? (headless ? "unavailable" : "interactive"),
+        approvalSurface: request.approvalSurface ?? (headless ? "unavailable" : "interactive"),
         permissionContext: request.permissionContext, onNoApprover: request.onNoApprover } });
     if (evaluated.destination.host !== host || evaluated.destination.port !== port) throw new Error("Network permission destination changed");
     let permission = evaluated.permission;
@@ -113,6 +117,10 @@ export function createApprovalGateEgressRequester(
       return { allow: false, reason: permission.reason };
     }
     if (headless) { request.onNoApprover?.(); return { allow: false, reason: NO_APPROVER_MESSAGE }; }
+    // No card that would close before anyone can read it.
+    if (approvalWaitLeftMs(request.toolApprovalWait) < 1_000) {
+      return { allow: false, reason: EGRESS_APPROVAL_DENY_REASONS.waitUsedUp(host), settledRefusal: true, unanswered: "wait-used-up" };
+    }
     const recheckDestination = () => {
       const current = evaluated.recheck(undefined, request.approvalSurface ?? "interactive");
       recheckedRule = current.rule;
@@ -137,7 +145,7 @@ export function createApprovalGateEgressRequester(
       // A grant is recorded by the egress grant store, never as a user-approval-store record, and the card must be answered by a person.
       durableApprovalRecordAllowed: false,
       forceExplicit: true,
-      ownerUnattended: request.ownerUnattended,
+      ownerUnattended: startedOnCommandLine(request.permissionContext?.start),
       toolApprovalWait: request.toolApprovalWait,
       ...(remoteControllerAuthority === undefined ? {} : {
         remoteControllerAuthority,
@@ -168,7 +176,9 @@ export function createApprovalGateEgressRequester(
     const outcome = approvalFailureKind(decision);
     if (outcome === "unavailable") {
       request.onNoApprover?.();
-      return { allow: false, reason: NO_APPROVER_MESSAGE, settledRefusal: true };
+      // An owner-away card that ran out reads as "no approver", but it was waited for like any other.
+      return { allow: false, reason: NO_APPROVER_MESSAGE, settledRefusal: true,
+        ...(isHostApprovalTimeoutDecision(decision) ? { unanswered: "owner-away" as const } : {}) };
     }
     if ((answer?.choice === "allow-once" || directAsk && answer?.choice === "allow-session") && decision.egressScope !== undefined && request.scopes.includes(decision.egressScope)) {
       if (forced && decision.egressScope !== "once") return { allow: false, reason: "A forced network approval is valid for one connection only." };
@@ -188,7 +198,7 @@ export function createApprovalGateEgressRequester(
       return { allow: true, scope: decision.egressScope, ...(forced ? { oneConnection: true as const } : {}),
         ...(request.byName && decision.egressScope === "once" ? { coversUnchecked: true as const } : {}) };
     }
-    if (outcome === "expired") return { allow: false, reason: EGRESS_APPROVAL_DENY_REASONS.timeout, settledRefusal: true };
+    if (outcome === "expired") return { allow: false, reason: EGRESS_APPROVAL_DENY_REASONS.unanswered(host), settledRefusal: true, unanswered: "person" };
     if (outcome === "cancelled") {
       const interrupted = request.abortSignal?.aborted && decision.rememberPattern === undefined;
       return { allow: false, reason: EGRESS_APPROVAL_DENY_REASONS.cancelled, ...(interrupted ? {} : { settledRefusal: true }) };

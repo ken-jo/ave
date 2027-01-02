@@ -29,7 +29,7 @@ import { matchesApprovalRuleBasis, type ApprovalRuleBasis } from "./approval-rul
 import { pendingAnswerDefersAllowSaves, pendingApprovalReasonCode, pendingRuleAsk, spendStandingAnswer, type PermissionQuestion, type StaleAnswerOutcome, type StandingAnswer } from "./pending-answer-policy.js";
 import { NO_APPROVER_MESSAGE, permissionFloorCode, SANDBOX_UNAVAILABLE_REASON, type PermissionDecisionRequest } from "./decision-pipeline.js";
 import { currentTurnSessionId } from "../tools/agent-observation-context.js";
-import { isIssuedToolApprovalWait, withToolApprovalWait, type ToolApprovalWait } from "../tools/executor-ceiling.js";
+import { approvalWaitLeftMs, isIssuedToolApprovalWait, withToolApprovalWait, type ToolApprovalWait } from "../tools/executor-ceiling.js";
 import { maskSensitiveData } from "../audit/dlp-filter.js";
 import { formatApprovalArgs, isExactApprovalText, maskArgsForDisplay, requestedOutputArgsError } from "../shared/approval-args-display.js";
 import type { AppControlCardContent, RequestedOutputCardChoice, RequestedOutputCardContent, RequestedOutputCardResolution, RequestedOutputCardView } from "../shared/requested-output-card.js";
@@ -54,7 +54,7 @@ import type {
   TrustOriginWithUnknown,
 } from "../shared/chat-origin.js";
 import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
-import { turnExtensionPolicyContext } from "../shared/turn-extension-policy.js";
+import { sessionAuthorityWithheld } from "../shared/turn-extension-policy.js";
 import type { ApprovalPurposeSuggestion } from "../shared/permission-review-status.js";
 import type {
   HostShellExecutionPermitBinding,
@@ -174,6 +174,10 @@ const APPROVAL_REASON_CODES = ["protected-path", "project-escape", "secret-read"
 // Asks the ordinary card words in the user's language on any target; their host reason is an English audit literal.
 const WORDED_ASK_REASON_CODES = ["shell-approval", "network-approval", "external-tool", "exfiltration-guardrail", "manual-rerun", "automation-paused",
   "review-required", "reviewer-human-required", "rule-analysis-ask", "rule-ask", "sandbox-unavailable", "critical-delete", "destination-rule-ask"] as const;
+
+// Codes a request made outside the tool pipeline carries for its card alone: an extension's one-off operation and its host-mediated
+// effect. Display data: the card words them in the user's language; no decision, hook input or saved rule reads them.
+const HOST_CARD_REASON_CODES = ["plugin-operation", "plugin-effect"] as const;
 
 // The stages that also ask for a shell command; `shellReasons` says what they found.
 const SHELL_REASON_CODES = ["protected-path", "project-escape", "secret-read"] as const;
@@ -452,6 +456,9 @@ export interface ApprovalRequest {
   // Permission policy.5 — Layer 1 directory-confirm payload. Present iff `kind === "out-of-allowed-dir"`. Carries the candidate parent path + adjacency warnings so the renderer can render the auto-suggest UI without re-running validation.
   outOfAllowedDir?: {
     candidatePath: string;
+    // Display only: every path of a file tool's call that lies outside, in the spelling of `candidatePath`. The card's sentence
+    // reads it to say which side of a move or copy is outside; no decision, rule or answer check does.
+    outsidePaths?: readonly string[];
     suggestedParent: string | null;
     currentAllowed: readonly string[];
     adjacencyWarnings: readonly string[];
@@ -2162,7 +2169,7 @@ export class ApprovalGate implements ApprovalPort {
     }
     const gitBashHost = isGitBashHostPlan(executionPlanAudit);
     if (gitBashHost && (this.isHeadlessExec || req.evaluationContext?.headless ||
-        (ownerUnattended || turnExtensionPolicyContext.getStore()?.withholdSessionAuthority === true) && !this.hasToolApprovalRecipient(req.sessionId) ||
+        (ownerUnattended || sessionAuthorityWithheld()) && !this.hasToolApprovalRecipient(req.sessionId) ||
         !isRemoteConnection(remoteControllerAuthority) && (remoteControllerAuthority !== undefined || isRemoteUserOrigin(req.trustOrigin)))) {
       return rejectBeforeAnswer(NO_APPROVER_MESSAGE, request, executionPlanAudit);
     }
@@ -2325,7 +2332,7 @@ export class ApprovalGate implements ApprovalPort {
       ...(destinationRuleAsk ? { reasonCode: "destination-rule-ask" } :
         requestedReasonCode !== undefined && requestedReasonCode !== "destination-rule-ask" && (userOwnedSurface !== undefined
         ? requestedSurfaceReviewFallback !== true
-        : [...APPROVAL_REASON_CODES, ...WORDED_ASK_REASON_CODES].some((code) => code === requestedReasonCode))
+        : [...APPROVAL_REASON_CODES, ...WORDED_ASK_REASON_CODES, ...HOST_CARD_REASON_CODES].some((code) => code === requestedReasonCode))
         ? { reasonCode: requestedReasonCode } : {}),
       ...(executionPlanAudit === undefined
         ? {}
@@ -2501,9 +2508,12 @@ export class ApprovalGate implements ApprovalPort {
           }, "warn");
         }
       };
-      const waitMs = ownerUnattended
+      const cardMs = ownerUnattended
         ? this.ownerAwayAutoSkipMinutes * 60_000
         : this.timeoutMs;
+      // 0 is a card without an end of its own; a question of a command still ends with the time that command may wait.
+      const leftMs = Math.ceil(approvalWaitLeftMs(toolApprovalWait));
+      const waitMs = leftMs === Infinity ? cardMs : Math.max(1, Math.min(cardMs || Infinity, leftMs));
       const deadline = Date.now() + waitMs;
       outputEntry = requestedOutput !== undefined ? { invocation: requestedOutput, deadline }
         : appControlCard ? { invocation: { canExecute: () => _callerAbortSignal?.aborted !== true, recordWinner: () => {} }, deadline, appControl: true }

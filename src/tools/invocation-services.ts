@@ -1,8 +1,9 @@
+import { floorFromFileReads } from "../shared/turn-content.js";
 import { otherPrincipalFloor } from "../permissions/decision-pipeline.js";
 import type { InvocationTerminal } from "./invocation-ledger.js";
 import { turnExtensionPolicyContext } from "../shared/turn-extension-policy.js";
 import { raceWithAbort } from "../shared/abortable-deadline.js";
-import { HookInputMutationRequest, recordHookContext } from "../hooks/hook-influence.js";
+import { HookInputMutationRequest, takeHookAnswers } from "../hooks/hook-influence.js";
 import { canonicalStringify } from "../permissions/user-approval-store.js";
 import { currentToolExecutionCwd } from "./execution-context.js";
 import type { Tool } from "./base.js";
@@ -127,10 +128,10 @@ export async function runScriptHook(
   if (callerSignal?.aborted) onAbort();
   const operation = turnExtensionPolicyContext.run({
     ...inherited, allowExternalHooks: inherited?.allowExternalHooks !== false,
-    headless: context.headless, ownerUnattended: context.ownerUnattended, approvalSurface: context.approvalSurface,
+    headless: context.headless, start: context.start, approvalSurface: context.approvalSurface,
     remoteControllerAuthority: context.remoteControllerAuthority,
     abortSignal: controller.signal,
-    floor: context.floor ?? (context.otherPrincipal ? otherPrincipalFloor("This principal requires local approval for the action.", context.floorFromFileReads) : inherited?.floor),
+    floor: context.floor ?? (context.otherPrincipal ? otherPrincipalFloor("This principal requires local approval for the action.", floorFromFileReads(context.content)) : inherited?.floor),
   }, async () => {
     controller.signal.throwIfAborted();
     const options = { abortSignal: controller.signal, cwd: currentToolExecutionCwd() ?? process.cwd() };
@@ -140,7 +141,7 @@ export async function runScriptHook(
   });
   try {
     const result = await raceWithAbort(operation, controller.signal);
-    recordHookContext(result.results);
+    takeHookAnswers(result.results);
     if (result.decision === "allow" && result.updatedInput && canonicalStringify(result.updatedInput) !== canonicalStringify(input)) {
       throw new HookInputMutationRequest(result.updatedInput, result.results);
     }

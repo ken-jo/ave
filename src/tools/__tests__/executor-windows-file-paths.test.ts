@@ -249,7 +249,7 @@ describe("native Windows file permission targets", () => {
         filePath: `${PROJECT}\\${name}`, canonicalPath: `d:/fixture/project/${name}`,
       })),
       allowedDirectories: ["d:/fixture/project"], effect: "write", blockReadsOutsideWorkingDirectories: true,
-    })).toEqual({ sensitiveHit: null, outOfAllowed: null, readOutsideScope: null });
+    })).toEqual({ sensitiveHit: null, outOfAllowed: null, readOutsideScope: null, outsidePaths: [] });
     const homeDrive = win32.parse(root).root.slice(0, 2).toUpperCase();
     expect(query.mock.calls).toEqual(ORIGINAL_PLATFORM === "win32" ? [[homeDrive]] : []);
   });
@@ -386,7 +386,7 @@ describe("sealed file targets up to their effects", () => {
     const write = (path: string) => executor.executeAll([{ id: `write-${path}`, name: tool.name, input: { path, content: "changed" } }], {
       executionCwd: PROJECT, sessionId: "folder-grant", permissionContext: { trustOrigin: "user-keyboard", onTurnDirectoryGrant: vi.fn(),
         onSessionDirectoryGrant: (directory: string, work?: string) => { if (work) granted.push({ directory, work }); },
-        conversationAnswers: { onlyFileReads: true, sessionIds: () => ["folder-grant"], folders: () => granted, directories: () => [], allowFolder: () => undefined }, getAdditionalDirectories: () => granted.map(({ directory }) => directory) },
+        conversationAnswers: { sessionIds: () => ["folder-grant"], folders: () => granted, directories: () => [], allowFolder: () => undefined }, getAdditionalDirectories: () => granted.map(({ directory }) => directory) },
     });
     for (const path of [OUTSIDE, OUTSIDE, OUTSIDE.toLowerCase(), OUTSIDE.replaceAll("\\", "/")]) await write(path);
     expect(granted.map(({ work }) => work)).toEqual(["edit"]);

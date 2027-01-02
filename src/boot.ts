@@ -1,3 +1,4 @@
+import { startChatDeletionRecovery } from "./boot/chat-deletion-recovery.js";
 import { deliverNotice } from "./boot/desktop-loopback.js";
 import { MCP_OAUTH_INDEX_KEY } from "./data/secret-document-store.js";
 import { logPermissionEvent, permissionLogId, permissionLogReasonCode } from "./lib/permission-log.js";
@@ -593,21 +594,18 @@ export async function bootstrap(
     }
   }, (sessionId) => routinesStore.isChatDeletionPending(sessionId));
   await memoryManager.sessions.recoverArchiveTransfers();
-  const failedDeletions = await routinesStore.recoverChatDeletions(
-    (sessionId) => memoryManager.sessions.recoverSessionDeletion(sessionId), hasTranscript,
-  ).catch((error) => {
-    log.warn("boot: conversation deletion records could not be read: %s", String(error));
-    return 0;
-  });
-  await routinesStore.pruneChatDeletionMarkers((referenced) => memoryManager.sessions.pruneSessionDeletionMarkers(referenced));
-  if (failedDeletions > 0 && host.desktop) {
-    await deliverNotice(ctx.notificationService, {
-      kind: "system",
-      title: t("schedulePanel.chatDeletionFailedTitle"),
-      body: t("schedulePanel.chatDeletionFailed"),
-      bypassFocusGate: true,
-    });
-  }
+  const deletionRecovery = startChatDeletionRecovery(routinesStore, memoryManager.sessions, host.desktop ? {
+    reportFailure: async () => {
+      await deliverNotice(ctx.notificationService, {
+        kind: "system",
+        title: t("schedulePanel.chatDeletionFailedTitle"),
+        body: t("schedulePanel.chatDeletionFailed"),
+        bypassFocusGate: true,
+      });
+    },
+  } : undefined);
+  void deletionRecovery.settled.catch((error) => log.warn("boot: deletion recovery failed: %s", String(error)));
+  await deletionRecovery.ready;
   // Open every durable conversation namespace before reconciliation. The same
   // instances are wired into the live loops below, preserving root tombstones
   // against late writes in this process.
@@ -630,6 +628,11 @@ export async function bootstrap(
     isolatedConversationMemoryManagers.subAgentMemoryManager,
   ];
   const workspaceSessions = workspaceSessionStores.map((manager) => manager.sessions);
+  try {
+    await isolatedConversationMemoryManagers.subAgentMemoryManager.sessions.recoverIsolatedChildren();
+  } catch {
+    log.warn("Restored helper metadata remains isolated until project cleanup succeeds");
+  }
   if (process.platform === "darwin" || process.platform === "linux") {
     await recoverBackgroundShellTranscripts(workspaceSessions);
   }

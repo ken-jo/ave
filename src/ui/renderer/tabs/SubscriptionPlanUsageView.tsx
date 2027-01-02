@@ -65,7 +65,7 @@ export function SubscriptionPlanUsageView({ usage }: { usage?: SubscriptionPlanU
               <span>{t("subscriptionPlanUsage.reported", { time: formatTime(window.observedAt ?? usage.observedAt) })}</span>
             </div>
             {projected && window.projectedLimitAt !== undefined ? (
-              <p role="status" className="text-warning" data-testid="subscription-plan-usage:warning">
+              <p role="status" className="ave-mark-warning" data-testid="subscription-plan-usage:warning">
                 {t("subscriptionPlanUsage.projected", { time: formatTime(window.projectedLimitAt) })}
               </p>
             ) : null}

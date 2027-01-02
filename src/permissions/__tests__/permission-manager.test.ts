@@ -1,3 +1,4 @@
+import { COMMAND_LINE } from "../../__tests__/support/turn-start.js";
 import { bindRemoteControllerToSession } from "../../shared/chat-origin.js";
 import "../../__tests__/support/trusted-powershell.js";
 import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from "vitest";
@@ -323,8 +324,8 @@ describe("PermissionManager (B1 persistence)", () => {
   it("keeps owner-away cards interactive and headless denies explicit", async () => {
     await pm.setModePersist("strict");
     await pm.addAlwaysAllowedPersist("write_report");
-    expect(pm.checkDetailed("write_report", "builtin", "write", undefined, { ownerUnattended: true }).decision).toBe("allow");
-    expect(pm.checkDetailed("write_other", "builtin", "write", undefined, { ownerUnattended: true }).decision).toBe("ask");
+    expect(pm.checkDetailed("write_report", "builtin", "write", undefined, { start: COMMAND_LINE }).decision).toBe("allow");
+    expect(pm.checkDetailed("write_other", "builtin", "write", undefined, { start: COMMAND_LINE }).decision).toBe("ask");
     expect(pm.checkDetailed("write_other", "builtin", "write", undefined, { headless: true })).toMatchObject({ decision: "deny", reasonCode: "no-approver" });
   });
   it("uses approvalCacheKey for authority-sensitive allow-always cache hits", async () => {
@@ -596,6 +597,16 @@ describe("PermissionManager — broadcastConfigChanged SOT (round-5 regression g
     broadcast.mockClear();
     await pm.removeRule("read_file", "allow");
     expect(broadcast).toHaveBeenCalledTimes(1);
+  });
+
+  it("names every change of mode and rules to the policy listener, a change no window shows included", async () => {
+    const changed = vi.fn();
+    pm.setOnPolicyChanged(changed);
+    for (const change of [() => pm.setMode(pm.getMode() === "auto" ? "allow" : "auto"), () => pm.addAlwaysAllowedPersist("read_file"), () => pm.removeRule("read_file", "allow")]) {
+      changed.mockClear();
+      await change();
+      expect(changed).toHaveBeenCalled();
+    }
   });
 
   it("mutations do not throw when broadcastConfigChanged is not wired (optional contract)", async () => {

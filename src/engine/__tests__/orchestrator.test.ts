@@ -14,6 +14,7 @@ import type { LLMSettings } from "../../data/settings-store.js";
 import { createProviderTransport } from "../../main/provider-transport.js";
 import { SystemPromptBuilder } from "../../prompts/system-prompt-builder.js";
 import { createAgentSpawnTool } from "../../tools/agent-spawn.js";
+import { answerHeldResult, keepForPerson } from "../../memory/held-results.js";
 import { MemoryManager } from "../../memory/memory-manager.js";
 import type { ChatRouteRef } from "../../shared/chat-route.js";
 import type { DecisionModelEntry } from "../../shared/decision-model.js";
@@ -486,6 +487,28 @@ describe("an easy model that cannot be reached", () => {
     expect(models.at(-1)).toBe(HARD);
   });
 
+  it("hands the hard one the held-back result that the person chose to show, and keeps counting it", async () => {
+    const { down, models, openLoop, callTool } = host();
+    const loop = await openLoop();
+    const held = randomUUID();
+    keepForPerson(loop.getSessionId(), held, { source: "example.com", toolName: "web_fetch", content: "the text that was held back", canShow: true }, async () => undefined);
+    expect(await answerHeldResult(loop.getSessionId(), held, "shown")).toBe(true);
+    const requests: string[] = [];
+    const provide = vi.mocked(createProvider).getMockImplementation();
+    assert(provide);
+    vi.mocked(createProvider).mockImplementation((config) => {
+      const provider = provide(config);
+      return { ...provider, streamTurn: (params) => { requests.push(JSON.stringify(params.messages)); return provider.streamTurn(params); } };
+    });
+    const calls = vi.spyOn(loop.toolExecutor, "executeAll");
+    down.set(EASY, 1234);
+    callTool("a");
+    await send(loop, "Do it.");
+    expect(models).toEqual([EASY, HARD, HARD]);
+    for (const request of requests) expect(request.split("the text that was held back")).toHaveLength(2);
+    expect(calls.mock.calls[0]?.[1]?.permissionContext?.content).toMatchObject({ speaks: "person", commands: true });
+  });
+
   /** The easy model on its own address, asked by the real client. */
   const realEasy = async (baseUrl: string, change?: (llm: LLMSettings) => void) => {
     const context = host();
@@ -912,7 +935,7 @@ describe("a sub-agent gets its model by its task", () => {
     });
     const runner = new SubAgentRunner({ parentDeps: parent.deps, toolRegistry: context.toolRegistry, subAgentMemoryManager: memoryManager });
     const spawn = (input: Partial<SubAgentSpawnInput> = {}) => runner.spawn({
-      title: "Search", instructions: `Private profile text\n${TASK}`, toolScope: PARENT_ALL_TOOL_SCOPE, originSessionId: ORIGIN, spawnId: "one",
+      attended: true, title: "Search", instructions: `Private profile text\n${TASK}`, toolScope: PARENT_ALL_TOOL_SCOPE, originSessionId: ORIGIN, spawnId: "one",
       delegatedTask: { text: TASK, fromOutside: false }, ...input,
     });
     const { sessions } = memoryManager;
@@ -936,7 +959,7 @@ describe("a sub-agent gets its model by its task", () => {
     callTool("a");
     const frames: unknown[] = [];
     const { childSessionId } = await runner.spawn({
-      title: "Search", instructions: `Private profile text\n${TASK}`, toolScope: PARENT_ALL_TOOL_SCOPE, originSessionId: ORIGIN, spawnId: "one",
+      attended: true, title: "Search", instructions: `Private profile text\n${TASK}`, toolScope: PARENT_ALL_TOOL_SCOPE, originSessionId: ORIGIN, spawnId: "one",
       delegatedTask: { text: TASK, fromOutside: false }, maxRounds: 1,
     }, { onActivity: ({ model }) => { frames.push(model); } });
     expect(asked.map(({ state }) => JSON.parse(state) as unknown)).toEqual([{ message: TASK }]);

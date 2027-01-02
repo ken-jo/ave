@@ -91,7 +91,7 @@ const drawsNoCard = (): boolean => false;
 /** Status tone for the sub-agent list row badge. */
 /** The label's tone follows the status slot's badge: the signal only for "needs your answer", never for a running agent. */
 function subAgentStatusTone(status: SubAgentSpawn["status"]): string {
-  if (status === "error") return "text-destructive";
+  if (status === "error") return "ave-mark-destructive";
   if (status === "waiting") return "text-signal";
   return "text-muted-foreground";
 }
@@ -333,7 +333,7 @@ export function SubAgentTranscriptDetail({
         </div>
       ) : null}
       {isHydrationFailed ? (
-        <div role="alert" className="py-1 text-micro text-destructive">
+        <div role="alert" className="py-1 text-micro ave-mark-destructive">
           {t("subAgentCard.transcriptLoadFailed")}
         </div>
       ) : null}
@@ -362,7 +362,7 @@ export function SubAgentTranscriptDetail({
         </div>
       ) : null}
       {spawn.errorMessage ? (
-        <div className="rounded border border-destructive/(--opacity-medium) bg-destructive/(--opacity-faint) px-2 py-1 text-dense text-destructive">
+        <div className="rounded border border-destructive-fill bg-destructive-wash px-2 py-1 text-dense text-foreground [&>svg]:text-destructive-fill">
           {spawn.errorMessage}
         </div>
       ) : null}
@@ -761,7 +761,7 @@ function WorkspaceLauncherMenu({ onOpen }: { onOpen: (kind: WorkspaceTabKind) =>
           <DropdownMenuTrigger asChild>
             <Button
               type="button"
-              size="icon-xs"
+              size="icon-sm"
               variant="ghost"
               data-testid="chat-side-panel-add-tab"
               aria-label={label}
@@ -1262,36 +1262,39 @@ export function ChatSidePanel({
                   </button>
                   {tab.kind === "terminal" ? <TerminalFileReviewBadge tabId={tab.id} onOpen={() => { setActiveTabId(tab.id); setTerminalChangesTabId(tab.id); }} /> : null}
                   {isEphemeral ? (
-                    <button
+                    <Button
                       type="button"
                       aria-label={t("chatPreviewRail.pinTab")}
                       data-testid="chat-side-panel-pin-tab"
-                      className="ml-0.5 rounded p-0.5 hover:bg-background/(--opacity-muted) focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-primary"
+                      variant="ghost" size="icon-sm"
+                      className="ml-0.5"
                       onClick={() => promoteToPinned(tab.id)}
                     >
                       <Pin className="h-3 w-3" />
-                    </button>
+                    </Button>
                   ) : null}
                   {movable ? (
-                    <button
+                    <Button
                       type="button"
                       aria-label={t("mainPanels.moveToMain")}
                       title={t("mainPanels.moveToMain")}
                       data-testid="chat-side-panel-move-to-main"
-                      className="ml-0.5 rounded p-0.5 hover:bg-background/(--opacity-muted) focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-primary"
+                      variant="ghost" size="icon-sm"
+                      className="ml-0.5"
                       onClick={() => surfaceMoves!.tabToMain(chatGroupId!, tab.id)}
                     >
                       <PanelLeftOpen className="h-3 w-3" />
-                    </button>
+                    </Button>
                   ) : null}
-                  <button
+                  <Button
                     type="button"
                     aria-label={t("chatPreviewRail.closeTab")}
-                    className="ml-0.5 rounded p-0.5 hover:bg-background/(--opacity-muted) focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-primary"
+                    variant="ghost" size="icon-sm"
+                    className="ml-0.5"
                     onClick={() => closeWorkspaceTab(tab.id)}
                   >
                     <X className="h-3 w-3" />
-                  </button>
+                  </Button>
                 </div>
               );
             })}
@@ -1303,7 +1306,7 @@ export function ChatSidePanel({
               <TooltipTrigger asChild>
                 <Button
                   type="button"
-                  size="icon-xs"
+                  size="icon-sm"
                   variant="ghost"
                   data-testid="chat-side-panel-close"
                   aria-label={t("chatPreviewRail.close")}

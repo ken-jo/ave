@@ -18,6 +18,8 @@ export interface ColorScheme {
 }
 /** Renderer-only status colours for the glass sidebar, with paired ink for filled badges. */
 export type GlassStatusTokens = Pick<ThemeTokens,
+  // The meaning marks on the material (docs/DESIGN.md, Meaning colours): graphics, solved for the glass as well.
+  "destructive-fill" | "warning-fill" | "success-fill" | "info-fill" |
   "destructive" | "destructive-foreground" | "warning" | "warning-foreground"
   | "success" | "success-foreground" | "info" | "info-foreground" | "emphasis"
   | "signal" | "signal-fill" | "signal-foreground">;

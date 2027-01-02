@@ -70,7 +70,7 @@ for (const locale of ["en", "ko"] as const) {
     const total = page.getByTestId("token-progress-ring-cost-total");
     // Exclude older turns and use the last-five output mean rather than the model limit.
     await expect(total).toHaveText("~$0.015 – $0.146");
-    await expect(total.locator("..")).toHaveClass(/text-success/);
+    await expect(total.locator("..")).toHaveClass(/ave-mark-success/);
     await expect(page.getByTestId("token-progress-ring-output-limit-source"))
       .toContainText(t("chatView.costOutputLimitSourceUser"));
     await page.screenshot({ path: testInfo.outputPath(`model-output-cost-${locale}.png`) });

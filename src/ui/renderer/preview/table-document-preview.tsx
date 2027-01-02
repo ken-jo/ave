@@ -126,7 +126,7 @@ function TruncationNotices({ document }: { document: PreviewTableDocument }) {
   return (
     <div
       role="status"
-      className="text-tiny text-warning"
+      className="text-tiny ave-mark-warning"
       data-testid="chat-side-panel-table-truncated"
     >
       {notices.join(" · ")}
@@ -331,7 +331,7 @@ export function TableDocumentPreview({ path, sessionId, workspaceRoot, canOpenEx
     onReveal={onReveal} revealLabel={revealLabel} />;
   if (state.phase === "error") return <div className="space-y-2">{header}
     <PreviewDocumentLiveStrip error={openFailed ? t(openFailed) : undefined} />
-    <div className="text-dense text-destructive" data-testid="chat-side-panel-file-error">
+    <div className="text-dense ave-mark-destructive" data-testid="chat-side-panel-file-error">
       {t(tableErrorKey(state.code), { mb: PREVIEW_DOCUMENT_LIMITS.maxFileBytes / (1024 * 1024) })}
     </div></div>;
   const loading = <div className="text-micro text-muted-foreground" data-testid="chat-side-panel-table-loading">

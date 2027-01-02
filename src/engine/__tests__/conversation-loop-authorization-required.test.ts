@@ -1,3 +1,4 @@
+import { COMMAND_LINE } from "../../__tests__/support/turn-start.js";
 import { NO_APPROVER_MESSAGE } from "../../permissions/decision-pipeline.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { mkdtempSync, realpathSync } from "node:fs";
@@ -40,7 +41,7 @@ afterEach(async () => {
 });
 
 describe("ConversationLoop after a refusal for want of an approver", () => {
-  it.each([1, 6])("counts only admitted calls when all are refused out of %i attempts", async (count) => {
+  it.each([1, 6])("counts every call as refused when all %i of them are", async (count) => {
     const registry = new ToolRegistry();
     const execute = vi.fn(async () => ({ output: "should not execute", isError: false }));
     registry.register(createDynamicTool({
@@ -103,7 +104,7 @@ describe("ConversationLoop after a refusal for want of an approver", () => {
     expect(onTurnSummary).toHaveBeenCalledOnce();
     expect(loop.getHistory().getMessages().filter((message) =>
       message.role === "tool_result" && message.toolUseId.startsWith("blocked-write-")
-    )).toHaveLength(Math.min(count, 5));
+    )).toHaveLength(count);
   });
 
   it("routes a headless turn through unattended policy when the host issued that authority", async () => {
@@ -359,7 +360,7 @@ describe("Unattended helper restrictions", () => {
       return decision?.reasonCode;
     };
     const child = (ownerUnattended: boolean) => turnExtensionPolicyContext.run(
-      { allowExternalHooks: true, ownerUnattended, approvalSurface: "unavailable" },
+      { allowExternalHooks: true, ...(ownerUnattended ? { start: COMMAND_LINE } : {}), approvalSurface: "unavailable" },
       () => run("subagent"),
     );
     const parentResult = await run("main");

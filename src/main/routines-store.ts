@@ -670,7 +670,7 @@ export class RoutinesStore {
       || this.hasChatTranscript?.(chatId) === false) throw new Error("chat-not-found");
   }
 
-  async pruneChatDeletionMarkers(prune: (referencedIds: ReadonlySet<string>) => void): Promise<void> {
+  async pruneChatDeletionMarkers(prune: (referencedIds: ReadonlySet<string>) => void | Promise<void>): Promise<void> {
     try {
       await withInProcessFileQueue(this.filePath, async () => {
         const file = await readFileOrEmpty(this.filePath);
@@ -684,7 +684,7 @@ export class RoutinesStore {
           referencedIds.add(run.owningChatId);
           if (run.sessionId) referencedIds.add(run.sessionId);
         }
-        prune(referencedIds);
+        await prune(referencedIds);
       });
     } catch (error) {
       log.warn("Conversation deletion markers could not be pruned: %s", errorMessage(error));
@@ -1324,16 +1324,20 @@ export class RoutinesStore {
 
   /** Reserve each recovery attempt durably before touching session artifacts. A failed record cannot block the others. */
   async recoverChatDeletions(
-    recover: (chatId: string) => Promise<boolean>,
+    recover: (chatId: string, reserve: () => Promise<boolean>) => Promise<boolean | undefined>,
     hasTranscript: (chatId: string) => boolean,
   ): Promise<number> {
     if (!this.loaded) await this.load();
     let failed = 0;
     for (const { chatId } of this.pendingChatDeletions) {
       await this.withChatDeletion(chatId, async () => {
-        let attempts = 0;
+        // A direct retry can settle this record while an earlier chat waits.
+        const pending = this.pendingChatDeletions.find((entry) => entry.chatId === chatId);
+        if (!pending) return;
+        let attempts = pending.recoveryAttempts ?? 0;
+        let reserved = false;
         try {
-          const reserved = await withInProcessFileQueue(this.filePath, async () => {
+          const reserve = () => withInProcessFileQueue(this.filePath, async () => {
             const file = await readFileOrEmpty(this.filePath);
             const deletion = file.pendingChatDeletions.find((entry) => entry.chatId === chatId);
             if (!deletion) return false;
@@ -1342,25 +1346,29 @@ export class RoutinesStore {
             deletion.recoveryAttempts = attempts + 1;
             await this.persist(file, false);
             attempts += 1;
+            reserved = true;
             return true;
           });
-          if (reserved) {
-            await this.settleChatDeletion(chatId, await recover(chatId));
+          const deleted = attempts < MAX_CHAT_DELETION_ATTEMPTS ? await recover(chatId, reserve) : undefined;
+          if (deleted !== undefined) {
+            await this.settleChatDeletion(chatId, deleted);
             return;
           }
           if (attempts < MAX_CHAT_DELETION_ATTEMPTS) return;
         } catch (error) {
           log.warn("Conversation deletion recovery failed for %s (attempt %d): %s", chatId, attempts, errorMessage(error));
         }
-        const exhausted = attempts >= MAX_CHAT_DELETION_ATTEMPTS;
-        if (exhausted) failed += 1;
+        // A lease that could not be acquired has no attempt to count, but
+        // the user still needs to know the attached schedules are on hold.
+        const report = !reserved || attempts >= MAX_CHAT_DELETION_ATTEMPTS;
+        if (report) failed += 1;
         try {
           const disconnected = !hasTranscript(chatId);
-          if (exhausted || disconnected) this.showChatDeletion(chatId, disconnected, exhausted ? "failed" : "finalizing");
+          if (report || disconnected) this.showChatDeletion(chatId, disconnected, report ? "failed" : "finalizing");
         } catch (error) {
           log.warn("Conversation transcript could not be checked for %s: %s", chatId, errorMessage(error));
           this.showChatDeletion(chatId, false, "failed");
-          if (!exhausted) failed += 1;
+          if (!report) failed += 1;
         }
       });
     }

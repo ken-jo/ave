@@ -18,10 +18,11 @@ export interface ShellEgressOwner {
 // Where a shell call runs, for the egress ask and its grants.
 export interface ShellEgressContext {
   readonly headless?: boolean;
-  readonly ownerUnattended?: boolean;
   readonly toolApprovalWait?: ToolApprovalWait;
   readonly permissionContext?: EffectGateContext["permissionContext"];
   readonly onNoApprover?: () => void;
+  /** Called when nobody answered this call's question about a host, or the call had no time left to ask it. */
+  readonly onUnanswered?: (host: string, why: "person" | "wait-used-up") => void;
   /** Called for every connection this call was let through to. */
   readonly onNetworkContact?: () => void;
   // The conversation the call belongs to; undefined outside a conversation.

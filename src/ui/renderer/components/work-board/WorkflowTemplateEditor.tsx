@@ -178,7 +178,7 @@ export function WorkflowTemplateEditor({ draft, projects, profiles, profilesUnav
             <Button type="button" variant="outline" size="sm" onClick={removeStage} disabled={draft.stages.length <= 1}>{t("workflowTemplates.removeStage")}</Button>
           </section>
         </div>
-        {invalid && <p role="alert" className="text-body-sm text-destructive">{t("workflowTemplates.invalidGraph")}</p>}
+        {invalid && <p role="alert" className="text-body-sm ave-mark-destructive">{t("workflowTemplates.invalidGraph")}</p>}
         <div className="flex justify-end">
           <Button type="submit" disabled={missing}>{t("workflowTemplates.reviewVersion")}</Button>
         </div>

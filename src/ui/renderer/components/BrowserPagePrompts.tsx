@@ -20,13 +20,13 @@ function PermissionPrompt({ tabId, prompt }: { tabId: string; prompt: Extract<Br
         {t("browserPagePrompt.permission.wants", { permissions: prompt.permissions.map((permission) => t(`browserWorkspace.permission.${permission}`)).join(", ") })}
       </p>
       <div className="flex shrink-0 flex-wrap gap-1">
-        <Button type="button" size="sm" variant="outline" className="h-7 text-micro" onClick={() => answer("allow-once")} data-testid="browser-page-prompt-allow-once">
+        <Button type="button" size="sm" variant="outline" onClick={() => answer("allow-once")} data-testid="browser-page-prompt-allow-once">
           {t("browserWorkspace.permissionPrompt.allowOnce")}
         </Button>
-        <Button type="button" size="sm" variant="outline" className="h-7 text-micro" onClick={() => answer("block")} data-testid="browser-page-prompt-block">
+        <Button type="button" size="sm" variant="outline" onClick={() => answer("block")} data-testid="browser-page-prompt-block">
           {t("browserWorkspace.permissionPrompt.block")}
         </Button>
-        <Button type="button" size="sm" variant="outline" className="h-7 text-micro" onClick={() => answer("always-block")} data-testid="browser-page-prompt-always-block">
+        <Button type="button" size="sm" variant="outline" onClick={() => answer("always-block")} data-testid="browser-page-prompt-always-block">
           {t("browserPagePrompt.permission.alwaysBlock")}
         </Button>
       </div>
@@ -44,10 +44,10 @@ function LeavePrompt({ tabId, prompt }: { tabId: string; prompt: Extract<Browser
         {t("browserPagePrompt.leave.message")}
       </p>
       <div className="flex shrink-0 flex-wrap gap-1">
-        <Button type="button" size="sm" variant="outline" className="h-7 text-micro" onClick={() => answer(true)} data-testid="browser-page-prompt-leave">
+        <Button type="button" size="sm" variant="outline" onClick={() => answer(true)} data-testid="browser-page-prompt-leave">
           {t("browserPagePrompt.leave.leave")}
         </Button>
-        <Button type="button" size="sm" variant="outline" className="h-7 text-micro" onClick={() => answer(false)} data-testid="browser-page-prompt-stay">
+        <Button type="button" size="sm" variant="outline" onClick={() => answer(false)} data-testid="browser-page-prompt-stay">
           {t("browserPagePrompt.leave.stay")}
         </Button>
       </div>
@@ -69,11 +69,11 @@ function ExternalPrompt({ tabId, prompt }: { tabId: string; prompt: Extract<Brow
       </p>
       <div className="flex shrink-0 flex-wrap gap-1">
         {prompt.openable ? (
-          <Button type="button" size="sm" variant="outline" className="h-7 text-micro" onClick={() => answer(true)} data-testid="browser-page-prompt-open">
+          <Button type="button" size="sm" variant="outline" onClick={() => answer(true)} data-testid="browser-page-prompt-open">
             {t("browserPagePrompt.external.open")}
           </Button>
         ) : null}
-        <Button type="button" size="sm" variant="outline" className="h-7 text-micro" onClick={() => answer(false)} data-testid="browser-page-prompt-dismiss">
+        <Button type="button" size="sm" variant="outline" onClick={() => answer(false)} data-testid="browser-page-prompt-dismiss">
           {t(prompt.openable ? "browserPagePrompt.external.cancel" : "browserPagePrompt.external.dismiss")}
         </Button>
       </div>
@@ -93,12 +93,12 @@ function DialogPrompt({ tabId, prompt }: { tabId: string; prompt: Extract<Browse
       </p>
       <p className="max-h-32 min-w-0 basis-full overflow-auto whitespace-pre-wrap break-words text-micro" data-testid="browser-page-prompt-message">{prompt.message}</p>
       <div className="flex shrink-0 flex-wrap gap-1">
-        <Button type="submit" size="sm" variant="outline" className="h-7 text-micro" data-testid="browser-page-prompt-ok">{t("browserPagePrompt.dialog.ok")}</Button>
+        <Button type="submit" size="sm" variant="outline" data-testid="browser-page-prompt-ok">{t("browserPagePrompt.dialog.ok")}</Button>
         {prompt.dialog === "alert" ? null : (
-          <Button type="button" size="sm" variant="outline" className="h-7 text-micro" onClick={() => answer(false)} data-testid="browser-page-prompt-cancel">{t("browserPagePrompt.external.cancel")}</Button>
+          <Button type="button" size="sm" variant="outline" onClick={() => answer(false)} data-testid="browser-page-prompt-cancel">{t("browserPagePrompt.external.cancel")}</Button>
         )}
         {prompt.canBlock ? (
-          <Button type="button" size="sm" variant="outline" className="h-7 text-micro" onClick={() => answer(false, true)} data-testid="browser-page-prompt-block-dialogs">{t("browserPagePrompt.dialog.block")}</Button>
+          <Button type="button" size="sm" variant="outline" onClick={() => answer(false, true)} data-testid="browser-page-prompt-block-dialogs">{t("browserPagePrompt.dialog.block")}</Button>
         ) : null}
       </div>
     </form>
@@ -117,11 +117,11 @@ function DownloadBlockedPrompt({ tabId, prompt }: { tabId: string; prompt: Extra
       </p>
       <div className="flex shrink-0 flex-wrap gap-1">
         {prompt.reason === "rate" ? (
-          <Button type="button" size="sm" variant="outline" className="h-7 text-micro" onClick={() => answer(true)} data-testid="browser-page-prompt-allow-downloads">
+          <Button type="button" size="sm" variant="outline" onClick={() => answer(true)} data-testid="browser-page-prompt-allow-downloads">
             {t("browserPagePrompt.downloadBlocked.allow")}
           </Button>
         ) : null}
-        <Button type="button" size="sm" variant="outline" className="h-7 text-micro" onClick={() => answer(false)} data-testid="browser-page-prompt-dismiss">
+        <Button type="button" size="sm" variant="outline" onClick={() => answer(false)} data-testid="browser-page-prompt-dismiss">
           {t("browserPagePrompt.external.dismiss")}
         </Button>
       </div>
@@ -142,13 +142,13 @@ function SignInPrompt({ tabId, prompt }: { tabId: string; prompt: Extract<Browse
         {t("browserPagePrompt.signIn.message")}
         {prompt.realm ? <span className="break-all text-muted-foreground" data-testid="browser-page-prompt-realm"> {t("browserPagePrompt.signIn.realm", { realm: prompt.realm })}</span> : null}
       </p>
-      <Input className="h-7 min-w-0 flex-1 text-micro" value={username} onChange={(event) => setUsername(event.target.value)} maxLength={BROWSER_CREDENTIAL_LIMIT}
+      <Input className="min-w-0 flex-1" value={username} onChange={(event) => setUsername(event.target.value)} maxLength={BROWSER_CREDENTIAL_LIMIT}
         autoComplete="off" spellCheck={false} aria-label={t("browserPagePrompt.signIn.username")} placeholder={t("browserPagePrompt.signIn.username")} data-testid="browser-page-prompt-username" />
-      <Input className="h-7 min-w-0 flex-1 text-micro" type="password" value={password} onChange={(event) => setPassword(event.target.value)} maxLength={BROWSER_CREDENTIAL_LIMIT}
+      <Input className="min-w-0 flex-1" type="password" value={password} onChange={(event) => setPassword(event.target.value)} maxLength={BROWSER_CREDENTIAL_LIMIT}
         autoComplete="off" aria-label={t("browserPagePrompt.signIn.password")} placeholder={t("browserPagePrompt.signIn.password")} data-testid="browser-page-prompt-password" />
       <div className="flex shrink-0 gap-1">
-        <Button type="submit" size="sm" variant="outline" className="h-7 text-micro" data-testid="browser-page-prompt-sign-in-submit">{t("browserPagePrompt.signIn.submit")}</Button>
-        <Button type="button" size="sm" variant="outline" className="h-7 text-micro" onClick={() => answer(null)} data-testid="browser-page-prompt-sign-in-cancel">{t("browserPagePrompt.external.cancel")}</Button>
+        <Button type="submit" size="sm" variant="outline" data-testid="browser-page-prompt-sign-in-submit">{t("browserPagePrompt.signIn.submit")}</Button>
+        <Button type="button" size="sm" variant="outline" onClick={() => answer(null)} data-testid="browser-page-prompt-sign-in-cancel">{t("browserPagePrompt.external.cancel")}</Button>
       </div>
     </form>
   );

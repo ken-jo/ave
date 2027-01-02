@@ -80,6 +80,10 @@ class FakeAcpAgent extends EventEmitter {
     })}\n`);
   }
 
+  notify(method: string, params: Record<string, unknown>): void {
+    this.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", method, params })}\n`);
+  }
+
   hostRequest(id: number, method: string, params: Record<string, unknown>): void {
     this.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`);
   }
@@ -647,6 +651,40 @@ describe("AcpSubscriptionSessionClient", () => {
       error: { code: -32601, message: "Host capabilities are unavailable" },
     });
     expect(agent.kill).toHaveBeenCalledWith("SIGKILL");
+  });
+
+  it("reports only the id and the title of an announced tool call", async () => {
+    const notes = { begin: vi.fn(), announce: vi.fn() };
+    const { client, agent } = createHarness("grok-build", { mcpServers: AVE_BRIDGE_MCP });
+    await client.start();
+    await client.startPrompt({ text: "read", notes });
+    for (const update of [{ toolCallId: "a", title: "ave-host-tools__read", rawInput: { path: "x" } }, { toolCallId: "b" }, { toolCallId: "c", title: "x".repeat(300) }]) {
+      agent.sessionUpdate("session-123", { sessionUpdate: "tool_call", ...update });
+    }
+    agent.sessionUpdate("another-session", { sessionUpdate: "tool_call", toolCallId: "d", title: "read" });
+    await nextTurn();
+    expect(notes.announce.mock.calls).toEqual([["a", "ave-host-tools__read", false]]);
+  });
+
+  it("knows the last call of an answer from what Grok Build reports", async () => {
+    const order: string[] = [];
+    const notes = { begin: vi.fn(() => { order.push("begin"); }), announce: vi.fn((id: string) => { order.push(id); }) };
+    const { client, agent } = createHarness("grok-build", { mcpServers: AVE_BRIDGE_MCP });
+    await client.start();
+    await client.startPrompt({ text: "read", notes });
+    const report = (update: Record<string, unknown>) => agent.notify("_x.ai/session_notification", { sessionId: "session-123", update });
+    const streamed = (index: number, id?: string) => report({ sessionUpdate: "tool_call_delta_chunk", tool_index: index, ...(id ? { tool_call_id: id } : {}) });
+    const announced = (id: string) => agent.sessionUpdate("session-123", {
+      sessionUpdate: "tool_call", toolCallId: id, title: "use_tool", rawInput: { tool_name: "ave-host-tools__read", tool_input: {} },
+    });
+    report({ sessionUpdate: "response_started" }); streamed(0, "a"); streamed(1, "b"); report({ sessionUpdate: "response_completed" });
+    announced("a"); announced("b");
+    // No end reported, then a call without an id.
+    report({ sessionUpdate: "response_started" }); streamed(0, "c"); announced("c");
+    report({ sessionUpdate: "response_started" }); streamed(0, "d"); streamed(-1); report({ sessionUpdate: "response_completed" }); announced("d");
+    await nextTurn();
+    expect(notes.announce.mock.calls).toEqual([["a", false], ["b", true], ["c", false], ["d", false]].map(([id, last]) => [id, "ave-host-tools__read", last]));
+    expect(order).toEqual(["begin", "a", "b", "begin", "c", "begin", "d"]);
   });
 
   it.each([

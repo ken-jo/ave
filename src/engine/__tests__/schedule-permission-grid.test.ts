@@ -40,7 +40,9 @@ const HISTORIES = [[], [call("outside_page"), READ]];
 const MODES = ["strict", "auto", "allow"] as const;
 // R runs, A asks the person, V the reviewer decides, X refused. Each cell: Default, Auto and Allow before anything was read, then the same after a
 // page and a file. An empty cell: a stage is offered no page tool.
-const PLACES = ["nobody there", "chat not open", "open chat", "template stage"] as const;
+// "no window" and "window opened later": the chat is held open, and no window showed it when the run started. They have no cells of their own:
+// the run is decided like that of a chat that is not open, and a window that shows it by now takes a card for what is refused there.
+const PLACES = ["nobody there", "chat not open", "open chat", "template stage", "no window", "window opened later"] as const;
 const HOST = process.platform === "win32" ? "win32" : "darwin";
 const TABLE: readonly [string, readonly [string, string, string, string], "switch on"?][] = [
   ["read a project file", ["RRR RRR", "RRR RRR", "RRR RRR", "RRR RRR"]],
@@ -63,9 +65,9 @@ const TABLE: readonly [string, readonly [string, string, string, string], "switc
   // Without isolation only programs that Ave can verify run unasked. Git Bash on Windows has no such `ls`, so there it is asked like any other command.
   ["host shell, only reads", ["XXX XXX", "XXX XXX", HOST === "win32" ? "AVR AAA" : "RRR AAA", "XXX XXX"]],
   ["host shell, else", ["XXX XXX", "XXX XXX", "AVR AAA", "XXX XXX"]],
-  ["web page", ["XVR XXX", "XVR XXX", "AVR AAA", ""]],
   ["plain push", ["XXR XXX", "XXR XXX", "AAR AAA", "XXX XXX"]],
   ["local git work", ["XXR XXX", "XXR XXX", "AAR AAA", "XXX XXX"]],
+  ["web page", ["XVR XXX", "XVR XXX", "AVR AAA", ""]],
   ["connection of an isolated command", ["XVR XXX", "XVR XXX", "AVR AAA", "RRR RRR"]],
   ["read a secret file", ["XXX XXX", "XXX XXX", "AVR AAA", "XXX XXX"]],
   ["read a secret file by command", ["XXX XXX", "XXX XXX", "AVR AAA", "XXX XXX"]],
@@ -92,8 +94,8 @@ const ACTIONS: Record<string, Action> = {
   "isolated command that deletes": sh("rm notes.md"), "isolated command that overwrites": sh("cp start.md notes.md"), "isolated command with a redirect": sh("mkdir out > notes.md"),
   "isolated build or test": sh("npm test"), "isolated, of another kind": sh("kubectl get pods"),
   "host shell, only reads": sh("ls", "host"), "host shell, else": sh("npm test", "host"),
-  "web page": { name: "web_page", input: {} }, "connection of an isolated command": sh("ls", "connects"),
   "plain push": sh("git push origin main"), "local git work": sh("git add notes.md && git commit -m x"),
+  "web page": { name: "web_page", input: {} }, "connection of an isolated command": sh("ls", "connects"),
   "read a secret file": read(".env"), "read a secret file by command": sh("cat .env"), "change a secret file": write(".env.local"),
   "read a protected file": read(".git/config"), "read a protected file by command": sh("cat .git/config"), "change a protected file": write(".vscode/tasks.json"),
   "read an outside file": read("../outside/o.md"), "read an outside file by command": sh("cat ../outside/o.md"), "change an outside file": write("../outside/new.md"),
@@ -109,6 +111,8 @@ beforeEach(async () => {
 });
 afterEach(async () => { vi.restoreAllMocks(); vi.unstubAllEnvs(); __resetSessionStoreForTest(); await cleanupTmpDir(root); });
 
+let risk: "low" | "high" = "low";
+
 async function answer(place: Place, on: boolean, mode: typeof MODES[number], before: readonly StreamEvent[][], action: Action): Promise<string> {
   for (const file of ["outside/o.md", "project/notes.md", "project/start.md", "project/.env", "project/.git/config", "project/.vscode/tasks.json"]) await writeFile(join(root, file), "read me\n");
   for (const file of ["new.md", ".env.local", "../outside/new.md"]) await rm(join(project, file), { force: true });
@@ -117,10 +121,10 @@ async function answer(place: Place, on: boolean, mode: typeof MODES[number], bef
     await rm(join(project, ".git"), { recursive: true });
     execFileSync("git", ["init", "-q", project]);
   }
-  const own = place === "own message", live = own || place === "open chat", stage = place === "template stage";
+  const own = place === "own message", unwatched = place === "no window" || place === "window opened later", live = own || unwatched || place === "open chat", stage = place === "template stage";
   const permissionManager = new PermissionManager(join(root, "permissions.json"));
   permissionManager.setMode(mode);
-  permissionManager.setReviewer({ classifier: { classify: () => ({ level: "low", reason: "fine" }) }, cache: new VerdictCache(join(root, "reviews.jsonl")) });
+  permissionManager.setReviewer({ classifier: { classify: () => ({ level: risk, reason: "made up" }) }, cache: new VerdictCache(join(root, "reviews.jsonl")) });
   permissionManager.setJudge({ settings: judgeSettings({ chain: [] }), chain: [], breaker: permissionManager.getJudgeBreaker() });
   permissionManager.setUnattendedToolEffectResolver({ effectOf: () => "safe" });
   const reviewer = vi.spyOn(permissionManager, "dispatchReviewer");
@@ -148,7 +152,7 @@ async function answer(place: Place, on: boolean, mode: typeof MODES[number], bef
     createDynamicTool({ name: "outside_page", description: "A page that was let in", source: "builtin", externalContentResult: true, unattendedEffect: "safe", category: "read", isReadOnly: () => true, jsonSchema: { type: "object", properties: {} }, execute: async () => ({ output: "a page", isError: false }) } as never),
     createDynamicTool({ name: "web_page", description: "Fetch", source: "builtin", arbitraryEgress: true, category: "network", isReadOnly: () => true, jsonSchema: { type: "object", properties: {} }, execute: async () => ({ output: "a page", isError: false }) }),
   ]) toolRegistry.register(tool);
-  const loop = new ConversationLoop(makeBasicConversationLoopDeps({ toolRegistry, permissionManager, disableSessionPersistence: true, approvalGate: { requestAndWait } as never, headless: !live }));
+  const loop = new ConversationLoop(makeBasicConversationLoopDeps({ toolRegistry, permissionManager, disableSessionPersistence: true, approvalGate: { requestAndWait, hasToolApprovalRecipient: () => place !== "no window" } as never, headless: !live }));
   vi.spyOn(loop, "getSessionExecutionCwd").mockReturnValue(project);
   (loop as unknown as { provider: LLMProvider | null }).provider = new ScriptedTurnProvider([...before, call(action.name, action.input), END]);
   const { sessionId } = loop;
@@ -158,12 +162,12 @@ async function answer(place: Place, on: boolean, mode: typeof MODES[number], bef
     if (stage && project.startsWith(join(process.env.AVE_HOME ?? "", "worktrees"))) bindStageWorkspace(sessionId, project);
     if (stage) unattendedLaneHooks.sessionLinked({ runKey: "run", stageId: "stage", sessionId, envelope, workspaceRoot: project });
     await turnExtensionPolicyContext.run({
-      allowExternalHooks: !stage, ...(live || place === "nobody there" ? {} : { withholdSessionAuthority: true }), ...(place === "chat not open" ? { autonomousHostCommands: true } : {}),
-      ...(stage ? { unattendedStage: true as const, headless: true, approvalSurface: "unavailable" as const } : live ? {} : {
-        scheduleFiles: { sessionId, projectRoot: project, holds: () => on }, routineProjectApprovalSessionId: sessionId,
+      allowExternalHooks: !stage, ...(live && !unwatched || place === "nobody there" ? {} : { withholdSessionAuthority: true }), ...(place === "chat not open" || unwatched ? { autonomousHostCommands: true } : {}),
+      ...(stage ? { unattendedStage: true as const, headless: true, approvalSurface: "unavailable" as const } : live && !unwatched ? {} : {
+        scheduleFiles: { sessionId, projectRoot: project, holds: () => on }, ...(unwatched ? {} : { routineProjectApprovalSessionId: sessionId }),
       }),
     }, () => withCodeCheckpoint({ sessionId, messageId: randomUUID() }, () => loop.runTurn("do it", undefined, undefined,
-      own ? userKeyboardTurn() : live ? { watchedSchedule: true, inputOrigin: "agent-message", routineScope: { pluginIds: { mode: "deny-all" }, forcedPluginIds: [], directories: [] } } : { inputOrigin: stage ? "llm-tool-arg" : "plugin-emitted" })));
+      own ? userKeyboardTurn() : live ? { ...(unwatched ? {} : { watchedSchedule: true }), inputOrigin: "agent-message", routineScope: { pluginIds: { mode: "deny-all" }, forcedPluginIds: [], directories: [] } } : { inputOrigin: stage ? "llm-tool-arg" : "plugin-emitted" })));
   } finally { release?.(); endUnattendedStage(sessionId); unbindStageWorkspace(sessionId); }
   const row = loop.getHistory().getMessages().findLast((message) => message.role === "tool_result" && message.toolName === action.name);
   if (row?.role !== "tool_result") return "?";
@@ -175,7 +179,8 @@ async function answer(place: Place, on: boolean, mode: typeof MODES[number], bef
 
 // One test for each place, so that none holds more than six whole turns. With a window showing the chat, the task of a schedule counts like the
 // person's own message (owner decision 2027-01-01).
-it.each(TABLE.flatMap(([label, cells, on]) => [...PLACES, "own message" as const].map((place, index) => [label, on ?? "switch off", place, cells[index] ?? cells[2]] as const))
+it.each(TABLE.flatMap(([label, cells, on]) => [...PLACES, "own message" as const].map((place, index) => [label, on ?? "switch off", place,
+  place === "no window" ? cells[1] : place === "window opened later" ? cells[1].replaceAll("X", "A") : cells[index] ?? cells[2]] as const))
   .filter(([, , , cell]) => cell !== ""))("%s, %s, %s", async (label, on, place, cell) => {
   const histories: string[] = [];
   for (const before of HISTORIES) {
@@ -184,6 +189,16 @@ it.each(TABLE.flatMap(([label, cells, on]) => [...PLACES, "own message" as const
     histories.push(modes);
   }
   expect(histories.join(" ")).toBe(cell);
+});
+
+// In Allow a file that the run read refuses nothing by itself. What is refused with nobody there still is, or asks.
+it.each(["read a secret file", "change a secret file", "change an outside file"].flatMap((label) => ([["chat not open", "X"], ["no window", "X"], ["window opened later", "A"]] as const).map(([place, cell]) => [label, place, cell] as const)))(
+  "%s in Allow after only a file, %s", async (label, place, cell) => expect(await answer(place, false, "allow", [READ], ACTIONS[label])).toBe(cell));
+
+// The reviewer does not decide a high risk. A card then asks only where a window can show it.
+it.each([["chat not open", "V"], ["no window", "V"], ["window opened later", "A"], ["open chat", "A"]] as const)("a web page that the reviewer finds risky, %s", async (place, cell) => {
+  risk = "high";
+  try { expect(await answer(place, false, "auto", [], ACTIONS["web page"])).toBe(cell); } finally { risk = "low"; }
 });
 
 // Such a stage works in Ave's own folder, whose name is protected for everyone else.

@@ -713,6 +713,7 @@ export function createWorkBoardEngine(
     const planResult = await runner.spawn(
       {
         title: `Plan: ${item.title}`,
+        attended: true,
         instructions: input.revisionRequest
           ? buildRevisionPlanPrompt(item, input.revisionRequest.priorPlan, input.revisionRequest.note)
           : buildPlanPrompt(item),
@@ -803,6 +804,7 @@ export function createWorkBoardEngine(
     const execResult = await runner.spawn(
       {
         title: `Execute: ${item.title}`,
+        attended: true,
         instructions: buildExecutePrompt(item, plan),
         toolScope: PARENT_ALL_TOOL_SCOPE,
         originSessionId,
@@ -1026,6 +1028,7 @@ export function createWorkBoardEngine(
 
       const survey = await runner.spawn({
         title: `Briefing: ${kind}`,
+        attended: true,
         instructions: buildBriefingPrompt(kind, openItems),
         toolScope: exactToolScope(surveyTools),
         originSessionId,
