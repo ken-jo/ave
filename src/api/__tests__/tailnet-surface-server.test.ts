@@ -2303,28 +2303,6 @@ it("blocks a duplicate work request in flight and notices a paired share revoked
   }
 });
 
-it("keeps identity-only Web reads and requires a work-decision capability for mutations", async () => {
-  const decide = vi.fn(async () => ({ ok: true as const, kind: "join" as const }));
-  const { server } = await fixture({
-    authorization: { kind: "tailnet-identity" },
-    pairedSharing: pairedSharing({ observe: true, control: true }).authorizer,
-    web: { origin: WEB_ORIGIN, workDecisions: { decide, verifyServeTarget: async () => true, receipts: createReceiptStore() } },
-  });
-  const session = await openWebSession(server);
-  const headers = webSessionHeaders(session.cookieToken, session.csrfToken, ["observer", "controller", "work-decision"]);
-  const snapshot = await fetch(url(server, "/tailnet/v2/web/snapshot"), { headers });
-  expect(snapshot.status).toBe(200);
-  const { scope } = (await snapshot.json()).snapshot;
-  const result = await fetch(url(server, "/tailnet/v2/web/work-decisions"), {
-    method: "POST", headers: { ...headers, "Content-Type": "application/json" },
-    body: JSON.stringify({ id: crypto.randomUUID(), scope, kind: "plan", itemId: 1,
-      input: { runId: "run", planHash: "a".repeat(64), decision: "approve" } }),
-  });
-  expect(result.status).toBe(403);
-  expect(await result.json()).toMatchObject({ error: "work-decision-capability-required" });
-  expect(decide).not.toHaveBeenCalled();
-});
-
 it("refuses the live listener through an agent egress relay while the paired Web path succeeds", async () => {
   const { server } = await fixture({
     pairedSharing: pairedSharing({ observe: true, control: true }).authorizer,
@@ -2361,6 +2339,8 @@ it("refuses the live listener through an agent egress relay while the paired Web
 });
 
 interface PairedWorkOptions {
+  readonly authorization?: TailnetAuthorization;
+  readonly sharing?: ReturnType<typeof pairedSharing>;
   askUserQuestionGate?: AskUserQuestionGate;
   permissionManager?: PermissionManager;
   waitingMessages?: FixtureOptions["waitingMessages"];
@@ -2375,7 +2355,7 @@ async function pairedWorkFixture(h: Awaited<ReturnType<typeof stageRunHarness>>,
     protectAveHomeFixture(home);
     await initializeAveHomeFixture(home);
   }
-  const sharing = pairedSharing({ observe: true, control: true });
+  const sharing = options.sharing ?? pairedSharing({ observe: true, control: true });
   const routines = new RoutinesStore(join(h.dir, "routines.json"));
   routines.bindTemplateAttachments(h.templates);
   const log = vi.fn<(event: Record<string, unknown>) => void>();
@@ -2390,6 +2370,7 @@ async function pairedWorkFixture(h: Awaited<ReturnType<typeof stageRunHarness>>,
   const list = vi.fn(runtime.list);
   const { server } = await fixture({
     pairedSharing: sharing.authorizer,
+    ...(options.authorization ? { authorization: options.authorization } : {}),
     ...(options.waitingMessages ? { waitingMessages: options.waitingMessages } : {}),
     ...(options.probeOwnerIdentity ? { probeOwnerIdentity: options.probeOwnerIdentity } : {}),
     ...(options.ownerIdentityError ? { ownerIdentityError: options.ownerIdentityError } : {}),
@@ -2605,6 +2586,75 @@ describe("app-control cards on the paired owner page", () => {
     expect(refused.status).toBe(403);
     expect(page.gate.pendingCount).toBe(1);
   }));
+
+  describe("with the guided setup's identity authorization", () => {
+    const identityPage = (sharing = pairedSharing({ observe: true, control: true })) => {
+      const owner = createTailnetOwnerIdentityPolicy({ getOwnerLogin: () => "owner@example.com" });
+      return { sharing, authorization: { kind: "tailnet-identity" } as const,
+        probeOwnerIdentity: owner.probeOwnerIdentity, ownerIdentityError: owner.ownerIdentityError };
+    };
+    /** What Serve sends when no app capability is set up: the account and nothing else. */
+    const withoutGrant = ({ "Tailscale-App-Capabilities": _grant, ...headers }: Record<string, string>) => headers;
+
+    it.each(["allow-once", "deny-once"] as const)("shows the card to a control share and takes its %s", (choice) => withPage(identityPage(), async (page) => {
+      const headers = withoutGrant(page.outputHeaders);
+      const decided = page.gate.requestAndWait(ask(CONVERSATION_ID));
+      const snapshot = await page.read(headers);
+      expect(snapshot.workReviews).toEqual([]);
+      const card = snapshot.outputCards?.find((view) => "handle" in view);
+      if (!card || !("handle" in card)) throw new Error("Expected the approval card");
+      expect(card.content).toMatchObject({ kind: "approval", choices: ["deny-once", "allow-once"] });
+      const response = await page.post(snapshot.scope, card.handle, choice, headers);
+      expect(await response.json()).toEqual({ ok: true, kind: "output-execution-card" });
+      expect(await decided).toMatchObject({ choice });
+      expect((await page.read(headers)).outputCards).toEqual([{ requestId: card.requestId, resolvedBy: "tailnet-surface" }]);
+    }));
+
+    it("shows a view-only share no card and refuses its answer", () => withPage(identityPage(pairedSharing({ observe: true, control: false })), async (page) => {
+      const headers = withoutGrant(page.outputHeaders);
+      void page.gate.requestAndWait(ask(CONVERSATION_ID));
+      const snapshot = await page.read(headers);
+      expect(snapshot.workReviews).toBeUndefined();
+      expect(snapshot.outputCards).toBeUndefined();
+      const refused = await page.post(snapshot.scope, "a".repeat(64), "allow-once", headers);
+      expect(refused.status).toBe(401);
+      expect(page.gate.pendingCount).toBe(1);
+    }));
+
+    it.each([
+      ["another account of the tailnet", 403, "tailnet-owner-identity-mismatch"],
+      ["a tagged device, which has no account", 403, undefined],
+      ["a page without a session", 401, "web-session-required"],
+      ["a session of another share", 401, "web-session-revoked"],
+      ["a share that has ended", 401, "web-session-revoked"],
+    ] as const)("neither shows the card to %s nor takes its answer", async (who, status, error) => {
+      const sharing = pairedSharing({ observe: true, control: true });
+      let otherShare = false;
+      const authorize: typeof sharing.authorizer.authorize = (...request) => {
+        const share = sharing.authorizer.authorize(...request);
+        return share && otherShare ? { ...share, pairedShare: { ...share.pairedShare, shareId: crypto.randomUUID() } } : share;
+      };
+      await withPage(identityPage({ ...sharing, authorizer: { ...sharing.authorizer, authorize } }), async (page) => {
+        void page.gate.requestAndWait(ask(CONVERSATION_ID));
+        const { scope, card } = await page.offered();
+        const headers = withoutGrant(page.outputHeaders);
+        if (who.startsWith("another account")) headers["Tailscale-User-Login"] = "colleague@example.com";
+        if (who.startsWith("a tagged device")) delete headers["Tailscale-User-Login"];
+        if (who === "a page without a session") delete headers.Cookie;
+        if (who === "a session of another share") otherShare = true;
+        if (who === "a share that has ended") sharing.revoke();
+        // The answer goes first: a refused read may already end the session.
+        const answers = [await page.post(scope, card.handle, "allow-once", headers), await fetch(page.snapshot, { headers })];
+        for (const [index, answer] of answers.entries()) {
+          const body = await answer.text();
+          expect(answer.status).toBe(status);
+          if (error && index === 0) expect(JSON.parse(body)).toMatchObject({ ok: false, error });
+          expect(body).not.toContain("Lunch");
+        }
+        expect(page.gate.pendingCount).toBe(1);
+      });
+    });
+  });
 
   it("says how many messages wait at the computer, and nothing when none does", async () => {
     let waiting = { count: 2, held: true };

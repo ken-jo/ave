@@ -312,7 +312,8 @@ export function isAuthorizedTailnetController(
   return authorizedTailnetLogin(headers, authorization, "controller") !== undefined;
 }
 
-// Identity mode uses local pairing/share authority; capability mode requires every requested role from policy.
+// Identity mode: the login is checked against this computer's own account, and the paired share decides the rest, approval cards included.
+// Capability mode requires every requested role from policy.
 function authorizedTailnetLogin(
   headers: IncomingHttpHeaders,
   authorization: TailnetAuthorization,
@@ -320,7 +321,7 @@ function authorizedTailnetLogin(
 ): string | undefined {
   const login = singleHeader(headers, "tailscale-user-login");
   if (!isSafeLogin(login)) return undefined;
-  if (authorization.kind === "tailnet-identity") return role === TAILNET_WORK_DECISION_CAPABILITY ? undefined : login;
+  if (authorization.kind === "tailnet-identity") return login;
   const expectedAppCapability = authorization.capability;
   const rawCapabilities = singleHeader(headers, "tailscale-app-capabilities");
   if (
@@ -1297,7 +1298,6 @@ async function routeTailnetWebWorkDecision(
   const work = web.workDecisions;
   if (!work) return fail(404, "work-decisions-disabled");
   if (req.method !== "POST") return fail(405, "method-not-allowed");
-  if (options.authorization.kind === "tailnet-identity") return fail(403, "work-decision-capability-required");
   const authorize = (consumeRateLimit: boolean) =>
     authorizeTailnetWebRequest(req, res, options, web, currentScope, requestLimiter, TAILNET_WORK_DECISION_CAPABILITY, consumeRateLimit);
   if (authorize(true) === null) return;
