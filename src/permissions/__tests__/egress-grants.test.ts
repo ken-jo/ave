@@ -66,12 +66,12 @@ afterEach(() => {
 
 /** The file is replaced, and then the call reports a failure. */
 function failAfterRenameLands(path: string): { mockRestore(): void } {
-  const rename = vi.mocked(renameSync).getMockImplementation()!;
+  const rename = vi.mocked(renameSync).getMockImplementation();
   vi.mocked(renameSync).mockImplementation((from, to) => {
-    rename(from, to);
+    rename?.(from, to);
     if (to === path) throw new Error("rename reported a failure after landing");
   });
-  return { mockRestore: () => { vi.mocked(renameSync).mockImplementation(rename); } };
+  return { mockRestore: () => { vi.mocked(renameSync).mockImplementation(rename ?? (() => {})); } };
 }
 
 describe("EgressGrantStore", () => {
