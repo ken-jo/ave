@@ -38,7 +38,7 @@ const MAX_STARTED_TEXTS = 8;
 
 // How an open part is spelled, in PowerShell and in Bash, and the one character that stands for it while cmd's words are split.
 const OPEN_PART = /\$(?:\((?:[^()]|\([^()]*\))*\)?|\{[^{}]*\}?|[\w:?]+)/gu;
-const OPEN_SIGN = "\uE000";
+export const OPEN_SIGN = "\uE000";
 const NAME_BEHIND_OPEN_FOLDER = /\uE000.*[\\/]([^\\/\uE000]*[\p{L}\p{N}_+-])$/su;
 
 export const unreadStart = (written: string): StartedCommand => ({ words: [null], unread: written });

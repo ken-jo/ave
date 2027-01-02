@@ -64,19 +64,38 @@ const READABLE: readonly (readonly [line: string, alone: string, pattern: string
   ['out=$(cmd //c "call git push")', "git push", PUSH],
   ['X=push; powershell -c "git $X"', "git push", PUSH],
   ['for f in a b; do powershell -c "Get-Content $f"; done', "cat a", undefined],
+  // An unknown value or output is one open word at its place.
+  ['cmd //c "cd $PWD && npm test"', "cd $PWD && npm test", undefined],
+  ['powershell -c "cd $PWD; npm test"', "cd $PWD; npm test", undefined],
+  ['cmd //c "npm run $TASK"', "npm run $TASK", undefined],
+  ['powershell -c "npm run $TASK"', "npm run $TASK", undefined],
+  ['cmd //c "dir $(pwd)"', "ls $(pwd)", undefined],
+  ['powershell -Command "Get-ChildItem $env:TEMP"', "ls $TEMP", undefined],
+  ["find . -exec cmd //c \"type $F\" ';'", "cat $F", undefined],
+  ['cmd //c "git $X"', "git $X", undefined],
+  ["powershell -c 'git $name'", "git $name", undefined],
+  ['export X=push; cmd //c "git %X%"', "git $X", undefined],
+  ['cmd //c "git -C $D push"', "git -C $D push", PUSH],
+  ['powershell -c "cd $D; & git push $B"', "git push $B", PUSH],
+  ['powershell -c "& $D/git.exe push"', "git push", PUSH],
   // Words that stay data, and a script file with words of its own.
   ['git commit -m \'powershell -c "iex x; git push"\'', "git commit -m x", undefined],
   ['echo cmd //c "call git push"', "echo x", undefined],
   ['powershell -File build.ps1 "$OUT"', "./build.ps1 x", undefined],
+  ['powershell ./build.ps1 "$OUT"', "./build.ps1 x", undefined],
+  ['pwsh ./build.ps1 "$OUT"', "./build.ps1 x", undefined],
 ];
 
 const UNREADABLE: readonly (readonly [line: string, word: string])[] = [
   ['cmd //c "$LINE"', '"$LINE"'],
   ['cmd //c "$(cat line.txt)"', '"$(cat line.txt)"'],
-  ['cmd //c "%TOOL% push"', "%TOOL% push"],
-  ['export X=push; cmd //c "git %X%"', "git %X%"],
-  ['powershell -Command "git $X"', '"git $X"'],
-  ["powershell -c 'git $name'", "$name"],
+  ['cmd //c "cd $PWD && $LINE"', '"cd $PWD && $LINE"'],
+  ['cmd //c "%TOOL%"', "%TOOL%"],
+  ["cmd $LINE", "$LINE"],
+  ['powershell -Command "$LINE"', '"$LINE"'],
+  ['powershell -c "cd $PWD; $LINE"', '"cd $PWD; $LINE"'],
+  ["powershell -c '& $tool'", "$tool"],
+  ["pwsh $LINE", "$LINE"],
   ["powershell -c - <<'EOF'\ngit push\nEOF", "-"],
   ['powershell -EncodedCommand "$CODE"', '"$CODE"'],
   ['powershell "$LINE"', '"$LINE"'],
@@ -99,10 +118,9 @@ describe.runIf(process.platform === "win32")("text that a Bash line gives to cmd
     expect(evaluateShellSubject({ command: line }, [])).toMatchObject({ decision: null, analysisComplete: true });
   });
 
-  it("names the rule that an open word may meet", () => {
-    const answer = (line: string) => shellDenyOnBoundedPrefix({ command: line, dialect: "bash", ruleScopes: [rules("deny", [CURL, PUSH])] });
-    expect(answer("powershell -c 'git $name'").undecided?.pattern).toBe(PUSH);
-    expect(answer("powershell -c 'git status $name'")).toEqual({});
+  it.each(["$X push", 'cmd //c "$X push"', 'powershell -c "$X push"', "powershell -c '& $tool push'", 'cmd //c "%TOOL% push"'])("%s leaves the program open", (line) => {
+    expect(denied(line)).toEqual({ unreadable: true });
+    expect(evaluateShellSubject({ command: line }, rules("ask"))).toMatchObject({ decision: null, analysisComplete: false });
   });
 
   it("gives an allow rule no command out of the text", () => {
@@ -112,7 +130,10 @@ describe.runIf(process.platform === "win32")("text that a Bash line gives to cmd
   });
 });
 
-describe.runIf(process.platform !== "win32")("cmd and pwsh where they are programs like any other", () => {
+describe("cmd and pwsh on macOS and Linux, where they are programs like any other", () => {
+  const platform = process.platform;
+  beforeEach(() => { if (platform === "win32") Object.defineProperty(process, "platform", { value: "linux" }); });
+  afterEach(() => { Object.defineProperty(process, "platform", { value: platform }); });
   it.each(['cmd //c "call git push"', 'cmd //c "$LINE"', `pwsh -enc ${encoded("git push")}`])("%s is judged by its own words", (line) => {
     expect([denied(line), asked(line)]).toEqual([{}, undefined]);
   });
@@ -148,11 +169,18 @@ describe.runIf(process.platform === "win32")("the decision about such a line", (
     expect(await decide(line, "ask")).toMatchObject({ decision: "ask", reasonCode: "rule-ask" });
   });
 
+  it.each(["deny", "ask"] as const)("a %s rule gives an open word in the text the answer of the same line typed alone", async (action) => {
+    for (const [alone = "", ...lines] of [["$X push", 'cmd //c "$X push"', 'powershell -c "$X push"'], ["git $X", 'cmd //c "git $X"', 'powershell -c "git $X"']]) {
+      const { decision, reasonCode } = await decide(alone, action);
+      for (const line of lines) expect(await decide(line, action), line).toMatchObject({ decision, reasonCode });
+    }
+  });
+
   it("names the word and the rule where the text cannot be read, and only with a rule", async () => {
-    const line = 'powershell -c "git $X"';
+    const line = 'powershell -c "$LINE"';
     expect(await decide(line)).toMatchObject({ decision: "allow" });
     expect(await decide(line, "ask")).toMatchObject({ decision: "ask", reasonCode: "rule-ask" });
     expect(await decide(line, "deny")).toMatchObject({ decision: "deny", reasonCode: "shell-analysis-limit",
-      reason: `Shell analysis could not read "git $X", so it could not check the saved deny rule ${PUSH} for this command.` });
+      reason: `Shell analysis could not read "$LINE", so it could not check the saved deny rule ${PUSH} for this command.` });
   });
 });
