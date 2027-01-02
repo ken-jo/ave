@@ -1,3 +1,5 @@
+import type { TurnCallbacks } from "../../../engine/turn/types.js";
+import { turnExtensionPolicyContext } from "../../../shared/turn-extension-policy.js";
 import { testSurface } from "../../../__tests__/support/approval-surface.js";
 import { deferred } from "../../../__tests__/support/deferred.js";
 import { BrokerOwnedSessionCleanupError } from "../../../engine/conversation-loop.js";
@@ -298,20 +300,26 @@ describe("ave:chat:* with chat groups", () => {
     expect(main.abortCurrentTurn).not.toHaveBeenCalled();
   });
 
-  it("refuses display page requests from another frame, an unallocated tile or a mismatched live session", async () => {
-    const { invoke, createGroupLoop } = await registerWithGroups();
-    vi.stubEnv("AVE_TRANSCRIPT_INDEX", "1");
-    vi.stubEnv("AVE_TRANSCRIPT_PAGES", "1");
-    try {
-      const channel = CHANNELS.transcript.open;
-      const request = { sessionId: sessionUuid("other"), requestId: "a".repeat(32), surface: { kind: "live" } };
-      const event = nativeChatFrameEvent();
-      const refusal = { ok: false, error: "unauthorized-frame" };
-      expect(await handlers.get(channel)!({ ...event, senderFrame: { url: event.senderFrame?.url } }, request, MAIN_CHAT_GROUP_ID)).toEqual(refusal);
-      expect(await invoke(channel, request, "unused")).toEqual(refusal);
-      expect(await invoke(channel, request, MAIN_CHAT_GROUP_ID)).toEqual(refusal);
-      expect(createGroupLoop).not.toHaveBeenCalled();
-    } finally { vi.unstubAllEnvs(); }
+  it("refuses transcript copies from another frame, an unallocated tile or a mismatched live session", async () => {
+    const { invoke, createGroupLoop, main } = await registerWithGroups();
+    const channel = CHANNELS.transcript.transfer;
+    const request = { action: "copy", sessionId: main.getSessionId(), text: "shown text" };
+    const event = nativeChatFrameEvent();
+    const refusal = { ok: false, error: "transfer-failed" } as const;
+    const transfer = vi.spyOn(await import("../../../main/transcript-copy.js"), "transferTranscript")
+      .mockImplementation(async (_input, _document, _window, current) =>
+        current() ? { ok: true } : refusal);
+    onTestFinished(() => { transfer.mockRestore(); });
+
+    expect(await handlers.get(channel)!({ ...event, senderFrame: { url: event.senderFrame?.url } }, request, MAIN_CHAT_GROUP_ID)).toEqual(refusal);
+    expect(await invoke(channel, request, "unused")).toEqual(refusal);
+    expect(transfer).not.toHaveBeenCalled();
+    expect(createGroupLoop).not.toHaveBeenCalled();
+
+    expect(await invoke(channel, { ...request, sessionId: sessionUuid("other") }, MAIN_CHAT_GROUP_ID)).toEqual(refusal);
+    expect(transfer).toHaveBeenCalledTimes(1);
+    expect(await invoke(channel, request, MAIN_CHAT_GROUP_ID)).toEqual({ ok: true });
+    expect(transfer).toHaveBeenCalledTimes(2);
   });
 
   it("keeps a panel schedule unlinked when the model omits the link option", async () => {
@@ -452,6 +460,88 @@ describe("ave:chat:* with chat groups", () => {
     expect(queueArchive).toHaveBeenCalledTimes(2);
     expect(queueArchive).toHaveBeenCalledWith(id, projectRoot, expect.stringMatching(/^archive:/), expect.any(Function));
     expect(queueArchive.mock.calls[0]).not.toEqual(queueArchive.mock.calls[1]);
+  });
+
+  it("goes on with a goal as a message of that chat, with nothing of the run that set it", async () => {
+    const { main, sessionGoalStore } = await registerWithGroups();
+    const sessionId = main.getSessionId();
+    const turns: unknown[] = [];
+    Object.assign(main, { runTurn: async (...args: unknown[]) => {
+      turns.push([args.find((arg) => typeof arg === "object" && arg !== null && "inputOrigin" in arg), turnExtensionPolicyContext.getStore()]);
+      await sessionGoalStore.complete(sessionId);
+      return { text: "done", toolCalls: [], route: "default", stopReason: "end_turn" };
+    } });
+    await turnExtensionPolicyContext.run({ allowExternalHooks: true, withholdSessionAuthority: true, autonomousHostCommands: true },
+      () => sessionGoalStore.set(sessionId, "finish the goal"));
+    await vi.waitFor(() => expect(turns).toEqual([[expect.objectContaining({ inputOrigin: "queue-auto", continuesGoal: true }), undefined]]));
+  });
+
+  it("pauses the goal when a turn of its chat ends at the usage limit", async () => {
+    const { main, sessionGoalStore } = await registerWithGroups();
+    const sessionId = main.getSessionId();
+    const runTurn = vi.fn(async (_input: string, callbacks?: TurnCallbacks) => {
+      callbacks?.onError?.("limit", "stream-error", "rate-limit");
+      return { text: "", toolCalls: [], route: "default", stopReason: "stream-error" };
+    });
+    Object.assign(main, { runTurn });
+    await sessionGoalStore.set(sessionId, "finish the goal");
+    await vi.waitFor(() => expect(sessionGoalStore.get(sessionId)).toMatchObject({ status: "paused", pausedBecause: "usage-limit", round: 1 }));
+    expect(runTurn).toHaveBeenCalledTimes(1);
+  });
+
+  // Each turn runs until it is aborted, except the person's message, which ends by itself.
+  async function goalTurnRunning() {
+    const fixture = await registerWithGroups();
+    const sessionId = fixture.main.getSessionId();
+    const inputs: string[] = [];
+    Object.assign(fixture.main, { runTurn: async (input: string, _callbacks: TurnCallbacks, direct: AbortSignal | undefined, options?: { abortSignal?: AbortSignal }) => {
+      const signal = direct ?? options?.abortSignal;
+      if (!signal) throw new Error("the turn has no signal");
+      inputs.push(input === "look at this first" ? "person" : "goal");
+      if (inputs.at(-1) === "goal") await new Promise<void>((resolve) => { signal.addEventListener("abort", () => { resolve(); }, { once: true }); });
+      return { text: "", toolCalls: [], route: "default", stopReason: signal.aborted ? "interrupted" : "end_turn" };
+    } });
+    await fixture.sessionGoalStore.set(sessionId, "finish the goal");
+    await vi.waitFor(() => expect(inputs).toEqual(["goal"]));
+    return { ...fixture, inputs, goal: () => fixture.sessionGoalStore.get(sessionId) };
+  }
+
+  it("waits after the person stops a turn of the goal, paused without a reason", async () => {
+    const { invoke, inputs, goal } = await goalTurnRunning();
+    await expect(Promise.resolve(invoke(CHANNELS.chat.abort, MAIN_CHAT_GROUP_ID))).resolves.toEqual({ ok: true });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(inputs).toEqual(["goal"]);
+    expect(goal()).toMatchObject({ status: "paused", round: 1 });
+    expect(goal()).not.toHaveProperty("pausedBecause");
+  });
+
+  it("starts no turn of the goal that the person stopped while it was prepared", async () => {
+    const { invoke, main, sessionGoalStore } = await registerWithGroups();
+    const runTurn = vi.fn(async () => ({ text: "", toolCalls: [], route: "default", stopReason: "end_turn" }));
+    Object.assign(main, { runTurn });
+    let goOn = () => {};
+    const held = new Promise<void>((resolve) => { goOn = resolve; });
+    const expansion = vi.spyOn(fileMentionContext, "expandFileMentionContext").mockImplementationOnce(async (_loop, input) => { await held; return { input }; });
+    try {
+      await sessionGoalStore.set(main.getSessionId(), "finish the goal");
+      await vi.waitFor(() => expect(expansion).toHaveBeenCalledOnce());
+      const stopping = Promise.resolve(invoke(CHANNELS.chat.abort, MAIN_CHAT_GROUP_ID));
+      await new Promise((resolve) => setImmediate(resolve));
+      goOn();
+      await stopping;
+      expect(runTurn).not.toHaveBeenCalled();
+      const goal = sessionGoalStore.get(main.getSessionId());
+      expect(goal).toMatchObject({ status: "paused" });
+      expect(goal).not.toHaveProperty("pausedBecause");
+    } finally { goOn(); expansion.mockRestore(); }
+  });
+
+  it("goes on with the goal after a message of the person that replaces its turn", async () => {
+    const { invoke, inputs, goal } = await goalTurnRunning();
+    await invoke(CHANNELS.chat.send, { input: "look at this first", ...KEYBOARD_GESTURE, interrupt: true }, MAIN_CHAT_GROUP_ID);
+    await vi.waitFor(() => expect(inputs).toEqual(["goal", "person", "goal"]));
+    expect(goal()).toMatchObject({ status: "running", round: 2 });
+    await invoke(CHANNELS.chat.abort, MAIN_CHAT_GROUP_ID);
   });
 
   it.each([{ operation: "send", pausingGoal: false }, { operation: "send", pausingGoal: true },
@@ -1554,6 +1644,31 @@ describe("ave:chat:* across several main windows", () => {
       await call(CHANNELS.chat.queueInput, { kind: "add", mode: "queue", generation: snapshot.generation, text: "next" }, MAIN_CHAT_GROUP_ID, true);
       await vi.waitFor(() => expect(runTurn).toHaveBeenCalledOnce());
       expect(turnOptions()).toMatchObject({ inputOrigin: "tailnet-surface", remoteControllerAuthority: { kind: "tailnet-controller" } });
+    });
+
+    it("goes on with a goal as the remote user too, until the connection ends", async () => {
+      const { loop, cut, runTurn, turnOptions, main, sessionGoalStore } = await pairedComputer();
+      const ended = new Promise<void>((resolve) => cut.signal.addEventListener("abort", () => { resolve(); }));
+      runTurn.mockImplementation(async () => { await ended; await sessionGoalStore.pause(loop.sessionId); return { text: "", toolCalls: [], route: "default", stopReason: "interrupted" }; });
+      await sessionGoalStore.set(loop.sessionId, "finish the goal");
+      await vi.waitFor(() => expect(runTurn).toHaveBeenCalledOnce());
+      const options = turnOptions() as { remoteControllerAuthority?: RemoteControllerAuthority };
+      expect(options).toMatchObject({ inputOrigin: "tailnet-surface", continuesGoal: true, remoteControllerAuthority: { kind: "tailnet-controller" } });
+      expect(isRemoteControllerBoundToSession(options.remoteControllerAuthority, loop.sessionId)).toBe(true);
+      expect(isRemoteControllerBoundToSession(options.remoteControllerAuthority, main.sessionId)).toBe(false);
+      const signals = [...runTurn.mock.calls[0]!, options].flatMap((arg) => arg instanceof AbortSignal ? [arg] : typeof arg === "object" && arg !== null && "abortSignal" in arg ? [arg.abortSignal as AbortSignal] : []);
+      expect(signals.map(({ aborted }) => aborted)).toEqual([false]);
+      cut.abort();
+      expect(signals.map(({ aborted }) => aborted)).toEqual([true]);
+    });
+
+    it("does not go on with a goal once the pairing is cut", async () => {
+      const { loop, pairing, runTurn, sessionGoalStore } = await pairedComputer();
+      pairing.current = false;
+      await sessionGoalStore.set(loop.sessionId, "finish the goal");
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(runTurn).not.toHaveBeenCalled();
+      expect(sessionGoalStore.get(loop.sessionId)).toMatchObject({ status: "running", round: 0 });
     });
 
     it("refuses a message that arrives without that user", async () => {

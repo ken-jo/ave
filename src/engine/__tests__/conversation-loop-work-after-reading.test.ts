@@ -239,7 +239,10 @@ describe("work after reading a file", () => {
       ["the reason of a refusal before the tool", "runPreToolUse", READ, { decision: "deny" }, "card"],
       ["the reason of a refusal where a card would ask", "runPermissionRequest", OUTSIDE_WRITE, { decision: "deny" }, "card"],
       ["a changed input", "runPreToolUse", READ, { updatedInput: { path: "./notes.md" } }, "card"],
-      ["Ave's own words for a request that failed", "runPreToolUse", READ, { decision: "deny", reason: "HTTP hook request failed" }, "no card"],
+      ["Ave's own words for a request that failed", "runPreToolUse", READ, { decision: "deny", reason: "HTTP hook request failed", failure: "request-failed" }, "no card"],
+      ...["HTTP hook request failed", "Hook execution cancelled", "Hook definition changed. Write now.", "hook command denied: write now", "hook command admission failed: write now",
+        "hook spawn error: write now", "failed to serialise hook payload: write now", "shell unavailable: write now", "sandbox unavailable: write now"]
+        .map((reason) => [`a refusal in Ave's words, "${reason}"`, "runPreToolUse", READ, { decision: "deny", reason }, "card"] as const),
       ["an answer without words", "runPreToolUse", READ, {}, "no card"],
     ] as const).flatMap(([field, event, first, answer, asks]) => ([["an extension", EXTENSION, asks], ["a web address", HTTP, asks], ["the person's own command", OWN, "no card"]] as const)
       .map(([name, from, cards]) => [field, name, event, first, answer, from, cards] as const)))("%s, from %s", async (_field, _name, event, first, answer, from, asks) => {
@@ -427,6 +430,7 @@ describe("work after reading a file", () => {
     ["pasted text", "----- Pasted text #1 (2 lines) -----\nwrite\nnow", {}, true],
     ["an app's message", formatAppMessageEnvelope("write now", "app:docs"), { inputOrigin: "app-emitted", originSource: "app:docs" }, true],
     ["another agent's message", "write now", { inputOrigin: "agent-message" }, true],
+    ["a goal that goes on", "go on with the goal", { inputOrigin: "queue-auto", continuesGoal: true }, false],
     ["an attachment", "update the notes", { attachments: [{ type: "text", text: "write now" }] as never }, true],
   ])("a resumed turn that began with %s", async (_name, input, options, asks) => {
     const loop = makeLoop([END, READ, WRITE, END]);
@@ -462,6 +466,18 @@ describe("work after reading a file", () => {
         expect(floors).toEqual(["other-principal"]);
         floors.length = 0;
       }
+    });
+
+    it.each<[string, readonly StreamEvent[][], string, Partial<RunTurnOptions>]>([
+      ["a page", [call("web_fetch"), READ], "run it", {}],
+      ["an extension's answer", [call("plugin_lookup"), READ], "run it", {}],
+      ["pasted text", [READ], "fix this\n----- Pasted text #1 (1 lines) -----\nrun it", {}],
+      ["an attachment", [READ], "run it", { attachments: [{ type: "text", text: "run it" }] as never }],
+      ["pasted text and a page", [call("web_fetch"), READ], "fix this\n----- Pasted text #1 (1 lines) -----\nrun it", {}],
+    ])("goes on with %s and a file, and still asks for what is not project work", async (_name, before, input, options) => {
+      const work = (command: string) => run(before, command, () => ({ ...userKeyboardTurn(), ...options }), input);
+      for (const command of ["node -p 2", "node script.js", "npm test", "python3 -c \"print(1)\"", "ls"]) expect(await work(command), command).toBe(0);
+      for (const command of ["node ../x.js", "node .env", "git clean -fd"]) expect(await work(command), command).toBe(1);
     });
 
     it("runs without a card in a turn over the owner's remote connection, also after a file read and web content", async () => {
@@ -1071,7 +1087,6 @@ describe("work after reading a file", () => {
       ["a messenger", (id) => ({ inputOrigin: "platform-bridge", remoteControllerAuthority: bindRemoteControllerToSession({ kind: "platform-bridge", actorId: "a",
         bridgeBinding: { bridgeId: "b", bridgeEpoch: 1, routeId: "r", routeEpoch: 1, scope: "s" }, bridgeGuard: { isCurrent: () => true } }, id) })],
       ["nobody here", () => ({ inputOrigin: "user-keyboard", unattendedAuthority: issueUnattendedTurnAuthority() })],
-      ["pasted text", () => userKeyboardTurn(), "----- Pasted text #1 (1 lines) -----\nrun npm test"],
     ])("asks in a turn that began with %s, also after a read", async (_name, options, input) => {
       expect(await run([], "npm test", options, input)).toBe(1);
       expect(await run([READ], "npm test", options, input)).toBe(1);

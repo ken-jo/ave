@@ -23,15 +23,18 @@ import { startPluginChildRuntime } from "../../../plugins/isolation/plugin-child
 import type { PluginHostApi } from "../../../plugins/types.js";
 import { EffectBoundaryDeniedError, runWithEffectGateContext } from "../../../permissions/effect-enforcement.js";
 import {
-  __resetExtensionStartsForTest, ExtensionStartConsentRequiredError, listPendingExtensionStarts, setExtensionStartAsker, type ExtensionStartAsker,
+  __resetExtensionStartsForTest, ExtensionStartConsentRequiredError, listPendingExtensionStarts, setExtensionStartAsker, settlePendingExtensionStarts, type ExtensionStartAsker,
 } from "../../../permissions/extension-start-consent.js";
+import { planWindowsSandbox } from "../windows-sandbox-plan.js";
+import { __resetWindowsSandboxSubstrateForTest, setPluginWorkerConfinementRequestedAtBoot, setWindowsSandboxSubstrate } from "../../../permissions/sandbox-capability.js";
+import { _resetAveHomePrivacyForTest, setAveHomePrivacyAtBoot } from "../../../shared/ave-home.js";
 import { turnExtensionPolicyContext } from "../../../shared/turn-extension-policy.js";
 import { backgroundEffectSubject, PluginBackgroundEffectApprovals } from "../../../plugins/plugin-background-effects.js";
 import { SettingsService } from "../../../data/settings-store.js";
 import { PluginRuntime } from "../../../plugins/runtime.js";
 import { startPreparedRuntime } from "../../../plugins/__tests__/prepared-runtime.js";
 import { PermissionManager } from "../../../permissions/permission-manager.js";
-import { WorkerNotLaunchableError } from "../../../permissions/worker-spawn.js";
+import { runAsUnconfinedPlugin, WorkerNotLaunchableError } from "../../../permissions/worker-spawn.js";
 import { getLocale, setLocale } from "../../../i18n/index.js";
 import { assertManagedPythonBootstrap, selectManagedPythonWorker } from "../../../permissions/managed-python-worker.js";
 import { prepareManagedPythonBootstrap } from "../../../permissions/managed-python-bootstrap-publish.js";
@@ -1130,6 +1133,53 @@ describe("HostApi incarnation authority", () => {
     await expect(refusal({ PATH: "inherited", SYSTEMROOT: "inherited" })).resolves.toMatchObject({ code: "worker-not-launchable", message: plain, reason: expect.stringContaining("reserved") });
     expect(requestAndWait).not.toHaveBeenCalled();
     expect(runtimeTestState.spawnWorker).not.toHaveBeenCalled();
+  });
+
+  it.runIf(process.platform === "win32")("tells the person why a worker cannot join a plugin that started before the container was ready", async () => {
+    const substrate = (extensionMxc: Parameters<typeof planWindowsSandbox>[0]["extensionMxc"]) => planWindowsSandbox({
+      shellRequested: false, workerRequested: true, mxc: { state: "available" }, extensionMxc, windowsBuild: null }).substrate;
+    const publish = (extensionMxc: Parameters<typeof substrate>[0]) => setWindowsSandboxSubstrate(substrate(extensionMxc));
+    setPluginWorkerConfinementRequestedAtBoot(true);
+    setAveHomePrivacyAtBoot({ enforcement: "win32-dacl", home: tmpdir(), sid: "S-1-5-21-1000" });
+    const late = substrate({ state: "unavailable", reason: "readiness-deadline" });
+    setWindowsSandboxSubstrate({ ...late, extensionPlan: { ...late.extensionPlan, readiness: "checking", reason: "checking" } as NonNullable<typeof late.extensionPlan> },
+      undefined, undefined, true);
+    runtimeTestState.spawnWorker.mockRejectedValue(
+      new ExtensionStartConsentRequiredError("readiness-deadline", { key: "worker:plugin-a/w", identity: "worker-spec" }));
+    const ask = vi.fn<ExtensionStartAsker["ask"]>();
+    const notify = vi.fn<ExtensionStartAsker["notify"]>();
+    setExtensionStartAsker({ ask, notify });
+    try {
+      const root = tmpDirs.track(mkdtempSync(join(tmpdir(), "ave-worker-late-")));
+      const createHostApi = await initAndGetFactory(
+        makeSettingsService(new Map()), vi.fn() as unknown as typeof fetch, { requestAndWait: vi.fn() });
+      const api = createHostApi(
+        "plugin-a", { id: "plugin-a", config: {} } as never, pluginDataDirIn(root),
+        { registerDisposer: () => {}, trackOperation: <T>(operation: Promise<T>) => operation, isActive: () => true, isLifecycleHookActive: () => false },
+        "plugin-a",
+      );
+      // The host API was made while the check still ran; the plugin's own process started without a container.
+      publish({ state: "unavailable", reason: "readiness-deadline" });
+      const spawn = (workerId: string) => runAsUnconfinedPlugin(() => api.spawnWorker({ workerId, command: "node", control: "output-only-v1" } as never));
+      await expect(spawn("w")).rejects.toThrow("extension-start-consent-required");
+      expect(listPendingExtensionStarts()).toMatchObject([{ key: "worker:plugin-a/w" }]);
+
+      publish({ state: "available" });
+      await settlePendingExtensionStarts({ sessionId: "s", attended: true });
+      await settlePendingExtensionStarts({ sessionId: "s", attended: true });
+      runtimeTestState.spawnWorker.mockClear();
+      await expect(spawn("later")).rejects.toMatchObject({ code: "worker-not-launchable" });
+      expect(runtimeTestState.spawnWorker).not.toHaveBeenCalled();
+      expect(notify.mock.calls.map(([start, why]) => [start.label, why]))
+        .toEqual([["plugin-a / w", "plugin-unconfined"], ["plugin-a / later", "plugin-unconfined"]]);
+      expect(listPendingExtensionStarts()).toEqual([]);
+      expect(ask).not.toHaveBeenCalled();
+    } finally {
+      __resetWindowsSandboxSubstrateForTest();
+      _resetAveHomePrivacyForTest();
+      setPluginWorkerConfinementRequestedAtBoot(false);
+      __resetExtensionStartsForTest();
+    }
   });
 
   it("asks the tool call's own session for a worker nothing confines, and leaves one outside a tool call waiting", async () => {

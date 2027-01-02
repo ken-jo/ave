@@ -45,6 +45,54 @@ const FIXED_NOW = Date.parse("2026-06-15T12:00:00.000Z");
 const fixedClock = () => FIXED_NOW;
 
 describe("WorkBoardStore — CRUD round-trip", () => {
+  it("returns committed board changes while history is locked, then appends without losing the old log", async () => {
+    const { store, dir, path, cleanup } = tempBoard(fixedClock);
+    const activity = join(dir, "activity.jsonl");
+    const previous = '{"kind":"created","title":"prior"}\n';
+    const access = fsPromises.access;
+    const lock = vi.spyOn(fsPromises, "access").mockImplementation(async (file, mode) => {
+      if (file === activity) throw Object.assign(new Error("locked"), { code: "EACCES" });
+      return access(file, mode);
+    });
+    try {
+      writeFileSync(activity, previous);
+      const result = await Promise.allSettled([store.create({ title: "new" })]);
+      const rows = JSON.parse(readFileSync(path, "utf8")).items;
+      expect(rows).toHaveLength(1);
+      const id = rows[0].id;
+      expect(result).toMatchObject([{ status: "fulfilled", value: { status: "created", itemId: id } }]);
+      expect(await store.update(id, { title: "edited" })).toMatchObject({ status: "updated" });
+      expect(await store.transition(id, "in_progress")).toMatchObject({ status: "transitioned" });
+      expect(await store.beginRun(id, "run-1", new Date(FIXED_NOW).toISOString())).toMatchObject({ status: "updated" });
+      // A retry notice is itself the deduplication record, not an optional post-commit report.
+      await expect(store.recordWorkflowRetry(id, "run-1", "stage", 1)).rejects.toThrow("locked");
+      expect(readFileSync(activity, "utf8")).toBe(previous);
+      lock.mockRestore();
+      expect(await store.recordWorkflowRetry(id, "run-1", "stage", 1)).toBe(true);
+      expect(await store.recordWorkflowRetry(id, "run-1", "stage", 1)).toBe(false);
+      expect(readFileSync(activity, "utf8").split("\n").slice(0, -1).map(line => JSON.parse(line).kind))
+        .toEqual(["created", "run-needs-attention"]);
+    } finally {
+      lock.mockRestore();
+      await cleanup();
+    }
+  });
+
+  it("confirms deletion even when the activity file cannot be opened", async () => {
+    const { store, dir, path, cleanup } = tempBoard(fixedClock);
+    try {
+      const created = await store.create({ title: "discard" });
+      if (created.status !== "created") throw new Error("setup failed");
+      const activity = join(dir, "activity.jsonl");
+      await fsPromises.rename(activity, join(dir, "prior.jsonl"));
+      await fsPromises.mkdir(activity);
+      const result = await Promise.allSettled([store.remove(created.itemId)]);
+      expect(JSON.parse(readFileSync(path, "utf8")).items).toEqual([]);
+      expect(result).toMatchObject([{ status: "fulfilled", value: { status: "deleted", itemId: created.itemId } }]);
+      expect((await fsPromises.stat(activity)).isDirectory()).toBe(true);
+    } finally { await cleanup(); }
+  });
+
   it("creates, lists, gets, updates, transitions, completes, reopens, and removes", async () => {
     const { store, cleanup } = tempBoard(fixedClock);
     try {
@@ -821,6 +869,23 @@ describe("WorkBoardStore — plan approval", () => {
     } finally {
       await cleanup();
     }
+  });
+
+  it("keeps approval strict and delivers the decision once when only history is unavailable", async () => {
+    const { store, dir, path, cleanup } = tempBoard(fixedClock);
+    try {
+      const { id, approval } = await planned(store);
+      const activity = join(dir, "activity.jsonl");
+      await fsPromises.rename(activity, join(dir, "prior.jsonl"));
+      await fsPromises.mkdir(activity);
+      const input = { runId: "run-1", planHash: approval.planHash, status: "approved" } as const;
+      expect(await store.decidePlan(id, input, { refreshCurrent: async () => false, isCurrent: () => false }))
+        .toMatchObject({ status: "refused", reason: "remote-controller-authority-revoked" });
+      expect(await store.decidePlan(id, input)).toMatchObject({ status: "decided" });
+      const reopened = new WorkBoardStore(path, fixedClock);
+      expect(await reopened.decidePlan(id, input)).toMatchObject({ status: "refused", reason: "not_pending" });
+      expect(await reopened.get(id)).toMatchObject({ item: { runStatus: "executing", planApproval: { status: "approved" } } });
+    } finally { await cleanup(); }
   });
 
   it("leaves the plan pending in memory when the decision cannot be written", async () => {

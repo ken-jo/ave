@@ -3,7 +3,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createBootHostFixture, createDesktopHostFixture, createPluginWindowsFixture } from "../../../__tests__/support/host-runtime.js";
 import { cleanupTmpDir } from "../../../__tests__/support/tmp-dir-teardown.js";
 import { deferred } from "../../../__tests__/support/deferred.js";
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import * as homeTrust from "../../../shared/ave-home-trust.js";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setupAlerts } from "../alerts-setup.js";
@@ -104,6 +105,71 @@ afterEach(async () => {
 });
 
 describe("setupAlerts", () => {
+  it.each(["install-secret.json", "open.json", "plugins.json"])("opens with a locked %s and recovers on use without replaying raises", async file => {
+    const { ctx, send } = context();
+    const directory = join(home, "alerts");
+    mkdirSync(directory, { recursive: true });
+    const read = homeTrust.readAveHomeInputSync;
+    const blocked = join(directory, file);
+    const lock = vi.spyOn(homeTrust, "readAveHomeInputSync").mockImplementation((path, options) => {
+      if (path === blocked) return { status: "untrusted", bytes: Buffer.alloc(0), reason: "unreadable" };
+      return read(path, options);
+    });
+    const input = { kind: "reply", key: "mail-1" };
+    try {
+      disposers.push(await setupAlerts(ctx));
+      const alerts = ctx.alertsService;
+      const removed = alerts.prepareRegistration("fixturegone", { alerts: { reasoning: "Mail.", kinds } } as never);
+      await removed.publish();
+      removed.unpublish();
+      await alerts.register("fixturemail", { alerts: { reasoning: "Mail.", kinds } } as never);
+      await expect(alerts.raise("fixturemail", input)).rejects.toThrow("Stored data cannot be read");
+      alerts.sweep();
+      await alerts.flush();
+      expect(readdirSync(directory)).toEqual([]);
+      expect(settings.kinds).toEqual({});
+    } finally {
+      lock.mockRestore();
+    }
+    const rows = await ctx.alertsService.listKinds();
+    expect(rows.some(row => row.kindKey.startsWith("@host:"))).toBe(true);
+    expect(rows.filter(row => row.kindKey === "fixturemail:reply")).toHaveLength(1);
+    expect(rows.some(row => row.kindKey.startsWith("fixturegone:"))).toBe(false);
+    expect(send).not.toHaveBeenCalledWith(OVERLAY_V1.show, expect.anything());
+    expect((await ctx.alertsService.raise("fixturemail", input)).status).toBe("raised");
+    expect(send.mock.calls.filter(([channel]) => channel === OVERLAY_V1.show)).toHaveLength(1);
+    await ctx.alertsService.flush();
+  });
+
+  it("does not reissue a dismissed alert when the registration ledger becomes readable", async () => {
+    const first = context().ctx;
+    const dispose = await setupAlerts(first);
+    try {
+      const raised = await raiseReply(first);
+      if (raised.status !== "raised") throw new Error("fixture alert was not delivered");
+      expect(first.alertsService.cardClosed(raised.alertId, "dismissed")).toBe(true);
+      await first.alertsService.flush();
+    } finally {
+      dispose();
+    }
+    const { ctx, send } = context();
+    const read = homeTrust.readAveHomeInputSync;
+    const lock = vi.spyOn(homeTrust, "readAveHomeInputSync").mockImplementation((path, options) => {
+      if (path === join(home, "alerts", "plugins.json")) throw Object.assign(new Error("locked"), { code: "EBUSY" });
+      return read(path, options);
+    });
+    try {
+      disposers.push(await setupAlerts(ctx));
+      await expect(raiseReply(ctx)).rejects.toThrow("locked");
+    } finally {
+      lock.mockRestore();
+    }
+    const result = await ctx.alertsService.raise("fixturemail", { kind: "reply", key: "mail-1" });
+    expect(result.status).toBe("closed");
+    expect(send).not.toHaveBeenCalledWith(OVERLAY_V1.show, expect.anything());
+    await ctx.alertsService.flush();
+  });
+
   it("does not send a card withdrawn during Suggestions transcript creation", async () => {
     const { ctx, send, touchSessionTranscript } = context();
     disposers.push(await setupAlerts(ctx));

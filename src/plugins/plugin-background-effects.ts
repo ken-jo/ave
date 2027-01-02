@@ -3,6 +3,7 @@ import { resolve } from "node:path";
 import { replaceAveHomeAuthorityFileIfAsync } from "../shared/ave-home-authority.js";
 import { createLogger } from "../lib/logger.js";
 import { normalizeHost, urlHostMatchesAllowList } from "../main/host-allow-list.js";
+import { fileStamp, prepareJsonWrite } from "../main/storage/feature-namespace.js";
 import { readAveHomeInputSync } from "../shared/ave-home-trust.js";
 import { errorMessage } from "../shared/error-message.js";
 import { CAPABILITY_BACKGROUND_CALL_LLM, CAPABILITY_BACKGROUND_SPAWN_WORKER } from "./capabilities.js";
@@ -237,7 +238,7 @@ function parseApprovals(value: unknown): Map<string, ApprovalRecord> | null {
   for (const record of value.approvals) {
     if (!isPlainObject(record)) return null;
     const { pluginId, source, scopeSha256, installedAt, allowed } = record;
-    if (typeof pluginId !== "string" || !pluginId || typeof source !== "string" || !source
+    if (typeof pluginId !== "string" || !pluginId || approvals.has(pluginId) || typeof source !== "string" || !source
       || typeof scopeSha256 !== "string" || !SHA256.test(scopeSha256)
       || (installedAt !== undefined && (typeof installedAt !== "string" || !installedAt))
       || (allowed !== undefined && !isAllowedEffects(allowed))) return null;
@@ -263,6 +264,11 @@ function sameInstall(record: ApprovalRecord, subject: PluginBackgroundEffectSubj
  */
 export class PluginBackgroundEffectApprovals {
   private approvals = new Map<string, ApprovalRecord>();
+  private loaded = false;
+  private stamp?: string;
+  // A lock must not turn a removal or a boot prune into a grant on the next read.
+  private readonly removed = new Set<string>();
+  private retained?: ReadonlyMap<string, string | null>;
   private readonly subjects = new Map<string, Array<() => Promise<PluginBackgroundEffectSubject>>>();
   /** Installs in progress whose page showed a review and whose person pressed Install: plugin id -> that review. */
   private readonly installConsents = new Map<string, string>();
@@ -272,28 +278,58 @@ export class PluginBackgroundEffectApprovals {
   private readonly current = new Set<string>();
 
   constructor(private readonly path?: string) {
-    if (!path) return;
+    this.load();
+  }
+
+  private load(allowRepair = false): boolean {
+    const path = this.path;
+    if (!path || this.loaded) return true;
     try {
-      const input = readAveHomeInputSync(path);
-      if (input.status === "absent") return;
-      if (input.status !== "trusted") {
-        log.warn({ path, reason: input.reason }, "background effect approvals are not trusted; nothing is approved");
-        return;
+      const stamp = fileStamp(path);
+      const input = readAveHomeInputSync(path, { requireRegularFile: true });
+      if (input.status === "untrusted" || (input.status === "absent") !== (stamp === undefined) || stamp !== fileStamp(path)) {
+        throw new Error("Background effect approvals are not trusted or changed during read");
       }
-      const value: unknown = JSON.parse(input.bytes.toString("utf8"));
-      const approvals = parseApprovals(value);
-      if (!approvals) {
-        log.warn({ path }, "background effect approvals are malformed; nothing is approved");
-        return;
+      if (input.status === "trusted") {
+        let value: unknown;
+        try {
+          value = JSON.parse(new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(input.bytes));
+        } catch (error) {
+          if (!(error instanceof SyntaxError || error instanceof TypeError)) throw error;
+        }
+        if (isPlainObject(value) && value.version !== undefined && value.version !== 2) {
+          throw new Error("Unsupported background effect approval version");
+        }
+        const approvals = parseApprovals(value);
+        if (!approvals) {
+          log.warn({ path }, "background effect approvals are malformed; nothing is approved");
+          if (!allowRepair) return false;
+          this.stamp = stamp;
+          return true;
+        }
+        for (const [id, record] of approvals) {
+          if (this.removed.has(id) || (this.retained && (!this.retained.has(id)
+            || record.installedAt !== (this.retained.get(id) ?? undefined)))) {
+            approvals.delete(id);
+            this.unsaved = true;
+          } else if (this.retained) this.current.add(id);
+        }
+        this.approvals = approvals;
       }
-      this.approvals = approvals;
+      this.removed.clear();
+      this.retained = undefined;
+      this.stamp = stamp;
+      this.loaded = true;
+      return true;
     } catch (error) {
       log.warn({ path, err: errorMessage(error) }, "background effect approvals are unreadable; nothing is approved");
+      return false;
     }
   }
 
   /** Each HostApi registers how its gate derives the subject, so a review reads the newest live one; the returned call unbinds it. */
   bindSubject(pluginId: string, read: () => Promise<PluginBackgroundEffectSubject>): () => void {
+    this.load();
     if (this.unsaved) void this.save(this.approvals, "background effect approvals were not saved");
     const reads = this.subjects.get(pluginId) ?? [];
     const own = () => read();
@@ -313,7 +349,8 @@ export class PluginBackgroundEffectApprovals {
 
   private allowedEffects(subject: PluginBackgroundEffectSubject): AllowedEffects | null {
     if (!subject.declared || subject.source === null) return null;
-    return this.installConsents.get(subject.pluginId) === subject.reviewSha256 ? subject.effects : this.savedEffects(subject);
+    if (this.installConsents.get(subject.pluginId) === subject.reviewSha256) return subject.effects;
+    return this.load() ? this.savedEffects(subject) : null;
   }
 
   /** Another install stamp is approved only for a record this process already matched, so an update is not denied before it moves. */
@@ -370,6 +407,7 @@ export class PluginBackgroundEffectApprovals {
       throw new Error("A background effect approval needs a declared scope from a pinned install source");
     }
     if (subject.installedAt === "") throw new Error("A background effect approval needs a non-empty install stamp");
+    if (!this.load(true)) return Promise.reject(new Error("Background effect approvals are unreadable"));
     const next = new Map(this.approvals).set(subject.pluginId, {
       ...approvalRecord(subject.pluginId, subject.source, subject.scopeSha256, subject.installedAt),
       allowed: mergeAllowed(this.savedEffects(subject), subject.effects),
@@ -391,6 +429,10 @@ export class PluginBackgroundEffectApprovals {
   async revoke(pluginId: string): Promise<void> {
     this.revocation++;
     this.current.delete(pluginId);
+    if (!this.load()) {
+      this.removed.add(pluginId);
+      return;
+    }
     if (!this.approvals.has(pluginId)) return;
     const next = new Map(this.approvals);
     next.delete(pluginId);
@@ -401,6 +443,12 @@ export class PluginBackgroundEffectApprovals {
   /** Boot keeps only approvals for the install each plugin id has now (id -> install stamp); the kept ones may follow an update. */
   async retain(installs: ReadonlyMap<string, string | null>): Promise<void> {
     this.revocation++;
+    if (!this.load()) {
+      this.retained = new Map(this.retained
+        ? [...this.retained].filter(([id, stamp]) => installs.get(id) === stamp)
+        : installs);
+      return;
+    }
     const next = new Map([...this.approvals].filter(([pluginId, record]) =>
       installs.has(pluginId) && record.installedAt === (installs.get(pluginId) ?? undefined)));
     for (const pluginId of next.keys()) this.current.add(pluginId);
@@ -429,6 +477,7 @@ export class PluginBackgroundEffectApprovals {
 
   /** `carry` calls this for a live binding; the update of a switched-off plugin, which binds none, calls it once it has committed. */
   async moveTo(subject: PluginBackgroundEffectSubject): Promise<void> {
+    if (!this.load()) return;
     const record = this.approvals.get(subject.pluginId);
     if (!record || record.source !== subject.source || !(record.allowed || record.scopeSha256 === subject.scopeSha256)) return;
     if (sameInstall(record, subject)) {
@@ -453,9 +502,24 @@ export class PluginBackgroundEffectApprovals {
   }
 
   private async persist(approvals: ReadonlyMap<string, ApprovalRecord>, canCommit: () => boolean, committed: () => void): Promise<void> {
-    if (!this.path) return committed();
+    const path = this.path;
+    if (!path) return committed();
+    const stamp = this.stamp;
+    if (!this.loaded) {
+      // Only a fresh explicit approval can replace malformed trusted bytes.
+      if (stamp !== fileStamp(path)) throw new Error("Background effect approval changed before repair");
+      await prepareJsonWrite(path, { authority: true, policy: "preserve", validate: (raw) => parseApprovals(raw) !== null });
+    }
     const body: ApprovalsFile = { version: 2, approvals: [...approvals.values()] };
-    if (!await replaceAveHomeAuthorityFileIfAsync(this.path, `${JSON.stringify(body, null, 2)}\n`, canCommit, 0o600, undefined, committed)) {
+    const current = () => canCommit() && stamp === fileStamp(path)
+      && readAveHomeInputSync(path, { requireRegularFile: true }).status === (stamp === undefined ? "absent" : "trusted");
+    if (!await replaceAveHomeAuthorityFileIfAsync(path, `${JSON.stringify(body, null, 2)}\n`, current, 0o600, undefined, () => {
+      this.stamp = fileStamp(path);
+      this.loaded = true;
+      this.removed.clear();
+      this.retained = undefined;
+      committed();
+    })) {
       throw new Error("Background effect approval changed before publication");
     }
   }

@@ -155,15 +155,9 @@ it('lets provider work go on under the saved consent when a new choice fails', a
   expect(state.resume).toHaveBeenCalledOnce();
 });
 
-const transcriptsOn = () => {
-  for (const name of ['AVE_TRANSCRIPT_PAGES', 'AVE_TRANSCRIPT_INDEX']) vi.stubEnv(name, '1');
-  onTestFinished(() => { vi.unstubAllEnvs(); });
-};
-
 it.each(['darwin', 'win32'] as const)('refuses a foreign page on every chat, memory and starred channel (%s)', async (platform) => {
   setProcessPlatform(platform);
   registerChatHandlers(deps);
-  transcriptsOn();
   const { chat, transcript } = CHANNELS;
   await expectForeignFramesRefused(state.handles, 60, {
     [chat.getVerbatimToolResult]: null, [chat.getWriteDiff]: null, [chat.mainActiveState]: null,
@@ -172,12 +166,10 @@ it.each(['darwin', 'win32'] as const)('refuses a foreign page on every chat, mem
   });
 });
 
-it('checks the page of every transcript channel before it looks for the conversation', async () => {
+it('checks the transcript transfer frame before looking up the conversation', async () => {
   const capture = vi.fn(() => undefined);
   registerTranscriptHandlers(capture);
-  transcriptsOn();
-  expect(state.handles.size).toBe(Object.values(CHANNELS.transcript).filter(channel => state.handles.has(channel)).length);
-  expect(state.handles.size).toBeGreaterThanOrEqual(7);
+  expect([...state.handles.keys()]).toEqual([CHANNELS.transcript.transfer]);
   const request = { action: 'copy', sessionId: '6f1c2a34-5b6d-4e7f-8a9b-0c1d2e3f4a5b', text: 'shown text' };
   const frame = nativeChatFrameEvent().senderFrame as unknown as { url: string };
   const own = frame.url;

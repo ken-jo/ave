@@ -6,7 +6,7 @@ import { randomUUID } from "node:crypto";
 import { SHA256_HEX, sha256Hex } from "../lib/hex-digest-equal.js";
 import { isValidStoredRun, validTemplateSkip } from "../routines/run-shape.js";
 import { isValidCronExpression } from "../routines/cron-evaluator.js";
-import { readJsonFileOrEmpty, writeAuthorityFileAtomicAtPath } from "./storage/feature-namespace.js";
+import { readStoredJson, reportRoutineReadFailure, writeAuthorityFileAtomicAtPath } from "./storage/feature-namespace.js";
 import { createLogger } from "../lib/logger.js";
 import { canonicalizePathForMatch, caseFoldForMatch } from "../permissions/sensitive-paths.js";
 import { errorMessage } from "../shared/error-message.js";
@@ -452,10 +452,19 @@ function emptyRoutinesFile(): RoutinesFile {
   return { version: 2, routines: [], invalid: [], pendingChatDeliveries: [], pendingChatDeletions: [] };
 }
 
-function readFileOrEmpty(filePath: string): Promise<RoutinesFile> {
-  return readJsonFileOrEmpty(filePath, emptyRoutinesFile, (parsed) => {
+function isRoutinesFile(raw: unknown): boolean {
+  if (!isRecord(raw) || raw.version !== 2 || !Array.isArray(raw.routines)) return false;
+  const { pendingChatDeliveries, pendingChatDeletions } = raw;
+  if (pendingChatDeliveries !== undefined
+    && (!Array.isArray(pendingChatDeliveries) || !pendingChatDeliveries.every(isRoutineChatDelivery))) return false;
+  return pendingChatDeletions === undefined || (Array.isArray(pendingChatDeletions)
+    && pendingChatDeletions.every(isChatDeletion)
+    && new Set(pendingChatDeletions.map(({ chatId }) => chatId)).size === pendingChatDeletions.length);
+}
+
+function readRoutinesFile(filePath: string): Promise<RoutinesFile> {
+  return readStoredJson(filePath, emptyRoutinesFile, (parsed) => {
     const file = parsed as RoutinesFile;
-    if (!Array.isArray(file.routines)) return emptyRoutinesFile();
     const routines: StoredRoutine[] = [];
     const invalid: StoredInvalidRoutine[] = [];
     for (const record of file.routines as unknown[]) {
@@ -477,15 +486,9 @@ function readFileOrEmpty(filePath: string): Promise<RoutinesFile> {
       // Filter out tampered/corrupted or non-canonical records so a single bad entry cannot cause the scheduler tick to throw and stall all routines.
       else if (isCanonicalRecord(record)) routines.push(record);
     }
-    const pendingChatDeliveries = Array.isArray(file.pendingChatDeliveries)
-      ? file.pendingChatDeliveries.filter(isRoutineChatDelivery) : [];
-    const pendingChatDeletions = file.pendingChatDeletions === undefined ? [] : file.pendingChatDeletions;
-    if (!Array.isArray(pendingChatDeletions) || !pendingChatDeletions.every(isChatDeletion)
-      || new Set(pendingChatDeletions.map(({ chatId }) => chatId)).size !== pendingChatDeletions.length) {
-      throw new Error("Invalid pending conversation deletions");
-    }
+    const { pendingChatDeliveries = [], pendingChatDeletions = [] } = file;
     return { version: 2, routines, invalid, pendingChatDeliveries, pendingChatDeletions };
-  }, { authority: true });
+  }, { authority: true, policy: "block", blockedNotice: "routines", validate: isRoutinesFile });
 }
 
 async function writeFileAtomic(filePath: string, data: RoutinesFile): Promise<void> {
@@ -619,19 +622,32 @@ export class RoutinesStore {
   // The cache is refreshed before the signal so a listener that re-reads synchronously sees the write.
   private async persist(file: RoutinesFile, notify = true): Promise<void> {
     await writeFileAtomic(this.filePath, file);
-    this.cache = file.routines;
-    this.invalidCache = file.invalid;
-    this.pendingChatDeliveries = file.pendingChatDeliveries;
-    this.pendingChatDeletions = file.pendingChatDeletions;
+    this.accept(file);
     if (notify) this.changed.emit();
   }
 
-  async load(): Promise<void> {
-    const file = await readFileOrEmpty(this.filePath);
+  private accept(file: RoutinesFile): void {
     this.cache = file.routines;
     this.invalidCache = file.invalid;
     this.pendingChatDeliveries = file.pendingChatDeliveries;
     this.pendingChatDeletions = file.pendingChatDeletions;
+    this.loaded = true;
+  }
+
+  private async read(): Promise<RoutinesFile> {
+    try {
+      return await readRoutinesFile(this.filePath);
+    } catch (error) {
+      // Keep the last display and deletion guards, never dispatch or grant from them.
+      this.loaded = false;
+      reportRoutineReadFailure();
+      throw error;
+    }
+  }
+
+  async load(): Promise<void> {
+    const file = await this.read();
+    this.accept(file);
     for (const held of file.invalid) {
       log.warn(
         "[routines-store] holding back routine %s: %s %s is not a valid plugin id",
@@ -640,7 +656,15 @@ export class RoutinesStore {
         JSON.stringify(held.value),
       );
     }
-    this.loaded = true;
+  }
+
+  // The poll's queued miss observation normally refreshes the store. Only
+  // wait for that queue after a failed read, never on the healthy path.
+  async reloadIfNeeded(): Promise<void> {
+    if (this.loaded) return;
+    await withInProcessFileQueue(this.filePath, async () => {
+      if (!this.loaded) await this.load();
+    });
   }
 
   private getDeletionDisplay(routine: StoredRoutine) {
@@ -673,7 +697,7 @@ export class RoutinesStore {
   async pruneChatDeletionMarkers(prune: (referencedIds: ReadonlySet<string>) => void | Promise<void>): Promise<void> {
     try {
       await withInProcessFileQueue(this.filePath, async () => {
-        const file = await readFileOrEmpty(this.filePath);
+        const file = await this.read();
         const referencedIds = new Set(file.pendingChatDeletions.map(({ chatId }) => chatId));
         for (const routine of [...file.routines, ...file.invalid.map(({ raw }) => raw)]) {
           if (!isRecord(routine)) continue;
@@ -692,12 +716,13 @@ export class RoutinesStore {
   }
 
   listPendingChatDeliveries(): RoutineChatDelivery[] {
+    if (!this.loaded) return [];
     return structuredClone(this.pendingChatDeliveries.filter(({ run }) => !this.isChatDeletionPending(run.owningChatId)));
   }
 
   async acknowledgeChatDelivery(id: string, firedAt: string): Promise<void> {
     await withInProcessFileQueue(this.filePath, async () => {
-      const file = await readFileOrEmpty(this.filePath);
+      const file = await this.read();
       const index = file.pendingChatDeliveries.findIndex(({ run }) => run.routineId === id && run.firedAt === firedAt);
       if (index === -1) return;
       file.pendingChatDeliveries.splice(index, 1);
@@ -708,17 +733,22 @@ export class RoutinesStore {
   // With a project, only that project's items and the unscoped ones stored before projects existed. The filter is for display only;
   // it is not an authorization boundary.
   list(filter?: { projectRoot?: string }): RoutineRecord[] {
-    // Clone deeply so callers cannot mutate the cached state.
+    // Scheduled skill memory also consults this list as authorization evidence.
+    if (!this.loaded) return [];
     return this.cache.filter((r) => inProject(r, filter?.projectRoot)).map(this.displayRecord);
   }
 
   /** The live switch of one item, a one-shot that is running its last fire included. It holds only for the project it was given for. */
   changesProjectFiles(id: string, projectRoot: string): boolean {
-    return this.cache.some((r) => r.id === id && r.changesProjectFiles === true && r.projectRoot === projectRoot);
+    return this.loaded && this.cache.some((r) => r.id === id && r.changesProjectFiles === true && r.projectRoot === projectRoot);
   }
 
   // Active routines = not dismissed.
   listActive(filter?: { projectRoot?: string }): RoutineRecord[] {
+    return this.loaded ? this.displayActive(filter) : [];
+  }
+
+  private displayActive(filter?: { projectRoot?: string }): RoutineRecord[] {
     return this.cache.filter((r) => !r.dismissedAt && inProject(r, filter?.projectRoot)).map(this.displayRecord);
   }
 
@@ -729,7 +759,7 @@ export class RoutinesStore {
 
   // What the routine list shows: the active routines and the invalid ones to repair.
   listForDisplay(filter?: { projectRoot?: string }): RoutineListResult {
-    return { routines: this.listActive(filter), invalid: this.listInvalid() };
+    return { routines: this.displayActive(filter), invalid: this.listInvalid() };
   }
 
   async listScheduleDisplay(filter?: { projectRoot?: string }, options?: { includeDismissed?: boolean; includeCompletedConnected?: boolean }): Promise<RoutineListResult> {
@@ -773,6 +803,7 @@ export class RoutinesStore {
 
   /** Called while the schedule queue is held. Until the attachment commits, its previous scope still owns display. */
   async writeTemplateAttachment(id: string, scope: TemplateScope, writeAttachment: () => Promise<ScheduleAttachment>, changesProjectFiles = false): Promise<ScheduleAttachment> {
+    await this.reloadIfNeeded();
     const routine = this.cache.find(entry => entry.id === id && entry.execution === "template-run");
     if (!routine) throw new WorkflowTemplateError("routine-not-found");
     const target = scope.kind === "project" ? scope.projectRoot : null;
@@ -915,7 +946,7 @@ export class RoutinesStore {
     };
 
     return withInProcessFileQueue(this.filePath, async () => {
-      const file = await readFileOrEmpty(this.filePath);
+      const file = await this.read();
       if (record.targetSessionId) this.assertChatLinkable(file, record.targetSessionId);
       const nowMs = Date.now();
       // Only remaining automatic fires count toward the model-loop limit. Edits that add an automatic fire check the same limit.
@@ -934,7 +965,7 @@ export class RoutinesStore {
   async dismiss(id: string): Promise<boolean> {
     if (!this.loaded) await this.load();
     return withInProcessFileQueue(this.filePath, async () => {
-      const file = await readFileOrEmpty(this.filePath);
+      const file = await this.read();
       const r = file.routines.find((x) => x.id === id);
       if (!r) {
         this.cache = file.routines;
@@ -954,7 +985,7 @@ export class RoutinesStore {
   private async removeLocked(id: string): Promise<boolean> {
     if (!this.loaded) await this.load();
     return withInProcessFileQueue(this.filePath, async () => {
-      const file = await readFileOrEmpty(this.filePath);
+      const file = await this.read();
       const record = file.routines.find(r => r.id === id);
       if (record?.execution === "template-run" && await this.getActiveTemplateAttachment(id)) {
         throw new AttachedTemplateRoutineError();
@@ -982,7 +1013,7 @@ export class RoutinesStore {
     const posixRetention = isWindows ? undefined : routineScopeRetention(root, options?.preserveRoots);
     if (!isWindows && !posixRetention) return { routinesUpdated: 0, directoriesRemoved: 0 };
     return withInProcessFileQueue(this.filePath, async () => {
-      const file = await readFileOrEmpty(this.filePath);
+      const file = await this.read();
       const { routinesUpdated, directoriesRemoved } = withLocalityDecision(() => {
         const retainedOf = posixRetention ?? routineScopeRetention(root, options?.preserveRoots);
         if (!retainedOf) return { routinesUpdated: 0, directoriesRemoved: 0 };
@@ -1018,7 +1049,7 @@ export class RoutinesStore {
     const posixRetention = isWindows ? undefined : routineScopeRetention(root, options?.preserveRoots);
     if (!isWindows && !posixRetention) return 0;
     return withInProcessFileQueue(this.filePath, async () => {
-      const file = await readFileOrEmpty(this.filePath);
+      const file = await this.read();
       return withLocalityDecision(() => {
         const retainedOf = posixRetention ?? routineScopeRetention(root, options?.preserveRoots);
         if (!retainedOf) return 0;
@@ -1037,7 +1068,7 @@ export class RoutinesStore {
   ): Promise<RoutineRecord | null> {
     if (!this.loaded) await this.load();
     return withInProcessFileQueue(this.filePath, async () => {
-      const file = await readFileOrEmpty(this.filePath);
+      const file = await this.read();
       const r = file.routines.find((x) => x.id === id);
       if (!r) {
         this.cache = file.routines;
@@ -1214,7 +1245,7 @@ export class RoutinesStore {
   async createScheduleChat(id: string, provision: (chatId: string) => Promise<void>): Promise<string> {
     if (!this.loaded) await this.load();
     return withInProcessFileQueue(this.filePath, async () => {
-      const file = await readFileOrEmpty(this.filePath);
+      const file = await this.read();
       const routine = file.routines.find((record) => record.id === id);
       if (routine?.trigger !== "schedule" || routine.execution !== "llm-session" || routine.targetSessionId !== undefined || !routine.pendingChatId
         || isAttachedToDeletingChat(file, routine)) {
@@ -1230,10 +1261,15 @@ export class RoutinesStore {
 
   /** Record interrupted first fires before the scheduler starts admitting new ones. */
   async recoverScheduleChatProvisioning(): Promise<void> {
-    if (!this.loaded) await this.load();
-    for (const routine of this.cache) {
-      const firedAt = interruptedScheduleChatFire(routine);
-      if (firedAt && !this.pendingChatDeletions.some(({ chatId }) => isAttachedToChat(routine, chatId))) await this.recordRunOutcome(routine.id, firedAt, INTERRUPTED_SCHEDULE_CHAT);
+    try {
+      if (!this.loaded) await this.load();
+      for (const routine of this.cache) {
+        const firedAt = interruptedScheduleChatFire(routine);
+        if (firedAt && !this.pendingChatDeletions.some(({ chatId }) => isAttachedToChat(routine, chatId))) await this.recordRunOutcome(routine.id, firedAt, INTERRUPTED_SCHEDULE_CHAT);
+      }
+    } catch (error) {
+      if (this.loaded) throw error;
+      log.warn("Routine recovery paused. Verify or restore routines.json before retrying.");
     }
   }
 
@@ -1251,7 +1287,7 @@ export class RoutinesStore {
     if (!this.loaded) await this.load();
     await this.withChatDeletion(chatId, async () => {
       const resuming = await withInProcessFileQueue(this.filePath, async () => {
-        const file = await readFileOrEmpty(this.filePath);
+        const file = await this.read();
         const pending = file.pendingChatDeletions.find((entry) => entry.chatId === chatId);
         // Explicit retries preserve the recorded choice once the transcript is gone.
         if (pending && !hasTranscript()) return true;
@@ -1292,7 +1328,7 @@ export class RoutinesStore {
 
   private async settleChatDeletion(chatId: string, deleted: boolean): Promise<void> {
     await withInProcessFileQueue(this.filePath, async () => {
-      const file = await readFileOrEmpty(this.filePath);
+      const file = await this.read();
       const deletion = file.pendingChatDeletions.find((entry) => entry.chatId === chatId);
       if (deletion) {
         if (deleted) finishChatDeletion(file, deletion);
@@ -1338,7 +1374,7 @@ export class RoutinesStore {
         let reserved = false;
         try {
           const reserve = () => withInProcessFileQueue(this.filePath, async () => {
-            const file = await readFileOrEmpty(this.filePath);
+            const file = await this.read();
             const deletion = file.pendingChatDeletions.find((entry) => entry.chatId === chatId);
             if (!deletion) return false;
             attempts = deletion.recoveryAttempts ?? 0;
@@ -1384,13 +1420,14 @@ export class RoutinesStore {
       onStart();
       const nowMs = observedAt.getTime();
       const now = observedAt.toISOString();
-      const file = await readFileOrEmpty(this.filePath);
+      const file = await this.read();
       let changed = false;
       for (const routine of file.routines) {
         if (routine.dismissedAt || !hasUnrecordedPausedOneShotMiss(routine, nowMs)) continue;
         if (recordScheduleMiss(routine, now)) changed = true;
       }
       if (changed) await this.persist(file);
+      else this.accept(file);
     });
   }
 
@@ -1417,7 +1454,7 @@ export class RoutinesStore {
   ): Promise<RoutineRecord | null> {
     if (!this.loaded) await this.load();
     return withInProcessFileQueue(this.filePath, async () => {
-      const file = await readFileOrEmpty(this.filePath);
+      const file = await this.read();
       const index = file.routines.findIndex((x) => x.id === id);
       const r = file.routines[index];
       this.cache = file.routines;
@@ -1457,7 +1494,7 @@ export class RoutinesStore {
   async markFired(id: string, missingPluginIds: string[] = [], options?: RoutineFireOptions): Promise<RoutineRecord | null> {
     if (!this.loaded) await this.load();
     return withInProcessFileQueue(this.filePath, async () => {
-      const file = await readFileOrEmpty(this.filePath);
+      const file = await this.read();
       const r = file.routines.find((x) => x.id === id);
       const nowMs = Date.now();
       // Dismissed applies to every path: run-now and quit read their item before an await, too.

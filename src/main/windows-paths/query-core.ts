@@ -4,6 +4,7 @@ import { dirname, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { withVerifiedWindowsExecutable } from "../../../scripts/lib/windows-locked-executable.mjs";
 import type { CoreWindowsQueryParams } from "../../core-protocol/messages.js";
+import { recordCoreTransport } from "../../lib/core-lifecycle.js";
 import { readDevelopmentOnlyEnvVar } from "../../shared/development-env-policy.js";
 import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
 import type { CoreProcess } from "../core-process.js";
@@ -152,7 +153,8 @@ export class WindowsQueryCore {
     const core = new CoreProcess(this.binary, TOOL_TIMEOUT_POLICY.windowsPathKindQueryMs,
       (file, args, options) => withVerifiedWindowsExecutable(file, this.digest, path =>
         spawn(path, args, { ...options, cwd: dirname(path), shell: false })),
-      this.home && Buffer.from(this.home, "utf16le").toString("hex"), this.shared, () => { void this.#resume(core); });
+      this.home && Buffer.from(this.home, "utf16le").toString("hex"), this.shared, () => { void this.#resume(core); },
+      (event, epoch) => recordCoreTransport(event, epoch, this.shared));
     this.#core = core;
     await core.start();
     return core;

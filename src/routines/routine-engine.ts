@@ -356,12 +356,14 @@ export class RoutineEngine {
       let summary = "";
       let failureReason: string | undefined;
       const skippedHostCalls = new Map<string, string>();
+      const refusalNotices = new Set<string>();
       let needsApproval = false;
       try {
         // This turn has no stream, so it does not pass runStreamedTurn's outgoing DLP.
         const redact = (text: string) => redactOutgoingContent(loop.deps.settingsService, text, undefined).input;
         const runRoutineTurn = () => loop.runTurn(redact(input.prePrompt), {
           onToolEnd: (name, result, isError, meta) => {
+            if (isError && meta.refusalNotice !== undefined) refusalNotices.add(meta.refusalNotice);
             if (!isError || !meta.hostDenial || skippedHostCalls.has(meta.toolUseId)) return;
             if (meta.hostDenial === "no-approver") needsApproval = true;
             const notice = meta.hostDenial === HEADLESS_HOST_RULE_REQUIRED_CODE
@@ -387,7 +389,7 @@ export class RoutineEngine {
       }
 
       failureReason = routineFailureWithHostDenial(failureReason, needsApproval);
-      const notices = [...skippedHostCalls.values()];
+      const notices = [...refusalNotices, ...skippedHostCalls.values()];
       return {
         routineId: input.id,
         trigger: input.trigger,

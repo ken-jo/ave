@@ -144,8 +144,8 @@ export function registerIpcHandlers(
     marketplaceSettingsChanged: () => gitMarketplaceRegistration!.settingsChanged(),
   });
   registerTourHandlers(deps);
-  const chat = registerChatHandlers(deps, (...args) => paneAdmission?.(...args));
-  const paneAdmission = registerSideChatHandlers(deps);
+  const chat = registerChatHandlers(deps);
+  registerSideChatHandlers(deps);
   registerPromptHandlers(deps);
   registerHomeDocsHandlers();
   registerUsageHandlers(deps);

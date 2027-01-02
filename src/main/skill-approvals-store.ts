@@ -3,10 +3,10 @@
 import { resolve } from "node:path";
 import { aveHome } from "../shared/ave-home.js";
 import { withInProcessFileQueue } from "../lib/with-file-lock.js";
-import { prepareAuthorityFileDirectory, readJsonFileOrEmpty, writeAuthorityFileAtomicAtPath } from "./storage/feature-namespace.js";
+import { prepareAuthorityFileDirectory, readStoredJson, writeAuthorityFileAtomicAtPath } from "./storage/feature-namespace.js";
 import { commitApprovalFile, type ApprovalPersistenceGuard } from "../permissions/approval-persistence-guard.js";
 import { sha256Hex } from "../lib/hex-digest-equal.js";
-import { readAveHomeInput } from "../shared/ave-home-trust.js";
+import { isRecord, isStringArray } from "../shared/is-record.js";
 
 interface SkillApprovalRecord {
   // Record key from the caller — `<skill selector>#mcp-execution`.
@@ -35,30 +35,12 @@ function emptyApprovalsFile(): SkillApprovalsFile {
   return { version: 2, approvedSkills: [] };
 }
 
-function readFileOrEmpty(filePath: string): Promise<SkillApprovalsFile> {
-  return readJsonFileOrEmpty(filePath, emptyApprovalsFile, (parsed) => {
-    const file = parsed as Partial<SkillApprovalsFile> & {
-      version?: number;
-      approvedSkills?: unknown;
-    };
-    // Only v2 records with a hash are honored. Older formats (v1 string array, or v2 without sha256) are dropped to force re-approval; do NOT silently upgrade.
-    if (file.version !== 2 || !Array.isArray(file.approvedSkills)) {
-      return emptyApprovalsFile();
-    }
-    const records: SkillApprovalRecord[] = [];
-    for (const r of file.approvedSkills) {
-      if (
-        r &&
-        typeof r === "object" &&
-        typeof (r as SkillApprovalRecord).name === "string" &&
-        typeof (r as SkillApprovalRecord).sha256 === "string" &&
-        typeof (r as SkillApprovalRecord).approvedAt === "string"
-      ) {
-        records.push(r as SkillApprovalRecord);
-      }
-    }
-    return { version: 2, approvedSkills: records };
-  }, { authority: true });
+function isApprovalsFile(raw: unknown): boolean {
+  if (!isRecord(raw)) return false;
+  if (raw.version === 1) return isStringArray(raw.approvedSkills);
+  return raw.version === 2 && Array.isArray(raw.approvedSkills) && raw.approvedSkills.every((record) =>
+    isRecord(record) && typeof record.name === "string" && typeof record.approvedAt === "string"
+    && (record.sha256 === undefined || (typeof record.sha256 === "string" && /^[a-f0-9]{64}$/.test(record.sha256))));
 }
 
 // Use random exclusive staging and fsync so planted predictable symlinks cannot redirect approval writes.
@@ -67,28 +49,31 @@ async function writeAtomic(filePath: string, data: SkillApprovalsFile): Promise<
 }
 
 export class SkillApprovalsStore {
-  private cache: Map<string, string> | null = null; // record key → material hash
-  // The file was pending review in the home content trust manifest when the cache was filled: the cache holds nothing and is
-  // re-read on the next lookup, so an approval made since takes effect without a restart.
-  private cacheFromPending = false;
   private readonly filePath: string;
 
   constructor(filePath: string = defaultPath()) {
     this.filePath = filePath;
   }
 
-  async load(): Promise<void> {
+  private read(): Promise<SkillApprovalsFile> {
+    return readStoredJson<SkillApprovalsFile>(this.filePath, emptyApprovalsFile, (parsed) => {
+      // Valid legacy files and unhashed v2 records require fresh approval.
+      const file = parsed as SkillApprovalsFile;
+      if (file.version !== 2) return emptyApprovalsFile();
+      return { version: 2, approvedSkills: file.approvedSkills.filter((r) => r.sha256 !== undefined) };
+    }, { authority: true, policy: "block", blockedNotice: "skills", validate: isApprovalsFile });
+  }
 
-    this.cacheFromPending = (await readAveHomeInput(this.filePath)).status === "untrusted";
-    const file = await readFileOrEmpty(this.filePath);
-    this.cache = new Map(file.approvedSkills.map((r) => [r.name, r.sha256]));
+  async load(): Promise<void> {
+    await this.read();
   }
 
   // Approved iff (record key, hash of current material) matches a stored pair. Any change to the material invalidates the approval — this returns false
   // and the caller (skill-load) re-prompts via ApprovalGate.
   async isApproved(recordKey: string, currentMaterial: string): Promise<boolean> {
-    if (this.cache === null || this.cacheFromPending) await this.load();
-    const recordedHash = this.cache!.get(recordKey);
+    // A grant read before a trust change or file replacement must not authorize a new load.
+    const file = await this.read();
+    const recordedHash = file.approvedSkills.findLast((r) => r.name === recordKey)?.sha256;
     if (!recordedHash) return false;
     return recordedHash === hashSkillMaterial(currentMaterial);
   }
@@ -96,7 +81,7 @@ export class SkillApprovalsStore {
   // Bind current material to the same caller-derived key used by isApproved; mismatched derivation would re-prompt forever.
   async approve(recordKey: string, currentMaterial: string, authority?: ApprovalPersistenceGuard): Promise<void> {
     return withInProcessFileQueue(this.filePath, async () => {
-      const file = await readFileOrEmpty(this.filePath);
+      const file = await this.read();
       const newHash = hashSkillMaterial(currentMaterial);
       const existing = file.approvedSkills.find((r) => r.name === recordKey);
       if (existing) {
@@ -115,8 +100,6 @@ export class SkillApprovalsStore {
       } else {
         await writeAtomic(this.filePath, file);
       }
-      this.cache = new Map(file.approvedSkills.map((r) => [r.name, r.sha256]));
-      this.cacheFromPending = false;
     });
   }
 }
