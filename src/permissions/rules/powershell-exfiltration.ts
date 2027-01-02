@@ -1043,7 +1043,7 @@ function planNamedCommand(argv: readonly (string | undefined)[], raw: readonly s
     || encodedPowerShellExecutionReason(argv.filter(isNoPolicyOption), raw.filter(isNoPolicyOption)) !== null) return always;
   const literal = argv.every((word) => word !== undefined);
   const work = literal ? planWorkCommand(words, raw, "powershell", piped) : undefined;
-  const switches = words.filter((_word, index) => isWindowsProgramSwitch(words, index, fromCmd));
+  const switches = words.filter((word, index) => isWindowsProgramSwitch(words, index, fromCmd) || isFindstrSwitch(program, word));
   const planned = work?.operands && switches.length > 0 ? { ...work, operands: work.operands.filter((word) => !switches.includes(word)) } : work;
   if (planned) return known(planned);
   const shown = planShownCommand(words, sends);
@@ -1052,12 +1052,15 @@ function planNamedCommand(argv: readonly (string | undefined)[], raw: readonly s
   return SHELLS.includes(program) && !["powershell", "pwsh", "cmd"].includes(program) && literal ? always : undefined;
 }
 
+/** `/s` is a switch of findstr, never a file. */
+const isFindstrSwitch = (program: string, word: string): boolean => program === "findstr" && /^\/[a-z]+$/iu.test(word);
+
 /** A program with open words keeps the answer for its place and for the words that can be read; a word without a variable or an escape is given on as it stands. */
 function planReadableWords(argv: readonly (string | undefined)[], raw: readonly string[], piped: boolean): PlannedCommand[] {
   if (argv.every((word) => word !== undefined)) return [];
   const readable = argv.flatMap((word, index) => word ?? (/["'`$(){}]/u.test(raw[index] ?? "") ? [] : (raw[index] ?? "").replace(/^-[^~]*(?=~[\\/])/u, "")));
   const program = planWorkCommand(readable, readable, "powershell", piped);
-  return program?.unknown ? [program] : [];
+  return program?.unknown ? [{ ...program, operands: program.operands?.filter((word) => !isFindstrSwitch(canonicalName(readable[0] ?? "").replace(/\.exe$/u, ""), word)) }] : [];
 }
 
 /** A command that the line names in another way than by its first word, as it reads when it is written out. */
@@ -1124,8 +1127,7 @@ function readPowerShell(parsed: ParsedPowerShellCommand, pipelines: readonly PsP
     const planned = planNamedCommand(argv, raw, piped, false);
     if (planned) return [planned];
     const name = canonicalName(argv[0]).replace(/\.exe$/u, "");
-    // `/s` is a switch of findstr, never a file.
-    const code = planCode(codeText(name === "findstr" ? tokens.filter(({ raw }) => !/^\/[a-z]+$/iu.test(raw)) : tokens));
+    const code = planCode(codeText(tokens.filter(({ raw }) => !isFindstrSwitch(name, raw))));
     if (name === "new-object" && raw.some((word) => CONNECTING_TYPE.test(word))) return [{ ...code, sends: true, asks: "always" }];
     if (NETWORK_PROGRAMS.has(name)) return [{ ...code, sends: true }];
     return [code, ...planReadableWords(argv, raw, piped), ...planNamed(command, namedCommands(stage, raw, false, piped))];

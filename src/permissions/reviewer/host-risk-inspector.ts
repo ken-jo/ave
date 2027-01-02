@@ -352,6 +352,8 @@ export function isReadOnlyShellLeaf(
   const spelling = stripCommandPath(argv[0]!);
   const powerShellCmdlet = options?.dialect === "powershell" && POWERSHELL_READ_ONLY_COMMANDS.has(spelling.toLowerCase());
   const verb = powerShellCmdlet ? spelling.toLowerCase() : spelling;
+  // Windows PowerShell hands a program its words without escaping a quote: with a space anywhere, one word can become two.
+  if (options?.dialect === "powershell" && !powerShellCmdlet && argv.some((arg) => arg.includes('"')) && argv.some((arg) => /\s/u.test(arg))) return false;
   // An option that hands the verb a program to run makes the leaf an execution, whatever the verb's read-only table says.
   if (namesProgramToRun(verb, argv.slice(1)) || carriesOption(LISTED_INPUT_OPTIONS, verb, argv.slice(1))) return false;
   if (verb === "git") {

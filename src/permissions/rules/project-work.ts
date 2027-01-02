@@ -197,7 +197,7 @@ export function startsDirectly(argv: readonly string[]): string[][] {
 }
 
 /** The command and, behind each runner in it, the command that it starts, every one under its plain name. With `wrappers`, also the command behind a wrapper. */
-export function startedCommands(argv: readonly string[], wrappers = false): string[][] {
+function startedCommands(argv: readonly string[], wrappers = false): string[][] {
   // `-mpipx` is `-m pipx`.
   const words = argv.some(word => /^-m\w/u.test(word)) && argv.some(word => RUNS_MODULE.has(plainName(word))) ? argv.flatMap(word => /^-m\w/u.test(word) ? ["-m", word.slice(2)] : [word]) : argv;
   const starts = new Set([0]), parameters = new Set<number>();

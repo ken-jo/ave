@@ -3257,10 +3257,10 @@ export class PermissionManager {
     // Everyday git runs in Allow with nobody there, in a run that a schedule started as well.
     const isolatedGitWork = (isolatedRootCommand || confinedRootCommand && context.content?.speaks === "schedule") && headlessShellExecution && everydayGit.allowed && gitProgram !== undefined
       && (shellPaths?.gitWorkOnly === true || powerShellPaths?.gitWorkOnly === true) && (isLocalGit(gitProgram) || context.unattendedGit?.line !== undefined);
-    // Ave has no grammar for most programs. Where the whole line only reads and every place in it is known, that leaves nothing open.
+    // Ave has no grammar for most programs. Where the whole line only reads inside the project, that leaves nothing open.
     const powerShellReads = isolatedPowerShell && parsedPowerShell !== undefined && !analysisLimited && !ruleProofLimited && (!powerShellPaths?.unproven || powerShellPaths.placed === true)
       ? powerShellOnlyReads(parsedPowerShell, (argv) => isReadOnlyCommand(argv.map(shellQuote).join(" "), undefined, "powershell")) : undefined;
-    const unresolvedPath = !(isolatedGitWork && context.unattendedGit?.line !== undefined) && (shellPaths?.unproven != null && !commandLineWork || powerShellPaths?.unproven === true && powerShellReads?.writes !== false && !containedProjectWork && !isolatedGitWork);
+    const unresolvedPath = !(isolatedGitWork && context.unattendedGit?.line !== undefined) && (shellPaths?.unproven != null && !commandLineWork || powerShellPaths?.unproven === true && !(powerShellReads?.writes === false && workPlan !== undefined && staysInProject()) && !containedProjectWork && !isolatedGitWork);
     const shellDestructive = ruleSubject !== undefined && !commandLineWork && !isolatedGitWork && Boolean((floorInput?.destructive ?? isDestructiveShellText(ruleSubject.command)) || (shellShape?.ok && shellShape.commands.some((leaf) => {
       const wrapped = wrapperCommand(leaf.argv);
       const argv = wrapped.ordinaryAsk === undefined && wrapped.code === undefined && wrapped.candidateRange === undefined && !wrapped.runtimeArgv && !wrapped.nestedDialect ? leaf.argv.slice(wrapped.index) : leaf.argv;
