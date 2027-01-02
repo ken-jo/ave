@@ -2,7 +2,7 @@ import { logPermissionEvent, permissionLogId } from "../lib/permission-log.js";
 import type { AddedTextOrigin } from "../shared/turn-content.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { redactForLLM } from "../audit/dlp-filter.js";
-import { MAX_HOOK_CONTEXT_CHARS, hookInvocationFailureReason, type ScriptHookInvocationResult } from "./script-hook-types.js";
+import { MAX_HOOK_CONTEXT_CHARS, type ScriptHookInvocationResult } from "./script-hook-types.js";
 
 /** A text that a hook adds. */
 export interface HookText {
@@ -41,7 +41,7 @@ export function recordHookExecutionAudit(sessionId: string, results: readonly Sc
       hookSource: hook.hookSource ?? (hook.pluginOwner ? "plugin" : "user"),
       handlerType: hook.handlerType ?? "command",
       decision: hook.decision,
-      failureReason: hookInvocationFailureReason(hook),
+      failureReason: hook.failure,
       elapsedMs: hook.durationMs,
       inputModified: hook.updatedInput !== undefined,
     }, hook.decision === "deny" ? "warn" : "info");
@@ -61,8 +61,7 @@ export function attributedHookContext(result: Pick<ScriptHookInvocationResult, "
 /** A text or an input of the hook itself that reaches the model or the call: added text, the reason of a refusal, feedback that continues the run, a changed
  * input. The other fields of an answer (`stopReason` is read as the reason) are refused when it is parsed. The host's own words for a hook that failed are not
  * the hook's, unless they quote what it printed. */
-const reachesTurn = (result: ScriptHookInvocationResult): boolean => {
-  const failure = hookInvocationFailureReason(result);
+const reachesTurn = ({ failure, ...result }: ScriptHookInvocationResult): boolean => {
   return result.additionalContext !== undefined || result.updatedInput !== undefined || result.blockFeedback !== undefined
     || result.decision === "deny" && (failure === undefined || failure === "nonzero-exit" || failure === "bad-output");
 };

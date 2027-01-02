@@ -109,7 +109,7 @@ import {
   type ConversationStreamEventSink,
 } from "../handlers/chat-stream.js";
 import {
-  handleChatSend,
+  handleChatSend, type ChatSendContext, type ChatSendResult,
   handleChatSessions,
   handleChatGetHistory,
   handleChatSessionHistory,
@@ -847,6 +847,39 @@ export function registerChatHandlers(deps: IpcDeps): ChatRegistration {
   });
   /** The paired computer whose tile this is: nothing in it runs as the person at this one. */
   const environmentOf = ({ place }: ChatGroupContext) => place?.sender && remoteEnvironmentOf(place.sender);
+  /** The user of a paired computer whose tile this is, or undefined for the person here; `null` once that user may send nothing any more. */
+  const remoteSpeakerIn = (group: ChatGroupContext) => {
+    const environment = environmentOf(group);
+    const remote = environment && remoteControllerAuthorityFor(environment.remoteUser);
+    if (!isRemoteControllerAuthorityCurrent(remote)) return null;
+    return environment && remote && { abortSignal: environment.ended, remoteControllerAuthority: bindRemoteControllerToSession(remote, group.loop.getSessionId()) };
+  };
+  /** The one way in which a text goes into a chat without a press of Send: what waited in its queue, and its goal. */
+  const sendInChat = (
+    group: ChatGroupContext,
+    payload: { input: string; inputOrigin?: "app-emitted"; sendRequestId?: string },
+    ctx: Pick<ChatSendContext, "keyboardIntent" | "queueAdmission" | "continuesGoal" | "trackStreamTurn">,
+  ): Promise<ChatSendResult> | undefined => {
+    const { loop, surfaceRuntime: { activity, timeline } } = group;
+    const speaker = remoteSpeakerIn(group);
+    if (speaker === null) return undefined;
+    return handleChatSend(group.deps, {
+      inputOrigin: speaker ? "tailnet-surface" : ctx.keyboardIntent ? "user-keyboard" : "queue-auto",
+      ...payload,
+      ...(ctx.keyboardIntent ? { userActivation: true } : {}),
+      expectedSessionId: loop.getSessionId(),
+    }, {
+      ...ctx,
+      ...speaker,
+      createStreamEventSink: (streamId, sendRequestId) => createPlatformConversationEventSink(timeline, {
+        conversationId: loop.getSessionId(),
+        turnId: createPlatformTurnId(streamId),
+        ...(sendRequestId === undefined ? {} : { sendRequestId }),
+      }),
+      allocateStreamId: activity.allocateStreamId,
+      onTurnSettled: activity.onTurnSettled,
+    });
+  };
   const registerGroupApprovalOwner = (group: ChatGroupContext): void => {
     if (!isGroupActive(group)) return;
     const contents = groupTargetContents(group.place?.sender ?? null);
@@ -1006,22 +1039,15 @@ export function registerChatHandlers(deps: IpcDeps): ChatRegistration {
         currentSessionId: () => loop.getSessionId(),
         // Released groups cannot revive goals for conversations no longer on screen.
         isAttached: () => {
-          return isGroupActive(context) && contentsOf(context) !== undefined;
+          return isGroupActive(context) && contentsOf(context) !== undefined && remoteSpeakerIn(context) !== null;
         },
         isBusy: () => surfaceRuntime.activity.isBusy(),
         hasActiveTurn: () => loop.hasActiveTurn(),
         tryTakeTurn: (body) => surfaceRuntime.activity.tryTrackTurn(body),
         runTurn: async ({ input, displayText }) => {
-          const completion = deferTurnCompletion(buildGroupSink(turns.allocateStreamId()));
-          completion.publishAfterTurnSettles(surfaceRuntime.activity.onTurnSettled);
-          await runStreamedTurn(loop, input, completion.sink, {
-            settingsService,
-            // Autonomous continuation is host-authored and must retain non-keyboard provenance.
-            inputOrigin: "agent-message",
-            displayText,
-            // Host-started turns need an announced row because no surface echoed a bubble.
-            hostSubmitted: true,
-          });
+          // A continuation is a message of this chat like any other (owner answer 2027-01-02). The revival holds the lease of the turn already.
+          const result = await sendInChat(context, { input }, { continuesGoal: { displayText }, trackStreamTurn: (factory) => factory() });
+          if (result && "ok" in result) throw new Error(result.error);
         },
       });
       detach.push(surfaceRuntime.activity.onIdle(revival.reviveIfDue));
@@ -1232,7 +1258,7 @@ export function registerChatHandlers(deps: IpcDeps): ChatRegistration {
 
   /** Belongs to the conversation, not to its tile: what waits in it moves along. */
   const bindGroupInput = (group: ChatGroupContext): ConversationInputBinding => {
-    const { loop, surfaceRuntime: { activity, timeline } } = group;
+    const { loop, surfaceRuntime: { activity } } = group;
     const readiness = observeQueueReadiness(loop, group.deps, () => binding.reconcile());
     const binding = new ConversationInputBinding(() => loop.getSessionEpoch(), {
       getSessionId: () => loop.getSessionId(),
@@ -1248,27 +1274,14 @@ export function registerChatHandlers(deps: IpcDeps): ChatRegistration {
       isTurnRunning: () => activity.activeTurn() !== null || loop.hasActiveTurn(),
       send: (claim, admission, finish, keyboardIntent) => {
         if (activity.isBusy() || loop.hasActiveTurn()) return false;
-        const environment = environmentOf(group);
-        const remote = environment && remoteControllerAuthorityFor(environment.remoteUser);
-        if (!isRemoteControllerAuthorityCurrent(remote)) return false;
         const source = queueAppSource(claim.rows);
         const text = formatQueueInject(claim.rows);
-        const result = handleChatSend(group.deps, {
+        const result = sendInChat(group, {
           input: source === undefined ? text : formatAppMessageEnvelope(text, source),
-          inputOrigin: source !== undefined ? "app-emitted" : remote ? "tailnet-surface" : keyboardIntent ? "user-keyboard" : "queue-auto",
-          ...(keyboardIntent ? { userActivation: true } : {}),
-          expectedSessionId: loop.getSessionId(),
+          ...(source === undefined ? {} : { inputOrigin: "app-emitted" as const }),
           sendRequestId: claim.requestId,
         }, {
-          keyboardIntent,
-          ...(environment && remote && { abortSignal: environment.ended, remoteControllerAuthority: bindRemoteControllerToSession(remote, loop.getSessionId()) }),
-          createStreamEventSink: (streamId, sendRequestId) => createPlatformConversationEventSink(timeline, {
-            conversationId: loop.getSessionId(),
-            turnId: createPlatformTurnId(streamId),
-            ...(sendRequestId === undefined ? {} : { sendRequestId }),
-          }),
-          allocateStreamId: activity.allocateStreamId,
-          onTurnSettled: activity.onTurnSettled,
+          ...(keyboardIntent ? { keyboardIntent } : {}),
           queueAdmission: source === undefined || admission.displayText === undefined ? admission : {
             ...admission, displayText: formatAppMessageEnvelope(admission.displayText, source),
           },
@@ -1283,6 +1296,7 @@ export function registerChatHandlers(deps: IpcDeps): ChatRegistration {
             }
           }),
         });
+        if (!result) return false;
         // Parse refusals can return before acquiring the activity lease.
         void result.then(finish, finish);
         return true;

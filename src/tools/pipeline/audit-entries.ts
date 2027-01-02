@@ -4,7 +4,7 @@ import type { ToolSource } from "../types.js";
 import type { PermissionCheckResult } from "../../permissions/permission-manager.js";
 import { answeredRecordForAction, HOST_PROVENANCE, provenanceTrustOrigin } from "../../permissions/approval-gate.js";
 import type { AuditToolCategory, PermissionAuditEntryInput, HookResult, ToolExecutionAuditMetadata } from "./permission-decision.js";
-import { hookInvocationFailureReason, type HookTrustOrigin, type ScriptHookType } from "../../hooks/script-hook-types.js";
+import type { HookTrustOrigin, ScriptHookType } from "../../hooks/script-hook-types.js";
 import type { HookDispatchResult } from "../../hooks/script-hook-manager.js";
 import type { ToolPermissionContext } from "../executor.js";
 
@@ -46,7 +46,7 @@ export function hookChainFromDispatch(
 ): HookResult[] | undefined {
   if (!dispatch || dispatch.results.length === 0) return undefined;
   return dispatch.results.map((r): HookResult => {
-    const failureReason = hookInvocationFailureReason(r);
+    const failureReason = r.failure;
     return {
       hookName: r.hookPath,
       ...(r.additionalContext === undefined ? {} : { additionalContextChars: r.additionalContext.length }),

@@ -59,10 +59,8 @@ export function createSessionGoalRevival(deps: SessionGoalRevivalDeps): SessionG
     if (eligible(sessionId) === null) return;
     // Spent BEFORE the turn runs: a revival that fails still consumed its round, because the alternative is a failing goal that revives forever.
     const spent = await deps.goals.recordRevival(sessionId);
-    const inherited = turnExtensionPolicyContext.getStore();
-    await turnExtensionPolicyContext.run(Object.freeze({
-      ...inherited, allowExternalHooks: inherited?.allowExternalHooks !== false, autonomousHostCommands: true,
-    }), () => deps.runTurn({
+    // Like the next message of the chat, it takes over nothing from the run that has just ended.
+    await turnExtensionPolicyContext.exit(() => deps.runTurn({
       input: sessionGoalRevivalInput(spent),
       displayText: sessionGoalRevivalNote(spent),
     }));
