@@ -248,6 +248,7 @@ fn initialize(frame: Frame<'_>, key: [u8; 32], out: &mut impl Write) -> io::Resu
         capabilities["windowsProfile"] = json!(true);
         capabilities["windowsTurn"] = json!(true);
         capabilities["windowsLocalApi"] = json!(true);
+        capabilities["windowsRemoteTurn"] = json!(true);
     }
     send(
         out,
@@ -279,6 +280,26 @@ struct LocalApiRequest<'a> {
     operation: &'a str,
     digest: &'a str,
     deadline_ms: u64,
+}
+
+#[cfg(windows)]
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct RemoteTurnRequest<'a> {
+    operation: &'a str,
+    binding: &'a str,
+    ticket: u32,
+    deadline_ms: u64,
+}
+
+#[cfg(windows)]
+fn request_digest(value: &str, deadline_ms: u64) -> io::Result<&[u8; 64]> {
+    let digest: &[u8; 64] = value.as_bytes().try_into().map_err(|_| InvalidData)?;
+    if !(1..=0x7fff_ffff).contains(&deadline_ms) || !crate::windows_configuration::lower_hex(value)
+    {
+        return Err(InvalidData.into());
+    }
+    Ok(digest)
 }
 
 #[cfg(windows)]
@@ -515,6 +536,28 @@ pub(crate) fn dispatch<R: BufRead>(
             continue;
         }
         #[cfg(windows)]
+        if frame.method == "core/windowsRemoteTurn" {
+            use crate::windows_profile::RemoteTurnOperation;
+            let request: RemoteTurnRequest<'_> =
+                object(frame.params.get()).map_err(|_| InvalidData)?;
+            let operation = match request.operation {
+                "register" => RemoteTurnOperation::Register,
+                "cancel" => RemoteTurnOperation::Cancel,
+                "finish" => RemoteTurnOperation::Finish,
+                _ => return Err(InvalidData.into()),
+            };
+            let binding = request_digest(request.binding, request.deadline_ms)?;
+            let ticket = profile
+                .as_mut()
+                .filter(|_| attached)
+                .and_then(|owner| owner.remote_turn(operation, binding, request.ticket));
+            send(
+                &mut out,
+                json!({"jsonrpc":"2.0","id":frame.id,"result":{"ticket":ticket}}),
+            )?;
+            continue;
+        }
+        #[cfg(windows)]
         if frame.method == "core/windowsLocalApi" {
             use crate::windows_profile::LocalApiOperation;
             let request: LocalApiRequest<'_> =
@@ -525,16 +568,7 @@ pub(crate) fn dispatch<R: BufRead>(
                 "close" => LocalApiOperation::Close,
                 _ => return Err(InvalidData.into()),
             };
-            let digest: &[u8; 64] = request
-                .digest
-                .as_bytes()
-                .try_into()
-                .map_err(|_| InvalidData)?;
-            if !(1..=0x7fff_ffff).contains(&request.deadline_ms)
-                || !crate::windows_configuration::lower_hex(request.digest)
-            {
-                return Err(InvalidData.into());
-            }
+            let digest = request_digest(request.digest, request.deadline_ms)?;
             let accepted = attached
                 && profile
                     .as_mut()

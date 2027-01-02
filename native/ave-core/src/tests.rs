@@ -78,6 +78,60 @@ fn configuration_requires_an_explicit_windows_root() {
     }
 }
 
+fn remote_turn(id: usize, operation: &str, ticket: u32) -> Value {
+    json!({"jsonrpc":"2.0","id":id,"method":"core/windowsRemoteTurn",
+        "params":{"operation":operation,"binding":"cd".repeat(32),"ticket":ticket,"deadlineMs":100}})
+}
+
+#[test]
+fn remote_turn_requires_a_profile_and_strict_binding_and_ticket() {
+    let mut frames = session();
+    frames[2] = remote_turn(2, "register", 0);
+    let replies = exchange(lines(&frames).as_bytes(), cfg!(windows));
+    assert!(
+        replies[0]["result"]["capabilities"]
+            .get("windowsRemoteTurn")
+            .is_none()
+    );
+    if cfg!(windows) {
+        assert_eq!(replies[2]["result"], json!({"ticket":null}));
+    }
+    frames[0]["params"]["windowsConfigurationRoot"] = json!("43003a005c006100");
+    let replies = exchange(lines(&frames).as_bytes(), cfg!(windows));
+    if !cfg!(windows) {
+        assert!(replies.is_empty());
+        return;
+    }
+    assert_eq!(
+        replies[0]["result"]["capabilities"]["windowsRemoteTurn"],
+        true
+    );
+    assert_eq!(replies[2]["result"], json!({"ticket":null}));
+    for (key, value) in [
+        ("operation", json!("open")),
+        ("operation", json!({"cancel":null})),
+        ("binding", json!("a".repeat(63))),
+        ("binding", json!("a".repeat(65))),
+        ("binding", json!("A".repeat(64))),
+        ("binding", json!("g".repeat(64))),
+        ("ticket", json!(-1)),
+        ("ticket", json!(4294967296u64)),
+        ("ticket", json!(1.5)),
+        ("ticket", json!("1")),
+        ("deadlineMs", json!(0)),
+        ("deadlineMs", json!(2147483648u64)),
+        ("actor", json!("unexpected")),
+        ("share", json!("unexpected")),
+        ("text", json!("unexpected")),
+    ] {
+        frames[2] = remote_turn(2, "register", 0);
+        frames[2]["params"][key] = value;
+        assert_eq!(exchange(lines(&frames).as_bytes(), false).len(), 2);
+    }
+    frames[2]["params"] = json!(["register", "cd".repeat(32), 0, 100]);
+    assert_eq!(exchange(lines(&frames).as_bytes(), false).len(), 2);
+}
+
 #[test]
 fn local_api_requires_a_profile_and_a_strict_digest_request() {
     let mut frames = session();
@@ -124,7 +178,7 @@ fn local_api_requires_a_profile_and_a_strict_digest_request() {
 #[cfg(windows)]
 #[test]
 #[ignore = "requires AVE_TEST_TMP_ROOT with user-owned subdirectories and a private inherited ACL"]
-fn local_api_registration_never_survives_a_broken_profile_connection() {
+fn local_api_and_remote_turn_registrations_never_survive_a_broken_profile_connection() {
     use std::{fs, os::windows::ffi::OsStrExt};
     let scratch = std::env::var_os("AVE_TEST_TMP_ROOT").expect("requires a private test root");
     let home =
@@ -146,6 +200,7 @@ fn local_api_registration_never_survives_a_broken_profile_connection() {
         json!({"jsonrpc":"2.0","id":id,"method":"core/windowsProfile",
         "params":{"operation":operation,"deadlineMs":100}})
     };
+    let mut stale = 0;
     for (epoch, claim) in [(4, "reserve"), (5, "resume")] {
         let mut frames = session();
         frames[0]["params"]["windowsConfigurationRoot"] = json!(root);
@@ -155,28 +210,42 @@ fn local_api_registration_never_survives_a_broken_profile_connection() {
         frames.extend([
             profile(2, claim),
             api(3, "open"),
-            profile(4, "confirm"),
-            api(5, "check"),
-            api(6, "open"),
-            api(7, "check"),
-            api(8, "open"),
-            api(9, "close"),
-            api(10, "check"),
-            api(11, "open"),
+            remote_turn(4, "register", 0),
+            profile(5, "confirm"),
+            api(6, "check"),
+            api(7, "open"),
+            api(8, "check"),
+            api(9, "open"),
+            api(10, "close"),
+            api(11, "check"),
+            api(12, "open"),
+            remote_turn(13, "cancel", stale),
+            remote_turn(14, "finish", stale),
+            remote_turn(15, "register", 0),
+            remote_turn(16, "cancel", stale),
+            remote_turn(17, "finish", stale),
+            remote_turn(18, "register", 0),
         ]);
         // EOF with a live registration drops the owner without a close or a receipt.
         let replies = exchange(lines(&frames).as_bytes(), false);
         assert_eq!(replies[2]["result"]["status"], "reserved");
-        assert_eq!(replies[4]["result"]["status"], "held");
+        assert_eq!(replies[5]["result"]["status"], "held");
+        for id in [4, 13, 14, 16, 17, 18] {
+            assert_eq!(replies[id]["result"], json!({"ticket":null}));
+        }
+        let ticket = u32::try_from(replies[15]["result"]["ticket"].as_u64().unwrap()).unwrap();
+        assert!(ticket > stale);
+        stale = ticket;
+        assert!(!lines(&replies).contains(&"cd".repeat(32)));
         for (id, accepted) in [
             (3, false),
-            (5, false),
-            (6, true),
+            (6, false),
             (7, true),
-            (8, false),
-            (9, true),
-            (10, false),
-            (11, true),
+            (8, true),
+            (9, false),
+            (10, true),
+            (11, false),
+            (12, true),
         ] {
             assert_eq!(replies[id]["result"], json!({"accepted":accepted}));
         }
