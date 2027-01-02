@@ -11,6 +11,7 @@ import { StdioTransport } from "./core-stdio-transport.js";
 import { killChild } from "../shared/process-signal.js";
 
 type Launch = (file: string, args: string[], options: SpawnOptions) => ChildProcess;
+const CONTROL_ONLY_SHUTDOWN_MS = 1_000;
 type State = "new" | "starting" | "ready" | "lost" | "paused" | "failed" | "stopping" | "stopped";
 
 interface Instance {
@@ -18,7 +19,8 @@ interface Instance {
   session: CoreSession;
   profile: "unbound" | "pending" | "reserved" | "held";
   closed: Promise<number | null>;
-  armDeadline: () => void;
+  armDeadline: (deadlineMs: number) => void;
+  shutdownRemaining?: () => number;
 }
 
 /** One private core. The host chooses its executable and owns its lifetime.
@@ -87,8 +89,8 @@ export class CoreProcess {
 
       let forceTimer: NodeJS.Timeout | undefined;
       let reason: CoreCloseReason | undefined;
-      const armDeadline = () => {
-        forceTimer ??= setTimeout(() => killChild(child, "SIGKILL"), this.deadlineMs);
+      const armDeadline = (deadlineMs: number) => {
+        forceTimer ??= setTimeout(() => killChild(child, "SIGKILL"), deadlineMs);
       };
       const transport = new StdioTransport(child.stdout, child.stdin);
       const session = new CoreSession(transport, closed => {
@@ -102,7 +104,7 @@ export class CoreProcess {
             return;
           }
         }
-        armDeadline();
+        armDeadline(this.#active?.shutdownRemaining?.() ?? this.deadlineMs);
       });
       const closed = new Promise<number | null>(resolve => {
         child.on("error", () => session.close(lost));
@@ -135,6 +137,11 @@ export class CoreProcess {
       this.#record(epoch === 1 ? "ready" : "reconnected");
       void closed.then(code => {
         if (this.#shutdown) return;
+        // Keep the failed peer for shutdown to report. Never reconnect mid-quit.
+        if (active.shutdownRemaining) {
+          this.#state = "failed";
+          return;
+        }
         this.#active = undefined;
         const now = performance.now();
         while (this.#restarts.length && now - this.#restarts[0] >= 300_000) this.#restarts.shift();
@@ -288,7 +295,15 @@ export class CoreProcess {
     return this.#active.session.windowsConfiguration(params);
   }
 
+  beginShutdown(): void {
+    const active = this.#active;
+    if (!this.shared && active?.session.sessionControlOnly) {
+      active.shutdownRemaining ??= active.session.limitControlWait(Math.min(this.deadlineMs, CONTROL_ONLY_SHUTDOWN_MS));
+    }
+  }
+
   shutdown(): Promise<void> {
+    this.beginShutdown();
     this.#shutdown ??= this.#stop();
     return this.#shutdown;
   }
@@ -299,15 +314,17 @@ export class CoreProcess {
     const active = this.#active;
     try {
       if (active) {
-        active.armDeadline();
-        if (ready) await active.session.shutdown(this.deadlineMs);
+        if (!ready && active.shutdownRemaining) throw new CoreProtocolError("peer-lost", "Core lost during shutdown");
+        const deadlineMs = active.shutdownRemaining?.() ?? this.deadlineMs;
+        active.armDeadline(deadlineMs);
+        if (ready) await active.session.shutdown(deadlineMs);
         else active.session.close();
         const code = await active.closed;
         if (ready && code !== 0) throw new CoreProtocolError("peer-lost", "Core shutdown failed");
         if (ready) this.#record("shutdown");
       }
     } catch (error) {
-      if (ready) this.#record("shutdown-failed");
+      if (ready || active?.shutdownRemaining) this.#record("shutdown-failed");
       throw error;
     } finally {
       await active?.closed;

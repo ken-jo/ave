@@ -110,6 +110,100 @@ describe("SessionRepository", () => {
     await cleanupTmpDir(dir);
   });
 
+  describe("input publication before opening a journal", () => {
+    const id = "aaaaaaaa-1111-2222-3333-444444444444";
+    const row = { role: "user", content: "hello", meta: { messageId: "first" } };
+    const save = () => repository.saveSession(id, [row], "before-journal");
+
+    it("does not reread or resync an acknowledged publication", async () => {
+      await save();
+      expect(writeUtf8FileAtomic).toHaveBeenCalledTimes(1);
+      expect(syncExistingFile).not.toHaveBeenCalled();
+    });
+
+    it.each(["ENOSPC", "EACCES"])("retains a definite %s failure", async code => {
+      const error = Object.assign(new Error("staging failed"), { code });
+      vi.mocked(writeUtf8FileAtomic).mockRejectedValueOnce(error);
+      await expect(save()).rejects.toBe(error);
+      expect(syncExistingFile).not.toHaveBeenCalled();
+    });
+
+    it.each(["empty", "existing", "changed"])("retries a transient refusal only with an intact original (%s)", async state => {
+      const path = join(dir, "sessions", `${id}.jsonl`);
+      const previous = { role: "user", content: "old", meta: { messageId: "prior" } };
+      const rows = state === "empty" ? [row] : [previous, row];
+      const body = `${JSON.stringify(previous)}\n`;
+      if (state !== "empty") writeFileSync(path, body);
+      vi.mocked(writeUtf8FileAtomic).mockImplementationOnce(async () => {
+        if (state === "changed") writeFileSync(path, body.replace("old", "new"));
+        throw Object.assign(new Error("interrupted before publication"), { code: "EINTR" });
+      });
+      const pending = repository.saveSession(id, rows, "before-journal");
+      if (state === "changed") {
+        await expect(pending).rejects.toThrow("Unable to save session input");
+        expect(readFileSync(path, "utf8")).toBe(body.replace("old", "new"));
+      } else {
+        await pending;
+        expect(repository.loadSession(id)).toEqual(rows);
+      }
+      expect(repository.claimUnsavedNotice(id)).toBe(state === "changed");
+    });
+
+    it("warns once per failed stretch, including across unchanged progress", async () => {
+      await save();
+      const full = Object.assign(new Error("disk full"), { code: "ENOSPC" });
+      const fail = async () => {
+        vi.mocked(writeUtf8FileAtomic).mockRejectedValueOnce(full);
+        await expect(repository.saveSession(id, [row, { role: "assistant", content: "reply" }])).rejects.toBe(full);
+      };
+      await fail();
+      expect(repository.claimUnsavedNotice(id)).toBe(true);
+      expect(repository.claimUnsavedNotice(id)).toBe(false);
+      expect(await repository.appendSessionProgress(id, [row])).toBe("unchanged");
+      await fail();
+      expect(repository.claimUnsavedNotice(id)).toBe(false);
+      await repository.saveSession(id, [row]);
+      await fail();
+      expect(repository.claimUnsavedNotice(id)).toBe(true);
+    });
+
+    it.each(["confirmed", "different bytes", "sync failed", "missing"] as const)(
+      "requires a durable byte-for-byte match after a lost receipt (%s)", async outcome => {
+        vi.mocked(writeUtf8FileAtomic).mockImplementationOnce(async (path, body) => {
+          if (outcome !== "missing") writeFileSync(path, outcome === "different bytes" ? body.replace("hello", "other") : body);
+          throw Object.assign(new Error("unconfirmed grant"), { code: "AVE_RENAME_UNCONFIRMED" });
+        });
+        if (outcome === "sync failed") vi.mocked(syncExistingFile).mockRejectedValueOnce(new Error("not durable"));
+        if (outcome === "confirmed") {
+          await save();
+          expect(repository.loadSession(id)).toEqual([row]);
+        } else await expect(save()).rejects.toThrow("Unable to save session input");
+        expect(repository.claimUnsavedNotice(id)).toBe(outcome !== "confirmed");
+        expect(writeUtf8FileAtomic).toHaveBeenCalledTimes(1);
+      },
+    );
+
+    it("never republishes an identical input when its durability cannot be confirmed", async () => {
+      const path = join(dir, "sessions", `${id}.jsonl`);
+      const body = `${JSON.stringify(row)}\n`;
+      writeFileSync(path, body);
+      vi.mocked(syncExistingFile).mockRejectedValue(new Error("not durable"));
+      await expect(save()).rejects.toThrow("Unable to save session input");
+      expect(writeUtf8FileAtomic).not.toHaveBeenCalled();
+      expect(readFileSync(path, "utf8")).toBe(body);
+    });
+
+    it("requires a fresh sync after a committed rename with a failed directory sync", async () => {
+      vi.mocked(writeUtf8FileAtomic).mockImplementationOnce(async (path, body) => {
+        writeFileSync(path, body);
+        throw Object.assign(new Error("directory sync failed"), { committed: true });
+      });
+      await save();
+      expect(syncExistingFile).toHaveBeenCalledTimes(1);
+      expect(repository.loadSession(id)).toEqual([row]);
+    });
+  });
+
   it.each([
     "{}", "bad JSON\n{}", 'null\n{"role":"user"}\n{"role":"unexpected","content":"unknown"}',
     '{"role":"assistant","content":"","toolCalls":[null]}\n{"role":"tool_result","content":"orphan"}',

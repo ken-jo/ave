@@ -84,7 +84,6 @@ import { ContentSearchContext } from "./components/ProgressiveContent.js";
 import { TranscriptRenderer } from "./components/TranscriptRenderer.js";
 import { ChatTranscript } from "./components/ChatTranscript.js";
 import { ResumeProgressNotice } from "./components/ResumeProgressNotice.js";
-import { ResumeInProgressContext } from "./components/transcript-log-context.js";
 import { ChatComposerDock } from "./components/ChatComposerDock.js";
 import { GivenJobCard, WorkerChoice } from "./components/GivenWork.js";
 import { useGivenWork } from "./hooks/use-given-work.js";
@@ -1075,12 +1074,11 @@ export function ChatView({ transcriptView, api, onOpenRoutine, sessionChangePend
         hasApiKey={hasApiKey}
         hasAskQuestions={hasAskQuestions}
         suggestedRepliesActive={suggestedRepliesActive}
+        resumeProgress={resumeProgress}
         transcriptEntries={<>
-          <ResumeInProgressContext.Provider value={Boolean(resumeProgress)}>
-            {windowed ? <ContentSearchContext.Provider value={{ query: searchHighlight, sensitive: searchCase }}>
-              {transcriptEntries}
-            </ContentSearchContext.Provider> : transcriptEntries}
-          </ResumeInProgressContext.Provider>
+          {windowed ? <ContentSearchContext.Provider value={{ query: searchHighlight, sensitive: searchCase }}>
+            {transcriptEntries}
+          </ContentSearchContext.Provider> : transcriptEntries}
           {trailingMemoryNotices.length > 0 ? renderMemoryNotices(trailingMemoryNotices) : null}
           {givenJobs.map((job) => {
             // Connected with a new key, the same computer has a new id.

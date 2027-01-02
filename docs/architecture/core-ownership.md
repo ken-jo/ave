@@ -347,6 +347,30 @@ A waiting message stays in its queue until the owner admits the input.
 Progress before admission cannot consume the row. Owner loss pauses the
 queue for the user to resume explicitly.
 
+### Input acknowledgement
+
+For a model turn with persistence enabled, both session runtimes wait for
+the existing pre-journal save before reporting input acceptance. The
+desktop can display the pending message immediately. A crash before the
+first save can still lose an unacknowledged draft. A crash after the
+rename can leave a saved row without a receipt. Check the conversation
+before submitting it again.
+
+A lost publication receipt requires proof of the same synced transcript
+under the current owner's file lock. Retry only a transient failure known
+to precede publication, with the same original and authority. Never replay
+an unresolved grant. If saving cannot be confirmed, keep the live input
+once in memory and warn once per outage. Acceptance means that the live
+turn owns the input. It does not guarantee persistence during an outage.
+
+A submission can be refused even when the invocation finishes normally.
+A matching input event confirms the desktop draft. Queued and remote
+submissions use the same admission callback. A remote request carries
+its own host-bound identity. Only a confirmed input releases its pending
+text and attachments. Commands and blocked prompts have their own
+acknowledgement paths. Editing and resubmitting older rows, prepared
+prompts and app-emitted messages can still acknowledge before a save.
+
 ### Paired remote turns
 
 The host checks the paired share and reserves the conversation synchronously.

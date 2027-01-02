@@ -12,7 +12,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { tmpdir } from "node:os";
 import { configureHostResources } from "../src/main/host-resources.js";
 import { launchPosixCore } from "../src/main/posix-core-launch.js";
-import { SessionCore } from "../src/main/session-core.js";
+import { SESSION_CONTROL_DEADLINE_MS, SessionCore } from "../src/main/session-core.js";
 import { CoreProcess } from "../src/main/core-process.js";
 import { CORE_PROTOCOL_VERSION } from "../src/core-protocol/version.js";
 
@@ -462,7 +462,34 @@ function sessionTrial(image: string, sha256: string, children: ChildProcess[]) {
     const child = launchPosixCore(file, sha256, args, options);
     children.push(child);
     return child;
-  }, deadlineMs);
+  }, SESSION_CONTROL_DEADLINE_MS);
+}
+
+async function exercisePausedExit(image: string, sha256: string, localApi: boolean) {
+  const children: ChildProcess[] = [];
+  const service = sessionTrial(image, sha256, children);
+  try {
+    await service.attachHostLock(() => true);
+    const profile = service.profileSignal;
+    const digest = "7".repeat(64);
+    if (localApi) assert(await service.localApi("open", digest, profile));
+    assert(children[0]?.kill("SIGSTOP"));
+    const start = performance.now();
+    if (localApi) {
+      service.beginShutdown();
+      await assert.rejects(service.localApi("close", digest, profile));
+    }
+    const exit = service.shutdown();
+    assert(exit);
+    await assert.rejects(exit);
+    const shutdownMs = performance.now() - start;
+    assert(shutdownMs < SESSION_CONTROL_DEADLINE_MS / 2);
+    assert.equal(children.length, 1);
+    assert(children[0].signalCode !== null || children[0].exitCode !== null);
+    console.log(JSON.stringify({ localApi, shutdownMs: Math.round(shutdownMs), acknowledged: false, remaining: 0 }));
+  } finally {
+    await service.shutdown()?.catch(() => {});
+  }
 }
 
 // Only suspend a direct child of this trial. Never look up a PID by name.
@@ -484,7 +511,7 @@ async function exercisePausedCore(image: string, sha256: string) {
     stop.abort();
     await finish();
     stopMs = performance.now() - start;
-    assert(!initial.aborted && stopMs < deadlineMs);
+    assert(!initial.aborted && stopMs < 800);
     await delay(Math.max(0, 800 - stopMs));
     assert(children[0]?.kill("SIGCONT"));
     await other();
@@ -500,10 +527,17 @@ async function exercisePausedCore(image: string, sha256: string) {
     stalled.abort();
     await releaseStalled();
     assert(!initial.aborted);
-    await waitUntil(() => initial.aborted);
+    // The next gesture waits before it binds any ticket. It has never
+    // reached the stalled process and is sent once to the replacement.
+    const prior = service.pendingTurnTransfer(id);
+    assert(prior);
+    await prior;
     lossMs = performance.now() - stalledAt;
-    assert(lossMs >= deadlineMs - 100);
-    assert(await service.profileRestored());
+    assert(initial.aborted && lossMs >= SESSION_CONTROL_DEADLINE_MS - 100);
+    assert(await service.recoverForInput(input.signal, () => {}));
+    const finishNext = await service.beginTurn(id, input.signal);
+    await finishNext();
+    assert.equal(service.profileEpoch, 2);
     for (const epoch of [2, 3, 4]) {
       assert.equal(service.profileEpoch, epoch);
       const previous = service.profileSignal;
@@ -548,7 +582,11 @@ async function checkHostLockedSession() {
 
 async function exerciseSessionControl(image: string, sha256: string) {
   const children: ChildProcess[] = [];
-  if (process.argv[3] === "--session-recovery") await exercisePausedCore(image, sha256);
+  if (process.argv[3] === "--session-recovery") {
+    await exercisePausedCore(image, sha256);
+    await exercisePausedExit(image, sha256, false);
+    await exercisePausedExit(image, sha256, true);
+  }
   const service = sessionTrial(image, sha256, children);
   const sessionId = "00000000-0000-0000-0000-000000000001";
   const digest = "9".repeat(64);

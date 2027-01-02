@@ -317,9 +317,15 @@ export function retainedSessionLock(): AbortSignal {
   return ownership.turnScope.signal;
 }
 
+export function sessionTurnPending(sessionId: string): boolean {
+  return sessionCore()?.pendingTurnTransfer(sessionId) !== undefined;
+}
+
 /** Only an unstarted keyboard send can wait across a writer restart. The
  * original host must have retained the profile reader throughout the gap. */
-export async function restoreSessionInputOwner(checkInput: () => void, signal?: AbortSignal): Promise<AbortSignal> {
+export async function restoreSessionInputOwner(
+  checkInput: () => void, signal?: AbortSignal, pendingSessionId?: string,
+): Promise<AbortSignal> {
   const core = sessionCore();
   const epoch = core?.profileEpoch;
   if (!core || epoch === undefined) throw new Error("Session owner unavailable");
@@ -334,7 +340,14 @@ export async function restoreSessionInputOwner(checkInput: () => void, signal?: 
     if (core !== sessionCore() || !ownership.owner?.hasProfileReader?.()) throw new Error("Session owner unavailable");
   };
   check();
-  if (!await core.recoverForInput(live, check) || core.profileEpoch === epoch || core.profileEpoch === undefined) {
+  // Only a fresh input with a live owner can drain a preceding ticket here.
+  // The same epoch is valid if that ticket arrived before its deadline.
+  const prior = pendingSessionId !== undefined && core.ownsProfile ? core.pendingTurnTransfer(pendingSessionId) : undefined;
+  if (prior) {
+    await prior;
+    check();
+  }
+  if (!await core.recoverForInput(live, check) || (!prior && core.profileEpoch === epoch) || core.profileEpoch === undefined) {
     throw new Error("Session owner unavailable");
   }
   check();

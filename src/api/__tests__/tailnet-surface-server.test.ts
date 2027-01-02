@@ -768,7 +768,7 @@ describe("Tailnet observer HTTP boundary", () => {
   it("requires same-origin CSRF plus control grants before a Web command reaches the broker", async () => {
 
     const sharing = pairedSharing({ observe: true, control: true });
-    const submit = vi.fn(() => ({ completion: Promise.resolve({
+    const submit = vi.fn((_actor, command) => ({ ...acceptedSend(command), completion: Promise.resolve({
       text: "done",
       toolCalls: [],
       route: "default",
@@ -1066,7 +1066,7 @@ describe("Tailnet observer HTTP boundary", () => {
   });
 
   it("accepts only a controller-gated, idempotent narrow message.send command", async () => {
-    const submit = vi.fn(() => ({ completion: Promise.resolve({
+    const submit = vi.fn((_actor, command) => ({ ...acceptedSend(command), completion: Promise.resolve({
       text: "done",
       toolCalls: [],
       route: "default",
@@ -1154,7 +1154,7 @@ describe("Tailnet observer HTTP boundary", () => {
   it("keeps a completed receipt across a new public scope and requires another share after the conversation changes", async () => {
     let conversationId = CONVERSATION_ID;
     const receiptStore = createReceiptStore();
-    const submit = vi.fn(() => ({ completion: Promise.resolve({
+    const submit = vi.fn((_actor, command) => ({ ...acceptedSend(command), completion: Promise.resolve({
       text: "done",
       toolCalls: [],
       route: "default",
@@ -1273,7 +1273,7 @@ describe("Tailnet observer HTTP boundary", () => {
   ] as const)("keeps the %s image and receipt retryable until turn admission (paused=%s)", async (transport, paused) => {
     const state = vi.spyOn(owners, "sessionTurnOwnerPaused").mockReturnValue(paused);
     onTestFinished(() => { state.mockRestore(); });
-    const registration = deferred<boolean>();
+    const registration = deferred<void>();
     const started = deferred<void>();
     const duplicate = deferred<void>();
     const completion = deferred<void>();
@@ -1287,11 +1287,16 @@ describe("Tailnet observer HTTP boundary", () => {
     const submit = vi.fn()
       // A disabled core can still refuse an image synchronously.
       .mockReturnValueOnce({ refused: "attachment-while-running", completion: Promise.resolve() })
-      .mockImplementationOnce(() => {
+      .mockImplementationOnce((_actor, command) => {
         started.resolve();
-        return { admitted: registration.promise, completion: Promise.resolve({ ok: false }) };
+        const requestId = command.publicTurn.turnId;
+        return {
+          requestId,
+          admission: registration.promise.then(() => ({ requestId, status: "refused", reason: "cancelled" })),
+          completion: Promise.resolve({ ok: false }),
+        };
       })
-      .mockReturnValueOnce({ admitted: Promise.resolve(true), completion: completion.promise });
+      .mockImplementationOnce((_actor, command) => ({ ...acceptedSend(command), completion: completion.promise }));
     const { server } = await fixture({
       pairedSharing: pairedSharing({ observe: true, control: true }).authorizer,
       controllerCommandPort: { execute: vi.fn(), submit } as unknown as ConversationCommandPort,
@@ -1315,7 +1320,7 @@ describe("Tailnet observer HTTP boundary", () => {
     await started.promise;
     const retry = send();
     await duplicate.promise;
-    registration.resolve(false);
+    registration.resolve();
     for (const reply of await Promise.all([first, retry])) {
       expect(reply.status).toBe(503);
       expect(await reply.json()).toEqual({ ok: false, error: paused ? "session-owner-paused" : "receipt-unavailable" });
@@ -1328,10 +1333,30 @@ describe("Tailnet observer HTTP boundary", () => {
     completion.resolve();
   });
 
+  it.each(["missing", "wrong-id"] as const)("never accepts a %s admission just because a turn completed", async kind => {
+    const submit = vi.fn((_actor, command) => ({
+      requestId: command.publicTurn.turnId,
+      admission: kind === "missing" ? undefined : Promise.resolve({ status: "accepted", requestId: "another-turn" }),
+      completion: Promise.resolve({ text: "done", toolCalls: [], route: "default", stopReason: "end_turn" }),
+    }));
+    const { server } = await fixture({ controllerCommandPort: { submit, execute: vi.fn() } as unknown as ConversationCommandPort });
+    const snapshot = await fetch(url(server, "/tailnet/v1/status"), { headers: observerHeaders() });
+    const scope = (await snapshot.json() as { conversation: { scope: string } }).conversation.scope;
+    for (let i = 0; i < 2; i++) {
+      const response = await fetch(url(server, "/tailnet/v1/commands"), {
+        method: "POST", headers: { ...controllerHeaders(), "content-type": "application/json" },
+        body: JSON.stringify({ id: "mismatched-reply-0001", type: "conversation.send", input: "hello", scope }),
+      });
+      expect(response.status).toBe(409);
+      expect(await response.json()).toEqual({ ok: false, error: "command-outcome-unknown" });
+    }
+    expect(submit).toHaveBeenCalledOnce();
+  });
+
   it("preserves uncertain reservations and acknowledges queued messages without waiting for execution", async () => {
     const pending = deferred<void>();
     const submit = vi.fn()
-      .mockImplementationOnce(() => ({ admitted: Promise.reject(new Error("lost reply")), completion: Promise.reject(new Error("lost turn")) }))
+      .mockImplementationOnce(() => ({ admission: Promise.reject(new Error("lost reply")), completion: Promise.reject(new Error("lost turn")) }))
       .mockReturnValueOnce({ waiting: true, completion: pending.promise });
     const { server } = await fixture({ controllerCommandPort: { submit, execute: vi.fn() } as unknown as ConversationCommandPort });
     const snapshot = await fetch(url(server, "/tailnet/v1/status"), { headers: observerHeaders() });
@@ -1355,7 +1380,8 @@ describe("Tailnet observer HTTP boundary", () => {
     const sharing = pairedSharing({ observe: true, control: true });
     const runtime = createConversationSurfaceRuntime();
     const finish = deferred<void>();
-    const runTurn = vi.fn(async () => {
+    const runTurn = vi.fn(async (_input: string, callbacks: { onInputAdmitted?: () => void }) => {
+      callbacks.onInputAdmitted?.();
       await finish.promise;
       return { text: "done", toolCalls: [], route: "default", stopReason: "end_turn" };
     });
@@ -1388,8 +1414,8 @@ describe("Tailnet observer HTTP boundary", () => {
       body: JSON.stringify({ id: "early-refusal-image-0001", type: "conversation.send", input: "read image", attachmentIds: [attachment.id], scope }),
     });
     const refused = await send();
-    expect(runTurn).not.toHaveBeenCalled();
     release();
+    expect(runTurn).not.toHaveBeenCalled();
     if (reason === "revoked") {
       expect(refused.status).toBe(403);
       return;
@@ -1411,7 +1437,8 @@ describe("Tailnet observer HTTP boundary", () => {
 
   it("stages a paired native image outside the command receipt and consumes it exactly once", async () => {
     const sharing = pairedSharing({ observe: true, control: true });
-    const submit = vi.fn(() => ({
+    const submit = vi.fn((_actor, command) => ({
+      ...acceptedSend(command),
       completion: Promise.resolve({
         text: "done",
         toolCalls: [],
@@ -1489,7 +1516,8 @@ describe("Tailnet observer HTTP boundary", () => {
 
   it("uses the same paired Web boundary for image staging and keeps its turn handle cancellable only through the host", async () => {
     const sharing = pairedSharing({ observe: true, control: true });
-    const submit = vi.fn(() => ({
+    const submit = vi.fn((_actor, command) => ({
+      ...acceptedSend(command),
       completion: Promise.resolve({
         text: "done",
         toolCalls: [],
@@ -2231,9 +2259,9 @@ it("rejects a pairing body whose request evidence was suspended and replaced dur
 
 it.each(["native", "web"] as const)("preserves an accepted %s command result when authority is revoked during submission", async (transport) => {
   const sharing = pairedSharing({ observe: true, control: true });
-  const submit = vi.fn(() => {
+  const submit = vi.fn((_actor, command) => {
     sharing.revoke();
-    return { completion: Promise.resolve({ text: "", toolCalls: [], route: "default", stopReason: "end_turn" }) };
+    return { ...acceptedSend(command), completion: Promise.resolve({ text: "", toolCalls: [], route: "default", stopReason: "end_turn" }) };
   });
   const { server } = await fixture({ pairedSharing: sharing.authorizer, controllerCommandPort: { submit, execute: vi.fn() } as unknown as ConversationCommandPort, ...(transport === "web" ? { web: { origin: WEB_ORIGIN } } : {}) });
   const session = transport === "web" ? await openWebSession(server, tailnetRoleHeaders(["observer", "controller"])) : undefined;
@@ -2256,9 +2284,9 @@ it.each([
 ] as const)("reports an accepted command as %s with its distinct authority code", async (_state, ownerAfter, code) => {
   const sharing = pairedSharing({ observe: true, control: true });
   let identityChanged = false;
-  const submit = vi.fn(() => {
+  const submit = vi.fn((_actor, command) => {
     identityChanged = true;
-    return { completion: Promise.resolve({ text: "", toolCalls: [], route: "default", stopReason: "end_turn" }) };
+    return { ...acceptedSend(command), completion: Promise.resolve({ text: "", toolCalls: [], route: "default", stopReason: "end_turn" }) };
   });
   const { server } = await fixture({
     pairedSharing: { ...sharing.authorizer, currentOwnerLogin: () => identityChanged ? ownerAfter : "owner@example.com" },
@@ -3280,7 +3308,7 @@ it.each(["controller", "pairing", "web"] as const)("applies a saved %s reduction
   stores.push(projection);
   const sharing = pairedSharing({ observe: true, control: true });
   const invoked = vi.fn(async () => ({ ok: false, error: "not_pending" } as const));
-  const submit = vi.fn<NonNullable<ConversationCommandPort["submit"]>>(() => ({ completion: Promise.resolve({
+  const submit = vi.fn<NonNullable<ConversationCommandPort["submit"]>>((_actor, command) => ({ ...acceptedSend(command), completion: Promise.resolve({
     text: "done", toolCalls: [], route: "default", stopReason: "end_turn",
   }) }));
   const startServer = vi.fn(async (options: Parameters<typeof startTailnetSurfaceServer>[0]) => {
@@ -3698,6 +3726,112 @@ describe("phone work reviews", () => {
       expect(input.value).toBe(draft);
       expect(at("cancel-turn")?.hidden).toBe(true);
     } finally {
+      browser.window.close();
+    }
+  });
+
+  it("explains why retrying the same unconfirmed phone message remains blocked", async () => {
+    const { server } = await fixture({
+      controllerCommandPort: { execute: vi.fn(), submit: vi.fn(), ownTurn: () => undefined } as unknown as ConversationCommandPort,
+      pairedSharing: pairedSharing({ observe: true, control: true }).authorizer,
+      web: { origin: WEB_ORIGIN },
+    });
+    const { browser } = await openPhoneReviewDocument(server, "ko-KR");
+    try {
+      const doc = browser.window.document;
+      const form = doc.getElementById("command");
+      if (!form) throw new Error("Missing command form");
+      await waitForPhoneDom(browser, () => expect(form.hidden).toBe(false));
+      const input = doc.getElementById("input") as HTMLTextAreaElement;
+      const sent: string[] = [];
+      const request = browser.window.fetch;
+      Object.assign(browser.window, { fetch: async (path: string, init?: RequestInit) => {
+        if (!path.endsWith("/commands")) return request(path, init);
+        sent.push(String(init?.body));
+        return Response.json({ ok: false, error: "command-outcome-unknown" }, { status: 409 });
+      } });
+      input.value = "first";
+      for (const count of [1, 2]) {
+        form.dispatchEvent(new browser.window.Event("submit", { cancelable: true }));
+        await waitForPhoneDom(browser, () => {
+          expect(sent).toHaveLength(count);
+          expect(doc.getElementById("command-status")?.textContent).toBe("전달 여부를 확인할 수 없어 중복 전송을 막았습니다. 컴퓨터에서 대화를 먼저 확인하세요.");
+        });
+        expect(input.value).toBe("first");
+      }
+      expect(sent[1]).toBe(sent[0]);
+    } finally {
+      browser.window.close();
+    }
+  });
+
+  it("joins a slow phone submission, retries a lost response with the same receipt and retains a new draft", async () => {
+    const entered = deferred<void>();
+    const saved = deferred<void>();
+    const submit = vi.fn((_actor, command) => {
+      entered.resolve();
+      const requestId = command.publicTurn.turnId;
+      return {
+        requestId,
+        admission: saved.promise.then(() => ({ requestId, status: "accepted" })),
+        completion: saved.promise,
+      };
+    });
+    const { server } = await fixture({
+      controllerCommandPort: { execute: vi.fn(), submit } as unknown as ConversationCommandPort,
+      pairedSharing: pairedSharing({ observe: true, control: true }).authorizer,
+      web: { origin: WEB_ORIGIN },
+    });
+    const { browser } = await openPhoneReviewDocument(server);
+    try {
+      const doc = browser.window.document;
+      const form = doc.getElementById("command");
+      const attachments = doc.getElementById("attachments");
+      if (!form || !attachments) throw new Error("Missing command form controls");
+      const send = doc.getElementById("send") as HTMLButtonElement;
+      const input = doc.getElementById("input") as HTMLTextAreaElement;
+      await waitForPhoneDom(browser, () => expect(form.hidden).toBe(false));
+      const post = () => form.dispatchEvent(new browser.window.Event("submit", { cancelable: true }));
+      const sent: string[] = [];
+      const files = [new browser.window.File([new Uint8Array(PNG)], "test.png", { type: "image/png" })];
+      Object.defineProperty(attachments, "files", { value: files });
+      let uploads = 0;
+      const request = browser.window.fetch;
+      Object.assign(browser.window, { fetch: async (path: string, init?: RequestInit) => {
+        if (path.endsWith("/attachments")) {
+          uploads++;
+          // Node fetch does not recognize a File from the browser realm.
+          return request(path, { ...init, body: new Uint8Array(PNG) });
+        }
+        if (!path.endsWith("/commands")) return request(path, init);
+        sent.push(String(init?.body));
+        const response = await request(path, init);
+        if (sent.length === 1) {
+          await response.text();
+          throw new Error("connection lost after acceptance");
+        }
+        return response;
+      } });
+      input.value = "first";
+      post();
+      await within(entered.promise, "phone send to reach the hook");
+      expect(send.disabled).toBe(true);
+      post();
+      expect(sent).toHaveLength(1);
+      saved.resolve();
+      await waitForPhoneDom(browser, () => expect(send.disabled).toBe(false));
+      expect(input.value).toBe("first");
+      post();
+      input.value = "next";
+      await waitForPhoneDom(browser, () => expect(send.disabled).toBe(false));
+      expect(sent).toEqual([sent[0], sent[0]]);
+      expect(uploads).toBe(1);
+      expect(JSON.parse(sent[0]).attachmentIds).toHaveLength(1);
+      expect(submit).toHaveBeenCalledOnce();
+      expect(input.value).toBe("next");
+      expect(doc.getElementById("cancel-turn")?.hidden).toBe(false);
+    } finally {
+      saved.resolve();
       browser.window.close();
     }
   });
@@ -4723,3 +4857,9 @@ describe("phone work reviews", () => {
     }
   });
 });
+
+function acceptedSend(command: Parameters<NonNullable<ConversationCommandPort["submit"]>>[1]) {
+  if (command.kind !== "message.send" || !command.publicTurn) throw new Error("expected a public turn");
+  const requestId = command.publicTurn.turnId;
+  return { requestId, admission: Promise.resolve({ requestId, status: "accepted" as const }) };
+}

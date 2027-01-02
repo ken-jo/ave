@@ -5,6 +5,7 @@ import { projectSharedConversationEvent } from "../../../engine/conversation-pla
 import type { TurnCallbacks, TurnDecisionEvent } from "../../../engine/turn/types.js";
 import { runStreamedTurn } from "../chat-stream.js";
 import { streamedKeyboardTurn } from "../../../__tests__/support/user-keyboard-turn.js";
+import { admittedTurn } from "./chat-test-helpers.js";
 import { makeLoop } from "./chat-stream-test-helpers.js";
 
 const DECISION: TurnDecisionEvent = {
@@ -16,7 +17,7 @@ const DECISION: TurnDecisionEvent = {
 describe("runStreamedTurn loop.decision emission", () => {
   it("publishes the session work revocation on completion", async () => {
     const { loop, runTurn } = makeLoop();
-    runTurn.mockResolvedValue({ text: "", toolCalls: [], route: "default", stopReason: "interrupted", projectWorkRevoked: true });
+    runTurn.mockImplementation(admittedTurn({ text: "", toolCalls: [], route: "default", stopReason: "interrupted", projectWorkRevoked: true } as const));
     const sink = vi.fn();
     await runStreamedTurn(loop, "go", sink, streamedKeyboardTurn(loop));
     expect(sink).toHaveBeenCalledWith({ kind: "turn.completed", projectWorkRevoked: true, interrupted: true });
@@ -26,6 +27,7 @@ describe("runStreamedTurn loop.decision emission", () => {
   it("publishes each decision the turn reports, verbatim", async () => {
     const { loop, runTurn } = makeLoop();
     runTurn.mockImplementation(async (..._args: unknown[]) => {
+      (_args[1] as TurnCallbacks).onInputAdmitted?.();
       (_args[1] as TurnCallbacks).onDecision?.(DECISION);
       return { text: "done", toolCalls: [], route: "default", stopReason: "end_turn" };
     });
@@ -40,6 +42,7 @@ describe("runStreamedTurn loop.decision emission", () => {
   it("carries the per-kind counts through the usage report", async () => {
     const { loop, runTurn } = makeLoop();
     runTurn.mockImplementation(async (..._args: unknown[]) => {
+      (_args[1] as TurnCallbacks).onInputAdmitted?.();
       (_args[1] as TurnCallbacks).onTurnSummary?.({
         turnDurationMs: 12,
         toolCount: 1,
@@ -78,6 +81,7 @@ describe("nonterminal compaction failure delivery", () => {
     const { loop, runTurn } = makeLoop();
     runTurn.mockImplementation(async (...args: unknown[]) => {
       const callbacks = args[1] as TurnCallbacks;
+      callbacks.onInputAdmitted?.();
       callbacks.onError?.("private provider failure", undefined, undefined, "compaction");
       callbacks.onTextDelta?.("normal answer");
       return { text: "done", toolCalls: [], route: "default", stopReason: "end_turn" };

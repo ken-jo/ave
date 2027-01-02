@@ -90,6 +90,7 @@ export type PlatformBridgeInboundResult =
   | "authorization-revoked"
   | "idempotency-conflict"
   | "streaming-active"
+  | "input-refused"
   | "command-outcome-unknown"
   | "receipt-unavailable"
   | "idempotency-capacity-reached"
@@ -321,20 +322,25 @@ export function createPlatformBridgeInboundGateway(
           : "command-outcome-unknown";
       }
 
-      // Completion is intentionally not returned to the provider. The common safe projector/delivery adapter exposes bounded progress separately.
+      // A lease only reserves work. Observe completion immediately (including
+      // early rejection), but only the matching input receipt admits a turn.
       try {
-        const completion = submission.completion;
-        if (!completion || typeof completion.then !== "function") {
+        const completed = submission.completion.then(() => undefined, () => undefined);
+        const { requestId, admission } = submission;
+        const decision = await admission;
+        if (!requestId || decision?.requestId !== requestId) {
           throw new Error("platform-bridge-inbound-submission-invalid");
         }
-        void completion.then(
-          () => settle(keyDigest),
-          () => settle(keyDigest),
-        );
+        if (decision.status === "refused") {
+          return await releaseReservation(keyDigest) ? "input-refused" : "command-outcome-unknown";
+        }
+        if (decision.status !== "accepted") throw new Error("platform-bridge-inbound-decision-invalid");
+        // The safe projector delivers progress separately. Don't block polling on a model response.
+        void completed.then(() => settle(keyDigest));
       } catch {
         // A malformed host adapter can still have admitted a turn. Keep its durable reservation so a retry cannot duplicate that uncertain work.
         outcomeUnknownKeys.add(keyDigest);
-        report(options.log, "platform bridge completion registration failed; inbound replay is blocked");
+        report(options.log, "platform bridge admission unavailable; inbound replay is blocked");
         return "command-outcome-unknown";
       }
       return "accepted";

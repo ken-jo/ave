@@ -2076,6 +2076,71 @@ describe("SessionRepository", () => {
       expect(existsSync(journal)).toBe(true);
     });
 
+    it.runIf(process.platform === "win32").each(["transient", "twice", "granted", "owner lost"])(
+      "limits recovery of a first input to a single pre-grant retry (%s)", async phase => {
+        const replace = mockSessionWrites();
+        replace.mockImplementation(async (message, grant) => {
+          if (phase === "transient" && replace.mock.calls.length === 2) {
+            grant();
+            writeFileSync(target, message.split("\n").slice(8).join("\n"));
+            return "C";
+          }
+          if (phase === "granted") grant();
+          if (phase === "owner lost") setAveHomeConfigurationOwner(undefined);
+          throw Object.assign(new Error("interrupted"), { code: "EINTR" });
+        });
+        const pending = repository.saveSession(id, [first], "before-journal");
+        if (phase === "transient") {
+          await pending;
+          expect(repository.loadSession(id)).toEqual([first]);
+        } else {
+          await expect(pending).rejects.toThrow();
+          expect(existsSync(target)).toBe(false);
+        }
+        expect(replace).toHaveBeenCalledTimes(phase === "transient" || phase === "twice" ? 2 : 1);
+        expect(repository.claimUnsavedNotice(id)).toBe(phase !== "transient");
+      },
+    );
+
+    it.runIf(process.platform === "win32").each(["before", "after"])("restores a lost input grant %s rename by verification only", async phase => {
+      let held = true;
+      let epoch = 1;
+      vi.spyOn(core, "ownsProfile", "get").mockImplementation(() => held);
+      vi.spyOn(core, "profileEpoch", "get").mockImplementation(() => epoch);
+      vi.spyOn(core, "profileRestored").mockImplementation(async () => {
+        epoch = 2;
+        held = true;
+        return true;
+      });
+      const replace = mockSessionWrites().mockImplementation(async (message, grant) => {
+        grant();
+        if (phase === "after") writeFileSync(target, message.split("\n").slice(8).join("\n"));
+        held = false;
+        throw new Error("lost after grant");
+      });
+      const save = repository.saveSession(id, [first], "before-journal");
+      if (phase === "after") {
+        await save;
+        expect(repository.loadSession(id)).toEqual([first]);
+      } else {
+        await expect(save).rejects.toThrow("Unable to save session input");
+        expect(existsSync(target)).toBe(false);
+      }
+      expect(epoch).toBe(2);
+      expect(replace).toHaveBeenCalledTimes(1);
+      if (phase === "before") {
+        // A separate, successful answer save clears the pending input warning.
+        replace.mockImplementationOnce(async (message, grant) => {
+          grant();
+          writeFileSync(target, message.split("\n").slice(8).join("\n"));
+          return "C";
+        });
+        await repository.saveSession(id, [first, second]);
+        expect(repository.claimUnsavedNotice(id)).toBe(false);
+        expect(repository.loadSession(id)).toEqual([first, second]);
+      }
+    });
+
     it.runIf(process.platform === "win32").each(["before", "after"])("saves again in the same session when the core died %s the rename", async phase => {
       let epoch = 1;
       let held = true;

@@ -104,6 +104,7 @@ interface Pending {
 export class CoreSession {
   readonly #channel: CoreFrameChannel;
   readonly #pending = new Map<number, Pending>();
+  #pendingChanged?: () => void;
   #state: "new" | "starting" | "ready" | "stopping" | "closed" = "new";
   #nextId = 1;
   #waitingReady?: number;
@@ -151,7 +152,7 @@ export class CoreSession {
       const timer = setTimeout(expire, deadlineMs);
       const done = () => {
         clearTimeout(timer);
-        this.#pending.delete(id);
+        if (this.#pending.delete(id) && !this.#pending.size) this.#pendingChanged?.();
       };
       this.#pending.set(id, {
         receive: reply => {
@@ -164,6 +165,7 @@ export class CoreSession {
           reject(error);
         },
       });
+      if (this.#pending.size === 1) this.#pendingChanged?.();
       try {
         this.#channel.send(frame);
       } catch (error) {
@@ -395,6 +397,39 @@ export class CoreSession {
     const frame = coreRequest("main", id, "core/windowsConfiguration", params);
     // The grant must reach the transport before the caller can release its authorization scope.
     return this.#exchange(id, frame, deadlineMs, reply => configurationResult(reply, operation, transaction));
+  }
+
+  /** Only the host owns storage in this negotiated mode. An empty request
+   * queue alone would not exclude a staged upload or pending cleanup. */
+  get sessionControlOnly(): boolean {
+    return this.#state === "ready" && this.#sessionControl && !this.#windowsConfiguration && !this.#windowsQuery;
+  }
+
+  /** Charge overlapping calls once, including those outstanding at quit.
+   * Do not charge host-only work (e.g. saving a checkpoint) between calls.
+   * The caller spends the remainder on the final receipt and process exit. */
+  limitControlWait(deadlineMs: number): () => number {
+    if (!this.sessionControlOnly || this.#pendingChanged) throw new Error("Cannot limit this session");
+    let remaining = deadlineMs;
+    let started = 0;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const pause = () => {
+      if (timer === undefined) return;
+      clearTimeout(timer);
+      timer = undefined;
+      remaining -= performance.now() - started;
+    };
+    this.#pendingChanged = () => {
+      if (!this.#pending.size) return pause();
+      started = performance.now();
+      timer = setTimeout(() => this.close({ code: "timeout", message: "Core shutdown timeout" }), remaining);
+    };
+    this.#pendingChanged();
+    return () => {
+      this.#pendingChanged = undefined;
+      pause();
+      return Math.max(1, Math.ceil(remaining));
+    };
   }
 
   async shutdown(deadlineMs: number): Promise<void> {
