@@ -51,6 +51,8 @@ import type { WaitingProxy } from "./shell-egress-admission.js";
 const waitingLog = createLogger("waiting-shell");
 
 interface PreparePosixShellInput extends Pick<PrepareMxcShellLaunchInput, "privateRead" | "commandLine" | "cwd" | "env" | "timeoutMs"> {
+  /** The limit up to the go; `timeoutMs` counts from there and may leave room for a person's answers. */
+  readonly startTimeoutMs?: number;
   /** Absent only for a shell that waits for its command. */
   readonly egressToken?: string;
   /** A shell that waits inside its own rules. It runs this command if the rules worked out now are the same text. */
@@ -503,7 +505,7 @@ export async function prepareMxcPosixShellLaunch(asked: PreparePosixShellInput, 
           linked?.verify();
           return grant(command);
         });
-      }, () => { requestHandedOff = true; });
+      }, () => { requestHandedOff = true; }, input.startTimeoutMs);
     // The supervisor prepares the container while its owner marker is written; the grant waits for the marker. A stop
     // aborts the signal before staging is removed, and nothing is written after that.
     const pid = launch.child.pid;

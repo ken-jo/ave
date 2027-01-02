@@ -9,13 +9,15 @@ const launches: string[] = [];
  * Pass-through child_process that records each launch of the native path helper by its first argument.
  * Worker-thread launches are not counted (for example, repository inspection if a verified Windows Git is ever added).
  */
-export function countingChildProcess(actual: typeof ChildProcess, onLaunch?: () => void): typeof ChildProcess {
+export function countingChildProcess(actual: typeof ChildProcess, onLaunch?: (verb: string) => void): typeof ChildProcess {
   const counted = <F extends (...args: never[]) => unknown>(launch: F): F => {
     const wrapped = ((...args: Parameters<F>) => {
       const [file, argv] = args as unknown as [unknown, unknown];
       if (typeof file === "string" && basename(file).toLowerCase() === HELPER) {
-        launches.push(Array.isArray(argv) && typeof argv[0] === "string" ? argv[0] : "");
-        onLaunch?.();
+        const first = Array.isArray(argv) && typeof argv[0] === "string" ? argv[0] : "";
+        const verb = /^[A-Za-z]:$/u.test(first) ? "<drive>" : first;
+        launches.push(verb);
+        onLaunch?.(verb);
       }
       return launch(...args);
     }) as F;
@@ -35,10 +37,7 @@ export function countingChildProcess(actual: typeof ChildProcess, onLaunch?: () 
 /** Launches since the last call, grouped by verb (a drive letter for drive queries). */
 export function takeWindowsHelperLaunches(): Record<string, number> {
   const byVerb: Record<string, number> = {};
-  for (const verb of launches.splice(0)) {
-    const key = /^[A-Za-z]:$/u.test(verb) ? "<drive>" : verb;
-    byVerb[key] = (byVerb[key] ?? 0) + 1;
-  }
+  for (const verb of launches.splice(0)) byVerb[verb] = (byVerb[verb] ?? 0) + 1;
   return byVerb;
 }
 

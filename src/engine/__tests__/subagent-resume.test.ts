@@ -42,6 +42,7 @@ import { makeMockWebContents } from "../../__tests__/test-helpers.js";
 import { PermissionManager } from "../../permissions/permission-manager.js";
 import { deferred } from "../../__tests__/support/deferred.js";
 
+import { turnExtensionPolicyContext } from "../../shared/turn-extension-policy.js";
 
 class ScriptedProvider implements LLMProvider {
   readonly vendor = "openai" as const;
@@ -1857,13 +1858,13 @@ describe("SubAgentRunner.resume — re-hydration (PR-C)", () => {
     const secret = "ghp_" + "a".repeat(24);
     restore = patchProvider(resumeProvider);
     try {
-      const resumed = await runner.resume(
+      const resumed = await turnExtensionPolicyContext.run({ allowExternalHooks: true, start: { startedBy: "message", answers: "person" } }, () => runner.resume(
         spawn.childSessionId,
         "Use " + secret,
         "question-security",
         undefined,
         originSessionId,
-      );
+      ));
       expect(resumed.ok).toBe(true);
     } finally {
       restore();
