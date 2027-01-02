@@ -78,8 +78,9 @@ vi.mock("../mxc-posix-shell-launch.js", async () => {
           lifecycle.jobStarted(completion);
           return { child, completion, readiness: Promise.resolve(true) };
         },
+        fromWaiting: false, waits: undefined, holdsHostGit: false,
         checkBackend() {}, retryStop: () => Promise.resolve(true),
-      };
+      } satisfies import("../../__tests__/support/posix-container-launch-bridge.js").MadeUpPosixLaunch;
     }),
   };
 });

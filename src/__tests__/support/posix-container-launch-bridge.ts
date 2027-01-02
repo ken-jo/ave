@@ -9,6 +9,9 @@
 
 const BRIDGED_CONTAINER_LAUNCHER = "/bridged/container-launcher";
 
+/** What a made-up launch has to hold. A `vi.mock` factory is not checked against the module it replaces. */
+export type MadeUpPosixLaunch = Omit<Awaited<ReturnType<typeof import("../../tools/mxc-posix-shell-launch.js").prepareMxcPosixShellLaunch>>, "start"> & { start: unknown };
+
 export async function bridgedPosixContainerLaunch() {
   const childProcess = await import("node:child_process");
   return {
@@ -18,7 +21,9 @@ export async function bridgedPosixContainerLaunch() {
     ) {
       lifecycle.signal.throwIfAborted();
       return {
-        carvedReadLimitedAt: undefined, proxyPort: 1, unheldRules: [], narrowedWriteRoots: [],
+        carvedReadLimitedAt: undefined, proxyPort: 1, unheldRules: [], heldFolders: [], narrowedWriteRoots: [],
+        fromWaiting: false, waits: undefined, holdsHostGit: false, spendsPermitAtGrant: false,
+        checkBackend() {}, retryStop: () => Promise.resolve(true),
         start() {
           const child = childProcess.spawn(BRIDGED_CONTAINER_LAUNCHER, ["--config", "request.json"], { cwd: input.cwd, env: { ...input.env } });
           // As the real supervisor: a child error is a refused start, decided when the child closes.
@@ -39,7 +44,7 @@ export async function bridgedPosixContainerLaunch() {
           lifecycle.jobStarted(completion);
           return { child, completion };
         },
-      };
+      } satisfies MadeUpPosixLaunch;
     },
   };
 }
