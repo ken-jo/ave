@@ -144,7 +144,8 @@ describe("settings file held by another program at the start", () => {
     // Replaced between the question and the load.
     writeFileSync(reads.path, content);
     Object.assign(reads, { code: "ENOENT", failures: 1 });
-    await expect(settings.readAgain(() => false)).rejects.toThrow();
+    // Windows reports the missing file, the other systems "not read yet"; neither loads it.
+    expect(await settings.readAgain(() => false).catch(() => false)).toBe(false);
     await expect(settings.patch({ features: { onboardingCompleted: true } })).rejects.toThrow();
     expect(await settings.readAgain(() => false)).toBe(true);
     expect(settings.get("features")?.suggestedRepliesEnabled).toBe(false);
