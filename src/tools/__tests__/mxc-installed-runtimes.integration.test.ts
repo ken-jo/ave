@@ -168,7 +168,7 @@ fs.writeFileSync("answers.json", JSON.stringify({
   });
 });
 
-it.runIf(process.platform === "win32" && process.arch === "x64")("says that a commit, a submodule call and a local fetch need sh", { timeout: 300_000 }, async ({ skip }) => {
+it.runIf(process.platform === "win32" && process.arch === "x64")("says that a commit, a submodule call and a local fetch need sh, and that a saved sign-in is out of reach", { timeout: 300_000 }, async ({ skip }) => {
   await inContainer(skip, async ({ project, run }) => {
     const git = (...args: string[]): void => {
       const { status, stderr } = spawnSync("git", args, { cwd: project, encoding: "utf8", windowsHide: true });
@@ -188,5 +188,10 @@ it.runIf(process.platform === "win32" && process.arch === "x64")("says that a co
       expect(result, command).toMatchObject({ isError: true });
       expect(result.output, command).toContain(`${t(cause)} ${t("sandboxPolicy.gitShNobodyThere")}`);
     }
+    // The empty name drops the helpers of this computer, so only the made-up one is asked.
+    git("config", "--add", "credential.helper", "");
+    git("config", "--add", "credential.helper", "madeup");
+    const fill = await run('"protocol=https`nhost=example.test`n" | git credential fill');
+    expect(fill.output).toContain(`${t("sandboxPolicy.gitNeedsSavedSignIn")} ${t("sandboxPolicy.gitSignInUnavailable")}`);
   });
 });

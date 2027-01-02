@@ -15,12 +15,12 @@ import { ConversationShellRouteChangedError } from "../permissions/host-shell-ex
 import { inspectPowerShellPermissionPaths, mayDiscardToPowerShellNull, POWERSHELL_PROVIDER_VARIABLE_REASON, powerShellProviderVariable, powerShellReadFromText, refusedPowerShellProgram } from "../permissions/rules/powershell-exfiltration.js";
 import { redactTerminalOutput, redactTerminalText } from "../observation/terminal-adapter.js";
 import { TERMINAL_OBSERVATION_LIMITS } from "../shared/agent-observation.js";
-import { gitChildTrace, gitShNotStarted } from "../sandbox/git-sh-not-started.js";
+import { gitChildTrace, gitShNotStarted, gitWithoutShText } from "../sandbox/git-sh-not-started.js";
 import { installedRuntimeNotStartedNote, resolveShellPathRuntimes, type ShellPathRuntimes } from "../sandbox/contained-path-runtime.js";
 import type { CommandNotRunReason, CommandRoute } from "../shared/agent-observation.js";
 import { currentAgentObservationIdentity, requireObservedCommandRoute } from "./agent-observation-context.js";
 import { raceWithAbort } from "../shared/abortable-deadline.js";
-import { refreshRemoteControllerBoundToSession, isRemoteControllerBoundToSession } from "../shared/chat-origin.js";
+import { isRemoteConnection, refreshRemoteControllerBoundToSession, isRemoteControllerBoundToSession } from "../shared/chat-origin.js";
 import { attachSandboxBlock, sandboxBlockForResult, issueFilesystemSandboxBlock } from "../shared/sandbox-block.js";
 import { openCommandClock, type ToolApprovalWait } from "./executor-ceiling.js";
 import type {
@@ -6655,8 +6655,11 @@ async function spawnPowerShellInMxc(
             const gitNote = absentGitMarkerNote(formatted, exitCode, deniedWriteRows, path => lstatSync(path, { throwIfNoEntry: false }) !== undefined);
             const runtimeNote = installedRuntimeNotStartedNote(formatted, exitCode, pathRuntimes?.installed ?? []);
             const attended = gate !== undefined && !gate.headless && gate.approvalSurface !== "unavailable" && !startedOnCommandLine(gate.permissionContext?.start);
+            const controller = gate?.permissionContext?.remoteControllerAuthority;
+            // A phone, a bridge and a job from another computer cannot answer the card of a run without isolation.
+            const hostOpen = attended && (controller === undefined || isRemoteConnection(controller)) && getHostShellExecutionPlan("host").mode === "plain";
             const shNote = withoutSh === undefined || exitCode === undefined ? undefined
-              : `${t(withoutSh === "ssh" ? "sandboxPolicy.gitNeedsSsh" : withoutSh === "proven" ? "sandboxPolicy.gitNeedsSh" : "sandboxPolicy.gitProbablyNeedsSh")} ${t(attended ? "sandboxPolicy.gitShThroughBash" : "sandboxPolicy.gitShNobodyThere")}`;
+              : gitWithoutShText(withoutSh, attended, hostOpen).map(key => t(key)).join(" ");
             const text = await annotateWithSandboxViolations(egressToken, formatted, undefined,
               [...policyNotices, ...unansweredNotices, ...[gitNote, runtimeNote, shNote].filter(note => note !== undefined)], exitCode);
             completed = {

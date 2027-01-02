@@ -28,7 +28,8 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameS
 import { homedir, tmpdir } from "node:os";
 import { dirname, join, win32 } from "node:path";
 import { getLocale, setLocale, t } from "../../i18n/index.js";
-import { runWithEffectGateContext } from "../../permissions/effect-enforcement.js";
+import { bindRemoteControllerToSession } from "../../shared/chat-origin.js";
+import { runWithEffectGateContext, type EffectGateContext } from "../../permissions/effect-enforcement.js";
 import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { withTemporaryPolicyHome } from "../../__tests__/support/temporary-policy-home.js";
 import { captureTerminalCommands } from "../../__tests__/support/terminal-observation.js";
@@ -1616,6 +1617,51 @@ describe("builtin shell — Windows MXC containers", () => {
     expect(result.output).toContain(`${t("sandboxPolicy.gitProbablyNeedsSh")} ${t(key)}`);
     expect(JSON.stringify(result)).not.toContain("made-up-secret");
     expect(result.output.includes("Bash")).toBe(!headless);
+  });
+
+  const OWN_COMPUTER = bindRemoteControllerToSession({ kind: "own-computer", actorId: "own-computer:pairing", computer: "laptop", isCurrent: () => true }, "main");
+  const guard = { isCurrent: () => true, refreshCurrent: async () => true };
+  const PAIRED = { kind: "tailnet-controller", actorId: "tailnet:made-up", pairedShareGuard: guard,
+    pairedShare: { pairingId: "pairing", pairingEpoch: 1, shareId: "share", shareEpoch: 1, scope: "scope" } } as const;
+  const PHONE = bindRemoteControllerToSession(PAIRED, "main");
+  const PAIRED_WINDOW = bindRemoteControllerToSession({ ...PAIRED, remoteConnection: true }, "main");
+  const BRIDGE = bindRemoteControllerToSession({ kind: "platform-bridge", actorId: "bridge:made-up", bridgeGuard: guard,
+    bridgeBinding: { bridgeId: "bridge", bridgeEpoch: 1, routeId: "route", routeEpoch: 1, scope: "scope" } }, "main");
+  it.each<[string, Partial<EffectGateContext>, string]>([
+    ["with somebody there", { headless: false }, "sandboxPolicy.gitSignInOnHost"],
+    ["with nobody there", { headless: true }, "sandboxPolicy.gitSignInUnavailable"],
+    ["where no card can be shown", { headless: false, approvalSurface: "unavailable" }, "sandboxPolicy.gitSignInUnavailable"],
+    ["for a turn of the command line", { headless: false, permissionContext: { start: { startedBy: "command-line", answers: "person" } } }, "sandboxPolicy.gitSignInUnavailable"],
+    ["in the window of a paired computer", { headless: false, permissionContext: { remoteControllerAuthority: PAIRED_WINDOW } }, "sandboxPolicy.gitSignInOnHost"],
+    ["for a turn from a phone", { headless: false, permissionContext: { remoteControllerAuthority: PHONE } }, "sandboxPolicy.gitSignInUnavailable"],
+    ["for a turn from a chat bridge", { headless: false, permissionContext: { remoteControllerAuthority: BRIDGE } }, "sandboxPolicy.gitSignInUnavailable"],
+    ["for a job from another computer", { headless: false, permissionContext: { remoteControllerAuthority: OWN_COMPUTER } }, "sandboxPolicy.gitSignInUnavailable"],
+  ])("says in both languages that git cannot use the saved sign-in, and names the run outside the isolation only where it is open: %s", async (_case, gate, key) => {
+    bootMxcShells();
+    childProcessMock.spawn.mockImplementation((_command: string, args: readonly string[]) => {
+      if (args.includes(PARSER_REQUEST)) return fakeChild(PARSED, 0);
+      const env = (mxcLaunchMock.prepare.mock.lastCall?.[0] as PrepareMxcShellLaunchInput | undefined)?.env;
+      writeFileSync(env?.GIT_TRACE2_EVENT ?? "", [
+        { event: "child_start", sid: "one", child_id: 0, child_class: "?", use_shell: true, argv: ["git credential-made-up-secret get"] },
+        { event: "child_exit", sid: "one", child_id: 0, code: 66 },
+        { event: "error", sid: "one", msg: "could not read Username for 'https://made-up-secret.test': terminal prompts disabled", fmt: "could not read %s%s" },
+        { event: "exit", sid: "one", code: 128 },
+      ].map(event => JSON.stringify(event)).join("\n"));
+      return fakeChild("git said this", 128);
+    });
+    const previous = getLocale();
+    try {
+      for (const locale of ["en", "ko"] as const) {
+        setLocale(locale);
+        const result = await runWithEffectGateContext({ toolName: "powershell", sessionId: "main", headless: false, ...gate }, () => executePowerShell(context(`ps-mxc-sign-in-${locale}`)));
+        expect(result.output).toContain(`${t("sandboxPolicy.gitNeedsSavedSignIn")} ${t(key)}`);
+        expect(result.output.includes('executionMode: "host"')).toBe(key === "sandboxPolicy.gitSignInOnHost");
+        expect(result.output).not.toContain("Bash");
+        expect(JSON.stringify(result)).not.toContain("made-up-secret");
+      }
+    } finally {
+      setLocale(previous);
+    }
   });
 
   it("reports a launch that cannot be prepared as unsandboxed and spawns nothing", async () => {
