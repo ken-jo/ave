@@ -205,11 +205,13 @@ The approval cards of the conversation a page shows, its helpers' included,
 are listed there too and answered as in the window (owner decision 2027-01-02).
 There is one gate and one pending card: the page gets a second drawing of it,
 and its answer passes the same saving and the same checks. The choices reach at
-most to the end of the conversation. What switches the isolation off, changes
-the mode or the rules, installs an extension or pairs a device stays at the
-computer; a card of that kind is listed without choices, also when a file
+most to the end of the conversation. A start or a command without isolation is
+answered there as in the window and says so; lasting trust in a Windows program
+is given at the computer. What changes the mode or the rules, installs an
+extension or pairs a device is allowed at the computer only, also when a file
 tool or a command would do it by writing Ave's own folder, `.mcp.json` or
-`.agents`. A page that may only
+`.agents`; the page can refuse it, so that the agent goes on another way. The same
+holds for what an MCP server asks for during a turn. A page that may only
 send messages is given no cards. On a host without a window the person who sent
 the turn is there while their page may answer: the turn asks at each call, and
 an open card closes as refused when that authority ends.
@@ -437,16 +439,15 @@ come down one stream. Both pass a hidden window of the opened computer
 - **Cards and questions.** The window owns those of its conversations, so they show
   on the opening computer only, and an answer is recorded as `paired-computer`. A
   person there gets the same cards, the same choices and the same silence as at the
-  desk (owner decision 2026-12-24). Only what changes rules or isolation stays at the
+  desk (owner decision 2026-12-24). Only what changes rules stays at the
   opened computer (`cardFor` in the gate): a card saves only the rule it offers, and
   none that lets a command run without isolation. What is allowed for the
   conversation without isolation, and for all of the person's own tabs and terminal,
   is held by the connection (`holdersFor` in the permission manager). It serves turns
   sent over it, and turns started at the desk while it lasts, and ends with it. What an
   MCP server asks for during a turn shows there too. A request that belongs to no
-  conversation, such as a change of the permission mode, asks at the opened computer,
-  and so does the start of an extension without isolation. The tile that waits for
-  such a card says so (`waitsAtThisComputer` in `src/permissions/approval-gate.ts`);
+  conversation, such as a change of the permission mode, asks at the opened computer.
+  The tile that waits for such a card says so (`waitsAtThisComputer` in `src/permissions/approval-gate.ts`);
   changes of rules, extensions, pairing and isolation are not among the calls.
 - **Terminals.** The window owns the shells opened in it: the opened computer's own
   windows neither show nor reach them, and its own are not shown there. What the person
