@@ -11,9 +11,13 @@ afterAll(() => { rmSync(home, { recursive: true, force: true }); });
 
 function decide(command: string): { decision: string; reason: string; structure: string } {
   const child = spawnSync(process.env.AVE_TEST_NODE_EXEC_PATH ?? process.execPath, ["--import", "tsx", "--input-type=module", "-e", `
+    import { join } from "node:path";
+    import { configureHostResources } from "./src/main/host-resources.ts";
     import { PermissionManager } from "./src/permissions/permission-manager.ts";
     import { BashAstValidator } from "./src/main/bash-ast-validator.ts";
     const [home, command] = process.argv.slice(-2);
+    // The Windows drive check starts a helper from the resources; the app sets their place at its start.
+    configureHostResources({ resourcePath: join(process.cwd(), "resources"), isPackaged: false });
     const manager = new PermissionManager(home + "/permissions.json");
     manager.setMode("allow");
     manager.setRules([{ pattern: "*", action: "allow" }]);
