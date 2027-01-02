@@ -175,6 +175,7 @@ export function updateStatus(overrides: Partial<UpdateStatusView> = {}): UpdateS
     applyCheckAt: null,
     running: false,
     historyReset: false,
+    historyUnreadable: false,
     waitingSince: null,
     escalated: false,
     autoUpdate: { enabled: true, lockedByPolicy: null, sources: [], packages: [] },

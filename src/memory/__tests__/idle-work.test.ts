@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { requiredFixture } from "../../__tests__/support/required-fixture.js";
@@ -280,4 +280,25 @@ it("leaves every source note byte for byte and starts again from a damaged recor
   expect(readIdleWork(store, {})).toEqual([]);
   await store.idleWork.keep("a");
   expect([...store.idleWork.keptMemoryIds()]).toEqual(["a"]);
+});
+
+it("copies a damaged record aside before the next change, and keeps what it can read", async () => {
+  await store.idleWork.keep("a");
+  const path = join(dir, "memories", "idle-work.json");
+  const damaged = JSON.stringify({ ...JSON.parse(readFileSync(path, "utf-8")), entries: [{ kind: "later" }] });
+  for (const [text, kept] of [["{", ["b"]], [damaged, ["a", "b"]]] as const) {
+    rmSync(`${path}.damaged.bak`, { force: true });
+    writeFileSync(path, text);
+    await store.idleWork.keep("b");
+    expect([...store.idleWork.keptMemoryIds()]).toEqual(kept);
+    expect(readFileSync(`${path}.damaged.bak`, "utf-8")).toBe(text);
+  }
+});
+
+it("writes nothing while the record cannot be read", async () => {
+  const path = join(dir, "memories", "idle-work.json");
+  mkdirSync(path, { recursive: true });
+  await expect(store.idleWork.keep("b")).rejects.toThrow();
+  expect(readdirSync(path)).toEqual([]);
+  expect(existsSync(`${path}.damaged.bak`)).toBe(false);
 });

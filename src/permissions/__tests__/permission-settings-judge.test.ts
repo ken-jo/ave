@@ -46,7 +46,8 @@ describe("judge settings persistence", () => {
     writeFileSync(path, raw);
     const inspected = await inspectReviewerSettings(path);
     expect(inspected.unreadable).toBe(true);
-    expect(inspected).toEqual({ ...readJudgeSettings(path), blockReads: false });
+    // Neither on nor off: the caller keeps what it knew.
+    expect(inspected).toEqual({ ...readJudgeSettings(path), blockReads: undefined });
     expect(readFileSync(path, "utf8")).toBe(raw);
   });
 

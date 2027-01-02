@@ -43,6 +43,19 @@ export async function notifySettingsRead(
   });
 }
 
+export async function notifyPermissionSettingsUnreadable(
+  path: string,
+  ctx: Pick<BootContext, "host" | "notificationService">,
+): Promise<void> {
+  if (!ctx.host.desktop) return;
+  await postNotice(ctx.notificationService, {
+    kind: "system",
+    title: t("homePrivacy.settingsUnreadableTitle"),
+    body: t("homePrivacy.settingsUnreadable", { path }),
+    bypassFocusGate: true,
+  });
+}
+
 export async function notifyHomeBoundaryRepairs(
   privacy: AveHomePrivacy,
   ctx: Pick<BootContext, "host" | "notificationService">,
