@@ -44,6 +44,39 @@ export async function checkSessionPolicies(workspaceRoot: string, decide: (evide
   for (const mode of ["strict", "auto", "allow"] as const) {
     for (const headless of [false, true]) {
       const base = { mode, headless };
+      // These are the actual built-in shell identities. A generic shell alone
+      // cannot exercise native unattended checks or the host read exceptions.
+      for (const name of ["powershell", "bash"] as const) {
+        const tool = { ...command, name };
+        const host = { ...shell, ordinaryHost: true } as const;
+        const isolated = { ...shell, sandboxed: true, ...(headless && { headlessExecution: true as const }) };
+        for (const condition of [{}, { ruleAnalysisAsk: "unresolved text" }, { secretRead: true },
+          { rules: { deny: "denied" } }, { reviewer: { status: "success", level: "medium" } }] as const) {
+          const native = { ...base, tool, ...condition };
+          await compare({ ...native, shell: { ...host, readOnlyProven: true, verifiedHostRead: true } });
+          await compare({ ...native, shell: { ...host, gitWorkOnly: true } });
+          await compare({ ...native, shell: { ...isolated, readOnlyProven: true }, inProjectReadOnly: true });
+          await compare({ ...native, shell: { ...isolated, unproven: true, unresolvedPath: true } });
+          await compare({ ...native, shell: { ...isolated, projectWork: true }, routineTurn: true });
+          await compare({ ...native, shell: { ...isolated, getsOwnAddress: "written" } });
+          if (headless) await compare({ ...native, shell: { ...isolated, unproven: true, transfersByMode: true } });
+        }
+        if (headless) {
+          const unattended: Request["unattended"] = {
+            runKey: "test", stageId: "test", workspaceRoot, isolation: { proven: true },
+            envelope: {
+              tools: [name], writePaths: [], readRoots: [], network: [], commands: ["probe"],
+              mcpReadOnlyTools: [], mcpGenerationTools: [], pluginGenerationTools: [],
+              outputs: [], budget: { rounds: 1, minutes: 1, costUsd: 0 },
+            },
+          };
+          for (const condition of [{}, { reviewer: { status: "success", level: "medium" } },
+            { reviewer: { status: "success", level: "high" } }] as const) {
+            await compare({ ...base, tool, unattended, unattendedCommand: ["probe"], unattendedEffect: "safe",
+              shell: { ...isolated, transfersByMode: true, unproven: true }, ...condition });
+          }
+        }
+      }
       for (const condition of constraints) {
         for (const tool of [read, network, command]) {
           await compare({ ...base, tool, ...(tool === command ? { shell } : {}), ...condition });
