@@ -1,7 +1,6 @@
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { win32 as winPath } from "node:path";
-import { isDeepStrictEqual } from "node:util";
 import { t } from "../i18n/index.js";
 import { createLogger } from "../lib/logger.js";
 import { admitWindowsLookupPaths } from "../permissions/admitted-obligation.js";
@@ -126,18 +125,12 @@ const RUNTIME_SETTINGS = [
   "Lib\\site-packages\\setuptools\\_distutils\\distutils.cfg",
 ];
 
-/** The folder on a fixed drive that a PATH entry names. */
-function pathFolder(entry: string): string | undefined {
-  const folder = /^\s*"?([a-z]:[\\/][^"]*)/iu.exec(entry)?.[1];
-  return folder !== undefined && onFixedDrive(folder) ? folder : undefined;
-}
-
 /** The first real image on PATH. An app execution alias is no install. A folder or a program that leads to a network share is
  * not asked: an offline share would hold up the app. */
 function findInstalled(command: string): string | undefined {
   for (const entry of (process.env.PATH ?? "").split(";")) {
-    const folder = pathFolder(entry);
-    if (folder === undefined) continue;
+    const folder = /^\s*"?([a-z]:[\\/][^"]*)/iu.exec(entry)?.[1];
+    if (folder === undefined || !onFixedDrive(folder)) continue;
     try {
       if (admitLocalRoute(folder).physical === undefined) continue;
       for (const extension of ["com", "exe"]) admitLocalRoute(winPath.join(folder, `${command}.${extension}`));
@@ -148,44 +141,6 @@ function findInstalled(command: string): string | undefined {
     if (found !== null && findWindowsImage(found) === found) return found;
   }
   return undefined;
-}
-
-type InstalledRuntimes = readonly { readonly name: string; readonly image: string }[];
-let keptSearch: { readonly path: string; readonly installed: InstalledRuntimes; readonly state: string } | undefined;
-
-/**
- * Which objects the folders on PATH and the found programs are, and when each last changed: a program put into an earlier
- * folder changes that folder. One batch. Undefined when one of them cannot tell, such as a folder of a file system without
- * change times.
- */
-function searchState(installed: InstalledRuntimes, mode?: "fresh"): string | undefined {
-  const folders = [...new Set((process.env.PATH ?? "").split(";").flatMap(entry => pathFolder(entry) ?? []))];
-  const images = installed.map(({ image }) => image);
-  const entries = admitWindowsLookupPaths([...folders, ...images], "mxc-launch", mode);
-  const rows: unknown[] = [];
-  for (const path of [...folders, ...images]) {
-    const entry = entries.get(path);
-    if (entry === undefined) return undefined;
-    if (entry.kind !== "missing" && (entry.changeTime === null || entry.changeTime === "0")) return undefined;
-    rows.push([path, entry.target, entry.kind, entry.identity, entry.kind === "missing" ? entry.anchor : entry.changeTime]);
-  }
-  return JSON.stringify(rows);
-}
-
-/** The installed programs. The search is kept until PATH, one of its folders or a found program changes. */
-function installedRuntimes(): InstalledRuntimes {
-  const path = process.env.PATH ?? "";
-  if (keptSearch !== undefined && keptSearch.path === path && keptSearch.state === searchState(keptSearch.installed)) return keptSearch.installed;
-  keptSearch = undefined;
-  const search = (): InstalledRuntimes => withSharedLookups(() => SHELL_RUNTIMES.flatMap(name => {
-    const image = findInstalled(name);
-    return image === undefined ? [] : [{ name, image }];
-  }));
-  const installed = search();
-  const state = searchState(installed, "fresh");
-  // Kept only when a second search, after the state was read, finds the same.
-  if (state !== undefined && isDeepStrictEqual(search(), installed)) keptSearch = { path, installed, state };
-  return installed;
 }
 
 /** Bun's own folder, or the one a package manager keeps a Bun release in. */
@@ -247,7 +202,10 @@ export async function resolveShellPathRuntimes(roots: readonly string[]): Promis
   let installed: ShellPathRuntimes["installed"] = [];
   const closed = (subject: string, error: unknown): void => { log.debug("%s stays closed to the isolated shell: %s", subject, errorMessage(error)); };
   try {
-    installed = withWindowsRuntimePathFacts(installedRuntimes);
+    installed = withWindowsRuntimePathFacts(() => withSharedLookups(() => SHELL_RUNTIMES.flatMap(name => {
+      const image = findInstalled(name);
+      return image === undefined ? [] : [{ name, image }];
+    })));
     if (installed.length === 0) return { installed, folders: [] };
     const saved = await savedWriteFolders();
     const local = process.env.LOCALAPPDATA ?? winPath.join(homedir(), "AppData\\Local");
