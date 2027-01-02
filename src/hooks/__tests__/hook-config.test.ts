@@ -40,7 +40,7 @@ describe("parseHookConfig — valid parse", () => {
             hooks: [
               {
                 type: "command",
-                command: "~/.config/ave/hooks/pre_policy.py",
+                command: "~/.ave/hooks/pre_policy.py",
                 timeoutMs: 3000,
               },
             ],
@@ -54,7 +54,7 @@ describe("parseHookConfig — valid parse", () => {
     expect(r.entries[0]).toMatchObject({
       event: "pre",
       matcher: "^mcp__.*$",
-      command: ["~/.config/ave/hooks/pre_policy.py"],
+      command: ["~/.ave/hooks/pre_policy.py"],
       timeoutMs: 3000,
       source: "config",
     });
@@ -193,7 +193,7 @@ describe("parseHookConfig — handler validation", () => {
         PreToolUse: [
           {
             hooks: [
-              { type: "command", command: "python3 ~/.config/ave/hooks/p.py" },
+              { type: "command", command: "python3 ~/.ave/hooks/p.py" },
             ],
           },
         ],
@@ -201,7 +201,7 @@ describe("parseHookConfig — handler validation", () => {
     });
     expect(r.errors).toEqual([]);
     expect(r.entries).toHaveLength(1);
-    expect(r.entries[0].command).toEqual(["python3", "~/.config/ave/hooks/p.py"]);
+    expect(r.entries[0].command).toEqual(["python3", "~/.ave/hooks/p.py"]);
   });
 
   it("rejects an unsupported handler type", () => {

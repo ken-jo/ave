@@ -295,7 +295,8 @@ both `lstat` and `fstat` rather than assuming those aliases.
 
 An opened reparse object is reported, including unfamiliar tags. The walk
 never opens anything below it. Such unopened descendants have `exists:null`;
-a missing component and its descendants have `exists:false`. Unopened and
+a missing component and its descendants have `exists:false`. In a `--pin` row so has
+every name below a file; the other modes refuse such a path. Unopened and
 missing components have null identity/canonical fields and zero attributes
 and tag. Only `exists:true` carries observed metadata. Policy belongs to
 `admitWindowsReparse` in `src/shared/windows-path-facts.ts`.

@@ -6,7 +6,10 @@ import { configureHostResources } from "../../main/host-resources.js";
 import { policyHomeAnchors } from "../../shared/policy-home.js";
 import { admitMxcExtensionFilesystem, initializeOsSandbox, resetOsSandbox } from "../os-sandbox.js";
 import { admitWindowsLookupPaths, consumeObligations } from "../admitted-obligation.js";
-import { inspectMxcProtectedNameLimitation } from "../mxc-ranked-holder-filesystem.js";
+import { closeExtensionFiles, rankExtensionFilesystem } from "../extension-closed-files.js";
+import { MXC_FRAME_MAX_BYTES } from "../mxc-extension-protocol.js";
+import { assertExtensionFoldersOpen, isolatedFileDenies, savedFileDenies } from "../rules/scoped-rule-matcher.js";
+import { assertMxcNoWritableDenyAncestorExposure, inspectMxcProtectedNameLimitation } from "../mxc-ranked-holder-filesystem.js";
 import { mxcConfinementStatePaths } from "../mxc-runtime-root.js";
 import { admitMxcFilesystem, mxcPolicyRows, rankMxcFilesystem, type MxcRankedPath } from "../mxc-windows.js";
 import { MxcProtectedNameLimitationError, MxcWritableDenyAncestorError } from "../mxc-extension-errors.js";
@@ -42,6 +45,88 @@ describe.runIf(process.platform === "win32")("Windows container holder write adm
     } finally {
       vi.unstubAllEnvs();
     }
+  });
+
+  /** What the start gets with these saved rules: the folder it may write, one it may read and its own one. */
+  const started = async (...rules: string[]) => {
+    const readable = join(fixture, "readable"), own = join(fixture, "own");
+    for (const file of [join(target, "deep", "key.txt"), join(target, "deep", "open.txt"), join(readable, "key.txt"), join(own, "key.txt")]) {
+      mkdirSync(dirname(file), { recursive: true });
+      writeFileSync(file, "made-up");
+    }
+    const asked = { allowRead: [readable], allowWrite: [target, own], floorPierces: [] };
+    const denies = isolatedFileDenies(savedFileDenies(fixture, rules.map(pattern => ({ pattern, action: "deny" }))));
+    const { model } = admitMxcExtensionFilesystem(asked, { readRoots: [readable], writeRoots: [target, own], hostStorageRoots: [] });
+    const ranked = rankExtensionFilesystem(model, await closeExtensionFiles({ rules: denies, own: [own] }, asked), from => {
+      let rows: readonly MxcRankedPath[] = [];
+      return { grants: rankMxcFilesystem(from, paths => { rows = paths; }), rows };
+    });
+    const inFixture = (paths: readonly string[]) => paths.filter(path => /(?:key|open)\.txt$|(?:allowed|readable|own)$/u.test(path)).map(path => win32.relative(fixture, path)).sort();
+    return { ranked, denies, readable, denied: inFixture(ranked.grants.denied), readonly: inFixture(ranked.grants.readonly), readwrite: inFixture(ranked.grants.readwrite) };
+  };
+
+  it("starts an extension with only the files closed that the person closed", async () => {
+    const plain = await started();
+    expect(plain.ranked.grants).toBe(plain.ranked.beforeSavedRules.grants);
+    const { ranked, ...given } = await started("Read(allowed/deep/key.txt)", "Edit(allowed/deep/open.txt)", "Read(**/readable/*.txt)", "Read(own/key.txt)");
+    expect(given).toMatchObject({
+      denied: ["allowed\\deep\\key.txt", "readable\\key.txt"], readonly: ["allowed\\deep\\open.txt", "readable"], readwrite: ["allowed", "own"],
+    });
+    expect(ranked.closedBySavedRules.map(path => win32.relative(fixture, path)).sort()).toEqual(["allowed\\deep\\key.txt", "allowed\\deep\\open.txt", "readable\\key.txt"]);
+    // The saved rule lies below a folder that can be written, which only a saved rule may.
+    expect(() => assertMxcNoWritableDenyAncestorExposure(ranked.grants)).toThrow(MxcWritableDenyAncestorError);
+    expect(() => assertMxcNoWritableDenyAncestorExposure(ranked.beforeSavedRules.grants)).not.toThrow();
+  });
+
+  it("keeps two starts of one folder apart for protected places, not for what only a saved rule closes", async () => {
+    const heldApart = ({ ranked }: Awaited<ReturnType<typeof started>>) => ranked.heldApart.map(path => win32.relative(fixture, path));
+    const closed = heldApart(await started("Read(allowed/deep/key.txt)", "Edit(allowed/deep/open.txt)"));
+    expect(closed).toContain("allowed");
+    expect(closed).not.toContain("allowed\\deep\\key.txt");
+    expect(closed).not.toContain("allowed\\deep\\open.txt");
+
+    await initializeOsSandbox({ denyRead: [join(target, "deep", "key.txt")], windows: { externalConfinement: true } });
+    expect(heldApart(await started("Read(allowed/deep/key.txt)"))).toContain("allowed\\deep\\key.txt");
+    // Closing the folder above takes the entry of the protected file away, not its protection.
+    const above = await started("Read(allowed/deep/**)");
+    expect(above.denied).not.toContain("allowed\\deep\\key.txt");
+    expect(heldApart(above)).toContain("allowed\\deep\\key.txt");
+  });
+
+  it("gives a start no entry for a closed file in none of its folders", async () => {
+    mkdirSync(join(fixture, "elsewhere"));
+    writeFileSync(join(fixture, "elsewhere", "key.txt"), "made-up");
+    const { ranked, denied } = await started("Read(elsewhere/key.txt)", "Read(allowed/deep/key.txt)");
+    expect(denied).toEqual(["allowed\\deep\\key.txt"]);
+    expect(ranked.rows.some(({ path }) => path.includes("elsewhere"))).toBe(false);
+  });
+
+  it("refuses for a deny of another source at the place that a saved rule closes too", async () => {
+    await initializeOsSandbox({ denyRead: [join(target, "deep", "key.txt")], windows: { externalConfinement: true } });
+    const { ranked, denied } = await started("Read(allowed/deep/key.txt)");
+    expect(denied).toEqual(["allowed\\deep\\key.txt"]);
+    // What anything else closes too does not count as closed by a saved rule.
+    expect(ranked.closedBySavedRules).toEqual([]);
+    expect(() => assertMxcNoWritableDenyAncestorExposure(ranked.beforeSavedRules.grants)).toThrow(MxcWritableDenyAncestorError);
+  });
+
+  it("takes away a whole folder, or only its changes, and refuses by name when the start needs it", async () => {
+    expect(await started("Read(readable/**)", "Edit(allowed/**)")).toMatchObject({ readonly: ["allowed"], readwrite: ["own"] });
+    const { denies } = await started("Read(readable/**)", "Edit(allowed/**)");
+    expect(() => assertExtensionFoldersOpen(denies, [join(fixture, "readable", "server")])).toThrow("Read(readable/**)");
+    expect(() => assertExtensionFoldersOpen(denies, [target])).not.toThrow();
+    expect(() => assertExtensionFoldersOpen(denies, [], [target])).toThrow("Edit(allowed/**)");
+  });
+
+  it("closes what a pattern finds only as far as the start message has room, and always what a rule names", async () => {
+    const folder = join(target, "x".repeat(120));
+    mkdirSync(folder);
+    for (let index = 0; index < 300; index += 1) writeFileSync(join(folder, `${index}.pem`), "");
+    const { ranked, denied } = await started("Read(**/*.pem)", "Read(allowed/deep/key.txt)");
+    expect(denied).toEqual(["allowed\\deep\\key.txt"]);
+    const closed = ranked.grants.denied.filter(path => path.endsWith(".pem"));
+    expect(closed.length).toBeGreaterThan(50);
+    expect(Buffer.byteLength(JSON.stringify(closed))).toBeLessThanOrEqual(MXC_FRAME_MAX_BYTES / 2);
   });
 
   it("admits an extension output beside bracketed Documents and retains the profile deny", async () => {

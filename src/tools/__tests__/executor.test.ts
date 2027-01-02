@@ -4484,7 +4484,7 @@ describe("ToolExecutor — script hook denial surfaces in audit hookChain (#811 
 
       // Match runtime hook results so source and commandIdentity are exercised through audit mapping.
       const denyingInvocation = {
-        hookPath: "/home/u/.config/ave/hooks/pre-block.sh",
+        hookPath: "/home/u/.ave/hooks/pre-block.sh",
         hookType: "pre" as const,
         decision: "deny" as const,
         reason: "blocked by SIEM policy",
@@ -4535,7 +4535,7 @@ describe("ToolExecutor — script hook denial surfaces in audit hookChain (#811 
       const chain = denyEntry?.hookChain as Array<Record<string, unknown>>;
       expect(chain).toHaveLength(1);
       expect(chain[0]).toMatchObject({
-        hookName: "/home/u/.config/ave/hooks/pre-block.sh",
+        hookName: "/home/u/.ave/hooks/pre-block.sh",
         hookType: "pre",
         event: "pre",
         action: "deny",

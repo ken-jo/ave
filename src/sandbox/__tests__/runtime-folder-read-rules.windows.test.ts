@@ -126,7 +126,7 @@ describe.runIf(process.platform === "win32")("read rules of the person in an ins
   it("does not list the folder again when a launch observes and re-checks its policy", async () => {
     const { folders } = await resolved(["**/*.pem"]);
     const list = vi.spyOn(localFs, "opendir");
-    const { observation, seal } = observeMxcShellFilesystem({
+    const { observation, seal } = observeMxcShellFilesystem({ closedFiles: undefined,
       cwd: project, sandboxHome: join(root, "user"), matchedFolders: folders.flatMap(({ matched }) => matched ?? []),
       filesystem: { allowWrite: [project], allowRead: folders.map(({ folder }) => folder), denyRead: [], denyWrite: [] },
     }, () => {}, undefined);
