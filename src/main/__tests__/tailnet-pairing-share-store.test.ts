@@ -224,6 +224,7 @@ describe("TailnetPairingShareStore", () => {
     const { store, directory } = await makeStore(now);
     const pairingId = await activePairing(store);
     const share = await store.createShare(shareInput(pairingId, "control"));
+    if (!share) throw new Error("setup failed");
     const file = join(directory, "pairing-share.json");
     const saved = readFileSync(file, "utf8");
     rmSync(file);
@@ -231,17 +232,17 @@ describe("TailnetPairingShareStore", () => {
     let changes = 0;
     store.subscribe(() => { changes += 1; });
 
-    await expect(what === "share" ? store.revokeShare(share!.pairing.shareId) : store.revokePairing(pairingId))
+    await expect(what === "share" ? store.revokeShare(share.pairing.shareId) : store.revokePairing(pairingId))
       .rejects.toThrow("tailnet-pairing-share-store-invalid");
     expect(changes).toBe(1);
-    expect(store.isAuthorityCurrent(share!, CONVERSATION, "control")).toBe(false);
+    expect(store.isAuthorityCurrent(share, CONVERSATION, "control")).toBe(false);
     expect(store.currentPairing(ACTOR) === null).toBe(what === "pairing");
 
     rmSync(file, { recursive: true });
     writeFileSync(file, saved);
     await store.saveEndings();
     const { store: reopened } = await makeStore(now, directory);
-    expect(reopened.isAuthorityCurrent(share!, CONVERSATION, "control")).toBe(false);
+    expect(reopened.isAuthorityCurrent(share, CONVERSATION, "control")).toBe(false);
     expect(reopened.currentPairing(ACTOR) === null).toBe(what === "pairing");
   });
 
