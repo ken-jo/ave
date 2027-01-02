@@ -336,7 +336,7 @@ describe("TailnetAccessContent", () => {
     fireEvent.click(screen.getByTestId("tailnet-access-create-share"));
 
     expect(await screen.findByTestId("tailnet-access-control-confirm")).toHaveTextContent(
-      "Allow your own paired account to send messages to the current conversation? Tool use follows the same permission rules and mode as local use.",
+      "Allow your own paired account to send messages to the current conversation and answer its approval cards? Tool use follows the same permission rules and mode as local use.",
     );
     expect(createCurrentConversationShare).not.toHaveBeenCalled();
 

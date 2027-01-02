@@ -175,8 +175,10 @@ POST /tailnet/v3/web/attachments
 The tailnet root is the same document: the `*.ts.net` name is the whole address
 a person is handed, so it must not answer with a 404 they cannot interpret.
 
-Work reviews appear in `snapshot.workReviews` for a current paired controller
-with the work-decision capability. The review carries the desktop projection
+Work reviews and approval cards appear in the snapshot for a current paired
+share with control while this computer accepts remote commands. With `tailnet-identity`, which the guided setup writes, that
+share is enough; with `app-capability` the grant must also carry the
+`work-decision` role. The review carries the desktop projection
 and the binding for the decision POST. The client sends the snapshot scope and
 a submission UUID with that binding. The host rechecks the binding and the
 controller's authority before committing. Template confirmation, Create and run,
@@ -1088,7 +1090,7 @@ These paragraphs came from the [permission decision tree](permission-decision-tr
 
 **Remote intake and paste parity (owner decision 2026-11-02):** remote input cannot turn a staged, app-message or plugin envelope into raw user intent. The same origin/envelope mismatch is rejected before a turn, request anchor, native quote or terminal eligibility is created. Explicit attachments and recognized pasted-text wrappers retain file-content taint. The paired browser transport supplies image attachments; the provider bridge accepts text only. Neither carries a distinct pasted-text flag, so unmarked remote text is treated like typed text, without a size-based paste heuristic.
 
-**Remote work approvals (owner decision 2026-11-16):** every work approval can be decided remotely: plan approvals, stage gates, join-conflict gates, template confirmation, `Create and run`, schedule attachment and requested-output approval. Remote decisions are accepted only through the existing [Tailnet surface](#tailnet-only-remote-sharing-model-and-controller-follow-up). That means Tailscale Serve ingress to the loopback-only `TailnetSurfaceServer`, a current owner-identity match from the Serve identity headers, a paired, bound session, and the controller role. LAN, Funnel, public links and any other ingress are refused, fail-closed. A remote decision binds to exactly the same object hash as a local one and is audited with origin `tailnet-surface`. The identity shown is the Serve login; Serve supplies no device name. Without the Tailnet configured, work approvals stay local-desktop only. The controller needs the work-decision capability of the Tailnet contract.
+**Remote work approvals (owner decision 2026-11-16):** every work approval can be decided remotely: plan approvals, stage gates, join-conflict gates, template confirmation, `Create and run`, schedule attachment and requested-output approval. Remote decisions are accepted only through the existing [Tailnet surface](#tailnet-only-remote-sharing-model-and-controller-follow-up). That means Tailscale Serve ingress to the loopback-only `TailnetSurfaceServer`, a current owner-identity match from the Serve identity headers, a paired, bound session, and the controller role. LAN, Funnel, public links and any other ingress are refused, fail-closed. A remote decision binds to exactly the same object hash as a local one and is audited with origin `tailnet-surface`. The identity shown is the Serve login; Serve supplies no device name. Without the Tailnet configured, work approvals stay local-desktop only. With `tailnet-identity` the control share of the owner's own account is enough to see and answer the cards, allow and refuse (owner decision 2027-01-02, asked whether a phone paired by the setup guide may answer approval cards without a separate permission: “ㅇㅇ설정안내대로구현해”). A person who chose `app-capability` keeps its requirement: the grant must carry `controller` and `work-decision`.
 
 ## Verification
 
