@@ -285,6 +285,26 @@ newline state. An ambiguous write must never be replayed. The host still
 constructs interrupted messages for display and manages indexes, history
 and independent profiles.
 
+### Local API and queued input
+
+In the Windows profile trial the host binds the HTTP listener and writes
+discovery. The confirmed Rust profile owns one bearer digest. Open, check
+and close require the current connection. A new profile starts with no
+registration. The host sends only a digest of a well-formed credential over
+the private channel. There is no local authentication fallback. Public
+agent cards retain their existing discovery rules.
+
+Owner loss closes live connections, including event streams, and cancels
+pending local approvals. A replacement can publish a new port and key only
+after confirming the retained profile reader. Shutdown cancels recovery.
+Clients must read discovery again. Neither an interrupted request nor an
+old approval transfers to the new connection. This does not move HTTP
+parsing, remote access or the conversation loop into the service.
+
+A waiting message stays in its queue until the owner admits the input.
+Progress before admission cannot consume the row. Owner loss pauses the
+queue for the user to resume explicitly.
+
 ### Policy decisions
 
 For initial and post-review decisions including unattended calls, the service receives
