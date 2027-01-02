@@ -23,6 +23,7 @@ import { resolveE2eExecutable } from "./background-electron.js";
 import { reportElectronQuit } from "./electron-quit-report.js";
 import { sendRendererEvent, withPageWindow } from "./renderer-events.js";
 import { excludeExitingTestIds } from "./live-locator.js";
+import { e2eSettingsFile } from "./settings-file.js";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 
@@ -337,7 +338,7 @@ export async function launchSeededElectron(opts: {
   let app: ElectronApplication | undefined;
   try {
     writeFileSync(
-      resolve(userDataDir, "ave-settings.json"),
+      e2eSettingsFile(aveHome),
       `${JSON.stringify(withIdleMemoryNoticeSeen(opts.settings ?? buildLlmSettings()), null, 2)}\n`,
       "utf-8",
     );

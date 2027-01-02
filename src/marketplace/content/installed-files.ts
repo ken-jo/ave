@@ -153,10 +153,10 @@ export async function readVerifiedInstalledFiles(
   expectedDigest: string,
   executablePaths?: readonly string[],
   concurrency?: number,
-  known?: ReadonlySet<string>,
+  known?: readonly string[],
 ): Promise<ContentFile[]> {
   await assertInstalledDirectory(dir);
-  const { files, directories } = await scanInstalledTree(dir, concurrency, known);
+  const { files, directories } = await scanInstalledTree(dir, concurrency, known && new Set(known));
   const executable = executablePaths && new Set(executablePaths);
   for (const file of files) {
     if (process.platform === "win32") file.executable = executable?.has(file.path) ?? false;

@@ -229,6 +229,34 @@ describe("bundled hook runner", () => {
     expect(spawnManaged).not.toHaveBeenCalled();
   });
 
+  it.each(["while the sandbox is prepared", "after the sandbox is prepared"])("names the changed file instead of the sandbox when a hook changes %s", async (when) => {
+    const options = admitLinuxHolder();
+    const holder = hookHolder({ action: "allow", reason: "should not run" });
+    let current = true;
+    spawnHolder.mockImplementationOnce(async (input) => {
+      current = false;
+      if (when.startsWith("while")) input.assertStillValid?.();
+      return holder;
+    });
+    const { confinement: _confinement, ...userHook } = runnable();
+    expect(await runOneHookScript({ ...userHook, validateTrust: () => current, changedText: () => "check.cjs changed" }, payload, options))
+      .toMatchObject({ decision: "deny", reason: "check.cjs changed", failure: "trust-changed" });
+    expect(spawnManaged).not.toHaveBeenCalled();
+  });
+
+  it("refuses a hook whose check throws", async () => {
+    const options = admitLinuxHolder();
+    const holder = hookHolder({ action: "allow", reason: "should not run" });
+    spawnHolder.mockImplementationOnce(async (input) => {
+      input.assertStillValid?.();
+      return holder;
+    });
+    const { confinement: _confinement, ...userHook } = runnable();
+    expect(await runOneHookScript({ ...userHook, validateTrust: () => { throw new Error("the package is gone"); } }, payload, options))
+      .toMatchObject({ decision: "deny", reason: expect.stringContaining("the package is gone") });
+    expect(spawnManaged).not.toHaveBeenCalled();
+  });
+
   it("uses the ordinary route for a user hook with only worker confinement", async () => {
     writeFileSync(script, "process.stdout.write(JSON.stringify({action:'allow',reason:'ordinary user hook'}))");
     sandboxActive = true;

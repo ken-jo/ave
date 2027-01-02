@@ -13,6 +13,7 @@ import {
 import { TEST_IDS } from "../../../src/shared/test-ids.js";
 import { writePermissionSettingsFixture } from "../../../src/__tests__/support/permission-settings-fixture.js";
 import { waitForApprovalArming } from "./approval-keyboard.js";
+import { e2eSettingsFile } from "./settings-file.js";
 
 // One host terminal in a workspace pane, with its own pane chat, driven as a person drives it: real keys into a real shell, a real window
 // that is resized, and one approved agent command. The loopback endpoint only supplies the model's tool request and records what the model
@@ -140,7 +141,7 @@ if (process.platform !== "win32") test("a host terminal keeps its output, focus,
     (settings.llm as { vendors: Record<string, { baseUrl?: string }> }).vendors["openai-compatible"].baseUrl =
       `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`;
     const terminal = { kind: "terminal", tabId, ordinal: 1, cwd: workspace, url: null, projectRoot: realpathSync(workspace) };
-    writeFileSync(join(userData, "ave-settings.json"), JSON.stringify({
+    writeFileSync(e2eSettingsFile(featureHome), JSON.stringify({
       ...settings,
       appearance: buildE2eBaseSettings(true, "en").appearance,
       system: { mainLayout: {

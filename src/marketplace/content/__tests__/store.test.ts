@@ -39,6 +39,12 @@ import { SourceSyncer } from "../../sources/sync.js";
 import type { ParsedContent } from "../kinds.js";
 import { ContentLedger, contentLedgerOrigins, type LedgerEntry } from "../ledger.js";
 import { ContentStore, stageContentPackage, stageLocalAgentPlugin, type ContentActivation } from "../store.js";
+import { InstalledContentService } from "../service.js";
+import { AgentPluginHookRuntime } from "../agent-plugin-hook-runtime.js";
+import { ScriptHookManager } from "../../../hooks/script-hook-manager.js";
+import { PluginHookTrustStore } from "../../../hooks/plugin-hook-projection.js";
+import { wirePackageGenerations } from "../../../__tests__/support/package-generations.js";
+import { t } from "../../../i18n/index.js";
 import { deriveAgentPluginComponents } from "../agent-plugin-components.js";
 import { cleanupTmpDir, makeTreeWritableSync } from "../../../__tests__/support/tmp-dir-teardown.js";
 import { nodeFolders } from "../../__tests__/fixtures/folder-fs.js";
@@ -759,6 +765,59 @@ describe("content package store", () => {
       makeTreeWritableSync(dir);
       writeFileSync(join(dir, "server", "hook.sh"), "exit 1");
       await expect(store.approveComponents("review-plugin", installId, [consent])).rejects.toMatchObject({ code: "PLAN_EXPIRED" });
+    });
+
+    it("applies a package after a restart without a file that was added to its folder, and not with an edited one", async () => {
+      const { entry, consent } = await publish(await openStore(), "1.0.0", "rule one", "hook");
+      const dir = join(root, "packages", ...(entry.origin.payloadDir ?? "").split("/"));
+      makeTreeWritableSync(dir);
+      writeFileSync(join(dir, "server", "extra.txt"), "added");
+      const { loaded: [item], broken } = await (await openStore()).load();
+      expect(broken).toEqual([]);
+      assert(item?.content.kind === "agent-plugin");
+      expect(item.content.files.some(({ path }) => path === "server/extra.txt")).toBe(false);
+      // An isolated start of its hooks still finds the file.
+      const manager = new ScriptHookManager();
+      const hooks = new AgentPluginHookRuntime(manager, wirePackageGenerations(manager), { trust: new PluginHookTrustStore(), dataDirForPackage: async () => root });
+      await hooks.activate({ name: entry.name, version: entry.version, generationId: entry.origin.contentSha256, dir, content: item.content }, [consent]);
+      expect(manager.hooksOfType("pre")[0]?.unreviewedFile?.()).toContain("extra.txt");
+      makeTreeWritableSync(dir);
+      writeFileSync(join(dir, "server", "hook.sh"), "exit 1");
+      const service = new InstalledContentService(await openStore(), "token");
+      expect((await service.reload()).broken).toMatchObject([{ kind: "agent-plugin", name: "review-plugin", unverified: true }]);
+      // What the refusal tells the person to do works after the restart too.
+      const store = await openStore();
+      await store.uninstall("agent-plugin", "review-plugin", EMPTY_MARKETPLACE_POLICY);
+      expect(store.list()).toEqual([]);
+      await publish(store, "1.0.0", "rule one", "hook");
+      expect(await store.load()).toMatchObject({ loaded: [{ entry: { name: "review-plugin" } }], broken: [] });
+    });
+
+    it("refuses a hook whose installed file was edited, and starts it again after the extension was uninstalled and installed", async () => {
+      const manager = new ScriptHookManager();
+      const hooks = new AgentPluginHookRuntime(manager, wirePackageGenerations(manager), { trust: new PluginHookTrustStore(), dataDirForPackage: async () => root });
+      const store = await ContentStore.open({ root: join(root, "packages"), now: () => new Date(AT), activation: { ...activation,
+        async activate(content, entry, _previous, _adopt, dir = "", consents = [], select) {
+          assert(content.kind === "agent-plugin");
+          const item = { name: entry.name, version: entry.version, generationId: entry.origin.contentSha256, dir, content };
+          return hooks.activate(item, consents.flatMap((consent) => "kind" in consent && consent.kind === "hook" ? [consent] : []), select ?? undefined);
+        },
+        async deactivate(entry, _content, _dir, select) { return hooks.deactivate(entry.name, select ?? undefined); },
+      } });
+      const { staged, consent } = await publish(store, "1.0.0", "rule one", "hook");
+      const componentConsents = [consent];
+      const approved = async () => (await hooks.approvals("review-plugin")).map((hook) => hook.approved);
+      const { entry } = await store.install(staged, { componentConsents });
+      expect(await approved()).toEqual([true]);
+      makeTreeWritableSync(store.packageDir(entry));
+      writeFileSync(join(store.packageDir(entry), "skills", "helper", "assets", "rules.txt"), "edited");
+      expect(await approved()).toEqual([false]);
+      expect(manager.hooksOfType("pre")[0]?.changedText?.()).toBe(t("be_hooks.extensionFileChanged", { name: "review-plugin", file: "skills/helper/assets/rules.txt" }));
+      await store.uninstall("agent-plugin", "review-plugin", EMPTY_MARKETPLACE_POLICY);
+      expect(await approved()).toEqual([]);
+      await store.install(staged, { componentConsents });
+      expect(await approved()).toEqual([true]);
+      expect(manager.hooksOfType("pre")[0]?.validateTrust?.()).toBe(true);
     });
 
     it.skipIf(process.platform === "win32")("makes the folders of an installed extension read-only, again at each load, and removes them at an update and at uninstall", async () => {

@@ -58,6 +58,7 @@ import { configureNativeWindowCoordinator } from "./main/native-window-coordinat
 import { completeCharacterSet, completeProgramSearchPath } from "./main/program-search-path.js";
 import { readStartupLaunchState } from "./main/startup-launch.js";
 import { HIDDEN_LAUNCH_ARG } from "./shared/startup-launch-args.js";
+import { whenSettingsRead } from "./data/settings-read-state.js";
 import { reconcileOsIntegrationOnBoot } from "./main/reconcile-os-integration.js";
 import { installNativeEditContextMenu } from "./main/native-edit-context-menu.js";
 import { handleAveUri, aveDevLog } from "./main/ave-deep-link.js";
@@ -210,7 +211,7 @@ async function main() {
       // The settings file is read synchronously here because injection has to
       // happen before the first outbound request, which is well before
       // `bootstrap()` constructs SettingsService.
-      () => ensureCorporateCaInjected(readPersistedCorpCaConfigSync(app.getPath("userData"))),
+      () => ensureCorporateCaInjected(readPersistedCorpCaConfigSync()),
       () => updateSplashStatus("be_main.splashLoadingSettings"),
     );
   };
@@ -591,8 +592,8 @@ async function main() {
   // notifyStartupLaunchFailureIfNeeded. Wiring extracted to
   // reconcileOsIntegrationOnBoot so the conflict-notification path is unit-
   // testable without a full main() startup.
-  const initialSettings = services.settingsService.getAll();
-  reconcileOsIntegrationOnBoot(initialSettings);
+  // Held while the settings cannot be read: defaults would take the saved start at login out of the system.
+  whenSettingsRead(() => reconcileOsIntegrationOnBoot(services.settingsService.getAll()));
 
   // 실 UI 로드 — 이 시점부터 렌더러의 IPC 호출이 항상 handler와 매칭됨
   const mainWindow = getMainWindow();
@@ -769,7 +770,7 @@ if (!gotSingleInstanceLock) {
             const systemLocale = app.getLocale();
             await showConfigurationBootError(error, systemLocale);
             const { showProviderSettingsStartupError } = await import("./main/provider-settings-startup-error.js");
-            await showProviderSettingsStartupError(error, app.getPath("userData"), systemLocale);
+            await showProviderSettingsStartupError(error, systemLocale);
           }
         } catch (displayError) {
           log.error({ err: bootstrapErrorForLog(displayError) }, "startup error display failed");

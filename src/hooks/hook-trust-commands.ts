@@ -230,8 +230,8 @@ function refreshManagerRegistry(trusted: DiscoveredHook[], opts: HookTrustComman
   const configHash = trusted.find((hook) => hook.fileName === HOOKS_CONFIG_FILENAME)?.sha256 ?? "";
   const unreviewedFile = unreviewedHookFile(hooksDir(opts), [...trusted.map((hook) => hook.path), ...configEntries.flatMap((entry) => entry.fileDependencies ?? [])]);
   opts.manager.setTrustedSourceRegistry(opts.sourceId ?? "user",
-    shHooks.map((hook) => ({ ...hook, hookSource: opts.hookSource ?? "user", unreviewedFile, validateTrust: validator(hook.fileName, hook.sha256) })),
-    configEntries.map((entry) => ({ ...entry, hookSource: opts.hookSource ?? "user", unreviewedFile, validateTrust: validator(HOOKS_CONFIG_FILENAME, configHash) })));
+    shHooks.map((hook) => ({ ...hook, hookSource: opts.hookSource ?? "user", unreviewedFile, ...validator(hook.fileName, hook.sha256) })),
+    configEntries.map((entry) => ({ ...entry, hookSource: opts.hookSource ?? "user", unreviewedFile, ...validator(HOOKS_CONFIG_FILENAME, configHash) })));
   opts.manager.setMatcherGuards(collectHookMatcherDiagnostics(hooksDir(opts), disabledDir(opts)).guards);
 }
 

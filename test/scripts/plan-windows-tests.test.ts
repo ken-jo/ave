@@ -269,6 +269,15 @@ const slowest = 3_000 + Math.max(...changed.map(file => duration(file)));
     expect(first.weightMs).toBe(10_001_000 + (first.files.length - 1) * 2000);
   });
 
+  it("assigns consecutive matrix IDs after balancing, with the longest estimated shards first", () => {
+    const files = defaultSuites.slice(0, WINDOWS_TEST_SHARDS.length * 2 + 1);
+    const { shards } = planWindowsTests(files, file => files.indexOf(file) === 0 ? 11000 : 10000);
+    expect(shards.map(shard => shard.id)).toEqual(WINDOWS_TEST_SHARDS);
+    expect(shards.map(shard => shard.elapsedMs)).toEqual(shards.map(shard => shard.elapsedMs).sort((a, b) => b - a));
+    expect(shards[0].files).toHaveLength(3);
+    expect(shards.flatMap(shard => shard.files).sort()).toEqual([...files].sort());
+  });
+
   it("weighs concurrent regular workers separately", () => {
     const shardCount = WINDOWS_TEST_SHARDS.length;
     const files = defaultSuites.slice(0, shardCount * 2);
@@ -361,6 +370,7 @@ describe("Windows plan check against the checkout", () => {
       if (first) first.files = [];
     }, "non-empty shards"],
     ["a dropped shard", (plan: ReturnType<typeof clone>) => { plan.shards.pop(); }, "non-empty shards"],
+    ["duplicate shard IDs", (plan: ReturnType<typeof clone>) => { plan.shards.copyWithin(1, 0, 1); }, "non-empty shards"],
     ["reordered shard IDs", (plan: ReturnType<typeof clone>) => { plan.shards.reverse(); }, "non-empty shards"],
   ])("rejects %s", (_name, mutate, message) => {
     const plan = clone();

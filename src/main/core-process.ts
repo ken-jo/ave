@@ -12,6 +12,8 @@ import { killChild } from "../shared/process-signal.js";
 
 type Launch = (file: string, args: string[], options: SpawnOptions) => ChildProcess;
 const CONTROL_ONLY_SHUTDOWN_MS = 1_000;
+// windows_session::relay exits before forwarding credentials or accepting work.
+const RELAY_JOIN_TIMEOUT = 75;
 type State = "new" | "starting" | "ready" | "lost" | "paused" | "failed" | "stopping" | "stopped";
 
 interface Instance {
@@ -59,17 +61,17 @@ export class CoreProcess {
 
   async start(): Promise<void> {
     if (this.#state !== "new") throw new Error("Core process already started");
-    await this.#startEpoch();
+    await this.#startEpoch("initial");
   }
 
   // A fresh input may fund one replacement, never another automatic retry budget.
   async restartForInput(): Promise<void> {
     if (this.#state !== "paused" || this.#active || this.#shutdown) throw new Error("Core is not paused");
-    await this.#startEpoch();
+    await this.#startEpoch("input");
     this.onReplaced?.();
   }
 
-  async #startEpoch(): Promise<void> {
+  async #startEpoch(trigger: "initial" | "replacement" | "input"): Promise<void> {
     this.#state = "starting";
     const epoch = ++this.#epoch;
     try {
@@ -158,13 +160,16 @@ export class CoreProcess {
         }
         this.#restarts.push(now);
         // Failure to authenticate a replacement is terminal. Never retry the failed request.
-        void this.#startEpoch().then(this.onReplaced).catch(() => { /* #startEpoch records the terminal state. */ });
+        void this.#startEpoch("replacement").then(this.onReplaced).catch(() => { /* #startEpoch records the failure. */ });
       });
     } catch (error) {
       this.#active?.session.close();
-      await this.#active?.closed;
+      const code = await this.#active?.closed;
       this.#active = undefined;
-      if (!this.#shutdown) this.#state = "failed";
+      // Only the next local input can retry. A second failed join is terminal.
+      const mayResume = trigger === "replacement" && this.shared && this.sessionControl && this.#canResumeProfile
+        && code === RELAY_JOIN_TIMEOUT && error instanceof CoreProtocolError && error.code === "peer-lost";
+      if (!this.#shutdown) this.#state = mayResume ? "paused" : "failed";
       this.#record(this.#shutdown ? "start-cancelled" : epoch === 1 ? "start-failed" : "restart-failed");
       throw error;
     }

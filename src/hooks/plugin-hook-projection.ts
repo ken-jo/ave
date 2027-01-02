@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { lstatSync, readFileSync, readdirSync, realpathSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { t } from "../i18n/index.js";
 import { sha256Hex } from "../lib/hex-digest-equal.js";
 import { withLocalityDecision } from "../shared/local-path-io.js";
 import { hookRunLine } from "../shared/git-marketplace.js";
@@ -111,21 +112,19 @@ export class PluginHookTrustStore implements ProjectionTrust<PreparedPluginHookP
     else await this.revoke(projection);
   }
 
+  /** An approval covers the approved bytes. It counts for nothing while they differ or cannot be read, and counts again once they are back. */
   private definitionCurrent(projection: PreparedPluginHookProjection): boolean {
-    let current = false;
     try {
-      current = projection.entries.every((entry) => entry.validateTrust === undefined || entry.validateTrust() === true);
+      return projection.entries.every((entry) => entry.validateTrust === undefined || entry.validateTrust() === true);
     } catch {
-      // A failed revalidation never preserves a recorded approval.
+      return false;
     }
-    if (!current && !projection.owner.localExecution) this.store.revokeInvalidDefinition(projection.owner);
-    return current;
   }
 }
 
 export interface ApprovedFolderCheck {
-  /** Whether every approved file is there as it was approved: none edited, removed or swapped for a link. */
-  holds(): boolean;
+  /** The first approved file that is not there as it was approved: edited, removed, unreadable or swapped for a link. */
+  changed(): string | undefined;
   /** Something in the folder that is no part of what was approved. Nothing makes it a part. */
   added(): string | undefined;
 }
@@ -145,26 +144,53 @@ export function createApprovedFolderCheck(root: string, files: readonly { path: 
     }
     return undefined;
   };
-  const holds = () => withLocalityDecision(() => {
-    let found = 0;
-    const visit = (folder: string, prefix: string): boolean => readdirSync(folder, { withFileTypes: true }).every((entry) => {
-      const file = join(folder, entry.name);
-      const path = prefix + entry.name;
-      if (entry.isDirectory() && folders.has(path)) return visit(file, `${path}/`);
-      const digest = approved.get(path);
-      if (digest === undefined) return true;
-      if (!entry.isFile()) return false;
-      found += 1;
+  const isApproved = (path: string, file: string, digest: string): boolean => {
+    try {
       const { dev, ino, size, mtimeNs, ctimeNs } = lstatSync(file, { bigint: true });
       const record = [dev, ino, size, mtimeNs, ctimeNs].join(":");
       if (proven.get(path) === record) return true;
       if (sha256Hex(readFileSync(file)) !== digest) return false;
       proven.set(path, record);
       return true;
-    });
-    return lstatSync(root).isDirectory() && visit(root, "") && found === approved.size;
+    } catch {
+      return false;
+    }
+  };
+  const find = () => withLocalityDecision(() => {
+    const missing = new Set(approved.keys());
+    const visit = (folder: string, prefix: string): string | undefined => {
+      for (const entry of readdirSync(folder, { withFileTypes: true })) {
+        const file = join(folder, entry.name);
+        const path = prefix + entry.name;
+        if (entry.isDirectory() && folders.has(path)) {
+          const inside = visit(file, `${path}/`);
+          if (inside !== undefined) return inside;
+          continue;
+        }
+        const digest = approved.get(path);
+        if (digest === undefined) continue;
+        if (!entry.isFile() || !isApproved(path, file, digest)) return path;
+        missing.delete(path);
+      }
+      return undefined;
+    };
+    return (lstatSync(root).isDirectory() ? visit(root, "") : undefined) ?? [...missing][0];
   });
-  return { holds, added: () => withLocalityDecision(() => firstAdded(root, "")) };
+  const changed = () => {
+    try {
+      return find();
+    } catch {
+      return [...approved.keys()][0] ?? ".";
+    }
+  };
+  return { changed, added: () => withLocalityDecision(() => firstAdded(root, "")) };
+}
+
+/** Why an approved hook does not start. Undefined when nothing it was approved with has changed. */
+export function changedExtensionText(name: string, folder: ApprovedFolderCheck, command: readonly string[], configDir: string, approvedHash: string): string | undefined {
+  // With the folder as approved, what changed is the program outside it.
+  const file = folder.changed() ?? (hashHookCommandFiles(command, configDir).hash === approvedHash ? undefined : homeAsTilde(command[0] ?? ""));
+  return file === undefined ? undefined : t("be_hooks.extensionFileChanged", { name, file });
 }
 
 // Parse/fingerprint-only preparation. It performs no spawn or hook registration.
@@ -223,8 +249,9 @@ export function preparePluginHookGeneration(
       anchoredEntries.push(Object.freeze({ ...entry, command, configDir, fileDependencies: Object.freeze(checked.files),
         validateTrust: () => {
           const current = hashHookCommandFiles(command, configDir);
-          return current.errors.length === 0 && current.hash === checked.hash && folder.holds();
+          return current.errors.length === 0 && current.hash === checked.hash && folder.changed() === undefined;
         },
+        changedText: () => changedExtensionText(generation.pluginId, folder, command, configDir, checked.hash),
         unreviewedFile: folder.added,
         ...(entry.env ? { env: Object.fromEntries(envEntries.map(([key], index) => [key, resolved.argv[entry.command.length + index]!])) } : {}),
       }));

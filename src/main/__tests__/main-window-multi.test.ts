@@ -7,11 +7,12 @@ import { release, tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { setIsPackaged, _resetForTest } from "../../boot/dev-flags.js";
 import { ko } from "../../i18n/messages/ko.js";
-import { SettingsService, settingsFilePath } from "../../data/settings-store.js";
+import { SettingsService } from "../../data/settings-store.js";
 import { unavailableSecretEncryption } from "../../__tests__/support/host-runtime.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { afterQueuedCallbacks, deferred } from "../../__tests__/support/deferred.js";
 import { endDocumentEngineStandby, keepDocumentEngineStandby } from "../document-engine-standby.js";
+import { seedableSettingsFile } from "../../__tests__/support/settings-file.js";
 
 type Listener = (...args: unknown[]) => void;
 
@@ -126,8 +127,10 @@ vi.mock("node:fs", async (importOriginal) => {
   return {
     ...original,
     existsSync: () => true,
+    lstatSync: (path: Parameters<typeof original.lstatSync>[0], options: Parameters<typeof original.lstatSync>[1]) =>
+      String(path).endsWith("ave-settings.json") ? { isFile: () => true } : original.lstatSync(path, options),
     readFileSync: (path: Parameters<typeof original.readFileSync>[0], options: Parameters<typeof original.readFileSync>[1]) =>
-      path === resolve("/tmp/ave-test", "ave-settings.json")
+      String(path).endsWith("ave-settings.json")
         ? JSON.stringify({ appearance: electronMock.savedAppearance })
         : original.readFileSync(path, options),
   };
@@ -562,7 +565,7 @@ describe("main windows", () => {
     electronMock.app.getPreferredSystemLanguages.mockReturnValue([systemLocale]);
     vi.stubEnv("AVE_HOME", userDataPath);
     try {
-      writeFileSync(settingsFilePath(userDataPath), saved);
+      writeFileSync(seedableSettingsFile(), saved);
       const win = open();
       await showStartupSplash(win as never);
       const url = win.loadURL.mock.calls[0]?.[0];

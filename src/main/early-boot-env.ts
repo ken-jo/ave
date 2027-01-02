@@ -94,7 +94,7 @@ export function runEarlyBootEnv(allowNoticeWindow = true): void {
   // Apply acceleration before readiness; software rendering still has a compositor child and requires packaged graphics libraries.
   if (
     !resolveHardwareAcceleration({
-      setting: readPersistedHardwareAccelerationSync(app.getPath("userData")),
+      setting: readPersistedHardwareAccelerationSync(),
       env: process.env,
       platform: process.platform,
     })

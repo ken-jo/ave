@@ -38,6 +38,8 @@ interface BaseHookRegistryEntry {
   http?: HttpHookDefinition;
   hookSource?: HookSourceKind;
   validateTrust?: () => boolean;
+  // See `RunnableHook.changedText`.
+  changedText?: () => string | undefined;
   // See `RunnableHook.unreviewedFile`.
   unreviewedFile?: () => string | undefined;
   reviewedHash?: string;
@@ -90,6 +92,7 @@ function fromDiscoveredHook(hook: DiscoveredHook): ShHookRegistryEntry {
     ...(hook.unconfirmed ? { unconfirmed: hook.unconfirmed } : {}),
     ...(hook.hookSource ? { hookSource: hook.hookSource } : {}),
     ...(hook.validateTrust ? { validateTrust: hook.validateTrust } : {}),
+    ...(hook.changedText ? { changedText: hook.changedText } : {}),
     reviewedHash: hook.sha256,
     source: "sh",
     discovered: hook,
@@ -109,6 +112,7 @@ function fromConfigEntry(entry: HookConfigEntry): ConfigHookRegistryEntry {
     ...(entry.handlerType ? { handlerType: entry.handlerType, http: entry.http } : {}),
     ...(entry.hookSource ? { hookSource: entry.hookSource } : {}),
     ...(entry.validateTrust ? { validateTrust: entry.validateTrust } : {}),
+    ...(entry.changedText ? { changedText: entry.changedText } : {}),
     ...(entry.unreviewedFile ? { unreviewedFile: entry.unreviewedFile } : {}),
     ...(entry.reviewedHash ? { reviewedHash: entry.reviewedHash } : {}),
     ...(entry.env ? { env: entry.env } : {}),

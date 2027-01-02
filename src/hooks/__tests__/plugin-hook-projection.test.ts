@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { afterAll, describe, expect, it, vi } from "vitest";
@@ -316,11 +316,10 @@ describe("plugin-owned Hook projections", () => {
     expect(trust.isApproved(changed)).toBe(false);
     writeFileSync(operand, "module.exports = 'reviewed';");
     expect(reviewed.entries[0].validateTrust?.()).toBe(true);
-    expect(trust.isApproved(reviewed)).toBe(false);
-    expect(trust.record(reviewed)).toBeUndefined();
+    expect(trust.isApproved(reviewed)).toBe(true);
   });
 
-  it("withdraws approval when command-file validation throws", () => {
+  it("approves nothing while the command files cannot be read, and keeps the approval for when they can", () => {
     const [base] = preparePluginHookGeneration(generation("1.0.0", "validator-error"), payloadRoot, join(payloadRoot, "data"));
     let unreadable = false;
     const projection = { ...base, entries: base.entries.map((entry) => ({ ...entry, validateTrust: () => {
@@ -332,29 +331,7 @@ describe("plugin-owned Hook projections", () => {
     unreadable = true;
     expect(trust.record(projection)).toBeUndefined();
     unreadable = false;
-    expect(trust.isApproved(projection)).toBe(false);
-  });
-
-  it("fails closed when a stale approval cannot be removed from disk", () => {
-    const [base] = preparePluginHookGeneration(generation("1.0.0", "persist-error"), payloadRoot, join(payloadRoot, "data"));
-    let current = true;
-    const projection = { ...base, entries: base.entries.map((entry) => ({ ...entry, validateTrust: () => current })) };
-    const directory = join(payloadRoot, "persisted-hook-trust");
-    const displaced = `${directory}-retained`;
-    const trust = new PluginHookTrustStore(join(directory, "approvals.json"));
-    trust.approve(projection);
-    renameSync(directory, displaced);
-    writeFileSync(directory, "not a directory");
-    current = false;
-    try {
-      expect(() => trust.isApproved(projection)).toThrow();
-    } finally {
-      unlinkSync(directory);
-      renameSync(displaced, directory);
-    }
-    expect(trust.record(projection)).toBeUndefined();
-    current = true;
-    expect(trust.isApproved(projection)).toBe(false);
+    expect(trust.isApproved(projection)).toBe(true);
   });
 
   it("keeps a plugin's Hooks published while another plugin's generation was being prepared", () => {

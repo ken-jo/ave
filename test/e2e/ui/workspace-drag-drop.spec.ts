@@ -6,6 +6,7 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { setWindowSize, buildE2eBaseSettings, buildIsolatedElectronEnv, launchElectron } from "./seeded-electron";
 import { TEST_IDS, chatSidePanelLauncherTestId } from "../../../src/shared/test-ids.js";
+import { e2eSettingsFile } from "./settings-file.js";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(HERE, "../../..");
@@ -38,7 +39,7 @@ test.describe("workspace drag-drop add-root (#1458)", () => {
     writeFileSync(fileTarget, "not a folder\n", "utf-8");
 
     writeFileSync(
-      resolve(userDataDir, "ave-settings.json"),
+      e2eSettingsFile(resolve(tempHome, ".ave")),
       JSON.stringify(buildE2eBaseSettings(true), null, 2) + "\n",
       "utf-8",
     );

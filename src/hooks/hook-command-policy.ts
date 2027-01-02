@@ -9,7 +9,7 @@ import { getHostShellExecutionPlan, resolveReviewerSandboxCapability, waitForShe
 import { getHostShellExecutionPlanAuditProjection, isOrdinaryHostShellPlan, type HostShellExecutionPlan } from "../permissions/host-shell-execution-plan.js";
 import { withLocalityDecision } from "../shared/local-path-io.js";
 import { canonicalizePathForMatch, caseFoldForMatch } from "../permissions/sensitive-paths.js";
-import { isPathWithin } from "../plugins/plugin-storage-containment.js";
+import { isResolvedPathWithin } from "../plugins/plugin-storage-containment.js";
 import { buildHostShellExecutionPermitBinding, createShellApprovalDirectory, mintHostShellExecutionPermit, consumeHostShellExecutionPermit } from "../permissions/host-shell-execution-permit.js";
 import { assertWindowsExtensionStartIntegrity } from "../permissions/windows-extension-start-integrity.js";
 import { captureShellWorkingDirectoryIdentity, matchesShellWorkingDirectoryIdentity } from "../permissions/shell-working-directory-identity.js";
@@ -42,7 +42,7 @@ function startsReviewedFile(hook: RunnableHook, folder: string): boolean {
   return withLocalityDecision(() => {
     const physical = (path: string) => caseFoldForMatch(canonicalizePathForMatch(resolve(folder, expandLeadingTilde(path))));
     const reviewed = new Set((hook.fileDependencies ?? []).map(physical));
-    return hook.command.slice(0, 2).some((word) => reviewed.has(physical(word)) && isPathWithin(physical(folder), physical(word)));
+    return hook.command.slice(0, 2).some((word) => reviewed.has(physical(word)) && isResolvedPathWithin(physical(folder), physical(word)));
   });
 }
 
@@ -250,7 +250,7 @@ export function createHookCommandAuthorizer(deps: {
       const current = check();
       if (!controllerCurrent() || abortSignal?.aborted || current.decision === "deny" || requireSavedHeadlessRule && current.reasonCode !== HEADLESS_HOST_RULE_REASON_CODE ||
           (!requireSavedHeadlessRule && noApprover() && plan?.mode === "plain") || reviewedStart && !startsAsApproved(current) ||
-          (extension ? isolated : reviewedStart) && unreviewedNow() !== undefined || effectIdentity(current) !== requestedEffect || deps.permissionManager.getPolicyEpoch() !== policyEpoch || !matchesShellWorkingDirectoryIdentity(cwd, cwdIdentity)) {
+          (reviewedStart || extension && isolated) && unreviewedNow() !== undefined || effectIdentity(current) !== requestedEffect || deps.permissionManager.getPolicyEpoch() !== policyEpoch || !matchesShellWorkingDirectoryIdentity(cwd, cwdIdentity)) {
         throw new Error(`Hook command permission changed: ${current.reason}`);
       }
     };

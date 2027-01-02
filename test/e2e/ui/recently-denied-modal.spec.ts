@@ -6,6 +6,7 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { setWindowSize, buildE2eBaseSettings, buildIsolatedElectronEnv, launchElectron, SEEDED_SESSION_ID } from "./seeded-electron.js";
 import { makeTestT } from "./i18n.js";
+import { e2eSettingsFile } from "./settings-file.js";
 
 // This independently seeded harness uses Korean regardless of the shared fixture locale.
 const t = makeTestT("ko");
@@ -37,7 +38,7 @@ test.describe("recent denial history modal", () => {
     userDataDir = mkdtempSync(resolve(tmpdir(), "ave-denial-history-modal-user-data-"));
     tempHome = mkdtempSync(resolve(tmpdir(), "ave-denial-history-modal-home-"));
     writeFileSync(
-      resolve(userDataDir, "ave-settings.json"),
+      e2eSettingsFile(resolve(tempHome, ".ave")),
       JSON.stringify(buildE2eBaseSettings(true), null, 2) + "\n",
       "utf-8",
     );

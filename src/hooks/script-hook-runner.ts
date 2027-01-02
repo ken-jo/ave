@@ -98,6 +98,8 @@ export interface RunnableHook {
   handlerType?: "http";
   http?: HttpHookDefinition;
   validateTrust?: () => boolean;
+  /** What the person reads when `validateTrust` refuses because a reviewed or approved file changed: the hook, the file and what to do. */
+  changedText?: () => string | undefined;
   /** A file of the hook's folder that nobody reviewed or approved, as the folder is now. */
   unreviewedFile?: () => string | undefined;
   hookSource?: HookSourceKind | "plugin";
@@ -137,6 +139,7 @@ export function runnableFromDiscovered(hook: DiscoveredHook): RunnableHook {
     fileDependencies: [hook.path],
     ...(hook.matcher !== undefined ? { matcher: hook.matcher } : {}),
     ...(hook.validateTrust ? { validateTrust: hook.validateTrust } : {}),
+    ...(hook.changedText ? { changedText: hook.changedText } : {}),
     ...(hook.unreviewedFile ? { unreviewedFile: hook.unreviewedFile } : {}),
     hookSource: hook.hookSource ?? "user",
     hookPath: hook.path,
@@ -251,9 +254,21 @@ export async function runOneHookScript(
     return deny(`failed to serialise hook payload: ${(error as Error).message}`, "spawn-error");
   }
 
+  const denyChanged = (): ScriptHookInvocationResult | undefined => {
+    try {
+      return runnable.validateTrust?.() === false
+        ? deny(runnable.changedText?.() ?? "Hook definition changed before execution", "trust-changed") : undefined;
+    } catch {
+      // The start checks once more and refuses with what was thrown.
+      return undefined;
+    }
+  };
+  // Nobody is asked about a hook that will not start.
+  const changedAtStart = denyChanged();
+  if (changedAtStart) return changedAtStart;
+
   if (runnable.handlerType === "http") {
     if (!runnable.http) return deny("HTTP hook definition is missing", "host-error");
-    if (runnable.validateTrust && !runnable.validateTrust()) return deny("Hook definition changed before execution", "trust-changed");
     const validateTrust = runnable.validateTrust;
     const admitHook = validateTrust || runnable.confinement ? bindAveHomeAuthority() : undefined;
     try {
@@ -505,7 +520,7 @@ export async function runOneHookScript(
     if (ordinaryResult) return ordinaryResult;
   } catch (error) {
     if (abortSignal?.aborted) return deny("Hook execution cancelled", "cancelled");
-    return deny(startFault(error, `sandbox unavailable${errorCode(error)}: ${(error as Error).message}`), "spawn-error");
+    return denyChanged() ?? deny(startFault(error, `sandbox unavailable${errorCode(error)}: ${(error as Error).message}`), "spawn-error");
   }
   if (!contained && sandboxEnabled) {
     if (hookResources) await abandonManagedLaunch(hookResources).catch(logReleaseFailure(runnable.id));
@@ -542,7 +557,7 @@ export async function runOneHookScript(
   } catch (error) {
     if (contained) await stopPreparedHolder(contained, runnable.id);
     settlePreparedResources();
-    return deny(`hook command denied before spawn: ${(error as Error).message}`, runnable.validateTrust?.() === false ? "trust-changed" : "admission-denied");
+    return denyChanged() ?? deny(`hook command denied before spawn: ${(error as Error).message}`, "admission-denied");
   }
 
   if (contained) {

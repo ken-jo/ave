@@ -84,6 +84,7 @@ import { ContentSearchContext } from "./components/ProgressiveContent.js";
 import { TranscriptRenderer } from "./components/TranscriptRenderer.js";
 import { ChatTranscript } from "./components/ChatTranscript.js";
 import { ResumeProgressNotice } from "./components/ResumeProgressNotice.js";
+import { AnswerStoppingContext } from "./components/AssistantCard.js";
 import { ChatComposerDock } from "./components/ChatComposerDock.js";
 import { GivenJobCard, WorkerChoice } from "./components/GivenWork.js";
 import { useGivenWork } from "./hooks/use-given-work.js";
@@ -787,6 +788,7 @@ export function ChatView({ transcriptView, api, onOpenRoutine, sessionChangePend
     sendNow: handleMessageQueueSendNow,
     handleQueueShortcut,
     streaming: composerStreaming,
+    stopping: composerStopping,
     held: queueHeld,
     paused: queuePaused,
     notice: queueNotice,
@@ -799,6 +801,7 @@ export function ChatView({ transcriptView, api, onOpenRoutine, sessionChangePend
   } = useConversationInput({
     command: api.chatQueueInput,
     subscribe: api.onChatQueueUpdated,
+    answerStopping: useContext(AnswerStoppingContext),
     busyEnterMode,
     registerQueueTestSeam: true,
     composerRef,
@@ -1176,7 +1179,7 @@ export function ChatView({ transcriptView, api, onOpenRoutine, sessionChangePend
         onQueueResume={resumeQueue}
         onMessageQueueSendNow={handleMessageQueueSendNow}
         onMessageQueueShortcut={handleQueueShortcut}
-        busyEnterMode={busyEnterMode ?? "steer"}
+        busyEnterMode={composerStopping ? "queue" : busyEnterMode ?? "steer"}
         onSendOtherMode={sendOtherMode}
         question={question}
         promptHistory={promptHistory}

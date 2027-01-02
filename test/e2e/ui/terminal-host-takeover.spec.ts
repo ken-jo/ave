@@ -12,6 +12,7 @@ import {
 } from "./seeded-electron.js";
 import { TEST_IDS } from "../../../src/shared/test-ids.js";
 import { writePermissionSettingsFixture } from "../../../src/__tests__/support/permission-settings-fixture.js";
+import { e2eSettingsFile } from "./settings-file.js";
 
 // A workspace terminal's own pane chat asks to run one command in that host shell. A person approves it on the card, the agent types it,
 // the user takes over mid-command, and only output from the agent's period returns to the model. The loopback endpoint only supplies
@@ -83,7 +84,7 @@ if (process.platform !== "win32") test("the user takes over an approved host com
       `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`;
     // The project the terminal belongs to: the registered folder, as the running app resolves it.
     const terminal = { kind: "terminal", tabId, ordinal: 1, cwd: workspace, url: null, projectRoot: realpathSync(workspace) };
-    writeFileSync(join(userData, "ave-settings.json"), JSON.stringify({
+    writeFileSync(e2eSettingsFile(featureHome), JSON.stringify({
       ...settings,
       appearance: buildE2eBaseSettings(true, "en").appearance,
       system: { mainLayout: {

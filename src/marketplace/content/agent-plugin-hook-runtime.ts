@@ -3,7 +3,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { WindowsAveHomeDaclRefusedError } from "../../shared/ave-home.js";
 import { realpathSync } from "node:fs";
 import { ScriptHookManager } from "../../hooks/script-hook-manager.js";
-import { createApprovedFolderCheck, PluginHookTrustStore, type PreparedPluginHookProjection } from "../../hooks/plugin-hook-projection.js";
+import { changedExtensionText, createApprovedFolderCheck, PluginHookTrustStore, type PreparedPluginHookProjection } from "../../hooks/plugin-hook-projection.js";
 import { resolveBundledArgv } from "../../plugins/resolve-bundled-argv.js";
 import { agentPluginComponentDigests } from "../../plugins/contribution-approval-digest.js";
 import { assertCarriedApprovalsHold, carryApprovals, contributionTrustPath, type LocalReceiptSelector } from "../../plugins/plugin-contribution-trust.js";
@@ -161,9 +161,9 @@ export class AgentPluginHookRuntime {
             item.localExecution?.assertStart();
             if (!checked) return true;
             const current = hashHookCommandFiles(command, configDir);
-            return current.errors.length === 0 && current.hash === checked.hash && (folder?.holds() ?? true);
+            return current.errors.length === 0 && current.hash === checked.hash && folder?.changed() === undefined;
           } } : {}),
-          ...(checked && folder ? { unreviewedFile: folder.added } : {}),
+          ...(checked && folder ? { unreviewedFile: folder.added, changedText: () => changedExtensionText(item.name, folder, command, configDir, checked.hash) } : {}),
           ...(hook.handlerType ? { handlerType: hook.handlerType, http: hook.http } : {}),
           ...(hook.env ? { env: Object.fromEntries(envEntries.map(([key], offset) => [key, resolved.argv[hook.command.length + offset]!])) } : {}),
           timeoutMs: hook.timeoutMs, source: "config" }],

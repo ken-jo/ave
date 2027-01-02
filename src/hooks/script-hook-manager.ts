@@ -517,6 +517,7 @@ function toRunnable(entry: HookRegistryEntry): RunnableHook {
     ...(entry.handlerType ? { handlerType: entry.handlerType } : {}),
     ...(entry.http ? { http: entry.http } : {}),
     ...(entry.validateTrust ? { validateTrust: entry.validateTrust } : {}),
+    ...(entry.changedText ? { changedText: entry.changedText } : {}),
     ...(entry.unreviewedFile ? { unreviewedFile: entry.unreviewedFile } : {}),
     hookSource: entry.owner ? "plugin" : entry.hookSource ?? "user",
     ...(entry.env ? { env: entry.env } : {}),

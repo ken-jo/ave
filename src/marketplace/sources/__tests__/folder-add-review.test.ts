@@ -26,6 +26,7 @@ import { deriveAgentPluginComponents } from "../../content/agent-plugin-componen
 import { resolveFolderRoot } from "../../net/source-input.js";
 import { FolderTree } from "../folder-tree.js";
 import * as authority from "../../../main/storage/feature-namespace.js";
+import { seedableSettingsFile } from "../../../__tests__/support/settings-file.js";
 
 vi.mock("../../../shared/windows-path-facts.js", async (original) =>
   (await import("../../../__tests__/support/simulated-win32-drive.js")).simulatedWindowsPathFacts(await original()));
@@ -946,7 +947,7 @@ it.each(["empty fragment", "duplicate header"] as const)(
   },
 );
 
-it.each(["projection", "reference", "marker", "directory", "bytes", "link", "wrong-kind"] as const)(
+it.each(["projection", "reference", "marker", "bytes", "link", "wrong-kind"] as const)(
   "rejects an installed folder generation with $0 drift before activation",
   async (tamper) => {
     const { fs } = recordFixture("portable");
@@ -964,11 +965,15 @@ it.each(["projection", "reference", "marker", "directory", "bytes", "link", "wro
     const origin = envelope.packages[0].origin;
     const entry = join(item.dir, "skills", "healthy", "SKILL.md");
     makeTreeWritableSync(item.dir);
+    // What is added to the folder is no part of the package.
+    await mkdir(join(item.dir, "extra"));
+    await writeFile(join(item.dir, "extra", "log.txt"), "added");
+    expect(await (await open()).load()).toMatchObject({ loaded: [{ entry: { name: "bundle" } }], broken: [] });
+    makeTreeWritableSync(item.dir);
     switch (tamper) {
       case "projection": delete origin.agentPluginReceipt.projection; break;
       case "reference": origin.agentPluginReceipt.projection.references.skills[0].resources = []; break;
       case "marker": delete origin.agentPluginReceipt; break;
-      case "directory": await mkdir(join(item.dir, "extra")); break;
       case "bytes": await writeFile(entry, "Changed after publication"); break;
       case "link":
         await rm(join(item.dir, "server"), { recursive: true });
@@ -1219,7 +1224,7 @@ describe.each([1, 2] as const)("v%i replacement journal", (version) => {
 it.each(([1, 2] as const).flatMap((version) =>
   (["revocation feed", "revocation recheck", "revocation removal"] as const).map((action) => ({ version, action })),
 ))("keeps a v$version settings-owned journal withheld through $action", async ({ version, action }) => {
-  const { SettingsService, settingsFilePath } = await import("../../../data/settings-store.js");
+  const { SettingsService } = await import("../../../data/settings-store.js");
   const { createContentActivation } = await import("../../../ipc/domains/marketplace-content.js");
   const { unavailableSecretEncryption } = await import("../../../__tests__/support/host-runtime.js");
   const packages = join(root, "packages");
@@ -1248,7 +1253,8 @@ it.each(([1, 2] as const).flatMap((version) =>
   const journal = JSON.stringify({ version, packages: [candidate], pendingInstall: { installId, previous } });
   await writeFile(ledgerPath, journal);
   await mkdir(profile);
-  const path = settingsFilePath(profile);
+  vi.stubEnv("AVE_HOME", root);
+  const path = seedableSettingsFile();
   const original = JSON.stringify({
     appliedMigrations: ["system-app-mode-removed", "built-in-default-models-cleared", "fallback-chain-mid-conversation-marked"],
     marketplace: { installedMessagingConnections: [connection] },
@@ -1256,7 +1262,6 @@ it.each(([1, 2] as const).flatMap((version) =>
   await writeFile(path, original);
   const key = `${kind}:${name}`;
 
-  vi.stubEnv("AVE_HOME", root);
   const platform = vi.spyOn(process, "platform", "get").mockReturnValue("win32");
   try {
     const makeSettings = () => new SettingsService(options);

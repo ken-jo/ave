@@ -5,6 +5,7 @@ import { readFileSync } from "node:fs";
 import { basename, dirname, join, relative, sep } from "node:path";
 import { sha256Hex } from "../lib/hex-digest-equal.js";
 import { createLogger } from "../lib/logger.js";
+import { t } from "../i18n/index.js";
 import { addressForDisplay } from "../shared/git-marketplace.js";
 import { homeAsTilde } from "../shared/home-tilde.js";
 import { bindAveHomeFilesSync, writeAveHomeAuthorityFileAsync } from "../shared/ave-home-authority.js";
@@ -211,4 +212,11 @@ export function hookChange(lockfilePath: string, sourceId: string | undefined, h
       };
     }),
   };
+}
+
+/** The refusal of a call that a changed hook judges. It names the first file that is not as it was accepted. */
+export function changedHookRefusal(lockfilePath: string, sourceId: string | undefined, hook: { path: string; fileName: string }, acceptedSha256: string): string {
+  const file = hookChange(lockfilePath, sourceId, hook, acceptedSha256)?.files.find((entry) =>
+    entry.before !== entry.after || entry.hiddenChanged === true || entry.omittedChanged === true)?.name;
+  return t("be_hooks.hookChanged", { name: hook.fileName, file: file ?? hook.fileName });
 }

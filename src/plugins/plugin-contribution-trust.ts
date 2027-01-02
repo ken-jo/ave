@@ -3,7 +3,7 @@ import { readAveHomeInputSync } from "../shared/ave-home-trust.js";
 import { sha256Hex } from "../lib/hex-digest-equal.js";
 import { dirname, isAbsolute, join } from "node:path";
 import { isMissingPathError } from "../lib/atomic-file.js";
-import { bindAveHomeFilesSync, replaceAveHomeAuthorityFileIfAsync, writeAveHomeAuthorityFile } from "../shared/ave-home-authority.js";
+import { bindAveHomeFilesSync, replaceAveHomeAuthorityFileIfAsync } from "../shared/ave-home-authority.js";
 import { openFeatureNamespace } from "../main/storage/feature-namespace.js";
 import type { RetainedLocalCapture } from "./plugin-artifact-store.js";
 
@@ -277,15 +277,6 @@ export class PluginContributionTrustStore {
     const write = this.publish(next).finally(() => this.revoking.delete(id));
     this.revoking.set(id, write);
     return write;
-  }
-
-  /** A synchronous definition check must durably invalidate trust before returning. */
-  revokeInvalidDefinition(identity: PluginContributionTrustIdentity): void {
-    this.revision++;
-    const next = new Map(this.approvals);
-    if (!next.delete(key(identity))) return;
-    if (this.path) writeAveHomeAuthorityFile(this.path, this.encode(this.path, next), 0o600);
-    this.approvals = next;
   }
 
   approveLocal(owner: LocalContributionOwner, digest: string | null, declarationDigest?: string, current?: () => boolean): Promise<void> {

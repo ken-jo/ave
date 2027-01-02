@@ -6,6 +6,7 @@ import { cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync
 import { tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
 import { configureHostResources } from "../../../main/host-resources.js";
+import { t } from "../../../i18n/index.js";
 import { beforeAll, afterAll, describe, expect, it, vi } from "vitest";
 import { promises as dns } from "node:dns";
 import { directHostFetchTransport } from "../../../__tests__/support/host-fetch-transport.js";
@@ -160,11 +161,11 @@ describe("installed hook activation", () => {
     const denied = await manager.runPreToolUse({ toolName: "read_file", source: "builtin", category: "read",
       input: {}, sessionId: "changed-hook", trustOrigin: "user-keyboard" });
     expect(denied.decision).toBe("deny");
-    expect(denied.reason).toContain("changed before execution");
+    expect(denied.reason).toContain(t("be_hooks.extensionFileChanged", { name: "review-plugin", file: "bare-policy.cjs" }));
     expect((await runtime.approvals(first.name))[0]).toMatchObject({ approved: false, recordDigest: null });
     writeFileSync(operand, "module.exports = 'reviewed';");
-    expect(reviewed.validateTrust?.()).toBe(false);
-    expect((await runtime.approvals(first.name))[0]).toMatchObject({ approved: false, recordDigest: null });
+    expect(reviewed.validateTrust?.()).toBe(true);
+    expect((await runtime.approvals(first.name))[0]).toMatchObject({ approved: true, recordDigest: approval.recordDigest });
     writeFileSync(operand, "module.exports = 'changed';");
     await runtime.activate({ ...first, version: "1.0.1", generationId: "9".repeat(64) });
     expect(manager.size()).toBe(0);
@@ -209,7 +210,7 @@ describe("installed hook activation", () => {
       expect(hook?.validateTrust?.(), name).toBe(true);
       change(folder);
       const denied = await manager.runPreToolUse({ toolName: "read_file", source: "builtin", category: "read", input: {}, sessionId: "changed", trustOrigin: "user-keyboard" });
-      expect(denied, name).toMatchObject({ decision: "deny", reason: expect.stringContaining("changed before execution") });
+      expect(denied, name).toMatchObject({ decision: "deny", reason: expect.stringContaining(t("be_hooks.extensionFileChanged", { name: "review-plugin", file: "lib/shared.cjs" })) });
       expect((await runtime.approvals("review-plugin"))[0], name).toMatchObject({ approved: false });
       await runtime.deactivate("review-plugin");
       for (const left of ["changing", "elsewhere.cjs", "lib-elsewhere"]) rmSync(join(root, left), { recursive: true, force: true });
@@ -236,12 +237,10 @@ describe("installed hook activation", () => {
     await runtime.activate(installed, consent);
     writeFileSync(join(folder, "log.txt"), "one and two");
     expect(await state()).toEqual({ holds: true, added: "log.txt", approved: true });
-    // An edited file ends the approval. Put back, "Use" works, also beside the added file.
+    // The approval covers the approved bytes: nothing starts while a file differs, and the approval counts again once it is put back.
     writeFileSync(join(folder, "server", "hook.cjs"), "process.exit(1)");
     expect(await state()).toMatchObject({ holds: false, approved: false });
     writeFileSync(join(folder, "server", "hook.cjs"), HOOK_SOURCE);
-    expect(await state()).toMatchObject({ approved: false });
-    await runtime.activate(installed, consent);
     expect(await state()).toEqual({ holds: true, added: "log.txt", approved: true });
     await runtime.deactivate("review-plugin");
     rmSync(folder, { recursive: true });

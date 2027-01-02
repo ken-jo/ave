@@ -94,7 +94,7 @@ const HOST_PLATFORM = process.platform;
 const trim = (path: string): string => path.replace(/[\\/]+$/, "");
 const spelled = (entries: readonly unknown[]): string[] => entries.map((entry) => trim(typeof entry === "string" ? entry : (entry as { path: string }).path));
 const aveFileRows = (): string[] => SENSITIVE_PATH_ENTRIES
-  .filter((entry) => entry.anchor === "ave-home" && entry.kind === "file").map((entry) => join(aveHome(), ...entry.segments));
+  .filter((entry) => entry.anchor === "ave-home" && entry.kind === "file" && !entry.closedByFolder).map((entry) => join(aveHome(), ...entry.segments));
 const dotfileRows = (): string[] => SENSITIVE_PATH_ENTRIES
   .filter((entry) => entry.anchor === "home" && entry.kind === "file").map((entry) => join(homedir(), ...entry.segments));
 const reallowed = (): string[] => [

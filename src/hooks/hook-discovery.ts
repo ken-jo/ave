@@ -16,6 +16,8 @@ const log = createLogger("hook-discovery");
 
 export interface DiscoveredHook {
   validateTrust?: () => boolean;
+  // See `RunnableHook.changedText`.
+  changedText?: () => string | undefined;
   // See `RunnableHook.unreviewedFile`.
   unreviewedFile?: () => string | undefined;
   hookSource?: HookSourceKind;
@@ -132,10 +134,11 @@ export function isSameHooksDir(path: string, hooksDir: string = defaultHooksDir(
   return physical(path) === physical(hooksDir);
 }
 
-/** Ave's own entries of a hooks folder; its list of accepted hooks and the copies of a damaged one begin with the list's name. */
+/** Ave's own entries of a hooks folder; its list of accepted hooks and the copies of a damaged one begin with the list's name. The list is written through a temporary file beside it. */
 export const ACCEPTED_TEXT_DIR = ".accepted-text";
 const LIST_NAME = ".lockfile.json";
-const isAvesOwn = (name: string): boolean => name === ".disabled" || name === ACCEPTED_TEXT_DIR || name.startsWith(LIST_NAME);
+const isAvesOwn = (name: string): boolean => name === ".disabled" || name === ACCEPTED_TEXT_DIR || name.startsWith(LIST_NAME)
+  || name.startsWith(`.${LIST_NAME}.`) && name.endsWith(".tmp");
 
 /** What a file manager leaves in a folder that somebody opens: no script, and nobody put it there. */
 const FOLDER_VIEW_FILES: ReadonlySet<string> = new Set([".DS_Store", "desktop.ini", "Thumbs.db"]);

@@ -1963,7 +1963,8 @@ async function startInstalledApp(executable, timeoutMs, hostedProfile) {
   };
   const offerPath = process.env.AVE_PUBLISHED_UPDATER_OFFER;
   if (offerPath && !hostedProfile) throw new Error("Updater observation requires a fresh hosted profile");
-  seedRehearsalSettings(userDataDir, { autoCheckEnabled: Boolean(offerPath) });
+  // A run without a profile of its own uses the home of the account, whose settings are not this script's to write.
+  seedRehearsalSettings(userDataDir, hostedProfile || process.env.AVE_HOME ? homeDir : undefined, { autoCheckEnabled: Boolean(offerPath) });
   if (process.env.AVE_RELEASE_REHEARSAL === "1") {
     await verifyRehearsalAppVersion(join(dirname(executable), "resources", "app.asar"), process.env.AVE_REHEARSAL_VERSION);
   }

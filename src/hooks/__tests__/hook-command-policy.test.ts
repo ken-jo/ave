@@ -300,6 +300,8 @@ describe("hook command permission admission", () => {
         // A file beside it that no reviewed hook names takes the free start away, in a folder too. What a file manager leaves does not.
         mkdirSync(join(layout.hooksDir, "lib"));
         for (const left of [".DS_Store", "desktop.ini", "Thumbs.db"]) writeFileSync(join(layout.hooksDir, "lib", left), "");
+        // Ave's own file while it writes its list.
+        writeFileSync(join(layout.hooksDir, "..lockfile.json.42.0a1b.tmp"), "");
         await call();
         writeFileSync(join(layout.hooksDir, "lib", "helper.sh"), "");
         await call();
@@ -329,8 +331,8 @@ describe("hook command permission admission", () => {
       const modes = ["strict", "auto", "allow"] as const;
       const why: unknown[] = [];
       // `outside`: the turn has read outside content, which says nothing about a hook the person approved.
-      async function startOf(kind: "own" | "extension" | "project" | "managed", { mode, nobody = false, isolated = true, command = ["node", script], rule, outside = false, added }:
-        { mode: typeof modes[number]; nobody?: boolean; isolated?: boolean; command?: string[]; rule?: "ask" | "deny" | "allow"; outside?: boolean; added?: string }) {
+      async function startOf(kind: "own" | "extension" | "project" | "managed", { mode, nobody = false, isolated = true, command = ["node", script], rule, outside = false, added, addedLater }:
+        { mode: typeof modes[number]; nobody?: boolean; isolated?: boolean; command?: string[]; rule?: "ask" | "deny" | "allow"; outside?: boolean; added?: string; addedLater?: string }) {
         const p = policy("allow-once");
         const own = hookFolder(p.root);
         const project = join(p.root, "project");
@@ -345,13 +347,27 @@ describe("hook command permission admission", () => {
         sandboxedHost.active = isolated;
         container.active = isolated;
         const words = command.map((word) => word.replace("DATA", dataDir));
-        const authorize = () => p.authorizeCommand({ ...hook, configDir, command: words, fileDependencies: [join(configDir, "check.cjs")], unreviewedFile: () => added,
+        let file = added;
+        const authorize = () => p.authorizeCommand({ ...hook, configDir, command: words, fileDependencies: [join(configDir, "check.cjs")], unreviewedFile: () => file,
           ...(kind === "extension" ? { confinement: { kind: "bundled" as const, pluginId: "x", dataDir, generationRoot: payloadRoot } } : {}) }, payload, configDir, project);
         const result = await turnExtensionPolicyContext.run({ allowExternalHooks: true, headless: nobody, ...(nobody ? { approvalSurface: "unavailable" as const } : {}), start: undefined,
           floor: outside ? { code: "other-principal", reason: "A page came in" } : undefined }, authorize);
         why.push(p.requestAndWait.mock.calls[0]?.[0].reason);
+        if (addedLater !== undefined) {
+          const recheck = result.assertAllowed;
+          if (!recheck) throw new Error("the hook did not start");
+          recheck();
+          file = addedLater;
+          expect(recheck, kind).toThrow("Hook command permission changed");
+        }
         return { decision: result.decision, cards: p.requestAndWait.mock.calls.length };
       }
+
+      it("does not start after a file was added between the decision and the start", async () => {
+        for (const [kind, isolated] of [["own", true], ["extension", true], ["extension", false]] as const) {
+          expect(await startOf(kind, { mode: "strict", isolated, addedLater: "log.txt" }), kind).toEqual(ALLOW);
+        }
+      });
 
       it("asks as for any command while the folder holds a file nobody reviewed, and says which", async () => {
         for (const kind of ["own", "extension"] as const) for (const mode of modes) for (const nobody of [false, true]) {
@@ -401,7 +417,8 @@ describe("hook command permission admission", () => {
         writeFileSync(join(folder, "a-second.txt"), "");
         expect((await start()).decision).toBe("allow");
         expect(wc.send.mock.calls.length).toBe(cards);
-        expect(check.holds()).toBe(true);
+        expect(check.changed()).toBeUndefined();
+        expect(createApprovedFolderCheck(join(folder, "missing"), [{ path: "check.cjs", data: Buffer.from("1") }]).changed()).toBe("check.cjs");
       });
 
       it("starts what the person approved in every mode, with somebody there or not, also after outside content", async () => {

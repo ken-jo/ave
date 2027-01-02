@@ -3,10 +3,8 @@ import { readPersistedSystemBooleanSync } from "./persisted-settings-sync.js";
 import { resolveEnvBackedBoolean } from "../shared/env-backed-settings.js";
 
 // Undefined means no user choice; keep it distinct from false so the Windows platform default is preserved.
-export function readPersistedHardwareAccelerationSync(
-  userDataPath: string,
-): boolean | undefined {
-  return readPersistedSystemBooleanSync(userDataPath, "hardwareAcceleration");
+export function readPersistedHardwareAccelerationSync(): boolean | undefined {
+  return readPersistedSystemBooleanSync("hardwareAcceleration");
 }
 
 export interface HardwareAccelerationInputs {

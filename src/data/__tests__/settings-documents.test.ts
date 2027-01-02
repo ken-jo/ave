@@ -3,6 +3,7 @@ import { useConfigurationOwner } from "../../__tests__/support/configuration-own
 useConfigurationOwner();
 
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { seedableSettingsFile } from "../../__tests__/support/settings-file.js";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -24,7 +25,7 @@ describe("document opening settings", () => {
   it("defaults fresh and legacy settings to direct opening", async () => {
     expect(DEFAULT_SETTINGS).toHaveProperty("documents.openMode", "direct");
     expect(createSettingsService(directory).getAll()).toHaveProperty("documents.openMode", "direct");
-    writeFileSync(join(directory, "ave-settings.json"), JSON.stringify({ appliedMigrations: migrations, chat: { autoCompact: false } }));
+    writeFileSync(seedableSettingsFile(), JSON.stringify({ appliedMigrations: migrations, chat: { autoCompact: false } }));
     const legacy = createSettingsService(directory);
     await legacy.patch({});
     const migrated = legacy.getAll();
@@ -36,12 +37,12 @@ describe("document opening settings", () => {
     const settings = createSettingsService(directory);
     await settings.patch({ documents: { openMode } });
     expect(createSettingsService(directory).getAll()).toHaveProperty("documents.openMode", openMode);
-    expect(JSON.parse(readFileSync(join(directory, "ave-settings.json"), "utf8")))
+    expect(JSON.parse(readFileSync(seedableSettingsFile(), "utf8")))
       .toHaveProperty("documents.openMode", openMode);
   });
 
   it.each([null, [], "link", { openMode: "other" }, { openMode: true }].map((documents) => ({ documents })))("normalizes malformed stored settings $documents", async ({ documents }) => {
-    writeFileSync(join(directory, "ave-settings.json"), JSON.stringify({ appliedMigrations: migrations, documents }));
+    writeFileSync(seedableSettingsFile(), JSON.stringify({ appliedMigrations: migrations, documents }));
     const settings = createSettingsService(directory);
     await settings.patch({});
     expect(settings.getAll()).toHaveProperty("documents.openMode", "direct");
@@ -60,7 +61,7 @@ describe("work board tool-approval surface setting", () => {
   it("defaults fresh and legacy settings to the run's chat", async () => {
     expect(DEFAULT_SETTINGS).toHaveProperty("workBoard.toolApprovalSurface", "chat");
     expect(createSettingsService(directory).getAll()).toHaveProperty("workBoard.toolApprovalSurface", "chat");
-    writeFileSync(join(directory, "ave-settings.json"), JSON.stringify({ appliedMigrations: migrations, chat: { autoCompact: false } }));
+    writeFileSync(seedableSettingsFile(), JSON.stringify({ appliedMigrations: migrations, chat: { autoCompact: false } }));
     const legacy = createSettingsService(directory);
     await legacy.patch({});
     const migrated = legacy.getAll();
@@ -72,12 +73,12 @@ describe("work board tool-approval surface setting", () => {
     const settings = createSettingsService(directory);
     await settings.patch({ workBoard: { toolApprovalSurface } });
     expect(createSettingsService(directory).getAll()).toHaveProperty("workBoard.toolApprovalSurface", toolApprovalSurface);
-    expect(JSON.parse(readFileSync(join(directory, "ave-settings.json"), "utf8")))
+    expect(JSON.parse(readFileSync(seedableSettingsFile(), "utf8")))
       .toHaveProperty("workBoard.toolApprovalSurface", toolApprovalSurface);
   });
 
   it.each([null, [], "dialog", { toolApprovalSurface: "other" }, { toolApprovalSurface: true }].map((workBoard) => ({ workBoard })))("normalizes malformed stored settings $workBoard", async ({ workBoard }) => {
-    writeFileSync(join(directory, "ave-settings.json"), JSON.stringify({ appliedMigrations: migrations, workBoard }));
+    writeFileSync(seedableSettingsFile(), JSON.stringify({ appliedMigrations: migrations, workBoard }));
     const settings = createSettingsService(directory);
     await settings.patch({});
     expect(settings.getAll()).toHaveProperty("workBoard.toolApprovalSurface", "chat");

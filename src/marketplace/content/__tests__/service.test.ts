@@ -72,7 +72,7 @@ describe("InstalledContentService", () => {
     expect(view.fonts[0]).toMatchObject({ family: "Harbor Sans", faces: [{ url: `ave-content://${TOKEN}/font/harbor-sans/files/Harbor%20Sans.woff2`, format: "woff2" }] });
     expect(view.fonts[0]).toMatchObject({ family: "Harbor Sans" });
     expect(view.fonts[0]!.stack.startsWith('"ave-font-harbor-sans", ')).toBe(true);
-    expect(view.broken).toEqual([{ kind: "font", name: "tampered", problem: "the installed files changed after install" }]);
+    expect(view.broken).toEqual([{ kind: "font", name: "tampered", problem: "the installed files changed after install", unverified: true }]);
     expect(svc.servedFile("font", "harbor-sans", "files/Harbor Sans.woff2")).toEqual({ path: join("/pkgs/font/harbor-sans/1.0.0", "files/Harbor Sans.woff2"), contentType: "font/woff2" });
     expect(svc.servedFile("theme", "harbor", "theme.json")).toBeNull();
     expect(svc.servedFile("font", "harbor-sans", "LICENSE")).toBeNull();

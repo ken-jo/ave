@@ -91,7 +91,7 @@ describe("source-bound hook review", () => {
       sessionId: "approval-race", trustOrigin: "user-keyboard" }, { cwd: root });
     expect(approvals).toBe(1);
     expect(result.decision).toBe("deny");
-    expect(result.reason).toContain("Hook definition changed");
+    expect(result.reason).toContain(t("be_hooks.hookChanged", { name: "pre-race.sh", file: "pre-race.sh" }));
     expect(existsSync(marker)).toBe(false);
   });
 
@@ -620,7 +620,7 @@ describe("a list of accepted hooks that gives no list", () => {
 
     it.each(usable.filter(([what]) => how === "an executable" || what !== "a folder in its place"))("%s: refuses, moves nothing, and goes on by itself when it can be read again", async (what, put) => {
       const { layout, manager, script, config, good } = await scripted();
-      const validate = createHookTrustValidator({ hooksDir: layout.hooksDir, disabledDir: layout.disabledDir, lockfilePath: layout.lockfilePath,
+      const { validateTrust: validate } = createHookTrustValidator({ hooksDir: layout.hooksDir, disabledDir: layout.disabledDir, lockfilePath: layout.lockfilePath,
         fileName: "hooks.json", expectedSha256: readLockfile(layout.lockfilePath)?.hooks[0].sha256 ?? "" });
       expect(validate()).toBe(true);
       put(script);
@@ -639,7 +639,8 @@ describe("a list of accepted hooks that gives no list", () => {
     it("missing: is a changed hook, so its calls are refused until the person confirms it", async () => {
       const { manager, script, config } = await scripted();
       rmSync(script);
-      expect((await manager.runPreToolUse(call(), { cwd: root })).decision).toBe("deny");
+      expect(await manager.runPreToolUse(call(), { cwd: root })).toMatchObject({ decision: "deny",
+        reason: expect.stringMatching(/hooks\.json.*guard\.sh/u) });
       expect(row(manager, "hooks.json")).toMatchObject({ state: "changed", hashState: "changed" });
       expect(existsSync(config)).toBe(true);
     });

@@ -1,17 +1,17 @@
 import { test, expect } from './fixtures.js';
-import path from 'node:path';
 import fs from 'node:fs';
 import { closeInlineSettings, openInlineSettings } from './inline-settings.js';
+import { e2eSettingsFile } from "./settings-file.js";
 
 // Immediate controls save through debounce; text fields commit on explicit editing boundaries.
 // Reopen settings to verify persistence from the real store.
 test('immediate-apply toggle persists privacy redaction without explicit Save', async ({
   app,
   mainWindow,
-  userDataDir,
+  aveHome,
   t,
 }) => {
-  const settingsPath = path.join(userDataDir, 'ave-settings.json');
+  const settingsPath = e2eSettingsFile(aveHome);
   const settingsPage = await openInlineSettings(app, mainWindow, 'chat');
   const redactToggle = settingsPage.getByRole('switch', {
     name: t('privacyTab.piiRedactToggleLabel'),

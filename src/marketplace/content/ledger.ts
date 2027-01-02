@@ -34,6 +34,7 @@ import { digestOf, readInstalledFiles } from "./installed-files.js";
 import { proveRemoval, removeContent, replaceContentDocumentIf, replaceContentDocumentSyncIf } from "./removal.js";
 import { parseConsentFingerprint, assertRetiredThemeConsent, type ConsentFingerprint } from "../updates/consent-record.js";
 import { resolvePackageLifecycle, type PackageLifecycle, type RepairTarget } from "./package-lifecycle.js";
+import { unreadSettingsPath } from "../../data/settings-read-state.js";
 import { isRecord } from "../../shared/is-record.js";
 import type { FolderAgentPluginReceipt } from "./installed-agent-plugin-projection.js";
 
@@ -45,6 +46,8 @@ interface ContentOrigin extends AgentPluginReceiptProvenance {
   packagePath: string;
   version: string;
   contentSha256: string;
+  /** The paths `contentSha256` covers. Another file in the folder is no part of the package. Only on agent plugins; absent on older entries. */
+  files?: string[];
   installedAt: string;
   /** Unique install UUID; absent on legacy entries. */
   installId?: string;
@@ -117,7 +120,7 @@ const log = createMarketplaceLogger("content-ledger");
 
 const SOURCE_ORIGINS = new Set<SourceOrigin>(["official", "managed", "custom", "direct"]);
 const ENTRY_KEYS = new Set(["kind", "name", "version", "origin"]);
-const ORIGIN_KEYS = new Set(["sourceId", "sourceOrigin", "commit", "packagePath", "version", "contentSha256", "installedAt", "installId", "payloadDir", "consent", "authoredVersion"]);
+const ORIGIN_KEYS = new Set(["sourceId", "sourceOrigin", "commit", "packagePath", "version", "contentSha256", "files", "installedAt", "installId", "payloadDir", "consent", "authoredVersion"]);
 const SAFE_LEGACY_VERSION = /^[0-9A-Za-z][0-9A-Za-z.+-]*$/u;
 
 export function contentStorageName(kind: ContentKind, name: string): string {
@@ -200,6 +203,7 @@ function parse(text: string, path: string, settingsRevision = false): Omit<Ledge
       || typeof origin.packagePath !== "string"
       || origin.version !== entry.version
       || typeof origin.contentSha256 !== "string" || !/^[0-9a-f]{64}$/u.test(origin.contentSha256)
+      || origin.files !== undefined && !(Array.isArray(origin.files) && origin.files.every((file) => typeof file === "string"))
       || typeof origin.installedAt !== "string") {
       fail(`${at}.origin is malformed`);
     }
@@ -1247,7 +1251,7 @@ export class ContentLedger {
   /** The files are gone, but the settings service keeps its pause for this run. */
   get restartEndsPause(): boolean {
     const settings = this.selections?.();
-    return this.missing && !this.pendingReview && !this.lostInventory
+    return unreadSettingsPath() === undefined && this.missing && !this.pendingReview && !this.lostInventory
       && settings?.status === "unavailable" && settings.retainedPayload === true && !settings.repair?.size;
   }
 

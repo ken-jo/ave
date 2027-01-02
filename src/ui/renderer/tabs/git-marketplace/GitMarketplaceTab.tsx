@@ -102,10 +102,11 @@ function PackageCard({ entry, onOpen, onReinstall, onUninstallUnbound, onExport 
   const unavailable = entry.state.state === "unavailable";
   const { reinstallSourceId } = entry;
   const contentKey = `${entry.key.kind}:${entry.key.name}`;
-  const { marketplaceRecoveryPackages, marketplaceRepairPackages } = useInstalledContent();
+  const { broken, marketplaceRecoveryPackages, marketplaceRepairPackages } = useInstalledContent();
   const repair = marketplaceRepairPackages?.includes(contentKey);
   // A listed package can also be unavailable without being installed, such as one for another platform.
-  const withheld = unavailable && (!bound || marketplaceRecoveryPackages?.includes(contentKey));
+  const withheld = unavailable ? !bound || marketplaceRecoveryPackages?.includes(contentKey)
+    : listRank(entry) < 2 && broken.some((item) => item.unverified && `${item.kind}:${item.name}` === contentKey);
   const reinstall = repair && reinstallSourceId !== undefined && (
     <Button variant="outline" onClick={() => onReinstall(reinstallSourceId)}>
       {t("gitMarketplace.action.reinstall")}
