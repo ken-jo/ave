@@ -249,4 +249,28 @@ describe("a saved deny rule and the program that cmd starts", () => {
 
   it.each(["cmd /d/c dir", "cmd /s/c dir", "cmd /cdir", "cmd \"/c dir\"", "cmd /q", "cmd /r dir", "$env:CI = '1'; cmd /c 'echo %PATH%'"])("leaves %s alone", (command) =>
     expect(denyLine(command)).toEqual({ unreadable: true }));
+
+  describe("a program in a folder that is known only when cmd runs", () => {
+    it.each([
+      "%CD%\\git.exe push", "call %CD%\\git.exe push", "\"%ProgramFiles%\\Git\\bin\\git.exe\" push", "\"%ProgramFiles(x86)%\\Git\\bin\\git\" push", "if %ERRORLEVEL% neq 0 %CD%\\git push",
+      "for %f in (*.ts) do %CD%\\git push", "\"%SystemRoot%\\System32\\cmd.exe\" /c git push", "echo a | %CD%\\git push", "g^it push",
+    ])("denies cmd /c '%s'", (text) => expect(deny(text)).toEqual(denied));
+
+    it.each([
+      "call %CD%\\b.bat", "%CD%\\b.bat x", "\"%ProgramFiles%\\Git\\bin\\git.exe\" status", "\"%ProgramFiles(x86)%\\x\\b.exe\" a", "npm test & if %ERRORLEVEL% neq 0 exit 1",
+      "if not exist %TEMP%\\a mkdir %TEMP%\\a", "for %f in (*.ts) do echo %f", "for %f in (*.ts) do %CD%\\b.bat %f", "ver>%TEMP%\\a", "g^it status",
+    ])("leaves cmd /c '%s' alone", (text) => expect(deny(text)).toEqual({ unreadable: true }));
+
+    it.each([
+      "%X% a", "%ComSpec% /c dir", "for %c in (git) do %c push", "%CD%\\%X% a", "%CD%\\g%X% a", "\"%CD%\\%X%\" a", "%CD%\\!X! a", "!X!\\b.bat", "%CD%/b.bat a", "%CD:\\=x%\\b.bat",
+      // The variable of `for` may hold the program, also where its letter begins a longer name.
+      "for %d in (a) do %d\\b.bat", "for %d in (a) do %de%\\b.bat", "for /f %c in (a) do %de%\\b.bat", "for %d in (a) do cmd /c \"%de%\\b.bat\"",
+    ])("does not pass cmd /c '%s'", (text) => expect(deny(text)).toEqual({ analysisRefused: true }));
+
+    it.each([
+      "$env:X = 'git push &'; cmd /c '%X%\\b.bat'", "cmd /c 'set X=git push ^&& call %X%\\b.bat'", "Set-Location 'a&git push&'; cmd /c '%CD%\\b.bat'",
+    ])("does not pass %s, which gives the folder itself", (command) => expect(denyLine(command)).toEqual({ analysisRefused: true }));
+
+    it("leaves a folder alone that the command only enters", () => expect(denyLine("Set-Location src; cmd /c '%CD%\\b.bat & echo a'")).toEqual({ unreadable: true }));
+  });
 });

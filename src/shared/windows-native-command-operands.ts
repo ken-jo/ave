@@ -99,6 +99,17 @@ const withoutOuterQuotes = (text: string): string => {
 /** What a second cmd gets of this text: the first has taken one `^` off outside quotes. */
 const readOnceMore = (text: string): string => text.replace(/("[^"\r\n]*"?)|\^([\s\S]?)/gu, (_, quoted?: string, escaped?: string) => quoted ?? escaped ?? "");
 
+/** A name in front of a folder whose last part is written out: `%CD%\b.bat`. */
+const CMD_FOLDER = /^[\s\S]*\\|^"[^"]*\//u;
+
+/** Whether a program's name is known only when cmd runs. The value of a `%name%` may stand for a folder; `loops` holds the variables of `for`, whose values come from the text. */
+function opensName(word: string, loops: string): boolean {
+  if (/![^!]+!/u.test(word)) return true;
+  const folder = CMD_FOLDER.exec(word)?.[0] ?? "";
+  const rest = folder.replace(/%([a-z_][\w ()]*)%/giu, (found, name: string) => loops.includes(name.charAt(0)) ? found : "");
+  return `${rest}${word.slice(folder.length)}`.includes("%");
+}
+
 /** cmd text from left to right, nothing left out. Inside quotes everything is part of the word. */
 function scanCmdText(text: string): CmdToken[] {
   return Array.from(text.matchAll(CMD_TOKEN), ({ index, 0: found, groups = {} }) => {
@@ -111,7 +122,7 @@ function scanCmdText(text: string): CmdToken[] {
  * The commands of cmd text. The loop stands where a program may start: at the beginning, behind a separator or `(`, behind `call`, `start`, `if`, `for`, `else`, `do` with
  * what belongs to them, and behind `cmd /c`. Each such word is a command of its own too, with the first words behind it. `edits` takes the changes for `bareCmdText`.
  */
-function readCmdText(text: string, edits: CmdEdit[] = [], budget = { left: 32 }): CmdCommand[] {
+function readCmdText(text: string, edits: CmdEdit[] = [], budget = { left: 32, loops: "" }): CmdCommand[] {
   const tokens = scanCmdText(text);
   const commands: CmdCommand[] = [];
   const groups: boolean[] = [];
@@ -172,7 +183,7 @@ function readCmdText(text: string, edits: CmdEdit[] = [], budget = { left: 32 })
     const path = slash >= 0 && builtin === undefined && /[\\:]|^\.*$/u.test(cut);
     const name = builtin ?? (path ? withoutQuotes(word) : cut);
     const rest = withoutQuotes(word).slice(name.length);
-    const unclear = /[%^]|![^!]+!/u.test(unquoted) || word.includes("%");
+    const unclear = /\^(?![\w.-])/u.test(unquoted) || opensName(word, budget.loops);
     const enters = bare ? CMD_ENTERS.exec(text.slice(at, at + MAX_SWITCHES))?.[0] : undefined;
     if (enters !== undefined) edits.push([at, at + enters.length, "cd "]);
     else if (bare && slash > 0 && !path) edits.push([at + slash, at + slash, " "]);
@@ -225,6 +236,9 @@ function readCmdText(text: string, edits: CmdEdit[] = [], budget = { left: 32 })
       let set = i;
       while (set < i + MAX_SHOWN_WORDS * 2 && tokens[set] !== undefined && tokens[set]?.kind !== "open") set++;
       if (tokens[set]?.kind !== "open" || set > lastClose) continue;
+      const head = withoutQuotes(text.slice(token.end, tokens[set]?.at));
+      // `for /f` also fills the letters behind the one it names.
+      budget.loops += /^\s*\/f/iu.test(head) ? "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ" : Array.from(head.matchAll(/%([^%\s])/gu), ([, name]) => name).join("");
       let end = set;
       while (tokens[end]?.kind !== "close") end++;
       const list = text.slice(tokens[set]?.end, tokens[end]?.at).trim();
@@ -264,6 +278,10 @@ export function cmdTextCommands(words: readonly string[]): string[][] | undefine
 function setsNamedValue(words: readonly string[], source: string): boolean {
   const text = words.join(" ");
   const names = Array.from(text.matchAll(/v:on/iu.test(source) ? /%([^%]+)(?=%)|!([^!\s]+)(?=!)/giu : /%([^%]+)(?=%)/gu), ([, name, late]) => (name ?? late ?? "").replace(/:.*$/su, "").trim()).filter(Boolean);
+  // `%CD%` takes the name of the folder that the command went to.
+  const entersNamed = names.some((name) => /^cd$/iu.test(name)) && /\b(?:cd|chdir|pushd|sl|(?:set|push)-location)\b/iu.test(source.replaceAll(text, " "))
+    && (source.replaceAll(text, " ").match(/"[^"]*"|'[^']*'/gu) ?? []).some((quoted) => /[&|]/u.test(quoted));
+  if (entersNamed) return true;
   const setHere = /\bset\b/iu.test(text) && /\b(?:call|start|cmd|for)\b|(?<!\|)\|(?!\|)/iu.test(text);
   if (names.length === 0 || !setHere && !/env/iu.test(source)) return false;
   if (/env:\{?["']?\$|environmentvariable\W*\(\s*[^'"\s]/iu.test(source)) return true;
