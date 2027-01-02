@@ -149,6 +149,7 @@ import {
   detectMxcShellCapability,
   isShellSandboxRequestedAtBoot,
   isWindowsShellRoutePending,
+  type SandboxCapability,
 } from "../permissions/sandbox-capability.js";
 import {
   getHostShellExecutionPlanAuditProjection,
@@ -5734,7 +5735,7 @@ export interface RunningPowerShellParse {
   readonly command: string;
   readonly cwd: string;
   readonly plan: HostShellExecutionPlan;
-  readonly capability: NonNullable<ReturnType<typeof detectMxcShellCapability>>;
+  readonly capability: SandboxCapability;
   readonly sessionId: string | undefined;
   /** Undefined when the parse ended without an answer. Never rejects. */
   readonly answer: Promise<PowerShellAstSummary | undefined>;
