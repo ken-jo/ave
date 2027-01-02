@@ -207,6 +207,25 @@ describe("(b) primary transient error → fallback succeeds", () => {
     expect(events).toEqual(GOOD_EVENTS);
   });
 
+  it("skips a fallback whose model the vendor no longer lists and asks the next one", async () => {
+    vi.useFakeTimers();
+    const factory = vi.fn<ProviderFactory>(() => makeProvider("openai", GOOD_EVENTS));
+    const chain: FallbackChainEntry[] = [
+      { provider: "openai", model: "gone-model" },
+      { provider: "openai", model: "listed-model" },
+    ];
+    const provider = new FallbackProvider(
+      makeThrowingProvider("claude", new Error("500 internal server error")), chain, getApiKey, factory,
+      { getRetiredModelId: ({ model }) => model === "gone-model" ? model : undefined },
+    );
+
+    const pending = collect(provider.streamTurn(BASE_PARAMS));
+    await vi.advanceTimersByTimeAsync(5_000);
+
+    expect(await pending).toEqual(GOOD_EVENTS);
+    expect(factory.mock.calls.map(([request]) => request.model)).toEqual(["listed-model"]);
+  });
+
   it("does not persist scoped status callbacks onto later plain provider calls", async () => {
     vi.useFakeTimers();
     const statuses: unknown[] = [];
