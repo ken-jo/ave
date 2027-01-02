@@ -143,6 +143,8 @@ export function observeStorageNotices(deliver: (notice: StorageNotice) => void):
 }
 
 export interface StoredJsonOptions {
+  /** Optional read ceiling for stored data outside the home trust manifest. */
+  uncoveredMaxBytes?: number;
   blockedNotice?: "device" | "replay" | "routines" | "skills" | "remote";
   savedNotice?: "stars";
   policy?: "preserve" | "block" | "cache";
@@ -156,7 +158,7 @@ type StoredJson =
   | { state: "damaged"; bytes: Buffer; value?: unknown };
 
 async function inspectJson(path: string, options: StoredJsonOptions): Promise<StoredJson> {
-  const input = readAveHomeInputSync(path, { requireRegularFile: true });
+  const input = readAveHomeInputSync(path, { requireRegularFile: true, uncoveredMaxBytes: options.uncoveredMaxBytes ?? Infinity });
   if (input.status === "untrusted" && input.reason === "unreadable") throw new Error("Stored data cannot be read");
   if (input.status === "absent") return { state: "missing" };
   if (input.status === "untrusted") return { state: "untrusted" };

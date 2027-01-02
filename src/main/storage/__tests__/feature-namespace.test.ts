@@ -56,6 +56,32 @@ describe("feature-namespace", () => {
     await cleanupTmpDir(tempDir);
   });
 
+  it("reopens and rebuilds a memory graph larger than the protected home input limit", async () => {
+    const { buildGraph, LOCAL_NAMESPACE } = await import("../../memory-map/graph.js");
+    const { readStoredGraph, readStoredVectorCache } = await import("../../memory-map/stored-graph.js");
+    const namespace = () => openFeatureNamespace("memory-map", undefined, { role: "ordinary" });
+    const input = {
+      records: [{ memoryId: "id", contentRevision: "revision", title: "title", text: "text", sourceKind: "user" as const }],
+      authorizationScopeId: "scope", excluded: 0, cache: {}, namespace: LOCAL_NAMESPACE, jobId: "job",
+    };
+    const vector = Array<number>(384).fill(1 / Math.sqrt(384));
+    const embedder = { embed: vi.fn(async () => vector), dispose: async () => {} };
+    const initial = await buildGraph(input, embedder, () => {});
+    // Stale vectors from a larger catalog should be pruned on rebuild, without re-embedding the current record.
+    const cache = Object.fromEntries(Array.from({ length: 2_300 }, (_, i) => [i.toString(16).padStart(64, "0"), vector]));
+    const ns = namespace();
+    await fs.mkdir(ns.dir, { recursive: true });
+    const path = join(ns.dir, "snapshot.json");
+    await fs.writeFile(path, JSON.stringify({ snapshot: initial.snapshot, cache: { ...cache, ...initial.cache } }));
+    expect(statSync(path).size).toBeGreaterThan(16 * 1024 * 1024);
+    await expect(ns.readJson("snapshot.json", null, { uncoveredMaxBytes: 512 })).rejects.toThrow("exceeds the size limit");
+    const saved = await readStoredGraph(namespace());
+    const rebuilt = await buildGraph({ ...input, cache: readStoredVectorCache(saved) }, embedder, () => {});
+    expect(embedder.embed).toHaveBeenCalledTimes(1);
+    await ns.writeJson("snapshot.json", { snapshot: rebuilt.snapshot, cache: rebuilt.cache }, { policy: "cache" });
+    expect((await readStoredGraph(namespace())).cache).toEqual(initial.cache);
+  });
+
   it("resolves dir to ~/.ave/<feature>/", () => {
     const ns = openFeatureNamespace("widgets", undefined, { role: "ordinary" });
     expect(ns.dir).toBe(join(tempDir, "widgets"));
