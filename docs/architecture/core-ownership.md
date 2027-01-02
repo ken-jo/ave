@@ -40,6 +40,18 @@ location in the host bundle. Before opening the profile, launch that build
 with `AVE_NATIVE_WINDOWS_QUERIES=1` to select the native owner. Omit the
 runtime flag for the control group. A normal build has no pin and the
 packaged app cannot opt in. The experiment has no installer payload.
+Keep both runtime flags ineffective in ordinary packages. Before changing
+the Windows default, collect these results on a separate internal package:
+
+1. Check each target architecture's installed core, helpers, DLLs and
+   unpacked ASAR locations against the pinned image and build manifest.
+2. Run as an ordinary account. Verify install ACLs and ancestor locks,
+   contention with an older profile reader, and handoff on clean exit.
+3. Repeat after restart and upgrade. Reject image replacement, revoke
+   grants on owner loss and check that the last client leaves no processes.
+
+A packaged build alone cannot establish publisher identity. Record signer
+verification separately and leave it unverified for unsigned packages.
 
 The first asynchronous OS query or profile reservation starts
 the owner. Concurrent requests share that start. Each launch
@@ -219,6 +231,10 @@ and the previous file identity or its absence. Rust derives the destination
 from the session ID and positive checkpoint number. It refuses linked files
 and large history archives. The host keeps the original history until the
 writer confirms publication. A refusal or lost receipt stops compaction.
+Snapshots cannot overwrite history archives of 128 MiB or more. Reads of
+live and saved history wait behind the same transcript's publication and
+recheck the owner before opening the file. Unknown entries, including files
+the user put in a session directory, block deletion of that session.
 
 Above 1 MiB the authenticated profile owner requests `prepareUpload`.
 Only after that transaction is admitted may the host interleave data with
@@ -280,7 +296,8 @@ owner pipe, final execution checks and kill-on-close job independent.
 The private configuration channel cannot submit commands. AppContainer
 holders, token queries and installation receipts keep their own entry
 points. A changed image or a retired owner prevents a new launch.
-Switching defaults requires the signed trials and release gates below.
+Losing the profile owner stops background shells as well as foreground
+commands. Switching defaults requires the trials and release gates below.
 
 ## One migration path
 
