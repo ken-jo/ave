@@ -7,7 +7,7 @@ import { createLogger } from "../lib/logger.js";
 import {
   openFeatureNamespace,
   quarantineAuthorityJson,
-  readJsonFileOrEmpty,
+  readStoredJson,
 } from "./storage/feature-namespace.js";
 import { repeatsKey, rewriteKeepingBytes, WorkBoardWriteRefusal } from "./storage/rewrite-keeping-bytes.js";
 import { createDirStorage, workBoardProposalsPath, writeWorkBoardProposals, type WorkBoardStorage } from "../work-board/storage.js";
@@ -24,7 +24,7 @@ import {
   type BoardFile,
   type ProposalsFile,
 } from "../work-board/board-file.js";
-import { appendActivity } from "../work-board/activity-log.js";
+import { appendActivity, type ActivityEvent } from "../work-board/activity-log.js";
 import { projectRootEquals, projectRootKey } from "../shared/project-identity.js";
 import { withInProcessFileQueue } from "../lib/with-file-lock.js";
 import { workBoardMoveRefusal } from "../shared/work-board-lifecycle.js";
@@ -288,6 +288,12 @@ function isValidRecord(r: unknown): r is WorkItem {
 }
 
 // Drop malformed disk rows without poisoning the whole read; content caps belong to intake rather than a second drifting definition.
+function validProposals(raw: unknown): boolean {
+  const file = raw as Partial<ProposalsFile> | null;
+  if (file?.version !== undefined && file.version !== PROPOSALS_VERSION) throw new Error("Unsupported proposals version");
+  return file?.version === PROPOSALS_VERSION && Array.isArray(file.proposals) && file.proposals.every(isValidProposal);
+}
+
 function isValidProposal(r: unknown): r is WorkProposal {
   if (!r || typeof r !== "object") return false;
   const x = r as Record<string, unknown>;
@@ -892,6 +898,20 @@ export class WorkBoardStore {
     this.boardChanged.emit();
   }
 
+  // A failed report must not invite a repeat of a committed mutation. A
+  // provisional start can still be retracted, so its log remains mandatory.
+  private async recordBoardActivity(
+    item: Pick<WorkItem, "id" | "remoteProvisional"> & { title?: string },
+    event: Omit<ActivityEvent, "itemId" | "title">,
+  ): Promise<void> {
+    try {
+      await appendActivity(this.activity, { ...event, itemId: item.id, title: item.title });
+    } catch (error) {
+      if (item.remoteProvisional && event.kind !== "deleted") throw error;
+      log.warn("[work-board-store] Board change saved, activity history unavailable");
+    }
+  }
+
   // A board write that failed may still have replaced the file (a failed directory sync after the rename). While the file on disk is the
   // text it wrote, the cache takes that board and listeners hear of it as after any write; the failure is still reported.
   private async landedAnyway(file: BoardFile, text: string, change: BoardChange): Promise<void> {
@@ -1388,10 +1408,8 @@ export class WorkBoardStore {
         if (error instanceof WorkBoardWriteRefusal) return { status: "invalid" as const, reason: error.code };
         throw error;
       }
-      await appendActivity(this.activity, {
+      await this.recordBoardActivity(item, {
         kind: "created",
-        itemId: item.id,
-        title: item.title,
         ts: iso,
       });
       return {
@@ -1460,10 +1478,8 @@ export class WorkBoardStore {
       updated.updated_at = new Date(nowMs).toISOString();
       board.items[idx] = updated;
       await this.commit(board, { drops: true });
-      await appendActivity(this.activity, {
+      await this.recordBoardActivity(updated, {
         kind: "updated",
-        itemId: updated.id,
-        title: updated.title,
         ts: updated.updated_at,
       });
       return {
@@ -1513,10 +1529,8 @@ export class WorkBoardStore {
       else delete updated.completed_at;
       board.items[idx] = updated;
       await this.commit(board);
-      await appendActivity(this.activity, {
+      await this.recordBoardActivity(updated, {
         kind: activityKind,
-        itemId: updated.id,
-        title: updated.title,
         // `from`/`to` carry the status pair for the lifecycle reconstruction regardless of which verb labelled the row.
         from,
         to,
@@ -1573,10 +1587,8 @@ export class WorkBoardStore {
       board.items[idx] = updated;
       if (authority && !await authority.refreshCurrent()) throw new WorkDecisionAuthorityError();
       await this.commit(board, {}, authority?.isCurrent);
-      await appendActivity(this.activity, {
+      await this.recordBoardActivity(updated, {
         kind: runStatusActivityKind(runStatus),
-        itemId: updated.id,
-        title: updated.title,
         to: runStatus,
         ts: iso,
       });
@@ -1655,10 +1667,8 @@ export class WorkBoardStore {
       }
       // The run this row named until now is in its history only from this write on.
       if (pin) await this.pruneAfterWrite(this.retention(boardStanding(board)));
-      await appendActivity(this.activity, {
+      await this.recordBoardActivity(updated, {
         kind: "run-planned",
-        itemId: id,
-        title: updated.title,
         to: "planning",
         ts: startedAt,
       });
@@ -1784,10 +1794,8 @@ export class WorkBoardStore {
       const updated = withRunResult(board.items[idx], result, iso);
       board.items[idx] = updated;
       await this.commit(board);
-      await appendActivity(this.activity, {
+      await this.recordBoardActivity(updated, {
         kind: runStatusActivityKind(result.runStatus),
-        itemId: updated.id,
-        title: updated.title,
         to: result.runStatus,
         ts: iso,
       });
@@ -1848,10 +1856,8 @@ export class WorkBoardStore {
       };
       board.items[idx] = updated;
       await this.commit(board);
-      await appendActivity(this.activity, {
+      await this.recordBoardActivity(updated, {
         kind: runStatusActivityKind("awaiting_approval"),
-        itemId: updated.id,
-        title: updated.title,
         to: "awaiting_approval",
         ts: iso,
       });
@@ -1912,10 +1918,8 @@ export class WorkBoardStore {
         if (error instanceof WorkDecisionAuthorityError) return { status: "refused", reason: error.code };
         throw error;
       }
-      await appendActivity(this.activity, {
+      await this.recordBoardActivity(updated, {
         kind: runStatusActivityKind(nextRunStatus),
-        itemId: updated.id,
-        title: updated.title,
         to: nextRunStatus,
         ts: iso,
       });
@@ -2031,14 +2035,7 @@ export class WorkBoardStore {
     }
     if (item.templateId !== undefined) await this.pruneAfterWrite(this.retention(boardStanding(board)));
     this.itemRemoved();
-    const activity = appendActivity(this.activity, {
-      kind: "deleted",
-      itemId: id,
-      title: item.title,
-      ts: new Date(this.now()).toISOString(),
-    });
-    if (item.remoteProvisional) await activity.catch((error: unknown) => log.warn("Provisional retraction activity append failed: %s", (error as Error).message));
-    else await activity;
+    await this.recordBoardActivity(item, { kind: "deleted", ts: new Date(this.now()).toISOString() });
     return { status: "deleted" as const, itemId: id, ...(runId === undefined ? {} : { runId }) };
   }
 
@@ -2141,11 +2138,8 @@ export class WorkBoardStore {
       const id = rowIdOf(row);
       if (id === undefined) return { status: "deleted" as const };
       const title = (row as { title?: unknown }).title;
-      await appendActivity(this.activity, {
-        kind: "deleted",
-        itemId: id,
-        ...(typeof title === "string" ? { title } : {}),
-        ts: new Date(this.now()).toISOString(),
+      await this.recordBoardActivity({ id, ...(typeof title === "string" ? { title } : {}) }, {
+        kind: "deleted", ts: new Date(this.now()).toISOString(),
       });
       return { status: "deleted" as const, itemId: id };
     });
@@ -2189,18 +2183,18 @@ export class WorkBoardStore {
 
   // Read `proposals.json`, dropping rows that are past their expiry and rows that do not parse. Expiry is a read-time sweep rather than a timer: a
   // stale proposal still stops being shown.
-  private async readProposals(nowMs: number, options?: { quarantineCorrupt?: boolean }): Promise<ProposalsFile> {
-    const raw = await readJsonFileOrEmpty<ProposalsFile>(
+  private async readProposals(nowMs: number): Promise<ProposalsFile> {
+    const raw = await readStoredJson<ProposalsFile>(
       this.proposalsPath(),
       () => ({ version: PROPOSALS_VERSION, proposals: [] }),
       (parsed) => {
         const file = parsed as ProposalsFile;
-        if (!Array.isArray(file.proposals)) {
+        if (!Array.isArray(file?.proposals)) {
           return { version: PROPOSALS_VERSION, proposals: [] };
         }
         return { version: PROPOSALS_VERSION, proposals: file.proposals.filter(isValidProposal) };
       },
-      options,
+      { validate: validProposals },
     );
     return {
       version: PROPOSALS_VERSION,
@@ -2209,14 +2203,14 @@ export class WorkBoardStore {
   }
 
   private async writeProposals(file: ProposalsFile): Promise<void> {
-    await writeWorkBoardProposals(this.filePath, file);
+    await writeWorkBoardProposals(this.filePath, file, validProposals);
     this.proposalsChanged.emit();
   }
 
   // Every proposal still showable right now, newest update first.
   async listProposals(): Promise<WorkProposalListResult> {
     const nowMs = this.now();
-    const file = await this.readProposals(nowMs, { quarantineCorrupt: false });
+    const file = await this.readProposals(nowMs);
     const live = file.proposals
       .filter((p) => isLiveProposal(p, nowMs))
       .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));

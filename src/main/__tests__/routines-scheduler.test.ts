@@ -1,6 +1,9 @@
 import { TEST_OWNER } from "./routines-fixture.js";
 import { withRoutinesStore } from "./support/routines-store.js";
 import { describe, it, expect, vi } from "vitest";
+import * as homeTrust from "../../shared/ave-home-trust.js";
+import { observeStorageNotices } from "../storage/feature-namespace.js";
+import { readFileSync, writeFileSync } from "node:fs";
 import { EventEmitter } from "node:events";
 import { join } from "node:path";
 import { setImmediate as nextTurn } from "node:timers/promises";
@@ -208,6 +211,78 @@ describe("RoutinesScheduler — llm-session dispatch", () => {
 
     await scheduler.checkAndFire();
     expect(notifFired).toHaveLength(0);
+  }));
+});
+
+describe("RoutinesScheduler — storage recovery", () => {
+  for (const startup of [true, false]) {
+    it(`retries a locked ${startup ? "startup" : "poll"} on the next tick without authorizing stale records`, withRoutinesStore(async ({ store, dir }) => {
+      const due = await store.add({ ...TEST_OWNER, trigger: "schedule", execution: "llm-session",
+        prePrompt: "Briefing", changesProjectFiles: true, schedule: { at: pastIso() },
+      });
+      const path = join(dir, "routines.json");
+      const original = readFileSync(path);
+      const current = startup ? new RoutinesStore(path) : store;
+      const scheduler = new RoutinesScheduler(current, async () => []);
+      const fired = vi.fn();
+      scheduler.onLlmSession(fired);
+      const notified = vi.fn();
+      const stop = observeStorageNotices(notified);
+      const locked = vi.spyOn(homeTrust, "readAveHomeInputSync").mockReturnValue({
+        status: "untrusted", reason: "unreadable", bytes: Buffer.alloc(0),
+      });
+      vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+      try {
+        if (startup) await expect(current.load()).rejects.toThrow();
+        const scan = vi.spyOn(scheduler, "checkAndFire");
+        scheduler.start();
+        await Promise.allSettled([scan.mock.results[0].value]);
+        await withInProcessFileQueue(path, async () => {});
+        expect(current.listForDisplay().routines.map(r => r.id)).toEqual(startup ? [] : [due.id]);
+        expect(current.changesProjectFiles(due.id, TEST_OWNER.projectRoot)).toBe(false);
+        expect(current.listActive()).toEqual([]);
+        expect(current.list()).toEqual([]);
+        expect(fired).not.toHaveBeenCalled();
+        expect(notified.mock.calls).toEqual([["routines"]]);
+        expect(readFileSync(path)).toEqual(original);
+
+        locked.mockRestore();
+        vi.advanceTimersByTime(30_000);
+        await vi.waitFor(() => expect(fired).toHaveBeenCalledTimes(1));
+        expect(fired.mock.calls[0][0].routine.id).toBe(due.id);
+        expect(current.changesProjectFiles(due.id, TEST_OWNER.projectRoot)).toBe(true);
+        await scheduler.checkAndFire();
+        expect(fired).toHaveBeenCalledTimes(1);
+      } finally {
+        locked.mockRestore();
+        stop();
+        await scheduler.stop();
+        vi.useRealTimers();
+      }
+    }));
+  }
+
+  it("reads repaired records before dispatch and never restores a revoked grant", withRoutinesStore(async ({ store, dir }) => {
+    const due = await store.add({ ...TEST_OWNER, trigger: "schedule", execution: "llm-session",
+      prePrompt: "Briefing", changesProjectFiles: true, schedule: { at: pastIso() },
+    });
+    const path = join(dir, "routines.json");
+    const repaired = JSON.parse(readFileSync(path, "utf8"));
+    delete repaired.routines[0].changesProjectFiles;
+    repaired.routines[0].pausedAt = new Date().toISOString();
+    repaired.routines[0].pausedBy = "user";
+    writeFileSync(path, "{");
+    const scheduler = new RoutinesScheduler(store, async () => []);
+    const fired = vi.fn();
+    scheduler.onLlmSession(fired);
+    await expect(store.recordPausedOneShotMisses(new Date(), () => {})).rejects.toThrow();
+    expect(store.changesProjectFiles(due.id, TEST_OWNER.projectRoot)).toBe(false);
+    expect(readFileSync(path, "utf8")).toBe("{");
+    writeFileSync(path, JSON.stringify(repaired));
+    await scheduler.checkAndFire();
+    expect(store.list()[0].pausedBy).toBe("user");
+    expect(store.changesProjectFiles(due.id, TEST_OWNER.projectRoot)).toBe(false);
+    expect(fired).not.toHaveBeenCalled();
   }));
 });
 

@@ -1,5 +1,6 @@
 import { EventEmitter } from "node:events";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, promises as fs, readFileSync, readdirSync, rmdirSync, truncateSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
@@ -18,6 +19,7 @@ const defaultSession = {};
 const warn = vi.hoisted(() => vi.fn());
 const storeWarn = vi.hoisted(() => vi.fn());
 
+vi.mock("node:fs", async importOriginal => ({ ...await importOriginal<typeof import("node:fs")>() }));
 vi.mock("../../../lib/logger.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../../lib/logger.js")>();
   return {
@@ -798,9 +800,12 @@ describe("tour IPC handlers", () => {
 
   it.each([channels.markComplete, channels.dismiss])(
     "publishes the outcome to the old reader before an interruption at v2 commit (%s)", async (channel) => {
-      const rename = fs.rename;
-      const stopAtV2 = vi.spyOn(fs, "rename").mockImplementation((from, to) =>
-        to === v2Path ? Promise.reject(new Error("Interrupted before v2 commit")) : rename(from, to));
+      const disk = await import("node:fs");
+      const rename = disk.renameSync;
+      const stopAtV2 = vi.spyOn(disk, "renameSync").mockImplementation((from, to) => {
+        if (to === v2Path) throw new Error("Interrupted before v2 commit");
+        rename(from, to);
+      });
       expect(await invoke(channel, { scenarioId: "welcome-v1" })).toMatchObject({ ok: false, error: "write-failed" });
       expect(existsSync(v2Path)).toBe(false);
       expect(legacyReaderHasSeenWelcome()).toBe(true);

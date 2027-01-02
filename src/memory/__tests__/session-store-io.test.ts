@@ -4,9 +4,11 @@ import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { deferred } from "../../__tests__/support/deferred.js";
+import * as namespace from "../../main/storage/feature-namespace.js";
 import { StarredStore } from "../../data/starred-store.js";
 import { handleChatGetHistory, handleChatSessionHistory } from "../../ipc/handlers/chat.js";
 import * as atomic from "../../lib/atomic-file.js";
+import * as trust from "../../shared/ave-home-trust.js";
 import { scheduleRunKey } from "../../shared/routines-types.js";
 import * as journal from "../session-turn-journal.js";
 import { SessionRepository } from "../session-repository.js";
@@ -499,12 +501,70 @@ it("refuses deletion if the sessions directory is replaced while the marker is w
   expect(existsSync(join(parent, `.${ID}.deleted`))).toBe(false);
 });
 
+it("retries star reads after a lock and merges from disk instead of publishing an old list", async () => {
+  const filePath = join(dir, "starred.json");
+  const entry = { sessionId: ID, messageIndex: 0, role: "user", text: "original" };
+  const first = await new StarredStore({ filePath }).add(entry);
+  const original = readFileSync(filePath);
+  const locked = () => { throw Object.assign(new Error("locked"), { code: "EACCES" }); };
+  const read = vi.spyOn(trust, "readAveHomeInputSync").mockImplementationOnce(locked);
+  const store = new StarredStore({ filePath });
+  expect(() => store.list()).toThrow("locked");
+  const refused = { status: "untrusted", bytes: original, reason: "home-refused" } as const;
+  read.mockReturnValueOnce(refused);
+  expect(() => store.list()).toThrow();
+  expect(store.list()).toEqual([first]);
+  read.mockImplementationOnce(locked);
+  await expect(store.remove(first.id)).rejects.toThrow("locked");
+  read.mockReturnValueOnce(refused);
+  await expect(store.clear()).rejects.toThrow();
+  expect(readFileSync(filePath)).toEqual(original);
+  const second = await new StarredStore({ filePath }).add({ ...entry, messageIndex: 1 });
+  expect(await store.remove(first.id)).toBe(true);
+  expect(store.list()).toEqual([second]);
+  expect(new StarredStore({ filePath }).list()).toEqual([second]);
+});
+
+it.each(["truncated", "bad row"])("preserves %s starred bytes and keeps valid rows before replacing", async (damage) => {
+  const filePath = join(dir, "starred.json");
+  const entry = { sessionId: ID, messageIndex: 0, role: "user", text: "original" };
+  const first = await new StarredStore({ filePath }).add(entry);
+  const original = damage === "truncated" ? Buffer.from([0x5b, 0x22, 0xec]) : Buffer.from(JSON.stringify([first, {}]));
+  writeFileSync(filePath, original);
+  const store = new StarredStore({ filePath });
+  const kept = damage === "truncated" ? [] : [first];
+  expect(store.list()).toEqual(kept);
+  expect(existsSync(`${filePath}.damaged.bak`)).toBe(false);
+  const added = await store.add({ ...entry, messageIndex: 1 });
+  expect(readFileSync(`${filePath}.damaged.bak`)).toEqual(original);
+  expect(new StarredStore({ filePath }).listBySession(ID)).toEqual([...kept, added]);
+});
+
+it("refuses to replace stars changed while staging and retries with the new rows", async () => {
+  const filePath = join(dir, "starred.json");
+  const store = new StarredStore({ filePath });
+  const entry = { sessionId: ID, messageIndex: 0, role: "user", text: "saved" };
+  const first = await store.add(entry);
+  const other = { ...first, id: "other", messageIndex: 1 };
+  vi.spyOn(atomic, "replaceUtf8FileAtomicIf").mockImplementationOnce(async (path, _body, current) => {
+    writeFileSync(path, JSON.stringify([first, other]));
+    return current();
+  });
+  await expect(store.remove(first.id)).rejects.toThrow("changed before commit");
+  expect(new StarredStore({ filePath }).listBySession(ID)).toEqual([first, other]);
+  expect(await store.remove(first.id)).toBe(true);
+  expect(store.list()).toEqual([other]);
+});
+
 it("replaces the starred file atomically", async () => {
   const filePath = join(dir, "starred.json");
   const store = new StarredStore({ filePath });
-  const write = vi.spyOn(atomic, "writeUtf8FileAtomicWithRetry");
+  const guarded = vi.spyOn(namespace, "writeAuthorityFileAtomicAtPathIf");
+  const write = vi.spyOn(atomic, "replaceUtf8FileAtomicIf");
   await store.add({ sessionId: ID, messageIndex: 0, role: "user", text: "saved" });
-  expect(write).toHaveBeenCalledWith(filePath, expect.any(String));
+  expect(guarded).toHaveBeenCalledExactlyOnceWith(filePath, expect.any(String), expect.any(Function));
+  expect(write).toHaveBeenCalledExactlyOnceWith(filePath, expect.any(String), expect.any(Function),
+    atomic.PRIVATE_FILE_MODE, undefined, undefined);
   expect(new StarredStore({ filePath }).list()).toEqual(store.list());
 });
 
@@ -513,7 +573,7 @@ it("serializes stars and publishes only committed changes even when a writer fai
   const store = new StarredStore({ filePath });
   const entry = { sessionId: ID, messageIndex: 0, role: "user", text: "saved" };
   const failure = new Error("pre-rename lock");
-  const write = vi.spyOn(atomic, "writeUtf8FileAtomicWithRetry").mockRejectedValueOnce(failure);
+  const write = vi.spyOn(atomic, "replaceUtf8FileAtomicIf").mockRejectedValueOnce(failure);
   const first = store.add({ ...entry, text: "uncommitted" });
   const second = store.add(entry);
   const duplicate = store.add(entry);
