@@ -43,8 +43,15 @@ export function decideContainedShell(request: PermissionDecisionRequest): Permis
   return undefined;
 }
 
+const nothingHoldsShell = (request: PermissionDecisionRequest): boolean =>
+  !request.ruleAnalysisAsk && !request.exfiltration && !request.secretRead && !request.shell?.headlessTargetBlocked;
+
+/** Getting an address or sending a file with nobody there: Default refuses, Auto asks the reviewer, Allow runs. */
+export function answersTransferByMode(request: PermissionDecisionRequest): boolean {
+  return request.shell?.transfersByMode === true && request.shell.sandboxed && !request.shell.escalated && nothingHoldsShell(request);
+}
+
 export function decideHeadlessContainedShell(request: PermissionDecisionRequest): PermissionPipelineDecision {
-  const decision = !request.ruleAnalysisAsk && !request.exfiltration && !request.secretRead && !request.shell?.headlessTargetBlocked
-    ? decideContainedShell(request) : undefined;
+  const decision = nothingHoldsShell(request) ? decideContainedShell(request) : undefined;
   return decision ?? { outcome: "deny", reasonCode: "no-approver", reason: NO_APPROVER_MESSAGE };
 }
