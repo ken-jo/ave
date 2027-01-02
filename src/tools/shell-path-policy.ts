@@ -2728,10 +2728,12 @@ function findShellPathPolicyViolationInDecision(
     const raw = (index: number): string => words[index]?.source.raw ?? "";
     const shown = new Set(argv.flatMap((value, index) => value === undefined ? [raw(index)] : []));
     const known = argv.map((value, index) => value ?? raw(index));
-    // `find` puts what it finds below its start folders in place of `{}`. `xargs` adds the names at the end, unless an option gives them a place.
-    const firstTest = known.findIndex((word, index) => index > 0 && /^(?:-(?![HLP]$|O\d$|-$)|[!(]|\\[!(])/u.test(word));
-    const below = runner === "find" ? known.slice(1, firstTest < 0 ? undefined : firstTest).filter((word) => !word.startsWith("-")) : [];
-    const roots = runner === "find" && below.length === 0 ? ["."] : below;
+    // `find` puts what it finds in place of `{}`: with a filter a name below its start folders, without one all that they hold.
+    // `xargs` adds the names at the end, unless an option gives them a place.
+    const searched = runner === "find" ? known.slice(1, known.findIndex((word) => /^-(?:exec|ok)(?:dir)?$/u.test(word))) : [];
+    const whole = listedFolders(searched), firstTest = searched.findIndex((word) => /^-[a-z]{2,}/u.test(word));
+    const roots = searched.slice(0, firstTest < 0 ? undefined : firstTest).filter((word) => !/^(?:-|[!()]$)/u.test(word));
+    const found = whole.length > 0 ? whole : (roots.length > 0 ? roots : ["."]).map((root) => `${root.replace(/\/$/u, "")}/x`);
     const texts = textsDirectly(argv.map((value, index) => value ?? raw(index).replace(/^"([\s\S]*)"$/u, "$1")));
     for (let started of startsDirectly(known)) {
       // The same runner again says nothing new, and a chain of them must not go one reading deeper for each.
@@ -2740,9 +2742,9 @@ function findShellPathPolicyViolationInDecision(
         if (next === undefined || others.length > 0) break;
         started = next;
       }
-      if (runner === "find") started = started.flatMap((word) => word.includes("{}") ? roots.map((root) => word.replaceAll("{}", root)) : [word]);
+      if (runner === "find") started = started.flatMap((word) => word.includes("{}") ? found.map((name) => word.replaceAll("{}", name)) : [word]);
       const adds = runner === "xargs" && !known.slice(1, known.length - started.length).some((word) => /^(?:-[IJi]|--replace)/u.test(word));
-      texts.push([...started.map((word) => shown.has(word) ? word : shellQuote(word)), ...adds ? ["{}"] : []].join(" "));
+      texts.push([...started.map((word) => shown.has(word) || runner === "find" && [...shown].some((part) => word.startsWith(part)) ? word : shellQuote(word)), ...adds ? ["{}"] : []].join(" "));
     }
     // Each has the budget that it would have alone, so a long line behind a runner is read as far as without it.
     for (const text of texts) {

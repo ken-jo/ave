@@ -737,7 +737,13 @@ describe("permission manager pipeline integration", () => {
     ["rm -rf /", ["watch 'rm -rf /'", "flock f -c 'rm -rf /'"]],
     // `find` puts what lies below its start folder in place of `{}`.
     ["rm -rf .git", ["find .git -exec rm -rf {} +", "find .git -exec rm -rf {} ';'"]],
-    ["find . -name '*.pyc' -delete", ["find . -name '*.pyc' -exec rm {} +"]],
+    ["rm -rf .", ["find . -exec rm -rf {} +", "find -exec rm -rf {} +", "find . -type d -exec rm -rf {} +"]],
+    ["rm -rf ..", ["find .. -exec rm -rf {} +", "find -L .. -exec rm -rf {} +"]],
+    ["rm -rf ../x", ["find .. -name x -exec rm -rf {} +"]],
+    ["rm -rf .git/x", ["find .git -name x -exec rm -rf {} +"]],
+    ["rm -rf \"$D\"", ["find \"$D\" -exec rm -rf {} +"]],
+    // With a filter these are names below the folder, not the folder.
+    ["rm -rf ./x", ["find . -name '*.pyc' -exec rm {} +", "find . -name __pycache__ -type d -exec rm -rf {} +", "find . -name node_modules -prune -exec rm -rf {} +", "find . -type f -name '*.log' -exec rm -f {} ';'", "find . -maxdepth 1 -name '*.log' -exec rm {} +", "find . dist -name '*.log' -exec rm {} +", "find . '(' -name a -o -name b ')' -exec rm {} +"]],
     ["rm -rf build", ["find build -exec rm -rf {} +"]],
   ])("answers %s like the line that a runner completes", (bare, lines) => {
     // Decided here only; no command runs.
