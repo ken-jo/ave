@@ -5,7 +5,7 @@ import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import { BaseSequencer, createVitest } from "vitest/node";
-import { CiVitestSequencer } from "../../config/ci-vitest-sequencer.js";
+import { CiVitestSequencer, WindowsBatchSequencer } from "../../config/ci-vitest-sequencer.js";
 
 import {
   AFFECTED_TEST_LIMIT,
@@ -335,6 +335,27 @@ describe("CI test selection fallbacks", () => {
     expect(() => validateCiShardCount(plan, runsCoverage(event, plan), platforms, wrong))
       .toThrow(`expected ${expected} Vitest shard(s)`);
     expect(() => validateCiShardCount(plan, runsCoverage(event, plan), platforms, expected)).not.toThrow();
+  });
+
+  it("keeps Windows batch priority across projects without moving timing tests ahead or dropping extra specs", async () => {
+    const context = await createVitest({ root, run: true, watch: false });
+    const args = process.argv.length;
+    try {
+      const paths = [
+        "src/permissions/__tests__/permission-decision-cost.test.ts",
+        "src/engine/__tests__/schedule-permission-grid.test.ts",
+        "src/ui/renderer/__tests__/ChatView-busy-enter-mode.test.tsx",
+        "src/engine/__tests__/conversation-loop-work-after-reading.test.ts",
+      ];
+      const files = await context.getRelevantTestSpecifications(paths);
+      expect(files).toHaveLength(4);
+      process.argv.push(...paths.slice(0, 3).map(path => `./${path}`));
+      const sorted = await new WindowsBatchSequencer(context).sort([...files].reverse());
+      expect(sorted.map(spec => resolve(spec.moduleId))).toEqual([...paths.slice(1), paths[0]].map(path => resolve(root, path)));
+    } finally {
+      process.argv.length = args;
+      await context.close();
+    }
   });
 
   it("selects every project and file in the full plan exactly once across the four shards", async () => {
