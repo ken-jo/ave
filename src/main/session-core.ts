@@ -264,6 +264,10 @@ export class SessionCore {
     return core;
   }
 
+  beginShutdown(): void {
+    this.core?.beginShutdown();
+  }
+
   shutdown(): Promise<void> | undefined {
     this.closed = true;
     this.#inputWake?.abort();

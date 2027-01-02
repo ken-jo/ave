@@ -2260,6 +2260,7 @@ export const en = {
   "chatView.emptyState": "Ave agent is ready. Enter a question or use /command.",
   "chatView.jumpToBottom": "Jump to bottom",
   "chatView.transcriptLabel": "Conversation",
+  "chatView.reconnecting": "Reconnecting...",
   "chatView.responseComplete": "Response complete",
   "chatView.laterMessages": "Load newer messages",
   "chatView.loadingLater": "Loading newer messages…",

@@ -256,7 +256,7 @@ export function useChatState(
       if (!acceptAssistantRoundFrame(ev, assistantRoundRef, boundariesRef.current, setEntries, thoughtRef.current)) return;
       if (ev.type === "resume_progress") {
         if (ev.stage && (streamId === null || streamId !== supersededStreamIdRef.current)) {
-          setResumeProgress({
+          setResumeProgress(ev.stage === "reconnected" ? undefined : {
             stage: ev.stage,
             ...(ev.current !== undefined && { current: ev.current }),
             ...(ev.total !== undefined && { total: ev.total }),

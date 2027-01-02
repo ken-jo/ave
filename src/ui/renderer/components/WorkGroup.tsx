@@ -54,9 +54,10 @@ function WorkGroupImpl({ control, stepCount, streaming, children, turnDurationMs
           locale.startsWith("ko") ? KOREAN_DURATION_UNITS : undefined,
         )
       : undefined;
-  const resuming = useContext(ResumeInProgressContext) && streaming;
+  const progress = useContext(ResumeInProgressContext);
+  const resuming = progress === true && streaming;
   const headerLabel = streaming && !resuming
-    ? progressLabel ?? t("workGroup.working")
+    ? progress === "reconnecting" ? t("chatView.reconnecting") : progressLabel ?? t("workGroup.working")
     : completed
       ? completedDuration
         ? t("workGroup.completedWithDuration", { duration: completedDuration })

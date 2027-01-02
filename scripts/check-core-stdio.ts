@@ -465,13 +465,20 @@ function sessionTrial(image: string, sha256: string, children: ChildProcess[]) {
   }, SESSION_CONTROL_DEADLINE_MS);
 }
 
-async function exercisePausedExit(image: string, sha256: string) {
+async function exercisePausedExit(image: string, sha256: string, localApi: boolean) {
   const children: ChildProcess[] = [];
   const service = sessionTrial(image, sha256, children);
   try {
     await service.attachHostLock(() => true);
+    const profile = service.profileSignal;
+    const digest = "7".repeat(64);
+    if (localApi) assert(await service.localApi("open", digest, profile));
     assert(children[0]?.kill("SIGSTOP"));
     const start = performance.now();
+    if (localApi) {
+      service.beginShutdown();
+      await assert.rejects(service.localApi("close", digest, profile));
+    }
     const exit = service.shutdown();
     assert(exit);
     await assert.rejects(exit);
@@ -479,7 +486,7 @@ async function exercisePausedExit(image: string, sha256: string) {
     assert(shutdownMs < SESSION_CONTROL_DEADLINE_MS / 2);
     assert.equal(children.length, 1);
     assert(children[0].signalCode !== null || children[0].exitCode !== null);
-    console.log(JSON.stringify({ shutdownMs: Math.round(shutdownMs), acknowledged: false, remaining: 0 }));
+    console.log(JSON.stringify({ localApi, shutdownMs: Math.round(shutdownMs), acknowledged: false, remaining: 0 }));
   } finally {
     await service.shutdown()?.catch(() => {});
   }
@@ -577,7 +584,8 @@ async function exerciseSessionControl(image: string, sha256: string) {
   const children: ChildProcess[] = [];
   if (process.argv[3] === "--session-recovery") {
     await exercisePausedCore(image, sha256);
-    await exercisePausedExit(image, sha256);
+    await exercisePausedExit(image, sha256, false);
+    await exercisePausedExit(image, sha256, true);
   }
   const service = sessionTrial(image, sha256, children);
   const sessionId = "00000000-0000-0000-0000-000000000001";

@@ -897,6 +897,71 @@ describe("private core lifetime", () => {
     }
   });
 
+  it("retiring a listener cannot wait a full call timeout ahead of core shutdown", async () => {
+    const { children, launch } = fixture();
+    const owner = new SessionCore(process.execPath, launch, 10_000);
+    await owner.attachHostLock(() => true);
+    const profile = owner.profileSignal;
+    await owner.localApi("open", "ab".repeat(32), profile);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    try {
+      children[0].stdout.pause();
+      const claim = expect(owner.beginTurn("a")).rejects.toThrow();
+      await vi.advanceTimersByTimeAsync(1_500);
+      owner.beginShutdown();
+      await vi.advanceTimersByTimeAsync(400);
+      owner.beginShutdown();
+      const close = expect(owner.localApi("close", "ab".repeat(32), profile)).rejects.toMatchObject({ code: "timeout" });
+      await vi.advanceTimersByTimeAsync(599);
+      expect(children[0].kill).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      await Promise.all([claim, close]);
+      expect(profile.aborted).toBe(true);
+      await expect(owner.shutdown()).rejects.toMatchObject({ code: "peer-lost" });
+      expect(children[0].kill).toHaveBeenCalledExactlyOnceWith("SIGKILL");
+      expect(children).toHaveLength(1);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([false, true])("charges overlapping calls once and excludes host writes before final exit (responsive=%s)", async responsive => {
+    const { children, launch, observe } = fixture();
+    const child = launch();
+    const input = child.stdin as PassThrough;
+    const core = new CoreProcess(process.execPath, 10_000, () => child, undefined, false, undefined, observe, true);
+    await core.start();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    try {
+      core.beginShutdown();
+      input.pause();
+      const listener = core.sessionLocalApi(1, "close", "ab".repeat(32));
+      await vi.advanceTimersByTimeAsync(150);
+      const turn = core.sessionTurn(1, "a", 1);
+      await vi.advanceTimersByTimeAsync(250);
+      input.resume();
+      await Promise.all([listener, turn]);
+      await vi.advanceTimersByTimeAsync(2_000);
+      input.pause();
+      const writes = vi.spyOn(input, "write");
+      const stop = core.shutdown();
+      const settled = responsive ? expect(stop).resolves.toBeUndefined() : expect(stop).rejects.toThrow();
+      expect(JSON.parse(String(writes.mock.calls[0][0]))).toMatchObject({ method: "core/shutdown", params: { deadlineMs: 600 } });
+      writes.mockRestore();
+      await vi.advanceTimersByTimeAsync(599);
+      expect(children[0].kill).not.toHaveBeenCalled();
+      if (responsive) input.resume();
+      else await vi.advanceTimersByTimeAsync(1);
+      await settled;
+      expect(observe.mock.calls.at(-1)).toEqual([responsive ? "shutdown" : "shutdown-failed", 1]);
+      expect(children[0].kill).toHaveBeenCalledTimes(responsive ? 0 : 1);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("lets the profile writer finish its grant and acknowledge shutdown after the control-only limit", async () => {
     const { launch, children, observe } = fixture(false, true);
     const child = launch();
@@ -910,8 +975,10 @@ describe("private core lifetime", () => {
     try {
       const transaction = "ab".repeat(16);
       const save = core.windowsConfiguration(1, { operation: "grant", transaction, deadlineMs: 10_000 });
+      core.beginShutdown();
+      await vi.advanceTimersByTimeAsync(2_000);
       const stop = core.shutdown();
-      await vi.advanceTimersByTimeAsync(9_999);
+      await vi.advanceTimersByTimeAsync(7_999);
       expect(core.state).toBe("stopping");
       expect(children[0].kill).not.toHaveBeenCalled();
       input.resume();

@@ -2262,6 +2262,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "chatView.emptyState": "Ave 에이전트가 준비되었습니다. 질문을 입력하거나 /command를 사용하세요.",
   "chatView.jumpToBottom": "맨밑으로",
   "chatView.transcriptLabel": "대화",
+  "chatView.reconnecting": "연결을 다시 준비하는 중...",
   "chatView.responseComplete": "응답 완료",
   "chatView.laterMessages": "이후 대화 불러오기",
   "chatView.loadingLater": "이후 대화를 불러오는 중…",

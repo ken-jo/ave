@@ -186,14 +186,30 @@ export async function runStreamedTurn(
       if (epoch !== conversationLoop.sessionEpoch || options.keyboard?.sessionId !== conversationLoop.getSessionId()
           || conversationLoop.holdsDeletedSession?.()) throw new Error("session-changed");
     };
+    // Match the loading reveal delay. Never open a turn or announce the input
+    // for a wait, and never publish progress if the claim settles promptly.
+    let reveal: ReturnType<typeof setTimeout> | undefined;
+    let announced = false;
     try {
-      owner = await raceWithAbort(restoreSessionInputOwner(checkInput, options.abortSignal, pendingSessionId), options.abortSignal);
+      const pending = raceWithAbort(restoreSessionInputOwner(checkInput, options.abortSignal, pendingSessionId), options.abortSignal);
+      const ready = await Promise.race([pending, new Promise<undefined>(resolve => {
+        reveal = setTimeout(() => resolve(undefined), 100);
+      })]);
+      if (!ready) {
+        checkInput();
+        sink({ kind: "resume.progress", ownerDetail: { stage: "reconnecting" } });
+        announced = true;
+      }
+      owner = ready ?? await pending;
     } catch {
       checkInput();
       throw ownerError();
+    } finally {
+      clearTimeout(reveal);
     }
     checkInput();
     if (owner.aborted) throw ownerError();
+    if (announced) sink({ kind: "resume.progress", ownerDetail: { stage: "reconnected" } });
   }
   const { settingsService } = options;
   const redacted = redactOutgoingContent(settingsService, originalInput, options.attachments);

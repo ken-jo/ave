@@ -78,6 +78,49 @@ describe("new message admission during writer recovery", () => {
     },
   );
 
+  it.each(["restored", "stopped", "fast"] as const)("announces only a prolonged private reconnection (%s)", async outcome => {
+    const { loop, runTurn } = makeLoop();
+    const sink = vi.fn();
+    const stop = new AbortController();
+    const ready = deferred<AbortSignal>();
+    const owner = vi.spyOn(owners, "sessionTurnOwnerSignal").mockReturnValue(AbortSignal.abort());
+    const recover = vi.spyOn(owners, "restoreSessionInputOwner").mockReturnValue(ready.promise);
+    runTurn.mockImplementation(async (_text, callbacks) => {
+      (callbacks as TurnCallbacks).onInputAdmitted?.();
+      return { text: "done", toolCalls: [], route: "general", stopReason: "end_turn" };
+    });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const pending = runStreamedTurn(loop, "input", sink, { ...streamedKeyboardTurn(loop), abortSignal: stop.signal });
+      await vi.advanceTimersByTimeAsync(99);
+      expect(sink).not.toHaveBeenCalled();
+      if (outcome !== "fast") {
+        await vi.advanceTimersByTimeAsync(1);
+        expect(eventsOf(sink)).toEqual([{ kind: "resume.progress", ownerDetail: { stage: "reconnecting" } }]);
+        expect(projectSharedConversationEvent(eventsOf(sink)[0])).toBeUndefined();
+        expect(runTurn).not.toHaveBeenCalled();
+      }
+      if (outcome === "stopped") {
+        stop.abort();
+        await expect(pending).rejects.toThrow("turn-cancelled-before-start");
+        expect(sink).toHaveBeenCalledOnce();
+        expect(runTurn).not.toHaveBeenCalled();
+      } else {
+        ready.resolve(new AbortController().signal);
+        await pending;
+        expect(runTurn).toHaveBeenCalledOnce();
+        expect(eventsOf(sink).map(event => event.kind === "resume.progress" ? event.ownerDetail.stage : event.kind)).toEqual([
+          ...(outcome === "fast" ? [] : ["reconnecting", "reconnected"]), "turn.started", "user.message", "turn.completed",
+        ]);
+      }
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+      owner.mockRestore();
+      recover.mockRestore();
+    }
+  });
+
   it("asks for manual retry instead of replaying a started claim on a replacement", async () => {
     const { loop, runTurn } = makeLoop();
     const first = new AbortController();
