@@ -1760,6 +1760,7 @@ export function powerShellStartedCommands(parsed: ParsedPowerShellCommand, depth
   const started: StartedCommand[] = [];
   // The reader takes the `&` of `$a = & $x` for a background sign and leaves `$x` alone, so there a word it cannot read may be the program, and a quoted one right behind it is.
   const split = parsed.facts.get("unproven-background") === true;
+  const unclear = parsed.facts.get("unproven-redirection") === true || parsed.facts.get("unproven-comment") === true || />\s*\$null/iu.test(parsed.command), opensBlock = /^\s*(?:if\s*)?\(/iu.test(parsed.command);
   for (const [at, pipeline] of pipelines.entries()) for (const [index, { tokens: all }] of pipeline.stages.entries()) {
     // An assignment in front (`$a = & $x`) is not part of the command.
     const command = stageCommand(pipeline, index);
@@ -1782,7 +1783,11 @@ export function powerShellStartedCommands(parsed: ParsedPowerShellCommand, depth
       // The text in front of a pipe is no word of the command.
       const known = named.kind === "program" ? named.words.slice(0, words.length) : argv;
       const missing = words[known.indexOf(null)]?.raw;
-      started.push({ words: known, written: words.map(({ raw }) => raw), ...missing === undefined ? {} : { unread: missing }, ...index > 0 ? { piped: true as const } : {} });
+      const plain = depth === 0 && !called && !unclear && pipeline.assign.length === 0 && argv.every((word, at) => word !== null || words[at]?.kind === "word" && !words[at].raw.includes("$"));
+      const allStages = (programs: RegExp) => pipeline.stages.length === 1 || pipeline.stages.every(({ tokens }) => programs.test(tokens[0]?.raw ?? ""));
+      const alone = !plain || !allStages(/^(?:grep|rg|sort)$/iu) ? undefined
+        : !pipeline.compound && !pipeline.container && allStages(/^(?:grep|rg)$/iu) ? "line" : opensBlock || pipeline.stages.length > 1 ? "block" : undefined;
+      started.push({ words: known, written: words.map(({ raw }) => raw), ...missing === undefined ? {} : { unread: missing }, ...index > 0 ? { piped: true as const } : {}, ...alone === undefined ? {} : { alone } });
       if (named.kind === "unknown") continue;
       if (named.more || argv.length === 1 && named.words.length === 1 && canonicalName(argv[0] ?? "") === "invoke-expression") started.push(unreadStart(missing ?? words[0]?.raw ?? ""));
       started.push(...named.started);

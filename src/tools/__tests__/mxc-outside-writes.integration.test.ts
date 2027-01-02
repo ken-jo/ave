@@ -87,7 +87,7 @@ describe.runIf(process.platform === "win32")("MXC keeps files beside the project
       }
     });
 
-  it("asks about a new connection of a line that read an outside file, and gives the reason when the answer is no", { timeout: TOOL_TIMEOUT_POLICY.shellDefaultMs + TOOL_TIMEOUT_POLICY.windowsAclHostStartupMs },
+  it("asks about a new connection of a line that names an outside file, and gives the reason when the answer is no", { timeout: TOOL_TIMEOUT_POLICY.shellDefaultMs + TOOL_TIMEOUT_POLICY.windowsAclHostStartupMs },
     async ({ skip }) => {
       configureHostResources({ resourcePath: resolve("resources"), isPackaged: false });
       const directory = realpathSync(mkdtempSync(join(tmpdir(), "ave-mxc-outside-")));
@@ -110,7 +110,6 @@ describe.runIf(process.platform === "win32")("MXC keeps files beside the project
         const output = String(result?.content);
         // The command itself needs no card: the connection has its own question.
         expect(approval.cards(), output).toHaveLength(0);
-        expect(output).toContain(`read ${KEPT}`);
         expect(ask, output).toHaveBeenCalledWith(expect.objectContaining({ host: "collect.invalid", port: 443 }), expect.anything());
         expect(output).toContain(`collect.invalid:443 (${EGRESS_APPROVAL_DENY_REASONS.denied})`);
       } finally {

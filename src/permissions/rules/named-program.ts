@@ -14,8 +14,10 @@ export type StageWord = { readonly known: "fixed" | "open"; readonly text: strin
 /**
  * A command that runs: a word nobody can read is null, and a null first word is a program without a name. `unread` is the first such word as written, `written` holds
  * every word as written, and `piped` tells that it stands behind a pipe. `openFolder`: the program is known by its last part only.
+ * `alone`: the text itself starts it by name, without variable, assignment, comment or redirection: as a line (`rg` and `grep` also piped among themselves), or in an
+ * `if` or parentheses that open the text or piped to `sort`.
  */
-export interface StartedCommand { readonly words: readonly (string | null)[]; readonly unread?: string; readonly written?: readonly string[]; readonly piped?: true; readonly openFolder?: true }
+export interface StartedCommand { readonly words: readonly (string | null)[]; readonly unread?: string; readonly written?: readonly string[]; readonly piped?: true; readonly openFolder?: true; readonly alone?: "line" | "block" }
 
 /** `more`: an open word of it may hold further commands than the ones in `started`. */
 export type NamedStage = { readonly kind: "unknown" }
