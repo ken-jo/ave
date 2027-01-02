@@ -54,7 +54,7 @@ import type {
   SettingsService,
   SettingsWriteAdmission,
 } from "../../data/settings-store.js";
-import { SettingsWriteRefusedError } from "../../data/settings-store.js";
+import { isPermissionsSettingsPatch, SettingsWriteRefusedError } from "../../data/settings-store.js";
 import type { ActiveChatModel } from "../../shared/active-chat-model.js";
 import {
   noteSubscriptionConnection,
@@ -84,7 +84,6 @@ import {
   type SubscriptionRuntimeService,
 } from "../../main/subscription-runtime-service.js";
 import { errorMessage } from "../../shared/error-message.js";
-import { isOwnerAwayAutoSkipMinutes } from "../../shared/owner-away-permission.js";
 import { readJudgeStoredModels } from "../../permissions/permission-settings-store.js";
 import { selectedReviewerRouteState } from "../../permissions/judge/reviewer-route-identity.js";
 import { isProcessingDisplayLevel } from "../../shared/processing-display-level.js";
@@ -844,8 +843,12 @@ export function registerSettingsHandlers(deps: IpcDeps, hooks?: SettingsHandlerH
       throw new Error("Invalid terminal font family");
     }
     const permissionsPatch = (partial as Record<string, unknown> | null | undefined)?.permissions;
-    if (permissionsPatch !== undefined && (!permissionsPatch || typeof permissionsPatch !== "object" || Array.isArray(permissionsPatch) || Object.keys(permissionsPatch).some((key) => key !== "ownerAwayAutoSkipMinutes") || !isOwnerAwayAutoSkipMinutes((permissionsPatch as Record<string, unknown>).ownerAwayAutoSkipMinutes))) {
-      return { ok: false, error: "invalid-owner-away-auto-skip", message: "Owner-away auto-skip must be a nonnegative integer." };
+    if (permissionsPatch !== undefined && !isPermissionsSettingsPatch(permissionsPatch)) {
+      const cardSettingAlone = permissionsPatch !== null && typeof permissionsPatch === "object" && !Array.isArray(permissionsPatch)
+        && Object.keys(permissionsPatch).join() === "unansweredCardCloseMinutes";
+      return cardSettingAlone
+        ? { ok: false, error: "invalid-unanswered-card-close", message: "The time after which an unanswered card closes must be 1, 5 or 10 minutes, or 0 for never." }
+        : { ok: false, error: "invalid-owner-away-auto-skip", message: "Owner-away auto-skip must be a nonnegative integer." };
     }
     const shortcutsPatch = (partial as Record<string, unknown> | null | undefined)?.shortcuts as Record<string, unknown> | undefined;
     if (shortcutsPatch && typeof shortcutsPatch === "object" && shortcutsPatch.bindings !== undefined) {

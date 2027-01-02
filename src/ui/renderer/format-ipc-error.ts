@@ -197,6 +197,7 @@ export const COMMON_IPC_ERROR_MESSAGES: Readonly<Record<string, string>> = {
   "decision-model-limit": "formatIpcError.decisionModelLimit",
   "invalid-id": "formatIpcError.invalidRequestId",
   "invalid-owner-away-auto-skip": "formatIpcError.invalidInput",
+  "invalid-unanswered-card-close": "formatIpcError.invalidInput",
   "invalid-shortcut-binding": "formatIpcError.invalidInput",
   "invalid-send-request-id": "formatIpcError.invalidInput",
   "invalid-surface": "formatIpcError.invalidInput",

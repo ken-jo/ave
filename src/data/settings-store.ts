@@ -113,6 +113,7 @@ import { createLogger } from "../lib/logger.js";
 import type { MainLayoutSnapshot } from "../shared/main-layout.js";
 import { SecretDocumentStore, type SecretDocumentIdentity, type SecretEncryption, type SecretPolicy } from "./secret-document-store.js";
 import { isOwnerAwayAutoSkipMinutes, DEFAULT_OWNER_AWAY_AUTO_SKIP_MINUTES } from "../shared/owner-away-permission.js";
+import { DEFAULT_UNANSWERED_CARD_CLOSE_MINUTES, isUnansweredCardCloseMinutes, type UnansweredCardCloseMinutes } from "../shared/unanswered-card-close.js";
 import { settingsFilePath } from "./settings-file-path.js";
 import { DEFAULT_SETTINGS } from "./settings-defaults.js";
 import { isAddressSearchEngine, type AddressSearchEngine } from "../shared/browser-address.js";
@@ -498,6 +499,24 @@ class SettingsPatchValidationError extends Error {
   }
 }
 
+/** A permissions patch names one or both of its settings, each with a value that setting accepts, and nothing else. */
+export function isPermissionsSettingsPatch(value: unknown): value is { ownerAwayAutoSkipMinutes?: number; unansweredCardCloseMinutes?: UnansweredCardCloseMinutes } {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const patch = value as Record<string, unknown>;
+  const keys = Object.keys(patch);
+  return keys.length > 0 && keys.every((key) => key === "ownerAwayAutoSkipMinutes" || key === "unansweredCardCloseMinutes")
+    && (!Object.hasOwn(patch, "ownerAwayAutoSkipMinutes") || isOwnerAwayAutoSkipMinutes(patch.ownerAwayAutoSkipMinutes))
+    && (!Object.hasOwn(patch, "unansweredCardCloseMinutes") || isUnansweredCardCloseMinutes(patch.unansweredCardCloseMinutes));
+}
+
+class UnansweredCardCloseSettingsError extends Error {
+  readonly code = "invalid-unanswered-card-close";
+  constructor() {
+    super("The time after which an unanswered card closes must be 1, 5 or 10 minutes, or 0 for never.");
+    this.name = "UnansweredCardCloseSettingsError";
+  }
+}
+
 class OwnerAwayAutoSkipSettingsError extends Error {
   readonly code = "invalid-owner-away-auto-skip";
   constructor() {
@@ -608,7 +627,7 @@ export interface AppSettings {
   webSearch: WebSearchSettings;
   marketplace: MarketplaceSettings;
   routine: RoutineSettings;
-  permissions?: { ownerAwayAutoSkipMinutes: number };
+  permissions?: { ownerAwayAutoSkipMinutes: number; unansweredCardCloseMinutes: UnansweredCardCloseMinutes };
   privacy: PrivacySettings;
   updates: UpdateSettings;
   telemetry: TelemetrySettings;
@@ -1439,8 +1458,10 @@ export class SettingsService {
     partial: Partial<Omit<
       AppSettings,
       | "llm" | "chat" | "marketplace" | "shortcuts" | "telemetry" | "appliedMigrations"
-      | "alerts" | "retiredPluginConfigs" | "upstreamProxy" | "appearance" | "documents" | "memoryEmbedding" | "decisionModels" | "orchestrator" | "safetyFilter"
+      | "alerts" | "retiredPluginConfigs" | "upstreamProxy" | "appearance" | "documents" | "memoryEmbedding" | "decisionModels" | "orchestrator" | "safetyFilter" | "permissions"
     >> & {
+      // Each of the two permission settings is saved on its own.
+      permissions?: Partial<NonNullable<AppSettings["permissions"]>>;
       // Each document setting is saved on its own.
       documents?: Partial<DocumentSettings>;
       appearance?: Partial<Omit<AppearanceSettings, "terminalFont" | "terminal">> & {
@@ -1494,7 +1515,10 @@ export class SettingsService {
     ) {
       throw new SettingsPatchValidationError();
     }
-    if (partial.permissions !== undefined && (!partial.permissions || typeof partial.permissions !== "object" || Array.isArray(partial.permissions) || Object.keys(partial.permissions).some((key) => key !== "ownerAwayAutoSkipMinutes") || !isOwnerAwayAutoSkipMinutes(partial.permissions.ownerAwayAutoSkipMinutes))) {
+    if (partial.permissions !== undefined && !isPermissionsSettingsPatch(partial.permissions)) {
+      // A patch that names the card setting alone and gives it a value outside its choices is that setting's error.
+      if (partial.permissions && typeof partial.permissions === "object" && !Array.isArray(partial.permissions)
+        && Object.keys(partial.permissions).join() === "unansweredCardCloseMinutes") throw new UnansweredCardCloseSettingsError();
       throw new OwnerAwayAutoSkipSettingsError();
     }
     // Validated before anything is applied, so a refused rebind leaves the whole patch unapplied.
@@ -1584,7 +1608,10 @@ export class SettingsService {
       this.settings.routine = { ...this.settings.routine, ...partial.routine };
     }
     if (partial.permissions) {
-      this.settings.permissions = { ...this.settings.permissions, ownerAwayAutoSkipMinutes: partial.permissions.ownerAwayAutoSkipMinutes };
+      this.settings.permissions = {
+        ownerAwayAutoSkipMinutes: partial.permissions.ownerAwayAutoSkipMinutes ?? this.settings.permissions?.ownerAwayAutoSkipMinutes ?? DEFAULT_OWNER_AWAY_AUTO_SKIP_MINUTES,
+        unansweredCardCloseMinutes: partial.permissions.unansweredCardCloseMinutes ?? this.settings.permissions?.unansweredCardCloseMinutes ?? DEFAULT_UNANSWERED_CARD_CLOSE_MINUTES,
+      };
     }
     if (partial.privacy) {
       this.settings.privacy = normalizePrivacy(partial.privacy, this.settings.privacy, PATCHED_FIELD);
@@ -2591,6 +2618,9 @@ export class SettingsService {
         permissions: {
           ownerAwayAutoSkipMinutes: isOwnerAwayAutoSkipMinutes(parsed.permissions?.ownerAwayAutoSkipMinutes)
             ? parsed.permissions.ownerAwayAutoSkipMinutes : DEFAULT_OWNER_AWAY_AUTO_SKIP_MINUTES,
+          // A file written before the setting existed has no value: it takes the default, "never close" (owner decision 2027-01-02).
+          unansweredCardCloseMinutes: isUnansweredCardCloseMinutes(parsed.permissions?.unansweredCardCloseMinutes)
+            ? parsed.permissions.unansweredCardCloseMinutes : DEFAULT_UNANSWERED_CARD_CLOSE_MINUTES,
         },
         privacy: normalizePrivacy(parsed.privacy),
         updates: { ...DEFAULT_SETTINGS.updates, ...parsed.updates },
