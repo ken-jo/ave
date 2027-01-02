@@ -231,39 +231,46 @@ function secretFiles({ paths, pathFacts }: ShellReasonFacts): string[] {
   return found.some(({ patterns }) => patterns.some((pattern) => pattern === pathFacts?.secretPattern)) ? [...new Set(found.map(({ file }) => file))] : [];
 }
 
-/** What the decision found about writes to protected entries: each entry by its list name, and a target it could not name for certain. */
+/** What the decision found about writes to protected entries: each entry by its list name, and whether a target stayed open. */
 export interface ProtectedWriteFacts {
   readonly entries: readonly string[];
-  /** `settings`: the command's text names a place of Ave's settings. `unnamed`: no name of the target is known. */
-  readonly uncertain?: "settings" | "unnamed" | "named";
+  readonly openTarget?: true;
 }
 
-const SETTINGS_PLACE = /\.ave(?![a-z0-9])|AVE_HOME|\.mcp|\.agents/iu;
-const SETTINGS_NAMES = [".ave", ".mcp.json", ".agents"];
+// The everyday pattern: in a folder written out below the one the command runs in, with no name that starts with a dot. Bash matches
+// no such name with it, unless the command turns that on.
+const PLAIN_PATTERN = /^(?:\.\/)?(?:[\p{L}\p{N}_-][\p{L}\p{N}_. -]*\/)*[\p{L}\p{N}_*?-][\p{L}\p{N}_.*? -]*$/u;
+const DOT_NAMES_MATCH = /dotglob|GLOBIGNORE/iu;
+// Anything the shell fills in itself. A repository change names no target, so the whole line is read for it.
+const FILLED_IN = /[$`~*?[{%]/u;
+// A quoted text without any of it, such as a commit message.
+const PLAIN_QUOTE = /(["'])[^"'$`~]*\1/gu;
+const OTHER_FOLDER = /\b(?:submodule|worktree)\b/u;
 
-// Quotes and backslashes inside a name change nothing for the shell. A backslash is also a separator, so both readings count.
-const namesSettingsPlace = (text: string): boolean => SETTINGS_PLACE.test(text) || SETTINGS_PLACE.test(text.replace(/["'`\\]/gu, ""));
+function leavesTargetOpen(reason: string, { command, powerShell }: CommandText): boolean {
+  if (typeof command !== "string") return true;
+  const said = floorReason(reason, true);
+  if (said?.code !== "uncertain-target") return FILLED_IN.test(command.replace(PLAIN_QUOTE, "")) || OTHER_FOLDER.test(command);
+  const target = said.names?.[0];
+  return powerShell === true || target === undefined || target === UNNAMED_OPERAND || !/[*?]/u.test(target) || !PLAIN_PATTERN.test(target) || DOT_NAMES_MATCH.test(command);
+}
 
-// A file pattern that starts with a literal dot can match a settings place without naming it (`.m*.json`).
-const patternReachesSettings = (target: string): boolean => target.replace(/["'\\]/gu, "").split("/").some((name) => name.startsWith(".") && /[*?[]/u.test(name)
-  && SETTINGS_NAMES.some((place) => new RegExp(`^${name.split(/\[[^\]]*\]?|[*?]/u).map((part) => part.replace(/[\\^$.*+?()[\]{}|]/gu, "\\$&")).join(".*")}$`, "iu").test(place)));
-
-// The last name of the target as written, without what only the run decides: variables, substitutions and wildcards.
-const hasVisibleName = (target: string): boolean =>
-  /[\p{L}\p{N}]/u.test((target.replace(/\$\([\s\S]*\)|`[^`]*`|\$\{[^}]*\}|\$\w+|\$./gu, "").replace(/["']/gu, "").split("/").at(-1) ?? ""));
-
-function protectedWriteFacts({ pathFacts, paths }: ShellReasonFacts, commandText: CommandText | undefined): ProtectedWriteFacts | undefined {
+function protectedWriteFacts({ pathFacts, paths }: ShellReasonFacts, commandText: CommandText = {}): ProtectedWriteFacts | undefined {
   const written = (paths ?? []).filter(({ effect }) => effect === "write")
-    .flatMap(({ lexical, canonical }) => [lexical, canonical].map((path) => protectedControlEntryFor(path, (value) => value, { inspectHostFiles: false })));
+    // A repository's folder can lie in a protected place itself, which its `.git` would hide.
+    .flatMap(({ lexical, canonical }) => [lexical, canonical].flatMap((path) => [path, path.replace(/[\\/]\.git(?:[\\/].*)?$/iu, "")]).map((path) => protectedControlEntryFor(path, (value) => value)));
   const entries = [...new Set([pathFacts?.protectedEntry, ...written].filter((entry) => entry !== undefined))];
-  // A command that only changes a repository's own settings is certain of its place.
-  const said = pathFacts?.uncertainWrite === undefined ? undefined : floorReason(pathFacts.uncertainWrite, true);
-  if (said === undefined) return entries.length === 0 ? undefined : { entries };
-  const named = said.names?.at(-1);
-  const target = named === UNNAMED_OPERAND ? undefined : named;
-  const text = typeof commandText?.command === "string" ? commandText.command : "";
-  return { entries, uncertain: namesSettingsPlace(`${text} ${target ?? ""}`) || (target !== undefined && patternReachesSettings(target)) ? "settings"
-    : target === undefined || !hasVisibleName(target) ? "unnamed" : "named" };
+  const openTarget = pathFacts?.openWrites?.some((reason) => leavesTargetOpen(reason, commandText)) === true;
+  return entries.length === 0 && !openTarget ? undefined : { entries, ...(openTarget ? { openTarget } : {}) };
+}
+
+/** Refusals given on a page that could only refuse, with what kept it from allowing. */
+const pageOnlyRefusals = new WeakMap<ApprovalDecision, NonNullable<ReturnType<typeof allowedOnlyAtComputer>>>();
+
+/** What the agent is told after such a refusal; undefined for every other one. */
+export function pageOnlyRefusalText(decision: ApprovalDecision, name: string): string | undefined {
+  const why = pageOnlyRefusals.get(decision);
+  return why && t(why === "open-target" ? "be_executor.approvalPathUnreadable" : "be_executor.approvalOnlyAtComputer", { name });
 }
 
 // What a protected-path floor says beyond the places: a drive, a new repository with its folder, or a target it could not resolve.
@@ -520,7 +527,7 @@ export interface ApprovalRequest {
   target?: ApprovalRequestTarget;
   // Display-only: the protected entry (a list name such as `.git`, or `application-home` / `runtime-settings-file`) and the secret pattern the path evidence matched.
   reasonDetail?: { protectedEntry?: string; secretPattern?: string; deletedRoot?: string };
-  /** What the decision found about writes to protected entries, whatever reason the card words. A paired page reads it: changes of Ave's settings are allowed at the computer. */
+  /** What the decision found about writes to protected entries, whatever reason the card words. A paired page reads it: changes of Ave's settings, and writes to a place nobody can name, are allowed at the computer. */
   protectedWrite?: ProtectedWriteFacts;
   // Display-only, on a shell card: what the command does that made the host ask. Never read for the decision or the risk level.
   shellReasons?: readonly ShellAskReason[];
@@ -1555,6 +1562,8 @@ export class ApprovalGate implements ApprovalPort {
         if (saved?.ok !== true || !this.pageShows(page, conversationOf(entry))) return unavailable;
       }
       const decision = this.resolveDecision(requestId, { ...answer.decision, ...(starts === undefined ? {} : { extensionStartChoices: starts }), requestId, nonce: entry.nonce, hmac: entry.expectedHmac }, "tailnet-surface", true, surface, true);
+      const onlyRefusable = decision && entry.rendererRequest && allowedOnlyAtComputer(entry.rendererRequest);
+      if (onlyRefusable) pageOnlyRefusals.set(decision, onlyRefusable);
       return decision && !isHostApprovalRejectedDecision(decision) ? "accepted" : unavailable;
     } finally {
       this.pageAnswers.delete(surface.surfaceId);

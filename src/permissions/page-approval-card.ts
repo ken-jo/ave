@@ -31,8 +31,7 @@ const namesSettings = (entry: string | undefined): boolean => entry !== undefine
 /** Whether an allowed card would change Ave's mode, rules or installed extensions by writing their files. */
 function changesSettings(request: Pick<ApprovalRequest, "toolCategory" | "protectedWrite" | "target" | "evaluationContext">): boolean {
   if (request.toolCategory === "read") return false;
-  const { entries = [], uncertain } = request.protectedWrite ?? {};
-  if (entries.some(namesSettings) || uncertain === "settings" || uncertain === "unnamed") return true;
+  if (request.protectedWrite?.entries.some(namesSettings)) return true;
   // A card that no tool decision stands behind names its target only.
   return [request.target?.filePath, request.target?.canonicalPath, ...request.evaluationContext?.targetFilePaths ?? []]
     .some((path) => path !== undefined && namesSettings(protectedControlEntryFor(path, undefined, { inspectHostFiles: false })));
@@ -40,11 +39,12 @@ function changesSettings(request: Pick<ApprovalRequest, "toolCategory" | "protec
 
 /**
  * Cards the page can only refuse: a change of Ave's mode, rules or installed extensions, and what names no conversation
- * (a pairing, or what an MCP server asks for itself, whose form the page does not draw).
+ * (a pairing, or what an MCP server asks for itself, whose form the page does not draw). A write to a place that the command leaves open counts too.
  * Allowing them stays at the computer; the refusal lets the agent go on another way (owner decision 2027-01-02).
  */
-export function allowedOnlyAtComputer(request: ApprovalRequestFacts): boolean {
-  return request.sessionId === undefined || changesSettings(request);
+export function allowedOnlyAtComputer(request: ApprovalRequestFacts): "settings" | "open-target" | undefined {
+  if (request.sessionId === undefined || changesSettings(request)) return "settings";
+  return request.toolCategory !== "read" && request.protectedWrite?.openTarget ? "open-target" : undefined;
 }
 type ApprovalRequestFacts = Pick<ApprovalRequest, "sessionId" | "kind" | "source" | "toolName" | "args" | "toolCategory" | "protectedWrite" | "target" | "evaluationContext">;
 

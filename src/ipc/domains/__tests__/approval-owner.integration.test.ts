@@ -1498,7 +1498,25 @@ describe("live native approval ownership", () => {
         await expect(f.gate.resolveWithFreshIdentity(view.handle, choice, phone.page)).resolves.toBe("requested-output-card-unavailable");
       }
       await expect(f.gate.resolveWithFreshIdentity(view.handle, "deny-once", phone.page)).resolves.toBe("accepted");
-      await expect(running).resolves.toMatchObject([{ is_error: true }]);
+      await expect(running).resolves.toMatchObject([{ is_error: true, content: t("be_executor.approvalOnlyAtComputer", { name: tool }) }]);
+      expect(execute).not.toHaveBeenCalled();
+    });
+
+    it("tells the agent to write out a path that the command leaves open", async () => {
+      const f = await subject();
+      const phone = phoneAt(f);
+      const registered = new BashTool();
+      const execute = vi.spyOn(registered, "execute");
+      f.registry.register(registered);
+      const running = f.executeAll([{ id: "open", name: "bash", input: { command: 'cp a "$X/b"' } }], {
+        sessionId: SESSION_ID, executionCwd: f.root, permissionContext: userPermissionContext({ additionalDirectories: [f.root] }),
+      });
+      await f.waitForCard();
+      const [view] = f.gate.listRequestedOutputCards(phone.page);
+      if (!("handle" in view)) throw new Error("Expected an approval card on the page");
+      expect(view.content).toMatchObject({ choices: ["deny-once"], allowAtComputer: true });
+      await expect(f.gate.resolveWithFreshIdentity(view.handle, "deny-once", phone.page)).resolves.toBe("accepted");
+      await expect(running).resolves.toMatchObject([{ is_error: true, content: t("be_executor.approvalPathUnreadable", { name: "bash" }) }]);
       expect(execute).not.toHaveBeenCalled();
     });
 

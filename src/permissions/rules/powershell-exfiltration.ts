@@ -40,7 +40,7 @@ import { createKeyMaterialPathMatcher, createPermissionPathEvidence, keepProject
 import { aveHome } from "../../shared/ave-home.js";
 import { isPowerShellFilesystemSyntax, localDriveAlias, modelShellPath, powerShellProviderPathReadings } from "../../shared/shell-native-path.js";
 import { resolveShellFilesystemPath } from "../../shared/shell-filesystem-path.js";
-import { archiveProgram, CURRENT_BRANCH, type FolderListings, inspectImplicitGitWriteTargets, inspectPosixShellPermissionPaths, reachesDriveRoot, inspectUnknownNativeWriteArguments, inspectUnknownNativeWriteLocation, isProvenGitRead, protectedFilesFound, wildcardFilePattern } from "../../tools/shell-path-policy.js";
+import { archiveProgram, CURRENT_BRANCH, type FolderListings, inspectImplicitGitWriteTargets, inspectPosixShellPermissionPaths, reachesDriveRoot, openWritesOf, inspectUnknownNativeWriteArguments, inspectUnknownNativeWriteLocation, isProvenGitRead, protectedFilesFound, wildcardFilePattern } from "../../tools/shell-path-policy.js";
 import { shellQuote } from "../../lib/shell-resolver.js";
 import { homedir } from "node:os";
 import { posix, win32 } from "node:path";
@@ -2056,6 +2056,7 @@ function inspectPowerShellPermissionPathsInDecision(input: PowerShellCommandInpu
   /** As `isOnePlainSend` for a Bash line. */
   onePlainSend?: true;
   unknownProtectedWrite?: string;
+  openWrites?: readonly string[];
   evidenceLimitExceeded?: true;
   /** A stage runs git init or git clone. */
   createsRepository?: true;
@@ -2082,6 +2083,7 @@ function inspectPowerShellPermissionPathsInDecision(input: PowerShellCommandInpu
   if (fallback && (parsed.syntax.readable ?? []).length === 0) {
     return { paths: fallback.paths, unproven: true, credentialStore: null,
       ...(fallback.unknownProtectedWrite ? { unknownProtectedWrite: fallback.unknownProtectedWrite } : {}),
+      ...(fallback.openWrites ? { openWrites: fallback.openWrites } : {}),
       ...(fallback.unproven?.kind === "analysis-limit" ? { evidenceLimitExceeded: true as const } : {}),
       ...(fallback.createsRepository ? { createsRepository: true as const } : {}), ...(fallback.deletesDriveRoot ? { deletesDriveRoot: true as const } : {}) };
   }
@@ -2103,6 +2105,15 @@ function inspectPowerShellPermissionPathsInDecision(input: PowerShellCommandInpu
   let plan = native === undefined && !redirectFacts?.length ? program.work ?? program.shown ?? program.code?.plan : undefined;
   let credentialStore: string | null = null;
   let unknownProtectedWrite: string | undefined = fallback?.unknownProtectedWrite;
+  const openWrites = new Set(fallback ? openWritesOf(fallback) : []);
+  const noteUnknownWrite = (reason: string | undefined): void => {
+    unknownProtectedWrite ??= reason;
+    if (reason) openWrites.add(reason);
+  };
+  const noteNestedWrites = (found: Parameters<typeof openWritesOf>[0]): void => {
+    noteUnknownWrite(found.unknownProtectedWrite);
+    for (const reason of openWritesOf(found)) openWrites.add(reason);
+  };
   let evidenceLimitExceeded = fallback?.unproven?.kind === "analysis-limit";
   let createsRepository = fallback?.createsRepository === true;
   let deletesDriveRoot = fallback?.deletesDriveRoot === true;
@@ -2121,7 +2132,7 @@ function inspectPowerShellPermissionPathsInDecision(input: PowerShellCommandInpu
     // The FileSystem provider qualifier names the same file, so the remainder gets the ordinary floor checks.
     let value = binding.value.replace(/^(?:(?:Microsoft\.PowerShell\.Core\\)?FileSystem::)+/i, "");
     if (effect === "write" && (binding.dynamic || !literalPath && /[*?[\]]/.test(value))) {
-      unknownProtectedWrite ??= "The shell write target may resolve to a protected path.";
+      noteUnknownWrite("The shell write target may resolve to a protected path.");
     }
     // A wildcard in a written folder is a file of that folder and each protected name it finds there; a redirect has no folder here.
     const pattern = inspectHostFiles && directory !== null && !literalPath && !binding.dynamic && namesWrittenFolder(value) ? wildcardFilePattern(value) : undefined;
@@ -2141,7 +2152,7 @@ function inspectPowerShellPermissionPathsInDecision(input: PowerShellCommandInpu
     else if (homePrefix.test(value)) {
       if (environment.HOME === undefined || !posix.isAbsolute(environment.HOME)) {
         unproven = true;
-        if (effect === "write") unknownProtectedWrite ??= "The shell write location may be a protected directory.";
+        if (effect === "write") noteUnknownWrite("The shell write location may be a protected directory.");
         return;
       }
       value = value.replace(homePrefix, environment.HOME);
@@ -2152,7 +2163,7 @@ function inspectPowerShellPermissionPathsInDecision(input: PowerShellCommandInpu
       for (const reading of powerShellProviderPathReadings(value, true)) {
         if (reading.includes("\0") || !posix.isAbsolute(reading) && directory === null) {
           unproven = true;
-          if (effect === "write") unknownProtectedWrite ??= "The shell write location may be a protected directory.";
+          if (effect === "write") noteUnknownWrite("The shell write location may be a protected directory.");
           continue;
         }
         const guestPath = resolveGuestShellPath(reading, directory);
@@ -2173,7 +2184,7 @@ function inspectPowerShellPermissionPathsInDecision(input: PowerShellCommandInpu
   };
   const addHostReading = (value: string, effect: "read" | "write", deleting: boolean, directory: string | null) => {
     const absolute = /^(?:[a-z]:[\\/]|[\\/])/i.test(value);
-    if (!absolute && directory === null && effect === "write") unknownProtectedWrite ??= "The shell write location may be a protected directory.";
+    if (!absolute && directory === null && effect === "write") noteUnknownWrite("The shell write location may be a protected directory.");
     const base = directory ?? cwd;
     const modeled = modelShellPath(value, { dialect: "powershell", location: base });
     const lexical = absolute ? value : base + "/" + value;
@@ -2191,9 +2202,9 @@ function inspectPowerShellPermissionPathsInDecision(input: PowerShellCommandInpu
         }
         // A share or device spelling can pass outside the sandbox's folder rules, so it stays unproven; match its drive.
         if (network) canonical = resolvePathForPolicy(lexical);
-        unproven = true; if (effect === "write") unknownProtectedWrite ??= "The shell write target cannot be resolved away from protected paths.";
+        unproven = true; if (effect === "write") noteUnknownWrite("The shell write target cannot be resolved away from protected paths.");
       }
-    } else { unproven = true; if (effect === "write") unknownProtectedWrite ??= "The shell write target cannot be resolved away from protected paths."; }
+    } else { unproven = true; if (effect === "write") noteUnknownWrite("The shell write target cannot be resolved away from protected paths."); }
     paths.push({
       ...evidenceForPath({ lexical, canonical, effect }),
       ...(runtimePath === undefined ? {} : { runtimePath }),
@@ -2234,7 +2245,7 @@ function inspectPowerShellPermissionPathsInDecision(input: PowerShellCommandInpu
       if (redirect.commandTokens !== (assignmentStage.get(parsedStage.command) ?? parsedStage.command).tokens) continue;
       const binding = permissionArgumentBinding(redirect.target, stageEnvironment);
       if (binding && (binding.dynamic || !/[*?[\]]/.test(binding.value))) add(binding, "write");
-      else unknownProtectedWrite ??= "The shell redirection target may resolve to a protected path.";
+      else noteUnknownWrite("The shell redirection target may resolve to a protected path.");
     }
     // A literal call target has the same filesystem and credential effects as
     // direct invocation. Keep the original program and rule proof untouched.
@@ -2252,7 +2263,7 @@ function inspectPowerShellPermissionPathsInDecision(input: PowerShellCommandInpu
         paths.push(...literalBodies.length > 1 ? keepProjectEscapes(nested.paths, cwd) : nested.paths);
         if (literalBodies.length === 1) unproven ||= nested.unproven;
         credentialStore ??= nested.credentialStore;
-        unknownProtectedWrite ??= nested.unknownProtectedWrite;
+        noteNestedWrites(nested);
         evidenceLimitExceeded ||= nested.evidenceLimitExceeded === true;
         createsRepository ||= nested.createsRepository === true;
         deletesDriveRoot ||= nested.deletesDriveRoot === true;
@@ -2260,7 +2271,7 @@ function inspectPowerShellPermissionPathsInDecision(input: PowerShellCommandInpu
         const nested = inspectPosixShellPermissionPaths(body.text, currentDirectory ?? (inspectHostFiles ? cwd : ""), shellFacts(currentDirectory, stageEnvironment), undefined, childBudget, inspectPowerShellPermissionPaths);
         paths.push(...nested.paths);
         unproven ||= nested.unproven !== null;
-        unknownProtectedWrite ??= nested.unknownProtectedWrite;
+        noteNestedWrites(nested);
         evidenceLimitExceeded ||= nested.unproven?.kind === "analysis-limit";
         createsRepository ||= nested.createsRepository === true;
         deletesDriveRoot ||= nested.deletesDriveRoot === true;
@@ -2280,7 +2291,7 @@ function inspectPowerShellPermissionPathsInDecision(input: PowerShellCommandInpu
       { inspectHostFiles, holdsNoRepository: options.holdsNoRepository, everydayGit: options.everydayGit, written: stage.raw, onRepositoryCreation: () => { createsRepository = true; },
         onGitWork: () => { gitWork = stage.raw[0] === "git"; } });
     gitWorkOnly &&= gitWork && (isProvenGitRead(revisions) ? revisions : stage.argv).every((value, index) => value !== undefined || CURRENT_BRANCH.test(stage.raw[index] ?? ""));
-    unknownProtectedWrite ??= implicitWrite;
+    noteUnknownWrite(implicitWrite);
     if (stage.proof.kind === "static-complete" && stage.proof.dataOnly) continue;
     // The archive programs are native binaries whose output options the native archive grammar owns.
     const archive = stage.name !== undefined && archiveProgram(stage.name) !== undefined;
@@ -2293,7 +2304,7 @@ function inspectPowerShellPermissionPathsInDecision(input: PowerShellCommandInpu
       }
       const values = stage.command.tokens.map((token, index) => stage.argv[index] === undefined ? permissionArgumentBinding(token, stageEnvironment) : { value: stage.argv[index]!, dynamic: false });
       const source = values.map((binding, index) => binding && !binding.dynamic ? shellQuote(binding.value) : stage.raw[index]!).join(" ");
-      unknownProtectedWrite ??= inspectUnknownNativeWriteArguments(values.map((binding) => binding && !binding.dynamic ? binding.value : undefined), stage.raw);
+      noteUnknownWrite(inspectUnknownNativeWriteArguments(values.map((binding) => binding && !binding.dynamic ? binding.value : undefined), stage.raw));
       // An unlisted cmdlet binds provider paths, so its arguments are also judged under the reading pwsh gives `\`; the
       // archive programs keep that stricter reading too (see bindsPowerShellProviderPaths).
       const foldedSource = (policy === undefined || archive) && stage.name !== undefined && (bindsPowerShellProviderPaths(stage.name) || inlineCommandNames.has(stage.name))
@@ -2307,12 +2318,12 @@ function inspectPowerShellPermissionPathsInDecision(input: PowerShellCommandInpu
         paths.push(...native.paths);
         nativeUnproven ||= native.unproven !== null;
         evidenceLimitExceeded ||= native.unproven?.kind === "analysis-limit";
-        unknownProtectedWrite ??= native.unknownProtectedWrite;
+        noteNestedWrites(native);
         createsRepository ||= native.createsRepository === true;
         deletesDriveRoot ||= native.deletesDriveRoot === true;
         if (native.unresolvedFile) { gitWorkOnly = false; plan = undefined; }
       }
-      if (currentDirectory === null) unknownProtectedWrite ??= inspectUnknownNativeWriteLocation(values.map((binding) => binding && !binding.dynamic ? binding.value : undefined), stage.raw);
+      if (currentDirectory === null) noteUnknownWrite(inspectUnknownNativeWriteLocation(values.map((binding) => binding && !binding.dynamic ? binding.value : undefined), stage.raw));
       continue;
     }
     const effects = policy.effects;
@@ -2325,7 +2336,7 @@ function inspectPowerShellPermissionPathsInDecision(input: PowerShellCommandInpu
     const bindings = filesystemArgumentBindings(stage, stageEnvironment);
     unproven ||= bindings.unproven;
     for (const upload of bindings.named.get("infile") ?? []) add(upload, "read");
-    if (writes && bindings.splat) unknownProtectedWrite ??= "Runtime splatting may replace the shell write destination.";
+    if (writes && bindings.splat) noteUnknownWrite("Runtime splatting may replace the shell write destination.");
     // `Get-ChildItem <root> | Remove-Item -Recurse` deletes what the stage before it lists.
     const removes = stage.name === "remove-item" && stage.raw.some((word) => /^-r[a-z]*(?::\$true)?$/iu.test(word));
     const lists = (stage.name === "get-childitem" || stage.name === "get-item") && bindings.positional.length <= 1
@@ -2343,12 +2354,12 @@ function inspectPowerShellPermissionPathsInDecision(input: PowerShellCommandInpu
       const kind = type?.value.toLowerCase() ?? "";
       // Pipeline input binds -Path, -Name and -ItemType by property name wherever the command leaves them unset.
       if (stage.fedByPipeline && (!bindings.named.has("name") || (!bindings.named.has("path") && !bindings.named.has("literalpath") && bindings.positional.length === 0))) {
-        unknownProtectedWrite ??= "Pipeline input may name the New-Item path.";
+        noteUnknownWrite("Pipeline input may name the New-Item path.");
       }
       if (type === undefined ? stage.fedByPipeline : type.dynamic || kind === "" || !("file".startsWith(kind) || "directory".startsWith(kind))) {
         const targets = [...bindings.named.get("value") ?? [], ...bindings.named.get("target") ?? []];
         for (const target of targets) add(target, "write");
-        if (targets.length === 0) unknownProtectedWrite ??= "A New-Item link may point at a target given at run time.";
+        if (targets.length === 0) noteUnknownWrite("A New-Item link may point at a target given at run time.");
       }
     }
     // New-Item creates -Name under its -Path, or under the working directory without one.
@@ -2400,7 +2411,7 @@ function inspectPowerShellPermissionPathsInDecision(input: PowerShellCommandInpu
   }
   settle();
   const planned = plan && !unproven && !work.unresolvedPath && !unknownProtectedWrite && !evidenceLimitExceeded ? plan : undefined;
-  return { paths, unproven: unproven || nativeUnproven || (program.work ?? program.shown ?? program.code) !== undefined && program.dynamic, credentialStore, ...(unknownProtectedWrite ? { unknownProtectedWrite } : {}),
+  return { paths, unproven: unproven || nativeUnproven || (program.work ?? program.shown ?? program.code) !== undefined && program.dynamic, credentialStore, ...(unknownProtectedWrite ? { unknownProtectedWrite } : {}), ...(openWrites.size > (unknownProtectedWrite ? 1 : 0) ? { openWrites: [...openWrites] } : {}),
     ...(!planned ? {} : program.shown ? { shown: planned } : nativeUnproven ? {} : program.code ? { code: planned, commandPaths } : { work: planned }),
     ...(isOnePlainPowerShellSend(parsed.command, program.stages) ? { onePlainSend: true as const } : {}), ...(evidenceLimitExceeded ? { evidenceLimitExceeded: true as const } : {}), ...(createsRepository ? { createsRepository: true as const } : {}), ...(deletesDriveRoot ? { deletesDriveRoot: true as const } : {}),
     ...(gitWorkOnly && !unknownProtectedWrite ? { gitWorkOnly: true as const } : {}) };
