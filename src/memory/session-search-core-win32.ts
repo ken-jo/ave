@@ -88,7 +88,7 @@ export async function readWindowsSessionCatalog(owner: SearchOwner, names: strin
     const [id, size, time] = row;
     if (typeof id !== "string" || !isValidSessionId(id) || !Number.isSafeInteger(size) || size < 0
       || !Number.isSafeInteger(time) || Math.abs(time) > 8_640_000_000_000_000) return invalid();
-    if (!expected.delete(id + ".jsonl")) return invalid();
+    if (!expected.delete(`${id}.jsonl`)) return invalid();
     return { id, size, modifiedAt: new Date(time) };
   });
   return files;

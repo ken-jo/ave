@@ -249,10 +249,10 @@ describe("SessionRepository", () => {
     });
 
     it.runIf(process.platform === "win32")("checks the complete catalog and binds the shared ranking to its owner", async () => {
-      const ids = ["a", "b", "c"].map(c => c.repeat(8) + "-1111-2222-3333-444444444444");
+      const ids = ["a", "b", "c"].map(c => `${c.repeat(8)}-1111-2222-3333-444444444444`);
       const rows = ids.map(leaf => {
-        const path = join(dir, "sessions", leaf + ".jsonl");
-        writeFileSync(path, JSON.stringify(first) + "\n");
+        const path = join(dir, "sessions", `${leaf}.jsonl`);
+        writeFileSync(path, `${JSON.stringify(first)}\n`);
         utimesSync(path, 1_700_000_000, 1_700_000_000);
         const stat = statSync(path);
         return [leaf, stat.size, stat.mtime.getTime()];
@@ -276,9 +276,9 @@ describe("SessionRepository", () => {
 
     it.runIf(process.platform === "win32")("uses the complete listing for a cursor outside the ranked prefix", async () => {
       const rows = Array.from({ length: 130 }, (_, i) => {
-        const leaf = "b0000000-1111-2222-3333-" + String(1000 + i).padStart(12, "0");
-        const path = join(dir, "sessions", leaf + ".jsonl");
-        writeFileSync(path, JSON.stringify(first) + "\n");
+        const leaf = `b0000000-1111-2222-3333-${String(1000 + i).padStart(12, "0")}`;
+        const path = join(dir, "sessions", `${leaf}.jsonl`);
+        writeFileSync(path, `${JSON.stringify(first)}\n`);
         utimesSync(path, 1_700_000_000, 1_700_000_000 - i);
         const stat = statSync(path);
         return [leaf, stat.size, stat.mtime.getTime()] as const;
