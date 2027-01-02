@@ -695,6 +695,36 @@ async function closeMxcStartupListener(release: () => Promise<void>): Promise<bo
   return false;
 }
 
+export function buildMxcStartRequest(
+  deps: Pick<DetectMxcSupportDeps, "systemRoot" | "probeDirectory">, script: string, proxyUrl: string | undefined, timeoutMs: number, helper?: string,
+): MxcContainerRequest {
+  return buildMxcShellRequest({
+    commandLine: powerShellMxcCommandLine(deps.systemRoot, script, deps.probeDirectory),
+    cwd: deps.probeDirectory,
+    grants: { readwrite: [deps.probeDirectory], readonly: helper === undefined ? [] : [helper], denied: [] },
+    env: {
+      SYSTEMROOT: deps.systemRoot,
+      LOCALAPPDATA: deps.probeDirectory,
+      TEMP: deps.probeDirectory,
+      TMP: deps.probeDirectory,
+      PATH: `${win32SystemBinary("", { SystemRoot: deps.systemRoot })};${deps.systemRoot}`,
+    },
+    proxyUrl,
+    timeoutMs,
+  });
+}
+
+/** One fixed start of PowerShell in a container without a proxy entry, the form a parser prefers. */
+export async function probeMxcStartWithoutProxy(deps: DetectMxcSupportDeps): Promise<MxcStartSupport> {
+  const { windowsBuild } = deps;
+  const wxcExec = wxcExecPathFor(deps.resourcePath, deps.arch);
+  if (wxcExec === undefined) return { state: "unavailable", reason: "unsupported-arch", windowsBuild, detail: "unsupported-arch" };
+  const request = buildMxcStartRequest(deps, "exit 0", undefined, MXC_START_PROBE_TIMEOUT_MS);
+  const { code, stdout, stderr } = await deps.run(wxcExec, mxcRequestArgs(request, wxcExec), MXC_START_PROBE_TIMEOUT_MS + MXC_START_LAUNCHER_GRACE_MS);
+  const start = classifyMxcStartProbe(code, stdout, stderr);
+  return start.ok ? { state: "available", windowsBuild } : { state: "unavailable", reason: start.reason, windowsBuild, detail: start.detail };
+}
+
 // The slow half of detectMxcSupport (a cold container start; up to a minute): run after detectMxcPrerequisites passed, off the boot path.
 export async function probeMxcPowerShellStart(
   deps: DetectMxcSupportDeps, openListener?: typeof openInvocationProxyListener, early?: MxcEarlyStartAnswer,
@@ -709,20 +739,7 @@ export async function probeMxcPowerShellStart(
   const wxcExec = wxcExecPathFor(deps.resourcePath, deps.arch);
   if (wxcExec === undefined) return unavailable("unsupported-arch", isWindows ? "unsupported-arch" : `arch ${deps.arch}`);
   const buildRequest = (script: string, proxyUrl: string, timeoutMs: number, helper?: string) =>
-    buildMxcShellRequest({
-      commandLine: powerShellMxcCommandLine(deps.systemRoot, script, deps.probeDirectory),
-      cwd: deps.probeDirectory,
-      grants: { readwrite: [deps.probeDirectory], readonly: helper === undefined ? [] : [helper], denied: [] },
-      env: {
-        SYSTEMROOT: deps.systemRoot,
-        LOCALAPPDATA: deps.probeDirectory,
-        TEMP: deps.probeDirectory,
-        TMP: deps.probeDirectory,
-        PATH: `${win32SystemBinary("", { SystemRoot: deps.systemRoot })};${deps.systemRoot}`,
-      },
-      proxyUrl,
-      timeoutMs,
-    });
+    buildMxcStartRequest(deps, script, proxyUrl, timeoutMs, helper);
   const buildPlainRequest = (timeoutMs: number) => buildRequest("exit 0", "http://127.0.0.1:9", timeoutMs);
   // Off Windows, request construction errors propagate to the caller.
   const nonWindowsRequest = isWindows ? undefined : buildPlainRequest(MXC_START_PROBE_TIMEOUT_MS);
@@ -824,7 +841,7 @@ export async function probeMxcPowerShellStart(
             const udpArrival = await (watch && early ? raceWithAbort(watch, early.signal).catch(() => undefined) : watch) ?? "unmeasured";
             rawIpProbe = classifyMxcRawIpProbe(evidence, controlRefused, udpArrival, {
               hostIpv6Route: hostNetwork?.hostIpv6Route ?? "unknown",
-              launchMode: result?.request.runtimeConfig.networkProxy === listener.url ? "proxy" : undefined,
+              launchMode: result?.request.runtimeConfig?.networkProxy === listener.url ? "proxy" : undefined,
             });
           }
         }
@@ -2068,7 +2085,22 @@ function absentHeldName(target: string, parentExists: boolean, ownWorktreeConfig
 }
 
 // The MXC one-shot request Ave launches. Only the fields Ave sets.
-export interface MxcContainerRequest {
+/** The child reaches its invocation's proxy on loopback, or nothing at all. */
+type MxcRequestNetwork = {
+  readonly network: {
+    readonly egress: { readonly default: "deny" };
+    readonly ingress: { readonly default: "allow"; readonly hostLoopback: "allow" };
+  };
+  readonly runtimeConfig: { readonly networkProxy: string };
+} | {
+  readonly network: {
+    readonly egress: { readonly default: "deny" };
+    readonly ingress: { readonly default: "deny"; readonly hostLoopback: "deny" };
+  };
+  readonly runtimeConfig?: never;
+};
+
+export type MxcContainerRequest = MxcRequestNetwork & {
   readonly version: typeof MXC_CONFIG_SCHEMA_VERSION;
   readonly containment: "processcontainer";
   readonly process: {
@@ -2083,13 +2115,8 @@ export interface MxcContainerRequest {
     readonly readonlyPaths: readonly string[];
     readonly deniedPaths: readonly string[];
   };
-  readonly network: {
-    readonly egress: { readonly default: "deny" };
-    readonly ingress: { readonly default: "allow"; readonly hostLoopback: "allow" };
-  };
-  readonly runtimeConfig: { readonly networkProxy: string };
   readonly ui: { readonly disable: false; readonly clipboard: "none"; readonly injection: false };
-}
+};
 
 export interface MxcShellRequestInput {
   readonly commandLine: string;
@@ -2098,8 +2125,8 @@ export interface MxcShellRequestInput {
   // The child's whole environment. Proxy and Git discovery variables are set from launch policy.
   readonly env: Readonly<Record<string, string>>;
   readonly gitDiscovery?: { readonly ceiling: string | undefined };
-  // `http://127.0.0.1:<port>` of this invocation's own listener.
-  readonly proxyUrl: string;
+  // `http://127.0.0.1:<port>` of this invocation's own listener. `undefined` asks for no network at all.
+  readonly proxyUrl: string | undefined;
   // MXC's own timeout, a backstop behind the host's lifetime watch.
   readonly timeoutMs: number;
 }
@@ -2114,7 +2141,7 @@ const REQUIRED_ENV_KEYS = ["SYSTEMROOT", "LOCALAPPDATA"] as const;
 
 // Never inherit host env or permit ACL-mutating fallback. Request default-deny egress and scope the proxy endpoint to one listener. GUI support is needed by shell runtimes but permits spoofed windows, which are never trusted; clipboard/input injection stay closed. Proxy mode forces ingress capability, so host firewall controls inbound reachability.
 export function buildMxcShellRequest(input: MxcShellRequestInput): MxcContainerRequest {
-  if (!/^http:\/\/127\.0\.0\.1:\d{1,5}$/.test(input.proxyUrl)) {
+  if (input.proxyUrl !== undefined && !/^http:\/\/127\.0\.0\.1:\d{1,5}$/.test(input.proxyUrl)) {
     throw new Error(`MXC proxy must be an http://127.0.0.1:<port> URL, got ${input.proxyUrl}`);
   }
   const grants = [...input.grants.readwrite, ...input.grants.readonly];
@@ -2152,8 +2179,12 @@ export function buildMxcShellRequest(input: MxcShellRequestInput): MxcContainerR
       readonlyPaths: [...input.grants.readonly],
       deniedPaths: [...input.grants.denied],
     },
-    network: { egress: { default: "deny" }, ingress: { default: "allow", hostLoopback: "allow" } },
-    runtimeConfig: { networkProxy: input.proxyUrl },
+    ...(input.proxyUrl === undefined
+      ? { network: { egress: { default: "deny" }, ingress: { default: "deny", hostLoopback: "deny" } } }
+      : {
+        network: { egress: { default: "deny" }, ingress: { default: "allow", hostLoopback: "allow" } },
+        runtimeConfig: { networkProxy: input.proxyUrl },
+      }),
     ui: { disable: false, clipboard: "none", injection: false },
   };
 }
