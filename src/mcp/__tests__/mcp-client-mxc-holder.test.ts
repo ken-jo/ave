@@ -111,7 +111,9 @@ const { windowsSubstrateFor } = await import("../../boot/steps/windows-sandbox-p
 const { __resetWindowsSandboxSubstrateForTest, setWindowsSandboxSubstrate, __resetWrappedMcpServersForTest, isMcpServerWrapped } = await import("../../permissions/sandbox-capability.js");
 const { MxcHolderQuarantinedError } = await import("../../sandbox/wrap-bundled-command.js");
 const { MxcBootstrapRefusedError, MxcCapabilityUnavailableError, MxcHolderStartRefusedError, MxcImagePathUnverifiedError, MxcInstallAclWeakError,
-  MxcProcessCleanupError, MxcProcessContractError, MxcWritableDenyAncestorError } = await import("../../permissions/mxc-extension-errors.js");
+  MxcProcessCleanupError, MxcProcessContractError, MxcSharedNameError, MxcWritableDenyAncestorError } = await import("../../permissions/mxc-extension-errors.js");
+const { findNameInTheWay, mcpStartFailureText } = await import("../isolation-start-refusal.js");
+const { parseMcpNameInTheWay } = await import("../../shared/mcp-error-code.js");
 const { buildSafeChildEnv } = await import("../../tools/safe-env.js");
 const { setProcessPlatform } = await import("../../__tests__/support/process-platform.js");
 
@@ -1073,6 +1075,18 @@ describe("contained MCP stdio server", () => {
     const failure: unknown = await mcp.connect().catch((error: unknown) => error);
     expect(failure).toBe(refusal);
     expect(mcp.getState().lastError).toBe(marked ? `mcp-isolation-refused: ${refusal.message}` : refusal.message);
+  });
+
+  it.each([
+    [new MxcSharedNameError("Shared", "D:\\data\\.vscode", "D:\\data"), { name: ".vscode", folder: "D:\\data" }],
+    [new MxcWritableDenyAncestorError("D:\\data\\.git\\hooks", "D:\\data"), { name: ".git", folder: "D:\\data" }],
+    // The person allowed this folder, so the name in it stays theirs to keep.
+    [new MxcWritableDenyAncestorError("D:\\work\\.git\\hooks", "D:\\work"), undefined],
+  ])("names what is in the way only in the package's data folder (%s)", (refusal, named) => {
+    expect(findNameInTheWay(refusal, [undefined, "D:\\data"])).toEqual(named);
+    const text = mcpStartFailureText(refusal, ["D:\\data"]);
+    expect(parseMcpNameInTheWay(text)).toEqual(named);
+    if (named === undefined) expect(text).toBe(`mcp-isolation-refused: ${refusal.message}`);
   });
 
   it("adds the isolation note after an unchanged access error, only while the server is isolated", async () => {

@@ -3465,6 +3465,7 @@ export const en = {
   "gitMarketplace.mcpDiagnostic.credential_required": "MCP server needs a credential",
   "gitMarketplace.mcpDiagnostic.executable-unavailable": "MCP executable is unavailable",
   "gitMarketplace.mcpDiagnostic.connection_failed": "MCP server failed to connect",
+  "gitMarketplace.mcpDiagnostic.name-in-the-way": "{folder} contains {name}, which keeps this server from starting. Move or delete {name}, then turn the extension or server off and on again.",
   "gitMarketplace.mcpDiagnostic.tool-name-conflict": "MCP server advertises a tool name that conflicts with another server",
   "gitMarketplace.review.mcpConsentTitle": "Plugin server consent",
   "gitMarketplace.review.mcpConsentHelp": "Choose the servers that may run. A server you do not choose does not run; one your organization allowed may run without your choice. If an update changes what is written here, Ave asks again.",
