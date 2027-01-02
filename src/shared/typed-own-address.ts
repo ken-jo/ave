@@ -61,7 +61,10 @@ export function isOneOwnAddress(text: string): boolean {
   return ONE_ADDRESS_RE.test(text) && ownAddressesIn(text).length === 1;
 }
 
+/** The longest `host port` of a written address: a whole IPv6 address and its port fit. */
+export const MAX_TYPED_ADDRESS_LENGTH = 48;
+
 /** What a composer reports as typed, from outside the host: it only ever narrows what the message itself holds. */
 export function parseTypedAddresses(value: unknown): string[] {
-  return Array.isArray(value) ? value.slice(0, 64).filter((item): item is string => typeof item === "string" && item.length <= 48) : [];
+  return Array.isArray(value) ? value.slice(0, 64).filter((item): item is string => typeof item === "string" && item.length <= MAX_TYPED_ADDRESS_LENGTH) : [];
 }

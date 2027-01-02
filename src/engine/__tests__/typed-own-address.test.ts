@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 // Rule "An address of this computer that the user wrote" (docs/architecture/permission-decision-tree.md, owner decision 2026-12-31).
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mkdtempSync } from "node:fs";
@@ -14,7 +15,8 @@ import { bindRemoteControllerToSession } from "../../shared/chat-origin.js";
 import { formatAppMessageEnvelope } from "../../shared/mcp-app-message-source.js";
 import { reserveTailnetListenerPort } from "../../shared/tailnet-listener-port.js";
 import { turnExtensionPolicyContext, withholdSessionAuthorityFor } from "../../shared/turn-extension-policy.js";
-import { ownAddressesIn } from "../../shared/typed-own-address.js";
+import { ConversationInputCommandSchema } from "../../shared/conversation-input-command.js";
+import { ownAddressesIn, parseTypedAddresses } from "../../shared/typed-own-address.js";
 import { ToolRegistry } from "../../tools/registry.js";
 import { createWebFetchTool } from "../../tools/web-fetch.js";
 import { ConversationLoop } from "../conversation-loop.js";
@@ -78,6 +80,14 @@ describe("the addresses that a message counts", () => {
       ownAddressesIn(part.repeat(400_000 / part.length));
     }
     expect(performance.now() - started).toBeLessThan(1_500);
+  });
+
+  it("takes a whole IPv6 address with its port, also in a queued message", () => {
+    const text = "Use http://[fd12:3456:789a:1:abcd:ef01:2345:6789]:8080";
+    const typedAddresses = ownAddressesIn(text);
+    expect(typedAddresses).toEqual(["fd12:3456:789a:1:abcd:ef01:2345:6789 8080"]);
+    expect(parseTypedAddresses(typedAddresses)).toEqual(typedAddresses);
+    expect(ConversationInputCommandSchema.safeParse({ kind: "add", generation: randomUUID(), mode: "queue", text, typedAddresses })).toMatchObject({ success: true, data: { typedAddresses } });
   });
 
   it("counts only what was typed of what the message holds", () => {
