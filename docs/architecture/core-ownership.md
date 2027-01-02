@@ -38,7 +38,12 @@ Build a development checkout with `AVE_BUILD_SESSION_CORE=1`. Start the
 desktop, command or server host with `AVE_NATIVE_SESSION_CORE=1`. Both
 settings are opt-in. The runtime setting is scrubbed from packaged hosts.
 On Unix, build with the locked dependencies already present in the local
-Cargo cache. Use a local supported filesystem for the executable.
+Cargo cache. Linux executes a verified descriptor on ext, XFS, Btrfs or
+tmpfs. macOS uses the private development build path, checks identity
+before and after spawning and passes an open descriptor for the child to
+compare with its executable path before reading the key. These path checks
+cannot exclude a same-user replacement and restoration inside the launch
+window. They do not establish publisher identity.
 
 The host explicitly negotiates `sessionControl` before admitting a turn.
 The same Rust state machine implements `core/sessionTurn`,
