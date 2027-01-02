@@ -59,7 +59,7 @@ beforeEach(() => {
 afterEach(() => { cleanup(); vi.useRealTimers(); vi.restoreAllMocks(); (window as unknown as { ave: unknown }).ave = previousAve; });
 
 describe("agent terminal observation view", () => {
-  it("has no activity strip or command list for a user-only session", async () => {
+  it("has no command list for a user-only session", async () => {
     await open();
     await emit(snapshot(1, []));
     expect(screen.queryByTestId("terminal-observation-content")).toBeNull();
@@ -79,11 +79,11 @@ describe("agent terminal observation view", () => {
       ? new Promise<ObservationResponse>((resolve) => { finish = resolve; }) : Promise.resolve({ ok: true }));
     render(<TerminalObservationHarness sessionId={SESSION} observe />);
     await emit(snapshot(1));
-    expect(screen.queryByTestId("terminal-observation-live-strip")).toBeNull();
+    expect(screen.queryByTestId("terminal-observation-content")).toBeNull();
     await act(async () => { finish({ ok: true, observation: { targetId: TARGET, sessionId: SESSION, seq: 0 } }); });
-    expect(screen.getByTestId("terminal-observation-status").textContent).toBe("에이전트 실행 중");
-    expect(screen.getByTestId("terminal-observation-command").textContent).toBe("bun test");
-    expect(screen.getByTestId("terminal-observation-duration").textContent).toBe("· 12s");
+    expect(screen.getByTestId("terminal-observation-status").textContent).toBe("실행 중");
+    expect(screen.getAllByText("bun test")).toHaveLength(1);
+    expect(screen.getByTestId("terminal-observation-duration").textContent).toBe("12초");
     expect(acknowledge).toHaveBeenCalledWith({ action: "rendered", targetId: TARGET, sessionId: SESSION, seq: 1 });
   });
 
@@ -187,34 +187,34 @@ describe("agent terminal observation view", () => {
     render(<TerminalObservationHarness sessionId={SESSION} observe />);
     await act(async () => {});
     await emit(snapshot(1, [command({ startedAt: start })]));
-    expect(screen.getByTestId("terminal-observation-duration").textContent).toBe("· 12s");
+    expect(screen.getByTestId("terminal-observation-duration").textContent).toBe("12초");
     await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
-    expect(screen.getByTestId("terminal-observation-duration").textContent).toBe("· 14s");
+    expect(screen.getByTestId("terminal-observation-duration").textContent).toBe("14초");
     await emit(snapshot(2, [command({ startedAt: start, status: "failed", exitCode: 7, finishedAt: Date.now(), durationMs: 14_200 })]));
     expect(screen.getByTestId("terminal-observation-status").textContent).toBe("실패");
     expect(screen.getByTestId("terminal-observation-command-row").textContent).toContain("종료 코드 7");
     await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
-    expect(screen.getByTestId("terminal-observation-duration").textContent).toBe("· 14s");
+    expect(screen.getByTestId("terminal-observation-duration").textContent).toBe("14초");
   });
 
   it.each([["failed", "실패"], ["cancelled", "취소됨"], ["interrupted", "관찰 중지"]] as const)(
-    "says %s on top in the words of the command's own row", async (status, words) => {
+    "says %s once, on the command's own row", async (status, words) => {
       await open();
       await emit(snapshot(1, [command({ status, exitCode: null, finishedAt: Date.now(), durationMs: 10 })]));
-      const top = screen.getByTestId("terminal-observation-status");
-      expect(top.textContent).toBe(words);
-      expect(top.parentElement?.querySelector("svg")).toBeInstanceOf(SVGElement);
-      expect(screen.getByTestId("terminal-observation-command-row").textContent).toContain(words);
+      const state = screen.getByTestId("terminal-observation-status");
+      expect(state.textContent).toBe(words);
+      expect(state.querySelector("svg")).toBeInstanceOf(SVGElement);
+      expect(screen.getByTestId("terminal-observation-content").textContent?.split(words)).toHaveLength(2);
     });
 
   it("releases and immediately hides the previous conversation when the session changes", async () => {
     const result = await open();
     await emit(snapshot(1));
     result.rerender(<TerminalObservationHarness sessionId="new-session" observe />);
-    expect(screen.queryByTestId("terminal-observation-live-strip")).toBeNull();
+    expect(screen.queryByTestId("terminal-observation-content")).toBeNull();
     expect(acknowledge).toHaveBeenCalledWith({ action: "release", targetId: TARGET, sessionId: SESSION, seq: 0 });
     await emit(snapshot(2));
-    expect(screen.queryByTestId("terminal-observation-live-strip")).toBeNull();
+    expect(screen.queryByTestId("terminal-observation-content")).toBeNull();
     result.unmount();
     expect(listeners.size).toBe(0);
   });
@@ -236,7 +236,7 @@ describe("agent terminal observation view", () => {
     await waitFor(() => expect(acknowledge).toHaveBeenCalledWith({ action: "subscribe-terminal", sessionId: SESSION }));
     await act(async () => {});
     expect(screen.queryByRole("alert")).toBeNull();
-    expect(screen.queryByTestId("terminal-observation-live-strip")).toBeNull();
+    expect(screen.queryByTestId("terminal-observation-content")).toBeNull();
     const subscribes = (): number => acknowledge.mock.calls.filter(([request]) => (request as { action: string }).action === "subscribe-terminal").length;
     expect(subscribes()).toBe(1);
     restored.rerender(<TerminalObservationHarness sessionId={SESSION} observe retryKey={1} />);
@@ -257,7 +257,7 @@ describe("agent terminal observation view", () => {
     await open();
     await emit({ source: "terminal", actor: "agent", sessionId: SESSION, target: { id: TARGET, path: "agent-terminal" },
       seq: 1, ts: Date.now(), kind: "status", before: null, after: { code: "resync-required" } });
-    expect(screen.getAllByTestId("terminal-observation-live-strip")).toHaveLength(1);
+    expect(screen.getAllByTestId("terminal-observation-content")).toHaveLength(1);
     expect(screen.getByRole("alert").textContent).toBe("에이전트 터미널 활동을 다시 연결해야 합니다");
     acknowledge.mockResolvedValueOnce({ ok: false, error: "bad-request" });
     await emit(snapshot(2));
@@ -279,7 +279,7 @@ describe("agent terminal observation view", () => {
     await emit(snapshot(2, [command({ command: "retired snapshot" })]));
     expect(screen.queryByTestId("terminal-observation-content")).toBeNull();
     await emit(snapshot(1, [command()], { target: { id: OTHER_TARGET, path: "agent-terminal" } }));
-    expect(screen.getByTestId("terminal-observation-command").textContent).toBe("bun test");
+    expect(screen.getAllByText("bun test")).toHaveLength(1);
     expect(acknowledge).toHaveBeenLastCalledWith({ action: "rendered", targetId: OTHER_TARGET, sessionId: SESSION, seq: 1 });
   });
 
@@ -307,13 +307,6 @@ describe("agent terminal observation view", () => {
     } finally {
       unregister();
     }
-  });
-
-  it("provides both locale labels for running and completed activity", () => {
-    expect(en["terminalObservation.running"]).toBe("Agent running");
-    expect(ko["terminalObservation.running"]).toBe("에이전트 실행 중");
-    expect(en["terminalObservation.completed"]).toBe("Agent execution finished");
-    expect(ko["terminalObservation.completed"]).toBe("에이전트 실행 완료");
   });
 });
 
