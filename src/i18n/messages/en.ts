@@ -3418,6 +3418,7 @@ export const en = {
   "gitMarketplace.mcpDiagnostic.credential_required": "MCP server needs a credential",
   "gitMarketplace.mcpDiagnostic.executable-unavailable": "MCP executable is unavailable",
   "gitMarketplace.mcpDiagnostic.connection_failed": "MCP server failed to connect",
+  "gitMarketplace.mcpDiagnostic.name-in-the-way": "{folder} contains {name}, which keeps this server from starting. Move or delete {name}, then turn the extension or server off and on again.",
   "gitMarketplace.mcpDiagnostic.tool-name-conflict": "MCP server advertises a tool name that conflicts with another server",
   "gitMarketplace.review.mcpConsentTitle": "Plugin server consent",
   "gitMarketplace.review.mcpConsentHelp": "Select each server you want to run; an organization-approved fingerprint may run without your selection. Your consent applies to the exact fingerprint and is requested again after an update.",

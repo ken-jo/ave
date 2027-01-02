@@ -8,6 +8,7 @@ import type { AveApi } from "../../../types.js";
 import { GitMarketplaceTab } from "../GitMarketplaceTab.js";
 import { PackageSheet } from "../PackageSheet.js";
 import { applyInstalledContent, resetInstalledContentForTests } from "../../../installed-content.js";
+import { t } from "../../../../../i18n/runtime.js";
 import type { GitMarketplaceApi, McpRuntimeView } from "../../../../../shared/git-marketplace.js";
 import type { IndexVersion } from "../../../../../marketplace/catalog/types.js";
 import { catalogDelta, mcpConsent } from "../../../../../marketplace/updates/consent.js";
@@ -1735,11 +1736,14 @@ it("renders installed MCP diagnostics and clears them when the installed snapsho
   fake.market.packageDetail.mockResolvedValue({ ok: true, value: detail(item) });
   applyInstalledContent({ fonts: [], broken: [], routineTemplates: [], mcpDiagnostics: [
     { packageName: "meeting-kit", subject: "mcp.json#bad", stage: "discovery", reason: "unsupported-transport", severity: "warning" },
+    { packageName: "meeting-kit", subject: "mcp.json#held", stage: "connection", reason: "name-in-the-way", severity: "warning",
+      blocked: { name: ".vscode", folder: "D:\\data" } },
     { packageName: "another-kit", subject: "mcp.json#other", stage: "discovery", reason: "invalid-server", severity: "warning" },
   ] });
   const sheet = await renderPackageSheet(fake, "git-marketplace:card:team:agent-plugin:meeting-kit");
   const diagnostics = await within(sheet).findByTestId("git-marketplace:mcp-diagnostics");
   expect(diagnostics).toHaveTextContent("mcp.json#bad");
+  expect(diagnostics).toHaveTextContent(t("gitMarketplace.mcpDiagnostic.name-in-the-way", { name: ".vscode", folder: "D:\\data" }));
   expect(diagnostics).not.toHaveTextContent("mcp.json#other");
   act(() => { applyInstalledContent({ fonts: [], broken: [], routineTemplates: [], mcpDiagnostics: [] }); });
   expect(within(sheet).queryByTestId("git-marketplace:mcp-diagnostics")).toBeNull();

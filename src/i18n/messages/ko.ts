@@ -3420,6 +3420,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "gitMarketplace.mcpDiagnostic.credential_required": "MCP 서버에 인증 정보가 필요합니다",
   "gitMarketplace.mcpDiagnostic.executable-unavailable": "MCP 실행 파일을 사용할 수 없습니다",
   "gitMarketplace.mcpDiagnostic.connection_failed": "MCP 서버 연결에 실패했습니다",
+  "gitMarketplace.mcpDiagnostic.name-in-the-way": "{folder} 폴더에 {name}이(가) 있어 서버를 시작하지 못했습니다. {name}을(를) 옮기거나 삭제한 다음 익스텐션이나 서버를 껐다가 다시 켜세요.",
   "gitMarketplace.mcpDiagnostic.tool-name-conflict": "MCP 도구 이름이 다른 서버의 도구와 충돌합니다",
   "gitMarketplace.review.mcpConsentTitle": "플러그인 서버 실행 승인",
   "gitMarketplace.review.mcpConsentHelp": "실행할 서버를 각각 선택하세요. 조직이 지문을 승인한 서버는 선택하지 않아도 실행될 수 있습니다. 사용자 승인은 표시된 지문에만 적용되며 업데이트 후 다시 요청합니다.",

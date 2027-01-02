@@ -6,6 +6,7 @@ import { setProcessPlatform } from "../../../__tests__/support/process-platform.
 import { AgentPluginMcpRuntime } from "../agent-plugin-mcp-runtime.js";
 import { ScriptHookManager } from "../../../hooks/script-hook-manager.js";
 import { boundBundledCredential, bundledCredentialDeclaration, bundledCredentialKey } from "../../../mcp/bundled-credential.js";
+import * as startRefusal from "../../../mcp/isolation-start-refusal.js";
 import type { McpServerConfig } from "../../../mcp/types.js";
 import { type PendingExtensionStart, ExtensionStartConsentRequiredError, listPendingExtensionStarts, mcpStdioStartIdentity, mcpStdioStartKey, presentExtensionStartConsent,
   getTrustedWindowsRetry, setExtensionStartAsker, settlePendingExtensionStarts, takeExtensionStartGrant,
@@ -238,6 +239,20 @@ it("restages verified source bytes when the retained generation is invalid", asy
   expect(prior.signal.aborted).toBe(true);
   expect(env.runtime.reviews("source")).toEqual([]);
   recovered?.localExecution?.assertStart();
+});
+
+it("names what is in the way of a package server on its settings row", async () => {
+  const item = candidate("");
+  // Only a program has a data folder; this stands for its refused start.
+  const blocked = { name: ".vscode", folder: "D:\\data" };
+  const named = vi.spyOn(startRefusal, "findNameInTheWay").mockReturnValue(blocked);
+  calls.connect.mockRejectedValueOnce(new Error("Container path lies inside another live holder's writable root"));
+  await env.runtime.replace(item, reloadSignal);
+  await env.runtime.approve(currentReview().previewId, [
+    { kind: "hook", index: 0, digest: HOOK_DIGEST }, { name: "review", digest: MCP_DIGEST },
+  ], env.workspace, reloadSignal);
+  named.mockRestore();
+  expect(env.manager.listServers()).toEqual([expect.objectContaining({ status: "error", lastError: `mcp-name-in-the-way:${JSON.stringify(blocked)}` })]);
 });
 
 it("retains hook admission while retrying eligible disconnected MCP servers", async () => {

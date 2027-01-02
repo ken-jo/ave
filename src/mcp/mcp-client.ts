@@ -690,7 +690,7 @@ export class McpClient {
     } catch (cause) {
       const err = describeStartFailure(cause);
       this.state.status = "error";
-      this.state.lastError = mcpStartFailureText(err);
+      this.state.lastError = mcpStartFailureText(err, [this.config.transport === "stdio" ? this.config.pluginDataDir : undefined, this.stdioAccess?.folders?.data]);
       // Manager-owned starts retire through the same slot as Stop, even before publication.
       if (!this.lifecycle?.onClose) {
         this.clearDiscoveredSurfaces();
