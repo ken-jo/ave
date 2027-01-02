@@ -2,6 +2,7 @@ import { admitLocalRoute, localFs, withLocalityDecision } from "../../shared/loc
 import { dirname, isAbsolute, sep } from "node:path";
 import { compileGlobMatcher, globMatch, containsGlobMetacharacter } from "../../lib/glob-matcher.js";
 import { resolveShellFilesystemPath } from "../../shared/shell-filesystem-path.js";
+import { windowsOpensAs } from "../../shared/shell-native-path.js";
 import { resolveToolPathForPermission } from "../../shared/tool-path-resolution.js";
 import { expandLeadingTilde } from "../../shared/home-tilde.js";
 import { isPathWithin } from "../../plugins/plugin-storage-containment.js";
@@ -79,6 +80,12 @@ function matchesEditPattern(spec: FileRuleSpecifier, pattern: string, path: stri
   return (spec.recursive && caseFoldForMatch(sameName(path)) === caseFoldForMatch(sameName(pattern))) || globMatch(sameName(path), sameName(fullPattern));
 }
 
+/** For a rule that closes or asks: also the name under which Windows programs open the path. */
+function closesPath(spec: FileRuleSpecifier, pattern: string, path: string): boolean {
+  const opened = windowsOpensAs(path);
+  return matchesEditPattern(spec, pattern, path) || opened !== path && matchesEditPattern(spec, pattern, opened);
+}
+
 function editPattern(spec: FileRuleSpecifier, root: string): string {
   return !isAbsolute(spec.path) && !/^[A-Za-z]:\//.test(spec.path) ? `${root}/${spec.path}` : spec.path;
 }
@@ -100,7 +107,7 @@ function matchesEdit(spec: FileRuleSpecifier, path: string, root: string, action
   // Relative patterns already start at root/ and require a root-contained canonical anchor below.
   if (!isAbsolute(spec.path) && !/^[A-Za-z]:\//.test(spec.path) && !isWithinRoot(root, path)) return false;
   const pattern = canonicalFilePattern(spec, root, action);
-  return pattern !== undefined && matchesEditPattern(spec, pattern, path);
+  return pattern !== undefined && (action === "allow" ? matchesEditPattern : closesPath)(spec, pattern, path);
 }
 
 /** The saved `Read(...)` and `Edit(...)` denies that hold in one project, as plain data for the places that enforce them. */
@@ -153,7 +160,7 @@ export function closedByName(denies: SavedFileDenies | undefined, kind: "read" |
   const answers = new Map<string, string | undefined>();
   const judge = (path: string): string | undefined => {
     if (answers.has(path)) return answers.get(path);
-    const hit = rules.find(({ spec, patterns }) => patterns.some(pattern => matchesEditPattern(spec, pattern, path)))?.rule;
+    const hit = rules.find(({ spec, patterns }) => patterns.some(pattern => closesPath(spec, pattern, path)))?.rule;
     const parent = path.slice(0, path.lastIndexOf("/")) || (path.startsWith("/") ? "/" : "");
     const answer = hit ?? (parent === "" || parent === path ? undefined : judge(parent));
     answers.set(path, answer);
@@ -231,7 +238,10 @@ export function denyReaches(deny: IsolatedFileDeny, folder: string): boolean {
 /** Whether a deny names a path itself, for many paths: what lies in a folder it names is not asked here. */
 export function denyNames(deny: IsolatedFileDeny): (path: string) => boolean {
   const names = compileGlobMatcher(sameName(deny.path));
-  return path => names(sameName(path));
+  return path => {
+    const opened = windowsOpensAs(path);
+    return names(sameName(path)) || opened !== path && names(sameName(opened));
+  };
 }
 
 const REFUSED_ACCESS = /permission denied|operation not permitted|read-only file system|device or resource busy|access (?:is denied|to the path)|\bE(?:ACCES|BUSY|PERM|ROFS)\b/iu;
@@ -372,11 +382,11 @@ export function evaluateScopedRules(
           // A deny on a folder closes what lies in it, as the isolation does.
           if (rule.action === "deny") {
             const patterns = filePatterns(spec, root);
-            return [target.canonical, target.lexical].some(path => withFoldersAbove(path).some(at => patterns.some(pattern => matchesEditPattern(spec, pattern, at))));
+            return [target.canonical, target.lexical].some(path => withFoldersAbove(path).some(at => patterns.some(pattern => closesPath(spec, pattern, at))));
           }
           // Restrictions see both spellings; grants must cover the resolved target.
           return matchesEdit(spec, target.canonical, root, rule.action)
-            || (rule.action !== "allow" && matchesEditPattern(spec, editPattern(spec, root), target.lexical));
+            || (rule.action !== "allow" && closesPath(spec, editPattern(spec, root), target.lexical));
         } catch { return rule.action !== "allow"; }
       }
       if (subject.kind === "webfetch" && spec.kind === "webfetch" && destination) {

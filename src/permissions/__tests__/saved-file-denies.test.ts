@@ -3,11 +3,12 @@ import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { setProcessPlatform } from "../../__tests__/support/process-platform.js";
 import { t } from "../../i18n/index.js";
 import { foldersOfClosedFiles } from "../closed-file-folders.js";
 import { PermissionManager } from "../permission-manager.js";
 import { projectRulesDirectory } from "../rules/project-rule-files.js";
-import { assertExtensionFoldersOpen, bindExtensionFileDenies, closedByName, closedFilesNamedByCommand, closedForReading, extensionFileDenies, isolatedFileDenies,
+import { assertExtensionFoldersOpen, denyCovers, bindExtensionFileDenies, closedByName, closedFilesNamedByCommand, closedForReading, extensionFileDenies, isolatedFileDenies,
   heldFolderNotices, mayTellTranslated, ruleClosingFolder, rulesBehindRefusals, savedFileDenies, savedRulesNotHeldReason, unfinishedLookUpNotices } from "../rules/scoped-rule-matcher.js";
 
 let root: string;
@@ -121,6 +122,23 @@ it("stops an extension only for its program or its whole folder", () => {
   const needed = [join(project, "server"), join(project, "server/run.js")];
   for (const open of ["Read(server/key.txt)", "Read(other/**)", "Edit(server/**)"]) expect(() => assertExtensionFoldersOpen(isolatedFileDenies(deny(open)), needed), open).not.toThrow();
   for (const closed of ["Read(server/**)", "Read(**/run.js)", "Read(**)"]) expect(() => assertExtensionFoldersOpen(isolatedFileDenies(deny(closed)), needed), closed).toThrow(closed);
+});
+
+it("closes a file also by the names under which Windows programs open it", () => {
+  const own = process.platform;
+  for (const [rule, file] of [["Read(private/key.txt)", "private/key.txt"], ["Read(**/*.pem)", "a/b.pem"], ["Read(private)", "private/deep/a.txt"]] as const) {
+    const denies = savedFileDenies(project, [{ pattern: rule, action: "deny" }]), [folder = "", ...rest] = file.split("/");
+    const spellings = [`${file}.`, `${file} `, `${file}. .`, `${file}::$DATA`, `${folder}./${rest.join("/")}`].filter(each => rule !== "Read(**/*.pem)" || each.startsWith(file));
+    for (const platform of ["win32", "darwin"] as const) for (const spelling of spellings) {
+      const path = `${project}/${spelling}`, label = `${platform}: ${rule} for ${JSON.stringify(spelling)}`;
+      const byName = closedByName(denies), [deny] = isolatedFileDenies(denies);
+      if (!byName || !deny) throw new Error("no rule");
+      // `Read(private)` closes whatever lies below, however the last name is spelled.
+      const closed = platform === "win32" || rule === "Read(private)" && spelling.startsWith("private/");
+      setProcessPlatform(platform);
+      try { expect([byName(path) !== undefined, denyCovers(deny, path)], label).toEqual([closed, closed]); } finally { setProcessPlatform(own); }
+    }
+  }
 });
 
 it("finds the rule behind a refusal only where the output names the path", () => {

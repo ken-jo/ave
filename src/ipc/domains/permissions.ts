@@ -16,7 +16,7 @@ import { broadcastSettingsSnapshot, rendererSettingsSnapshot } from "./settings.
 /** Permissions domain IPC handlers. Covers: ave:permission:*, ave:approval:*, ave:policy:* */
 import { isBrowserSiteChoice, isExtensionStartChoices } from "../../shared/permissions-events.js";
 import { ipcMain, session, type IpcMainInvokeEvent } from "electron";
-import { isRuleSpecifier, parseRuleSpecifier } from "../../permissions/rules/rule-specifier.js";
+import { formatRuleSpecifier, isRuleSpecifier, parseRuleSpecifier } from "../../permissions/rules/rule-specifier.js";
 import { validatePermissionRule } from "../../permissions/rules/rule-files.js";
 import { ProjectRuleScopeChangedError } from "../../permissions/rules/project-rule-files.js";
 import { planApprovalCardRule, saveApprovalCardRule } from "../../permissions/approval-rule-save.js";
@@ -136,6 +136,8 @@ function validateRulePatternInput(pattern: unknown, action: "allow" | "ask" | "d
   if (isRuleSpecifier(normalized)) {
     try {
       const spec = parseRuleSpecifier(normalized);
+      // A path as Windows shows it, with backslashes, is stored as rules are written.
+      if (spec.kind === "read" || spec.kind === "edit") return { ok: true, pattern: formatRuleSpecifier(spec) };
       validatePermissionRule({ pattern: normalized, action: spec.kind === "bash" && spec.gitBash !== undefined ? action : "deny" });
     } catch {
       return { ok: false, error: "invalid-pattern", message: "Invalid command rule" };
