@@ -416,7 +416,7 @@ describe("TailnetAccessContent", () => {
 
     const approval = within(screen.getByTestId("tailnet-access-step-3"));
     const allow = await approval.findByTestId("tailnet-own-device-admission-allow");
-    expect(approval.getByText(t("tailnetAccessTab.disabled"))).toBeVisible();
+    expect(await approval.findByText(t("tailnetAccessTab.disabled"))).toBeVisible();
     expect(allow).toBeEnabled();
 
     await act(async () => { fireEvent.click(allow); });
