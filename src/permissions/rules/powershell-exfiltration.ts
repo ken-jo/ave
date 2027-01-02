@@ -2682,24 +2682,50 @@ function isPlainFileName(path: string): boolean {
   return path !== "" && path !== "." && !path.startsWith("-") && !/[^\\/. ][. ]+(?:[\\/]|$)|[\\/]$|(?<!^[A-Za-z]):/u.test(path);
 }
 
-/** "send": it sends a file that it names. "fetch": it only gets what an address holds. */
-export type PlainTransfer = "send" | "fetch";
+export interface PlainTransfer {
+  /** "send": it sends a file that it names. "fetch": it only gets what an address holds. */
+  readonly does: "send" | "fetch";
+  readonly address: string;
+  /** wget writes the answer to a file whose name the address chooses, unless its output is `-`. */
+  readonly savesAnswer: boolean;
+}
+
+/** What curl prints about a request: its own values and plain text. `%output{FILE}` and `@FILE` are out. */
+const PRINTED_FACTS = /^(?:%\{[a-z_]+\}|\\n|[\w .:,/-])*$/u;
 
 /** One curl or wget in the short form below. Every option that is not in these lists is out. */
 function plainTransferIn(argv: readonly string[], piped: boolean): PlainTransfer | undefined {
   const name = argv[0]?.replace(/\.exe$/u, "");
   if (name !== "curl" && name !== "wget") return undefined;
-  let sends = false, changes = false, address = false;
+  let sends = false, changes = false, address: string | undefined, savesAnswer = name === "wget";
   const file = (path: string): boolean => {
     sends = true;
     return path === "-" ? piped && name === "curl" : isPlainFileName(path);
   };
   for (let index = 1; index < argv.length; index += 1) {
     const word = argv[index] ?? "";
-    if (PLAIN_FLAGS.has(word) || /^-[sSfLq]+$/u.test(word)) continue;
+    if (PLAIN_FLAGS.has(word) || /^-[sSfLq]+$/u.test(word) || name === "curl" && /^(?:-[sSfLqI]+|--head)$/u.test(word)) continue;
+    const printed = name === "wget" ? /^(?:-[sSfLq]*O|--output-document=?)(-?)$/u.exec(word) : null;
+    if (printed) {
+      if (printed[1] === "") index += 1;
+      if ((printed[1] || argv[index]) !== "-") return undefined;
+      savesAnswer = false;
+      continue;
+    }
+    // Only as a Bash word: to a Windows program in a PowerShell line this is an ordinary path.
+    if (argv[0] === "curl" && /^(?:-[sSfLqI]*o|--output)$/u.test(word)) {
+      index += 1;
+      if (argv[index] !== "/dev/null") return undefined;
+      continue;
+    }
+    if (name === "curl" && (word === "-w" || word === "--write-out")) {
+      index += 1;
+      if (!PRINTED_FACTS.test(argv[index] ?? "@")) return undefined;
+      continue;
+    }
     if (/^https?:\/\//iu.test(word)) {
-      if (address) return undefined;
-      address = true;
+      if (address !== undefined) return undefined;
+      address = word;
       continue;
     }
     const equals = name === "wget" && word.startsWith("--") ? word.indexOf("=") : -1;
@@ -2717,12 +2743,12 @@ function plainTransferIn(argv: readonly string[], piped: boolean): PlainTransfer
       if (!field || field[1] !== "" && !file(field[2] ?? "")) return undefined;
     } else if (!TEXT_OPTIONS.has(option) || value.startsWith("@")) return undefined;
   }
-  return !address ? undefined : sends ? "send" : changes ? undefined : "fetch";
+  return address === undefined || !sends && changes ? undefined : { does: sends ? "send" : "fetch", address, savesAnswer };
 }
 
 /** The same for a web cmdlet, with its parameters written in full. */
 function plainWebCmdlet(argv: readonly string[], piped: boolean): PlainTransfer | undefined {
-  let sends = piped, changes = false, address = false;
+  let sends = piped, changes = false, address: string | undefined;
   for (let index = 1; index < argv.length; index += 1) {
     const word = argv[index] ?? "", parameter = word.toLowerCase();
     if (parameter === "-usebasicparsing") continue;
@@ -2730,32 +2756,40 @@ function plainWebCmdlet(argv: readonly string[], piped: boolean): PlainTransfer 
     if (word.startsWith("-")) index += 1;
     if (value === undefined || word.startsWith("-") && !["-uri", "-method", "-infile", "-contenttype"].includes(parameter)) return undefined;
     if (parameter === "-uri" || !word.startsWith("-")) {
-      if (address || !/^https?:\/\//iu.test(value)) return undefined;
-      address = true;
+      if (address !== undefined || !/^https?:\/\//iu.test(value)) return undefined;
+      address = value;
     } else if (parameter === "-method") changes ||= !/^(?:get|head)$/iu.test(value);
     else if (parameter === "-infile") {
       if (piped || !isPlainFileName(value)) return undefined;
       sends = true;
     }
   }
-  return !address ? undefined : sends ? "send" : changes ? undefined : "fetch";
+  return address === undefined || !sends && changes ? undefined : { does: sends ? "send" : "fetch", address, savesAnswer: false };
 }
 
-/** What a Bash line does that is one curl or wget, alone or behind `cat FILE |`, or with `< FILE`.
+/** What a Bash line does that is one curl or wget, alone or behind `cat FILE |`, or with `< FILE`, or a fetch behind `cd FOLDER &&`.
  * It does not follow a line: with any other command, a variable, a substitution or a pattern there is no answer. */
 export function onePlainTransfer(program: ShellStatement): PlainTransfer | undefined {
-  const word = ({ parts, source }: ShellWord): string | undefined => parts.every((part) => part.kind === "literal") && !/[[\]{}~$`\\]|\.\./u.test(source.raw)
+  const word = ({ parts, source }: ShellWord): string | undefined => parts.every((part) => part.kind === "literal") && !/[[\]{}~$`\\]|\.\./u.test(source.raw.replace(/%\{[a-z_]+\}(?:\\n)?/gu, ""))
     ? parts.map((part) => part.kind === "literal" ? part.value : "").join("") : undefined;
   const line = program.kind === "sequence" && program.statements.length === 1 ? program.statements[0] : program;
+  if (line?.kind === "and") {
+    const { left } = line, [cd, folder] = left.kind === "command" ? left.words.map(word) : [];
+    if (left.kind !== "command" || left.words.length !== 2 || left.assignments.length + left.redirects.length > 0 || cd !== "cd" || !isPlainFileName(folder ?? "")) return undefined;
+    // A file to send would be looked up in the folder the line began in.
+    const behind = onePlainTransfer(line.right);
+    return behind?.does === "fetch" ? behind : undefined;
+  }
   const stages = line?.kind === "pipeline" ? line.statements : [line];
   const commands = stages.flatMap((stage) => stage?.kind === "command" && stage.assignments.length === 0 && stage.testForm === undefined ? [stage] : []);
   const sender = commands.at(-1);
   if (sender === undefined || commands.length !== stages.length || commands.length > 2) return undefined;
   const argvs = commands.map(({ words }) => words.map(word));
   if (argvs.some((argv) => argv.includes(undefined))) return undefined;
-  const [input] = sender.redirects, source = argvs.length === 2 ? argvs[0] : undefined;
+  const redirects = sender.redirects.filter(({ effect, target }) => effect !== "write" || target === undefined || word(target) !== "/dev/null");
+  const [input] = redirects, source = argvs.length === 2 ? argvs[0] : undefined;
   if (source && (source.length !== 2 || source[0] !== "cat" || !isPlainFileName(source[1] ?? "") || commands[0]?.redirects.length !== 0)) return undefined;
-  if (input && (source || sender.redirects.length > 1 || input.effect !== "read" || input.descriptor || input.data || input.fileDescriptor || input.target === undefined || !isPlainFileName(word(input.target) ?? ""))) return undefined;
+  if (input && (source || redirects.length > 1 || input.effect !== "read" || input.descriptor || input.data || input.fileDescriptor || input.target === undefined || !isPlainFileName(word(input.target) ?? ""))) return undefined;
   return plainTransferIn(argvs.at(-1)?.flatMap((value) => value ?? []) ?? [], source !== undefined || input !== undefined);
 }
 

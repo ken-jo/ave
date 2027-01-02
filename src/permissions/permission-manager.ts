@@ -2924,10 +2924,12 @@ export class PermissionManager {
     };
     const plainTransfer = nobodySends ? powerShellPaths?.onePlainTransfer ?? (ruleSubject?.dialect === "bash" && parsed?.analysis.ok ? onePlainTransfer(parsed.analysis.program) : undefined) : undefined;
     const sendsProjectFile = nobodySends && !brokerGuestRoute && Boolean(shellSignals?.exfiltration) && exfiltration?.reason === shellSignals?.exfiltration && shellSignals?.sensitive === null && !secretRead && analysisCwd !== undefined
-      && plainTransfer === "send" && ordinaryFilesOnly();
+      && plainTransfer?.does === "send" && ordinaryFilesOnly();
     // Owner answers 2027-01-02: "모드대로" for a new connection and "모드의 연결 규칙대로" for a file that is sent. How a command-line run was started decides its commands instead.
     const transfersByMode = (headlessShellExecution || unattended !== undefined) && !startedOnCommandLine(context.start) && !brokerGuestRoute && !secretRead &&
-      (sendsProjectFile || plainTransfer === "fetch" && exfiltration === undefined);
+      plainTransfer !== undefined && (sendsProjectFile || plainTransfer.does === "fetch" && exfiltration === undefined) && !plainTransfer.savesAnswer
+      // As for `web_fetch`: an address that carries a secret or hidden data is not opened.
+      && URL.canParse(plainTransfer.address) && screenEgressRequest({ url: plainTransfer.address, allowPrivateNetwork: false }).outcome !== "screened";
     const sendAlone = nobodySends && !unattended && !sendsProjectFile && !brokerGuestRoute && context.headless !== true && this.modeFor(context) !== "strict" && (context.floor === undefined || context.start?.commandLineAllow === true)
       && Boolean(shellSignals?.exfiltration || shellPaths?.composedTransfer) && shellSignals?.sensitive === null && !secretRead && ordinaryFilesOnly();
     // Text that a variable or a substitution makes is not sent with nobody there.
