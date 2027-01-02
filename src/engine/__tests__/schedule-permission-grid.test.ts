@@ -73,12 +73,19 @@ const TABLE: readonly [string, readonly [string, string, string, string], "switc
   ["isolated build that copies", ["XXX XXX", "XXX XXX", "RRR RRR", "XXX XXX"], "switch on"],
   ["isolated test that writes its output over a file", ["XXX XXX", "XXX XXX", "RRR AAA", "XXX XXX"], "switch on"],
   ["isolated script outside the project", ["XXX XXX", "XXX XXX", "AVR AAA", "XXX XXX"], "switch on"],
+  // A joined line runs where each part would: making a folder needs Auto or Allow with nobody there, and a new file no outside content.
+  // The confirmed range of a stage takes a change by command only if the command does nothing but make folders.
+  ["isolated build that first makes a folder", ["XRR XRR", "XRR XRR", "RRR AAA", "XXX XXX"], "switch on"],
+  ["isolated test that first makes a file", ["XRR XXX", "XRR XXX", "RRR AAA", "XXX XXX"], "switch on"],
+  ["isolated test with its output sorted", ["RRR RRR", "RRR RRR", "RRR RRR", "RRR RRR"], "switch on"],
+  ["isolated command that only reads a server", ["RRR RRR", "RRR RRR", "RRR RRR", "RRR RRR"], "switch on"],
   ["isolated command that changes a server", ["XXX XXX", "XXX XXX", "AVR AAA", "XXX XXX"], "switch on"],
   ["isolated build that reads a secret file", ["XXX XXX", "XXX XXX", "AVR AAA", "XXX XXX"], "switch on"],
   ["isolated, of another kind", ["XXX XXX", "XXX XXX", "RRR RRR", "XXX XXX"]],
   // Without isolation only programs that Ave can verify run unasked. Git Bash on Windows has no such `ls`, so there it is asked like any other command.
   ["host shell, only reads", ["XXX XXX", "XXX XXX", HOST === "win32" ? "AVR AAA" : "RRR AAA", "XXX XXX"]],
   ["host shell, else", ["XXX XXX", "XXX XXX", "AVR AAA", "XXX XXX"]],
+  ["host shell, else", ["XXX XXX", "XXX XXX", "AVR AAA", "XXX XXX"], "switch on"],
   ["plain push", ["XXR XXX", "XXR XXX", "AAR AAA", "XXX XXX"]],
   ["local git work", ["XXR XXX", "XXR XXX", "AAR AAA", "XXX XXX"]],
   ["web page", ["XVR XXX", "XVR XXX", "AVR AAA", ""]],
@@ -109,6 +116,9 @@ const ACTIONS: Record<string, Action> = {
   "isolated build or test": sh("npm test"), "isolated, of another kind": sh("kubectl get pods"),
   "isolated build or test on macOS or Linux": sh("npm test", "posix"), "isolated script on macOS or Linux": sh("node scripts/build.mjs", "posix"),
   "isolated test with its output cut": sh("npm test 2>&1 | tail -20", "posix"),
+  "isolated build that first makes a folder": sh("mkdir -p out && npm run build", "posix"), "isolated test that first makes a file": sh("touch made.md && npm test", "posix"),
+  "isolated test with its output sorted": sh("npm test | sort | uniq -c", "posix"),
+  "isolated command that only reads a server": sh("kubectl get pods", "posix"),
   "isolated copy over a file on macOS or Linux": sh("cp start.md notes.md", "posix"), "isolated build that copies": sh("npm test && cp start.md notes.md", "posix"),
   "isolated test that writes its output over a file": sh("npm test > notes.md", "posix"), "isolated script outside the project": sh("node ../outside/x.mjs", "posix"),
   "isolated command that changes a server": sh("kubectl delete pod web", "posix"), "isolated build that reads a secret file": sh("node scripts/build.mjs .env", "posix"),
@@ -130,7 +140,7 @@ beforeEach(async () => {
 });
 afterEach(async () => { vi.restoreAllMocks(); vi.unstubAllEnvs(); __resetSessionStoreForTest(); await cleanupTmpDir(root); });
 
-let risk: "low" | "high" = "low";
+let risk: "low" | "high" = "low", stageWrites = ["**"], told = "";
 
 async function answer(place: Place, on: boolean, mode: typeof MODES[number], before: readonly StreamEvent[][], action: Action): Promise<string> {
   for (const file of ["outside/o.md", "project/notes.md", "project/start.md", "project/.env", "project/.git/config", "project/.vscode/tasks.json"]) await writeFile(join(root, file), "read me\n");
@@ -177,7 +187,7 @@ async function answer(place: Place, on: boolean, mode: typeof MODES[number], bef
   vi.spyOn(loop, "getSessionExecutionCwd").mockReturnValue(project);
   (loop as unknown as { provider: LLMProvider | null }).provider = new ScriptedTurnProvider([...before, call(action.name, action.input), END]);
   const { sessionId } = loop;
-  const envelope = { tools: ["read_file", "write_file", "delete_file", "bash", "powershell", "outside_page", "web_page"], writePaths: ["**"], readRoots: [], network: [{ host: "example.com", port: 443 }], commands: ["cat", "rg", "mkdir", "npm", "node", "cp", "tail", "kubectl", "ls", "Get-ChildItem", "Select-String"], mcpReadOnlyTools: [], mcpGenerationTools: [], pluginGenerationTools: [], outputs: [], budget: { rounds: 1, minutes: 1, costUsd: 0 } };
+  const envelope = { tools: ["read_file", "write_file", "delete_file", "bash", "powershell", "outside_page", "web_page"], writePaths: stageWrites, readRoots: [], network: [{ host: "example.com", port: 443 }], commands: ["cat", "rg", "mkdir", "npm", "node", "cp", "tail", "touch", "sort", "uniq", "tee", "kubectl", "ls", "Get-ChildItem", "Select-String"], mcpReadOnlyTools: [], mcpGenerationTools: [], pluginGenerationTools: [], outputs: [], budget: { rounds: 1, minutes: 1, costUsd: 0 } };
   const release = stage ? activateUnattendedAdmission("run", "stage", { envelope, workspaceRoot: project, prove: () => ({ proven: true, profile: {} as never }), changesFiles: () => on }) : undefined;
   try {
     if (stage && project.startsWith(join(process.env.AVE_HOME ?? "", "worktrees"))) bindStageWorkspace(sessionId, project);
@@ -192,6 +202,7 @@ async function answer(place: Place, on: boolean, mode: typeof MODES[number], bef
   } finally { release?.(); endUnattendedStage(sessionId); unbindStageWorkspace(sessionId); }
   const row = loop.getHistory().getMessages().findLast((message) => message.role === "tool_result" && message.toolName === action.name);
   if (row?.role !== "tool_result") return "?";
+  told = String(row.content);
   if (action.shell === "connects" && !entered) return "-";
   if (requestAndWait.mock.calls.some(([request]) => request.toolName === action.name)) return "A";
   if (reviewer.mock.calls.length > 0) return "V";
@@ -239,3 +250,25 @@ it.each([["read a project file", "RRR RRR"], ["the same by isolated command", "R
       expect(histories.join(" ")).toBe(cell);
     } finally { root = whole; }
   });
+
+// The isolation lets a program write in the whole workspace, so a stage with narrower write paths runs none (permission tree, "Templates and schedules").
+it.runIf(HOST !== "win32").each([["npm test", "docs/**", "X"], ["node -e 'require(`fs`).writeFileSync(`src/a.txt`, ``)'", "docs/**", "X"], ["npm test", "**", "R"], ["cat notes.md", "docs/**", "R"]])(
+  "%s in a stage that may write to %s", async (command, writes, cell) => {
+    stageWrites = [writes];
+    try {
+      for (const mode of MODES) {
+        expect(await answer("template stage", true, mode, [], sh(command, "posix"))).toBe(cell);
+        if (cell === "X") expect(told).toContain(writes);
+      }
+    } finally { stageWrites = ["**"]; }
+  });
+
+// A refused form says which one runs, also once the run read a page.
+it.runIf(HOST !== "win32").each(["npm test > log.txt", "npm test | tee log.txt", "npm run build && cp start.md notes.md"])("tells how %s would run", async command => {
+  for (const before of HISTORIES) {
+    expect(await answer("chat not open", true, "auto", before, sh(command, "posix"))).toBe("X");
+    expect(told).toContain("only as a command of its own");
+    expect(await answer("chat not open", false, "auto", before, sh(command, "posix"))).toBe("X");
+    expect(told).not.toContain("only as a command of its own");
+  }
+});

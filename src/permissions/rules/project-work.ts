@@ -541,6 +541,8 @@ interface WorkCommand {
   argv: readonly string[];
   /** Ave has no grammar for the program, so each argument may name a path. */
   unknown: boolean;
+  /** This shell runs it as a read, such as `sort` without an output file. */
+  reads?: true;
   /** The arguments of an unknown program without the code among them, and that code: text, as in a script file, but for the files it names. */
   operands?: readonly string[];
   code?: readonly string[];
@@ -616,7 +618,7 @@ export function planWorkCommand(
   standard: Input = stdin ? "unread" : undefined,
 ): WorkCommand | undefined {
   if (assignments.some(([name, value]) => STARTUP_VARIABLE.test(name) || ENVIRONMENT_SELECTORS.test(name) || selectsExecutionTarget(`${name}=${value}`))) return undefined;
-  const command: WorkCommand = { kind: "command", argv, unknown: false, targets, values: assignments.map(([, value]) => value) };
+  const command: WorkCommand = { kind: "command", argv, unknown: false, ...(reads ? { reads: true as const } : {}), targets, values: assignments.map(([, value]) => value) };
   if (argv.length === 0) return command;
   if (SHELLS.includes(plainName(argv[0] ?? ""))) return planShellCommand(argv, command, standard);
   if (losesWork(argv) && !isPlainTransfer(argv, dialect)) return undefined;
@@ -736,13 +738,13 @@ function every(plan: WorkPlan, test: (command: WorkCommand) => boolean): boolean
   return "parts" in plan ? plan.parts.every(part => every(part, test)) : every(plan.left, test) && every(plan.right, test);
 }
 
-/** Beyond unknown programs and transfers the plan only reads, prints or changes folder. */
-export function onlyRunsAndTransfers(plan: WorkPlan, dialect: WorkDialect): boolean {
+/** Beyond unknown programs and transfers the plan only reads, prints or changes folder, or makes a change that `alsoRuns` lets go on. */
+export function onlyRunsAndTransfers(plan: WorkPlan, dialect: WorkDialect, alsoRuns: (argv: readonly string[]) => boolean = () => false): boolean {
   return every(plan, command => {
     if (command.targets.some(target => target !== "/dev/null")) return false;
-    if (command.unknown || command.enters !== undefined || command.argv.length === 0 || isTransfer(command.argv, dialect)) return true;
+    if (command.unknown || command.reads || command.enters !== undefined || command.argv.length === 0 || isTransfer(command.argv, dialect)) return true;
     const proof = proveStaticArgv(command.argv, dialect);
-    return proof.kind !== "static-complete" || !proof.changesState;
+    return proof.kind !== "static-complete" || !proof.changesState || alsoRuns(command.argv);
   });
 }
 

@@ -72,7 +72,7 @@ import { PERMISSION_REVIEWER_FRAMEWORK_VERSION } from "../shared/permission-revi
 import type { ApprovalMemory, UserApprovalHitPayload, UserApprovalVerdict } from "../shared/permissions-events.js";
 import { decidePermission, isProjectFileEdit, policyDecision, policyEvidence, EXACT_HOST_RULE_REASON_CODE, GIT_BASH_HOST_RULE_REASON_CODE, HEADLESS_HOST_RULE_REASON_CODE, IN_PROJECT_READ_ONLY_REASON_CODE, NO_APPROVER_MESSAGE, SANDBOX_UNAVAILABLE_REASON, SHELL_ANALYSIS_LIMIT_REASON, SHELL_UNRESOLVED_OPERAND_REASON, SHELL_CONVERSATION_REASON_CODE, VERIFIED_HOST_READ_REASON_CODE, type PermissionDecisionRequest, type PermissionPipelineDecision } from "./decision-pipeline.js";
 import { isNativeShellRequest } from "./headless-decisions.js";
-import { isolationClosesSecretFiles } from "./unattended-secret-files.js";
+import { isolationClosesSecretFiles } from "../shared/container-platform.js";
 import { registeredUnattendedStageOf, reportUnattendedDenial, unattendedStageOf, unattendedStageChangesFiles } from "./unattended-lane-registry.js";
 import { unattendedGenerationTool } from "./unattended-lane.js";
 import type { ToolEffectEvidence, ToolEffectResolver } from "./tool-effect-evidence.js";
@@ -321,6 +321,8 @@ export interface PermissionCheckContext {
   headless?: boolean;
   /** Set while a command is judged as project work without the other-principal floor: content from outside came in and the turn read a file. */
   floorSetAside?: true;
+  /** Why a schedule may not run this program, kept for the refusal once the floor of outside content is back. */
+  buildRefused?: NonNullable<PermissionDecisionRequest["shell"]>["buildRefused"];
   /** Who started the turn and who can answer in it. Absent for a call outside a turn. */
   start?: TurnStart;
   // Permission policy — full approval-cache identity for authority-sensitive tools. When present, user allow rules / allow-always entries match this key instead of the bare tool name so a benign prior approval cannot silently authorize a later call with a broader argument scope.
@@ -2429,6 +2431,7 @@ export class PermissionManager {
         const before = rows.length > 0 ? this.evaluatePermissionInDecision(toolName, source, category, overlayTriggerOrigin, { ...context, floor: undefined, floorSetAside: true, reportUnattendedDenials: false }) : undefined;
         const request = before?.pipelineRequest;
         if (before && request && rows.some(([, goesOn]) => goesOn(request))) return before;
+        if (request?.shell?.buildRefused) context = { ...context, buildRefused: request.shell.buildRefused };
         // Outside the project the floor stays, so the person answers and no reviewer; the card may be answered for the conversation.
         if (category === "write" && context.fileWritePolicy?.insideProject === false && onlyFileReads(context.content) && context.conversationAnswers !== undefined
           && this.asksOnlyAfterReading(request, context)) context = { ...context, conversationOffered: true };
@@ -3116,9 +3119,18 @@ export class PermissionManager {
       shellPaths?.unmappedFile !== true && unattendedTextStaysHere();
     // Owner answer 2027-01-02 ("실행하기"): the switch of a schedule also runs its project's builds, tests and scripts with nobody there, where the isolation
     // closes secret files to them. A command that itself writes, copies or moves files is none of these.
-    const scheduleWork = confinedCommand && plainCommand && approvalUnavailable && isolationClosesSecretFiles(hostPlan?.platform) &&
-      context.invocationCwd !== undefined && scheduleSwitch?.(context.invocationCwd) === true && workPlan !== undefined &&
-      shellSignals?.unregisteredProgramOnly === true && !hasTransfer(workPlan, workDialect) && onlyRunsAndTransfers(workPlan, workDialect) && staysInProject() && unattendedTextStaysHere();
+    const scheduleCommand = confinedCommand && plainCommand && approvalUnavailable && isolationClosesSecretFiles(hostPlan?.platform) &&
+      context.invocationCwd !== undefined && scheduleSwitch?.(context.invocationCwd) === true;
+    const scheduleProgram = scheduleCommand && workPlan !== undefined && shellSignals?.unregisteredProgramOnly === true && staysInProject() && unattendedTextStaysHere();
+    // The isolation lets a program write in the whole workspace, so a stage with narrower write paths runs none.
+    const buildRefused = !scheduleProgram
+      // Joined with a command that has no plan, such as `tee`.
+      ? scheduleCommand && workPlan === undefined && shellShape?.ok === true && shellShape.commands.length > 1 ? {} : context.buildRefused
+      : unattended !== undefined && !unattended.envelope.writePaths.includes("**") ? { writePaths: unattended.envelope.writePaths }
+      // Each other part of the line must be one that runs by itself in this mode, as the table has it.
+      : hasTransfer(workPlan, workDialect) || !onlyRunsAndTransfers(workPlan, workDialect, ([name]) => this.modeFor(context) !== "strict"
+        && (name === "mkdir" || context.floorSetAside !== true || onlyFileReads(context.content))) ? {} : undefined;
+    const scheduleWork = scheduleProgram && buildRefused === undefined;
     // Isolated project work: unknown programs, and files moved or copied, inside the project (owner decisions 2026-12-25 and 2026-12-31).
     const containedProjectWork = commandLineWork || scheduleWork || isolatedRootCommand && (attendedCommand || literalCommandHere && (isOwnComputerJob(context.remoteControllerAuthority) || isOwnersConnection(context.remoteControllerAuthority))) && !routineTurn && !approvalUnavailable &&
       // With a person here Allow answers project work after content from outside as Default does; the command-line run has its own conditions above.
@@ -3221,7 +3233,7 @@ export class PermissionManager {
           ...(scheduleGrant ? { restorable: true as const } : {}),
           ...(standingApprovalGeneration === undefined ? {} : { approvalGeneration: standingApprovalGeneration }),
         } } : {}) } } : {}),
-      ...(category === "shell" ? { shell: { sandboxed: shellExecution.runsSandboxed, readOnlyProven, ...(containedProjectWork ? { projectWork: true as const } : {}), unproven: shellAnalysisLimited || ruleProofLimited && !commandLineWork || unresolvedPath || !hostBoundWriteTargets && !readOnlyProven && !containedProjectWork && !isolatedGitWork && (shellSignals?.outcome === "unproven" || shellSignals?.outcome === "visible-floor" && shellSignals.ordinaryAsk !== undefined || Boolean(shellShape?.ok ? shellShape.ordinaryAsk : shellShape?.reason)), destructive: shellDestructive, escalated: context.shellEscalated, ...(unresolvedPath ? { unresolvedPath: true as const } : {}), ...(headlessTargetBlocked ? { headlessTargetBlocked: true as const } : {}), ...(headlessShellExecution ? { headlessExecution: true as const } : {}), ...(ordinaryHost ? { ordinaryHost: true as const } : {}), ...(gitWorkOnly ? { gitWorkOnly: true as const } : {}), ...(verifiedHostRead ? { verifiedHostRead: true as const } : {}) } } : {}),
+      ...(category === "shell" ? { shell: { sandboxed: shellExecution.runsSandboxed, readOnlyProven, ...(containedProjectWork ? { projectWork: true as const } : {}), ...(buildRefused ? { buildRefused } : {}), unproven: shellAnalysisLimited || ruleProofLimited && !commandLineWork || unresolvedPath || !hostBoundWriteTargets && !readOnlyProven && !containedProjectWork && !isolatedGitWork && (shellSignals?.outcome === "unproven" || shellSignals?.outcome === "visible-floor" && shellSignals.ordinaryAsk !== undefined || Boolean(shellShape?.ok ? shellShape.ordinaryAsk : shellShape?.reason)), destructive: shellDestructive, escalated: context.shellEscalated, ...(unresolvedPath ? { unresolvedPath: true as const } : {}), ...(headlessTargetBlocked ? { headlessTargetBlocked: true as const } : {}), ...(headlessShellExecution ? { headlessExecution: true as const } : {}), ...(ordinaryHost ? { ordinaryHost: true as const } : {}), ...(gitWorkOnly ? { gitWorkOnly: true as const } : {}), ...(verifiedHostRead ? { verifiedHostRead: true as const } : {}) } } : {}),
     };
     const captured = this.capturePermission(request, context);
     if (!requestedRuleSubject) return captured;
