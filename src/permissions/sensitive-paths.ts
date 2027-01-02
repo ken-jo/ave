@@ -774,7 +774,7 @@ export interface PermissionPathEvidence {
 }
 
 /** The path itself names a secret, so every read of it asks. A spelling that cannot be resolved names nothing. */
-function namesSecret(path: Pick<PermissionPathEvidence, "secret">): boolean {
+export function namesSecret(path: Pick<PermissionPathEvidence, "secret">): boolean {
   return path.secret !== null && path.secret !== OPAQUE_NATIVE_PATH;
 }
 

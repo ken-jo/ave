@@ -614,6 +614,27 @@ describe("the fixed text given to a nested shell (owner decision 2026-12-25)", (
     }
   });
 
+  it("meets a deny rule with the values that the line gives its variables", () => {
+    const answer = (command: string, pattern = "Bash(rm *)") => evaluateShellRules(command, rules({ deny: [pattern] })).decision;
+    for (const command of ["X=rm; $X a", "X=rm && \"$X\" a", "export X=rm; $X a", "X=r; \x24{X}m a", "X=rm; Y=$X; $Y a", "X=rm; for i in 1 2; do $X a; done", "for c in ls rm; do $c a; done", "X=rm; timeout 5 $X a", "X=rm; flock f $X a", "X=rm; bash -c \"$X a\"", "X=rm; if true; then $X a; fi", "X=rm; ( $X a )", "X=rm; echo a | $X a", "X=/bin/rm; $X a", "X=ls; X=rm; $X a", "if true; then X=rm; fi; $X a", "f() { $1 a; }; f rm", "A=(rm a); \x24{A[@]}", "X=rm; unset Y; $X a"]) expect(answer(command), command).toBe("deny");
+    for (const command of ["X=rm; echo $X", "X=rm; echo \"$X a\"", "X=ls; $X a", "X=rm; X=ls; $X a", "X='rm a'; git commit -m \"$X\"", "$HOME/bin/x a", "X=a; cat $X", "for f in rm ls; do echo $f; done"]) expect(answer(command), command).toBeNull();
+    expect(answer("X=git; $X push origin", "Bash(git push *)")).toBe("deny");
+    expect(answer("V=push; git $V origin", "Bash(git push *)")).toBe("deny");
+    // The shell splits an unquoted value into words; a quoted one stays one word.
+    for (const command of ["G='git push'; $G origin", "G='git  push'; timeout 5 $G origin", "A='push origin'; git $A", "G='git push'; bash -c \"$G origin\""]) expect(answer(command, "Bash(git push *)"), command).toBe("deny");
+    for (const command of ["G='git push'; echo $G", "G='git push'; \"$G\" origin", "G='git status'; $G"]) expect(answer(command, "Bash(git push *)"), command).toBeNull();
+    expect(answer("V=status; git $V", "Bash(git push *)")).toBeNull();
+  });
+
+  it("counts a line past the limit of one reading as unread, for deny and for ask rules", () => {
+    const growing = `X=a; ${"X=$X$X; ".repeat(30)}echo $X`;
+    for (const [given, told] of [["deny", { decision: null, pastLimit: true }], ["ask", { decision: "ask", askMatch: "Bash(rm *)" }]] as const) {
+      const before = performance.now();
+      expect(evaluateShellRules(growing, rules({ [given]: ["Bash(rm *)"] }))).toMatchObject({ ...told, analysisComplete: false });
+      expect(performance.now() - before).toBeLessThan(5_000);
+    }
+  });
+
   it("lets a command in a text go only where the whole line is one command that keeps its words", () => {
     const answer = (command: string) => evaluateShellRules(command, rules({ deny: ["Bash(rm *)"] })).decision;
     for (const command of ["flock f git commit -m 'rm a'", "flock f git commit -qam 'rm a'", "flock f git commit --message='rm a' b", "flock f grep 'rm a' b", "flock f grep -rn -e 'rm a' b", "flock f rg 'rm a'", "flock f echo 'x; rm a'", "flock f printf 'rm a\\n'", "/usr/bin/flock f /bin/echo 'rm a'"]) expect(answer(command), command).toBeNull();
@@ -652,10 +673,10 @@ describe("the fixed text given to a nested shell (owner decision 2026-12-25)", (
     expect(carried.some((argv) => argv[0] === "rm")).toBe(true);
   });
 
-  it("gives ask and allow rules nothing", () => {
+  it("meets ask rules with the same commands as deny rules, and gives allow rules nothing", () => {
     for (const command of ["bash -c 'npm test'", "sh -c 'npm test'", "bash -c 'npm test && echo x'", "npm test; bash -c 'npm test'", "sh <<'EOF'\nnpm test\nEOF"]) {
       for (const deny of [[], ["Bash(rm *)"]]) expect(evaluateShellRules(command, rules({ allow: ["Bash(npm test)", "Bash(npm *)", "Bash(echo *)"], deny })).decision, command).toBeNull();
     }
-    for (const command of written.slice(0, 5)) expect(evaluateShellRules(command, rules({ ask: ["Bash(rm *)"] })).decision, command).toBeNull();
+    for (const command of written) expect([command, evaluateShellRules(command, rules({ ask: ["Bash(rm *)"] })).decision]).toEqual([command, evaluateShellRules(command, rules({ deny: ["Bash(rm *)"] })).decision === "deny" ? "ask" : null]);
   });
 });

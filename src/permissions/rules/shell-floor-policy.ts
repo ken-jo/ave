@@ -145,3 +145,9 @@ export function shellFloorFallbackInputExceeded(command: string): boolean {
   }
   return false;
 }
+
+export function isShellExecutionAnalysisLimit(message: string): boolean {
+  const reason = message.replace(/^(?:nested command cannot be analyzed: )+/u, "");
+  return shellFloorParserBudgetExceeded(reason)
+    || ["execution-state limit exceeded", "execution-step limit exceeded", "execution analysis depth exceeded", "loop expansion limit exceeded", "loop authority state does not converge within the execution-state limit"].includes(reason);
+}

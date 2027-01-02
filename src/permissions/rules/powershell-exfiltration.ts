@@ -21,7 +21,7 @@ import type { ShellCommandInput } from "./shell-prefix-policy.js";
 import { encodedPowerShellExecutionReason } from "./powershell-encoded-command.js";
 import { inspectPosixShellCommand, inspectLiteralShellArgvFacts, literalNativeBoundary, sensitivePathInArgumentText, sensitivePathInLiteralArgumentText } from "./shell-exfiltration.js";
 import type { VerifiedArgvResolver } from "./verified-argv-authority.js";
-import { planShownCommand, planWorkCommand, readCommandLineText, type WorkPlan } from "./project-work.js";
+import { behindPlainRunner, planShownCommand, planWorkCommand, readCommandLineText, type WorkPlan } from "./project-work.js";
 import { proveStaticArgv, type StaticArgvProof } from "./shell-argument-grammar.js";
 import { shellFloorBudgetSignals, type ShellFloorSignals, ShellFloorContext } from "./shell-floor-policy.js";
 import { MAX_SHELL_ANALYSIS_TOKENS } from "../../shared/shell-analysis-limits.js";
@@ -2725,6 +2725,8 @@ export interface PlainTransfer {
   readonly savesAnswer: boolean;
 }
 
+/** Without a backslash: curl and the check of the address read a different host from `https://a\@b`. */
+const PLAIN_ADDRESS = /^https?:\/\/[^\\]*$/iu;
 /** What curl prints about a request: its own values and plain text. `%output{FILE}` and `@FILE` are out. */
 const PRINTED_FACTS = /^(?:%\{[a-z_]+\}|\\n|[\w .:,/=-])*$/u;
 /** How long and how often curl tries. wget has other meanings for some of these. */
@@ -2770,7 +2772,7 @@ function plainTransferIn(argv: readonly string[], piped: boolean): PlainTransfer
       if (!PRINTED_FACTS.test(argv[index] ?? "@")) return undefined;
       continue;
     }
-    if (/^https?:\/\//iu.test(word)) {
+    if (PLAIN_ADDRESS.test(word)) {
       if (address !== undefined) return undefined;
       address = word;
       continue;
@@ -2803,7 +2805,7 @@ function plainWebCmdlet(argv: readonly string[], piped: boolean): PlainTransfer 
     if (word.startsWith("-")) index += 1;
     if (value === undefined || word.startsWith("-") && !["-uri", "-method", "-infile", "-contenttype"].includes(parameter)) return undefined;
     if (parameter === "-uri" || !word.startsWith("-")) {
-      if (address !== undefined || !/^https?:\/\//iu.test(value)) return undefined;
+      if (address !== undefined || !PLAIN_ADDRESS.test(value)) return undefined;
       address = value;
     } else if (parameter === "-method") changes ||= !/^(?:get|head)$/iu.test(value);
     else if (parameter === "-infile") {
@@ -2837,7 +2839,10 @@ export function onePlainTransfer(program: ShellStatement): PlainTransfer | undef
   const [input] = redirects, source = argvs.length === 2 ? argvs[0] : undefined;
   if (source && (source.length !== 2 || source[0] !== "cat" || !isPlainFileName(source[1] ?? "") || commands[0]?.redirects.length !== 0)) return undefined;
   if (input && (source || redirects.length > 1 || input.effect !== "read" || input.descriptor || input.data || input.fileDescriptor || input.target === undefined || !isPlainFileName(word(input.target) ?? ""))) return undefined;
-  return plainTransferIn(argvs.at(-1)?.flatMap((value) => value ?? []) ?? [], source !== undefined || input !== undefined);
+  const sent = argvs.at(-1)?.flatMap((value) => value ?? []) ?? [];
+  // A time limit or a priority changes nothing of what is sent; `env` can name a proxy.
+  const behind = sent[0] === "env" ? undefined : behindPlainRunner(sent);
+  return plainTransferIn(sent.slice(behind?.start ?? 0), source !== undefined || input !== undefined);
 }
 
 /** The same for a PowerShell line, with `Get-Content FILE |` as the one pipe. */
