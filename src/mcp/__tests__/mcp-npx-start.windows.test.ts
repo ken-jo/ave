@@ -126,7 +126,7 @@ describe.runIf(process.platform === "win32")("an unconfined server saved as npx"
     it("refuses an npx script in a folder that the user's rules refuse", async () => {
       const { start } = reviewed("denied");
       const pattern = "Read(denied/node_modules/**)";
-      bindExtensionFileDenies(async () => [savedFileDenies(root, [{ pattern, action: "deny" }])!]);
+      bindExtensionFileDenies(async () => [savedFileDenies(root, [{ pattern, action: "deny" }])].filter(saved => saved !== undefined));
       await expect(start()).rejects.toThrow(pattern);
     });
   });
