@@ -28,6 +28,60 @@ function makeLoop(): ConversationLoop {
 }
 
 describe("ConversationLoop currentAbortController lifecycle", () => {
+  it("settles a silent provider after Stop and ignores a late delta", async () => {
+    const loop = makeLoop();
+    const waiting = deferred<void>();
+    const late = deferred<void>();
+    const finished = deferred<void>();
+    const text: string[] = [];
+    loop.provider = {
+      vendor: "openai",
+      async *streamTurn(): AsyncIterable<StreamEvent> {
+        try {
+          yield { type: "text_delta", text: "partial" };
+          waiting.resolve();
+          await late.promise;
+          yield { type: "text_delta", text: "late" };
+        } finally { finished.resolve(); }
+      },
+    };
+    const notify = vi.spyOn(loop, "emitTurnSettled");
+    const pending = loop.runTurn("ask", { onTextDelta: part => text.push(part) }, undefined, userKeyboardTurn());
+    try {
+      await waiting.promise;
+      loop.abortCurrentTurn();
+      await vi.waitFor(() => expect(notify).toHaveBeenCalledOnce(), { timeout: 3000 });
+      await expect(pending).resolves.toMatchObject({ text: "partial", stopReason: "interrupted" });
+      expect(loop.currentAbortController).toBeNull();
+    } finally {
+      late.resolve();
+      await finished.promise;
+      await pending;
+    }
+    expect(notify).toHaveBeenCalledOnce();
+    expect(text).toEqual(["partial"]);
+    expect(loop.getHistory().getMessages().at(-1)?.meta?.interrupted).toBe(true);
+  });
+
+  it("never dispatches a cancelled command", async () => {
+    const loop = makeLoop();
+    await loop.whenProviderReady();
+    loop.provider = { vendor: "openai", streamTurn: vi.fn(async function* () {}) };
+    const command = vi.spyOn(loop, "handleCommand");
+    const stop = new AbortController();
+    stop.abort();
+    await expect(loop.runTurn("/new", undefined, stop.signal, userKeyboardTurn())).resolves.toMatchObject({ stopReason: "interrupted" });
+    expect(command).not.toHaveBeenCalled();
+  });
+
+  it("notifies listeners once even when final cleanup fails", async () => {
+    const loop = makeLoop();
+    const notify = vi.spyOn(loop, "emitTurnSettled");
+    vi.spyOn(loop, "dropPendingGuidance").mockRejectedValueOnce(new Error("cleanup failed"));
+    await expect(loop.runTurn("/help", undefined, undefined, userKeyboardTurn())).rejects.toThrow("cleanup failed");
+    expect(notify).toHaveBeenCalledOnce();
+  });
+
   it("keeps a replacement session's controller when revoked admission settles late", async () => {
     const loop = makeLoop();
     loop.initializeConversation("main", { projectRoot: "/workspace/alpha" });
