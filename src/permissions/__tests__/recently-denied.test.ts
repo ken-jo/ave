@@ -1,7 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
 import { RecentlyDeniedStore } from "../reviewer/recently-denied.js";
 import { maskSensitiveData } from "../../shared/dlp.js";
-import type { FeatureNamespaceHandle } from "../../main/storage/feature-namespace.js";
+import { readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { useTempDirs as createTempDirs } from "../../__tests__/test-helpers.js";
+import { openFeatureNamespace, type FeatureNamespaceHandle } from "../../main/storage/feature-namespace.js";
 
 function storage() {
   let saved: unknown = [];
@@ -15,7 +18,33 @@ function storage() {
 }
 const SAMPLE = { toolName: "write_file", source: "builtin" as const, category: "write" as const, inputSummary: '{"password":"private-value"}', reason: "Denied" };
 
+const tempDir = createTempDirs("denial-store-");
+
 describe("recent denial history", () => {
+  it("retries a locked first read without losing earlier denials or replaying a failed write", async () => {
+    const fixture = storage();
+    const first = await new RecentlyDeniedStore(fixture.namespace).append(SAMPLE);
+    const store = new RecentlyDeniedStore(fixture.namespace);
+    vi.mocked(fixture.namespace.readJson).mockRejectedValueOnce(new Error("locked")).mockRejectedValueOnce(new Error("locked"));
+    await expect(store.list()).rejects.toThrow("locked");
+    await expect(store.append(SAMPLE)).rejects.toThrow("locked");
+    expect(fixture.namespace.writeJson).toHaveBeenCalledTimes(1);
+    const second = await store.append(SAMPLE);
+    expect((await store.list()).map(item => item.id)).toEqual([second, first]);
+  });
+
+  it.each(["{}", "[{}]"])("preserves the original before rewriting malformed history %s", async raw => {
+    const files = openFeatureNamespace("permissions", tempDir(), { role: "ordinary" });
+    const store = new RecentlyDeniedStore(files);
+    await files.writeJson("recently-denied.json", []);
+    const path = join(files.dir, "recently-denied.json");
+    writeFileSync(path, raw);
+    expect(await store.list()).toEqual([]);
+    await store.append(SAMPLE);
+    expect(readFileSync(`${path}.damaged.bak`, "utf8")).toBe(raw);
+    expect(await new RecentlyDeniedStore(files).list()).toHaveLength(1);
+  });
+
   it("persists redacted display fields without replay authority", async () => {
     const fixture = storage();
     const store = new RecentlyDeniedStore(fixture.namespace);

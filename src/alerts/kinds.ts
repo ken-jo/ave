@@ -6,7 +6,7 @@ import type { AlertKindChoice, AlertSettings } from "../shared/alerts-types.js";
 import { createLogger } from "../lib/logger.js";
 import { errorMessage } from "../shared/error-message.js";
 import { isRecord } from "../shared/is-record.js";
-import { readJsonFileOrEmpty, writeJsonAtomic } from "../main/storage/feature-namespace.js";
+import { readStoredJson, writeJsonAtomic } from "../main/storage/feature-namespace.js";
 
 const log = createLogger("alerts");
 
@@ -70,6 +70,14 @@ export function markPluginAbsent(settings: AlertSettings, pluginId: string, appV
 }
 
 const LEDGER_FILE = "plugins.json";
+const registrationStorage = {
+  policy: "preserve",
+  validate(raw: unknown) {
+    if (!isRecord(raw)) return false;
+    if (raw.version !== undefined && raw.version !== 1) throw new Error("Unsupported alert registration ledger version");
+    return raw.version === 1 && Array.isArray(raw.plugins) && raw.plugins.every((id) => typeof id === "string");
+  },
+} as const;
 
 /** Seed existing plugins as updates; forgetting an uninstall makes a later reinstall fresh. */
 export class RegistrationLedger {
@@ -80,13 +88,14 @@ export class RegistrationLedger {
   constructor(private readonly dir: () => string) {}
 
   async load(installedAtFirstUse: () => Promise<readonly string[]>): Promise<void> {
-    const stored = await readJsonFileOrEmpty<Set<string> | null>(
+    const stored = await readStoredJson<Set<string> | null>(
       join(this.dir(), LEDGER_FILE),
       () => null,
       (parsed) =>
         isRecord(parsed) && parsed.version === 1 && Array.isArray(parsed.plugins)
           ? new Set(parsed.plugins.filter((id): id is string => typeof id === "string"))
           : null,
+      registrationStorage,
     );
     this.seedPending = false;
     if (stored) {
@@ -131,7 +140,7 @@ export class RegistrationLedger {
     // Host kinds register even when the plugin list is unreadable. A host-only ledger would prevent seeding on restart.
     if (this.seedPending) return;
     const file = { version: 1, plugins: [...this.loaded()].sort() };
-    void this.writes(() => writeJsonAtomic(this.dir(), LEDGER_FILE, file)).catch((err: unknown) => {
+    void this.writes(() => writeJsonAtomic(this.dir(), LEDGER_FILE, file, registrationStorage)).catch((err: unknown) => {
       log.warn(`could not persist the alert registration ledger: ${errorMessage(err)}`);
     });
   }

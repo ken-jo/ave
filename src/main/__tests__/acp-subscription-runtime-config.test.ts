@@ -2,7 +2,9 @@ import { mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { openFeatureNamespace } from "../storage/feature-namespace.js";
 import {
+  AcpSubscriptionRuntimeConfigStore,
   ACP_SUBSCRIPTION_RUNTIME_POLICY_VERSION,
   GROK_BUILD_GOVERNED_AGENT_PROFILE,
   GROK_BUILD_REQUIRED_MINIMUM_VERSION,
@@ -25,6 +27,20 @@ function createRuntimeHome(name: string): string {
 
 afterEach(async () => {
   for (const root of runtimeRoots.splice(0)) await cleanupTmpDir(root);
+});
+
+it("preserves the original config before dropping an invalid executable path", async () => {
+  const root = createRuntimeHome("runtime");
+  const storage = openFeatureNamespace("subscription-runtimes", root, { role: "ordinary" });
+  const store = new AcpSubscriptionRuntimeConfigStore(storage);
+  const original = JSON.stringify({ version: 1, executables: { "kimi-code": "relative", "grok-build": root } });
+  mkdirSync(storage.dir);
+  const path = join(storage.dir, "config.json");
+  writeFileSync(path, original);
+  expect(await store.getExecutable("kimi-code")).toBeNull();
+  await store.clearExecutable("kimi-code");
+  expect(readFileSync(`${path}.damaged.bak`, "utf8")).toBe(original);
+  expect(await store.getExecutable("grok-build")).toBe(root);
 });
 
 describe("ACP subscription native policies", () => {

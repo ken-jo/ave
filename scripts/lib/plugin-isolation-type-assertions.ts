@@ -22,6 +22,7 @@ export type OutOfProcessPluginSpecKeysAreExact = Expect<
     keyof OutOfProcessPluginSpec,
     | "manifest"
     | "managedPython"
+    | "managedPythonMissing"
     | "auditLog"
     | "launch"
     | "childEntryPath"
