@@ -1523,7 +1523,8 @@ export class ApprovalGate implements ApprovalPort {
 
   hasRecentRequestedOutputResolution(requestId: string): boolean {
     const resolution = this.requestedOutputResolutions.get(requestId);
-    return resolution !== undefined && Date.now() < resolution.expiresAt;
+    // A conversation's card that the window itself answered: its second click is the same answer, not a late one.
+    return resolution !== undefined && Date.now() < resolution.expiresAt && !(resolution.conversationId !== undefined && resolution.by === "desk");
   }
 
   private readonly ruleSaveTokens = new WeakMap<object, { requestId: string; entry: PendingEntry; before: string }>();

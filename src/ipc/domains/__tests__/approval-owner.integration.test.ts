@@ -1453,6 +1453,17 @@ describe("live native approval ownership", () => {
       expect(approvals.listSessionApprovals()).toEqual([]);
     });
 
+    it("tells the window that the page was first", async () => {
+      const f = await subject();
+      const phone = phoneAt(f);
+      const { request, result } = f.queueCard();
+      const card = await f.waitForCard();
+      await expect(phone.answer("allow-once")).resolves.toBe("accepted");
+      await result;
+      await expect(invoke(PERMISSIONS.approvalRespond, frameEvent(f.windowA), { requestId: request.id, choice: "deny-once", nonce: card.nonce, hmac: card.hmac }))
+        .resolves.toEqual({ ok: false, error: "approval-already-resolved" });
+    });
+
     it("saves a command's own rule for the conversation and answers the command once", async () => {
       const f = await subject("strict");
       const phone = phoneAt(f);
