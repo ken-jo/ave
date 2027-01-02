@@ -157,6 +157,13 @@ const EN: Record<string, EnBlock[]> = {
           ]
         },
         {
+          title: "Text from a hook you set up yourself no longer makes Ave ask more",
+          points: [
+            "When a command hook from your own settings adds text to a message, later changes are judged as they are without the hook.",
+            "Hooks of a project, an organization or an extension, and hooks that call a web address, still count as outside content."
+          ]
+        },
+        {
           title: "A goal that goes on by itself is judged like your own message",
           points: [
             "Each step follows the same approval rules as a message you send in that chat. A goal goes on only while a window shows its chat."
@@ -422,10 +429,19 @@ const EN: Record<string, EnBlock[]> = {
           ]
         },
         {
-          title: "Ave keeps a copy of a damaged file before it saves again",
+          title: "Ave does not treat a file it cannot read, or a damaged one, as empty",
           points: [
-            "This covers conversation files that can only be partly read, also those of sub-agents, and a damaged permission policy file. If the policy file cannot be read at the moment, nothing is saved and it stays as it is.",
+            "If conversation history, the work board, the state of schedules or notifications cannot be read for a while, Ave does not write over them and reads them again later.",
+            "Before Ave saves over a damaged file, it keeps a copy. This also covers conversations that can only be partly read and a damaged permission policy file.",
+            "If a file with hooks or permission rules cannot be read, Ave tells you and refuses what that file may block until it can be read again. In Settings → Permissions you can confirm or disable a hook and set an unreadable file aside.",
             "A damaged file with the details of a sub-agent’s conversation no longer stops you from removing a project. Ave sets that conversation aside without deleting it, and search does not show it."
+          ]
+        },
+        {
+          title: "A goal stops when it runs into an error or makes no progress",
+          points: [
+            "If an answer ends in an error, or two steps in a row use no tool, Ave pauses the goal and shows whether the reason is an error, a usage limit or no progress. You can carry on with it from there.",
+            "Before the model calls a goal reached, it compares each part of it with the present state."
           ]
         },
         {
@@ -489,7 +505,7 @@ const EN: Record<string, EnBlock[]> = {
         {
           title: "Text added to an answer keeps its origin",
           points: [
-            "What a hook, an extension or an app card adds counts as content from there, and the approval rules apply accordingly. A hook command you set up yourself counts as yours.",
+            "What a hook, an extension or an app card adds counts as content from there, and the approval rules apply accordingly.",
             "A sub-agent follows the same rules as the run that started it, also with nobody there."
           ]
         },
