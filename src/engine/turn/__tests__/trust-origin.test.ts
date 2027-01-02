@@ -237,10 +237,11 @@ describe("the record of what is in a turn", () => {
     ["another agent's message", { trustOrigin: "agent-message" }, false],
     ["another agent's request", { approvalReasonPrefix: "A remote agent asked for this." }, false],
     ["an app's suggestion", { stagedOrigin: "app:cards" }, false],
-    ["a schedule's task in an open chat that no window shows", { ...woken, trustOrigin: "llm-tool-arg" }, false],
-    ["a schedule's task in a chat that is not open", { ...woken, inputOrigin: "plugin-emitted", trustOrigin: "llm-tool-arg" }, false],
+    // It opens those of its own saved text; the turn loop hands it none of the chat's ("does not open what the person typed in the chat").
+    ["a schedule's task in an open chat that no window shows", { ...woken, trustOrigin: "llm-tool-arg" }, true],
+    ["a schedule's task in a chat that is not open", { ...woken, inputOrigin: "plugin-emitted", trustOrigin: "llm-tool-arg" }, true],
     ["a schedule's task in a chat the person watches", { ...woken, trustOrigin: "llm-tool-arg", start: { startedBy: "schedule", answers: "person" } }, true],
-  ])("decides whether an address the person typed earlier still opens, with %s", (_name, change, opens) => {
+  ])("decides whether an address that the person wrote still opens, with %s", (_name, change, opens) => {
     const turn = { ...typed, ...change };
     expect(typedAddressesHoldIn({ content: turnContent(turn), trustOrigin: turn.trustOrigin })).toBe(opens);
   });

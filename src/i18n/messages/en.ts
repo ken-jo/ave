@@ -1133,6 +1133,7 @@ export const en = {
   "be_executor.unanswered.sandbox-unavailable": "Cause: this command cannot run isolated. {reason}",
   "be_executor.unanswered.shell-analysis-limit": "Cause: what the command touches cannot be checked. {reason}",
   "be_executor.unansweredIsolationSwitch": "If running without isolation is fine, the shell sandbox can be switched off in Settings › Permissions.",
+  "be_executor.saveScheduleForOwnAddress": "Ave does not open a web address of this computer with nobody there. Open the schedule and save it to let it open the addresses written in its task.",
   "be_executor.headlessNoApprover": "This action needs approval. Run it in an attended session or add an applicable allow rule in Settings > Permissions > Permission rules.",
   "be_executor.permBlockDeny": "[Permission blocked] Tool '{name}' ({source}, trust:{trust}) — {reason}",
   "be_executor.permBlockHeadlessDeny": "[Permission blocked — headless] Tool '{name}' ({source}) — {reason}",

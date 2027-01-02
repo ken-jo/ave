@@ -53,8 +53,9 @@ export async function listEgressGrants(): Promise<readonly ListedEgressGrant[]> 
 }
 
 // Rule "An address of this computer that the user wrote": what the conversation's messages hold now, set before its tools run.
-export function setTypedOwnAddresses(sessionId: string, addresses: readonly string[]): void {
-  if (addresses.length > 0 || grantStore !== undefined) egressGrantStore().setTypedOwnAddresses(sessionId, addresses);
+// `ofSchedule`: the addresses in the task text of the schedule whose turn this is.
+export function setTypedOwnAddresses(sessionId: string, addresses: readonly string[], ofSchedule: readonly string[] = []): void {
+  if (addresses.length + ofSchedule.length > 0 || grantStore !== undefined) egressGrantStore().setTypedOwnAddresses(sessionId, addresses, ofSchedule);
 }
 
 // Whether the user wrote this exact host and port in the conversation. The listeners Ave protects stay closed.

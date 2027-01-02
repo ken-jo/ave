@@ -13,6 +13,7 @@ import { issueUnattendedTurnAuthority } from "../../shared/authorization-require
 import { bindRemoteControllerToSession } from "../../shared/chat-origin.js";
 import { formatAppMessageEnvelope } from "../../shared/mcp-app-message-source.js";
 import { reserveTailnetListenerPort } from "../../shared/tailnet-listener-port.js";
+import { turnExtensionPolicyContext, withholdSessionAuthorityFor } from "../../shared/turn-extension-policy.js";
 import { ownAddressesIn } from "../../shared/typed-own-address.js";
 import { ToolRegistry } from "../../tools/registry.js";
 import { createWebFetchTool } from "../../tools/web-fetch.js";
@@ -153,6 +154,61 @@ describe("web_fetch to an address of this computer", () => {
     await loop.runTurn("read the site", { onToolEnd: () => { if (!sent) { sent = true; expect(guide()).toBe("queued"); } } }, undefined, userKeyboardTurn());
     expect(sent).toBe(true);
     expect(fetchPage).toHaveBeenCalledTimes(calls);
+  });
+
+  // Owner decision 2027-01-02: what the person wrote into the task of a schedule counts for that schedule.
+  const schedulePolicy = (sessionId: string, place: "own chat" | "connected chat", addresses: readonly string[]) => Object.freeze({
+    allowExternalHooks: true, routineProjectApprovalSessionId: sessionId, scheduleOwnAddresses: { sessionId, addresses },
+    ...(place === "connected chat" ? { withholdSessionAuthority: true, autonomousHostCommands: true as const } : {}),
+  });
+  async function runSchedule(loop: ConversationLoop, place: "own chat" | "connected chat", addresses: readonly string[], holder = loop.getSessionId()) {
+    const release = place === "connected chat" ? withholdSessionAuthorityFor(loop.getSessionId()) : () => {};
+    try {
+      await turnExtensionPolicyContext.run({ ...schedulePolicy(loop.getSessionId(), place, addresses), scheduleOwnAddresses: { sessionId: holder, addresses } },
+        () => loop.runTurn(`Use ${SITE}`, undefined, undefined, { inputOrigin: "plugin-emitted" }));
+    } finally { release(); }
+  }
+
+  it("says in the refusal with nobody there that saving the schedule helps", async () => {
+    const loop = makeLoop();
+    Object.assign(loop.deps ?? {}, { headless: true });
+    await runSchedule(loop, "own chat", []);
+    expect(fetchPage).not.toHaveBeenCalled();
+    expect(JSON.stringify(loop.getHistory().getMessages())).toContain("can open the schedule and save it");
+  });
+
+  describe.each(["own chat", "connected chat"] as const)("a schedule in its %s", (place) => {
+    it.each(["strict", "allow"] as const)("opens the address of its saved task in %s, and nothing without it", async (mode) => {
+      permissionManager.setMode(mode);
+      await runSchedule(makeLoop(), place, [ADDRESS]);
+      expect(fetchPage).toHaveBeenCalledOnce();
+      expect(requestAndWait).not.toHaveBeenCalled();
+      fetchPage.mockClear();
+      const refused = makeLoop();
+      await runSchedule(refused, place, []);
+      expect(fetchPage).not.toHaveBeenCalled();
+      if (mode === "allow") expect(JSON.stringify(refused.getHistory().getMessages())).toContain("can open the schedule and save it");
+    });
+
+    it("opens no other port, and lends the address neither to a helper nor to the next message", async () => {
+      permissionManager.setMode("allow");
+      await runSchedule(makeLoop("http://localhost:3999/"), place, [ADDRESS]);
+      await runSchedule(makeLoop(), place, [ADDRESS], "the-session-that-started-it");
+      expect(fetchPage).not.toHaveBeenCalled();
+      const loop = makeLoop();
+      await runSchedule(loop, place, [ADDRESS]);
+      expect(fetchPage).toHaveBeenCalledOnce();
+      await loop.runTurn("again", undefined, undefined, userKeyboardTurn());
+      expect(fetchPage).toHaveBeenCalledOnce();
+    });
+
+    it("does not open what the person typed in the chat", async () => {
+      const loop = makeLoop();
+      await loop.runTurn(`Use ${SITE}`, undefined, undefined, typedHere());
+      expect(fetchPage).toHaveBeenCalledOnce();
+      await runSchedule(loop, place, []);
+      expect(fetchPage).toHaveBeenCalledTimes(1);
+    });
   });
 
   it("asks where a rule asks, and refuses where a rule denies", async () => {

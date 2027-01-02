@@ -103,6 +103,7 @@ The newer owner decision wins. What the code does was read as evidence only.
 | 2026-12-17 to 2026-12-23 | Approved folders, page scripts, browser code mode, MCP routes, Windows programs, extension dependencies, paired computers. |
 | 2026-12-24 to 2026-12-31 | Allow mode, work after reading, project programs, command-line runs, addresses the person wrote. |
 | 2027-01-01 | Drive roots, skills, thirteen answers by card, refusals for form before the card, this rewrite. |
+| 2027-01-02 | Addresses of this computer in a schedule's saved task. Replaces "Helpers, schedules and other conversations do not have it." |
 
 ## Where the code differs
 

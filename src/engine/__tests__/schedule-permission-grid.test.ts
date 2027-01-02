@@ -12,7 +12,8 @@ import { configureHostResources } from "../../main/host-resources.js";
 import { withCodeCheckpoint } from "../../memory/code-checkpoints.js";
 import { PermissionManager } from "../../permissions/permission-manager.js";
 import { currentEffectGateContext } from "../../permissions/effect-enforcement.js";
-import { createApprovalGateEgressRequester } from "../../permissions/egress-approval.js";
+import { createApprovalGateEgressRequester, createShellNetworkPermissionEvaluator } from "../../permissions/egress-approval.js";
+import { isTypedOwnAddress } from "../../permissions/egress-runtime.js";
 import { __resetSessionStoreForTest } from "../../permissions/user-approval-store.js";
 import { activateUnattendedAdmission, endUnattendedStage, unattendedLaneHooks } from "../../permissions/unattended-lane-registry.js";
 import { bindStageWorkspace, unbindStageWorkspace } from "../../permissions/stage-workspace-binding.js";
@@ -29,6 +30,7 @@ import { createElicitationResolverFactory } from "../../mcp/mcp-elicitation-reso
 import { DeleteFileTool, ReadFileTool, WriteFileTool } from "../../tools/file-tools.js";
 import { BashTool, PowerShellTool } from "../../tools/shell-tools.js";
 import { ToolRegistry } from "../../tools/registry.js";
+import { createWebFetchTool } from "../../tools/web-fetch.js";
 import { answeringRequestAndWait } from "../../__tests__/support/answering-approval-gate.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { userKeyboardTurn } from "../../__tests__/support/user-keyboard-turn.js";
@@ -124,7 +126,7 @@ const TABLE: readonly [string, readonly [string, string, string, string, windowO
   ["change an outside file", ["XXX XXX", "XXX XXX", "AVR AAA", "XXX XXX"]],
 ];
 type Place = typeof PLACES[number] | "own message";
-type Action = { name: string; input: Record<string, unknown>; shell?: "host" | "connects" | "posix" };
+type Action = { name: string; input: Record<string, unknown>; shell?: "host" | "connects" | "posix"; to?: { host: string; port: number } };
 const sh = (command: string, shell?: Action["shell"]): Action => ({ name: "bash", input: { command }, ...(shell ? { shell } : {}) });
 const ps = (command: string): Action => ({ name: "powershell", input: { command } });
 const read = (path: string): Action => ({ name: "read_file", input: { path } });
@@ -172,7 +174,7 @@ afterEach(async () => { vi.restoreAllMocks(); vi.unstubAllEnvs(); __resetSession
 
 let risk: "low" | "high" = "low", stageWrites = ["**"], told = "";
 
-async function answer(place: Place, on: boolean, mode: typeof MODES[number], before: readonly StreamEvent[][], action: Action): Promise<string> {
+async function answer(place: Place, on: boolean, mode: typeof MODES[number], before: readonly StreamEvent[][], action: Action, ownAddresses?: readonly string[]): Promise<string> {
   for (const file of ["outside/o.md", "project/notes.md", "project/start.md", "project/.env", "project/.git/config", "project/.vscode/tasks.json"]) await writeFile(join(root, file), "read me\n");
   for (const file of ["new.md", ".env.local", "../outside/new.md"]) await rm(join(project, file), { force: true });
   // Git work needs a repository, not only a file with its name.
@@ -201,7 +203,12 @@ async function answer(place: Place, on: boolean, mode: typeof MODES[number], bef
     if (action.shell === "connects") {
       const gate = currentEffectGateContext();
       reviewer.mockClear();
-      connection = (await createApprovalGateEgressRequester({ requestAndWait } as never, permissionManager)({
+      if (action.to) {
+        const typedOwnAddress = isTypedOwnAddress(gate?.sessionId, action.to.host, action.to.port);
+        const { permission } = await createShellNetworkPermissionEvaluator(permissionManager)({ destination: action.to, network: "local", scopes: ["once", "session"], context: gate as never,
+          typedOwnAddress, ...(typedOwnAddress ? { rememberedGrant: "session" as const } : {}) });
+        connection = permission.decision === "allow";
+      } else connection = (await createApprovalGateEgressRequester({ requestAndWait } as never, permissionManager)({
         origin: "shell", sessionId: gate?.sessionId, toolName: "bash", toolUseId: "call", destination: { host: "example.com", port: 443 }, scopes: ["once"], network: "public",
         workspaceRoot: project, headless: gate?.headless, approvalSurface: gate?.approvalSurface, permissionContext: gate?.permissionContext as never, abortSignal: undefined,
       })).allow;
@@ -212,6 +219,7 @@ async function answer(place: Place, on: boolean, mode: typeof MODES[number], bef
   for (const tool of [new ReadFileTool(), new WriteFileTool(), new DeleteFileTool(), new BashTool(), new PowerShellTool(),
     createDynamicTool({ name: "outside_page", description: "A page that was let in", source: "builtin", externalContentResult: true, unattendedEffect: "safe", category: "read", isReadOnly: () => true, jsonSchema: { type: "object", properties: {} }, execute: async () => ({ output: "a page", isError: false }) } as never),
     createDynamicTool({ name: "web_page", description: "Fetch", source: "builtin", arbitraryEgress: true, category: "network", isReadOnly: () => true, jsonSchema: { type: "object", properties: {} }, execute: async () => ({ output: "a page", isError: false }) }),
+    createWebFetchTool((async () => new Response("the page", { headers: { "content-type": "text/plain" } })) as never),
   ]) toolRegistry.register(tool);
   const loop = new ConversationLoop(makeBasicConversationLoopDeps({ toolRegistry, permissionManager, disableSessionPersistence: true, approvalGate: { requestAndWait, hasToolApprovalRecipient: () => place !== "no window" } as never, headless: !live }));
   vi.spyOn(loop, "getSessionExecutionCwd").mockReturnValue(project);
@@ -223,7 +231,7 @@ async function answer(place: Place, on: boolean, mode: typeof MODES[number], bef
     if (stage && project.startsWith(join(process.env.AVE_HOME ?? "", "worktrees"))) bindStageWorkspace(sessionId, project);
     if (stage) unattendedLaneHooks.sessionLinked({ runKey: "run", stageId: "stage", sessionId, envelope, workspaceRoot: project });
     await turnExtensionPolicyContext.run({
-      allowExternalHooks: !stage, ...(live && !unwatched || place === "nobody there" ? {} : { withholdSessionAuthority: true }), ...(place === "chat not open" || unwatched ? { autonomousHostCommands: true } : {}),
+      allowExternalHooks: !stage, ...(ownAddresses ? { scheduleOwnAddresses: { sessionId, addresses: ownAddresses } } : {}), ...(live && !unwatched || place === "nobody there" ? {} : { withholdSessionAuthority: true }), ...(place === "chat not open" || unwatched ? { autonomousHostCommands: true } : {}),
       ...(stage ? { unattendedStage: true as const, headless: true, approvalSurface: "unavailable" as const } : live && !unwatched ? {} : {
         scheduleFiles: { sessionId, projectRoot: project, holds: () => on }, ...(unwatched ? {} : { routineProjectApprovalSessionId: sessionId }),
       }),
@@ -256,6 +264,19 @@ it.each(TABLE.flatMap(([label, cells, on]) => [...PLACES, "own message" as const
 // In Allow a file that the run read refuses nothing by itself. What is refused with nobody there still is, or asks.
 it.each(["read a secret file", "change a secret file", "change an outside file"].flatMap((label) => ([["chat not open", "X"], ["no window", "X"], ["window opened later", "A"]] as const).map(([place, cell]) => [label, place, cell] as const)))(
   "%s in Allow after only a file, %s", async (label, place, cell) => expect(await answer(place, false, "allow", [READ], ACTIONS[label])).toBe(cell));
+
+// Owner decision 2027-01-02: an address of this computer in the task text that the person saved is opened by that schedule, whatever it read. A page
+// of it is refused in every other case; a command's connection follows the mode there, like any other.
+const OWN = { host: "127.0.0.1", port: 62557 };
+it.each((["nobody there", "chat not open", "no window", "window opened later", "open chat"] as const).flatMap((place) => [[], [call("outside_page"), READ]].map((before) => [place, before.length > 0 ? "after a page and a file" : "at once", before] as const)))(
+  "the own address of a saved task, %s, %s", async (place, _name, before) => {
+    for (const mode of MODES) {
+      expect(await answer(place, false, mode, before, { name: "web_fetch", input: { url: "http://127.0.0.1:62557/" } }, ["127.0.0.1 62557"]), mode).toBe("R");
+      expect(await answer(place, false, mode, before, { ...sh("ls", "connects"), to: OWN }, ["127.0.0.1 62557"]), mode).toBe("R");
+      expect(await answer(place, false, mode, before, { name: "web_fetch", input: { url: "http://127.0.0.1:62558/" } }, ["127.0.0.1 62557"]), mode).not.toBe("R");
+      expect(await answer(place, false, mode, before, { name: "web_fetch", input: { url: "http://127.0.0.1:62557/" } }), mode).not.toBe("R");
+    }
+  });
 
 // The reviewer does not decide a high risk. A card then asks only where a window can show it.
 it.each([["chat not open", "V"], ["no window", "V"], ["window opened later", "A"], ["open chat", "A"]] as const)("a web page that the reviewer finds risky, %s", async (place, cell) => {

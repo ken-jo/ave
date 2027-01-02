@@ -45,6 +45,8 @@ export interface Routine {
   displayText?: string;
   /** The files switch of the schedule; `holds` reads it live. */
   projectFiles?: { projectRoot: string; holds: () => boolean };
+  /** The addresses of this computer in the task text that the person saved. */
+  ownAddresses?: readonly string[];
 }
 
 export interface RoutineResult {
@@ -379,6 +381,7 @@ export class RoutineEngine {
         const result = await (input.trigger === "schedule" ? turnExtensionPolicyContext.run(Object.freeze({
           ...policy, allowExternalHooks: policy?.allowExternalHooks ?? true, routineProjectApprovalSessionId: sessionId,
           ...(input.projectFiles ? { scheduleFiles: Object.freeze({ ...input.projectFiles, sessionId }) } : {}),
+          ...(input.ownAddresses ? { scheduleOwnAddresses: { sessionId, addresses: input.ownAddresses } } : {}),
         }), runRoutineTurn) : runRoutineTurn());
         summary = extractSummaryTag(result.text ?? "");
         failureReason = input.targetSessionId ? routineTurnFailure(result) : routineToolsBlocked(result);

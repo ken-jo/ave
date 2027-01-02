@@ -10,7 +10,7 @@ import { errorMessage } from "../../shared/error-message.js";
 import type { BootContext } from "../context.js";
 import { stageInSuggestionsSession } from "../../main/suggestions-session.js";
 import { fanOutToAllWindows } from "../../ipc/window-fanout.js";
-import { hasCurrentSkillMemoryRoutineEvidence, sanitizeRoutineFailureReason, type RoutineChatDelivery } from "../../main/routines-store.js";
+import { hasCurrentSkillMemoryRoutineEvidence, sanitizeRoutineFailureReason, savedOwnAddressesOf, type RoutineChatDelivery } from "../../main/routines-store.js";
 import { scheduleRunKey, type RoutineRecord, type RoutineRun, type RoutineRunOutcome, type RoutineRunMetrics } from "../../shared/routines-types.js";
 import { wakeRoutineChat } from "../../main/app-state.js";
 import { turnExtensionPolicyContext, withholdSessionAuthorityFor } from "../../shared/turn-extension-policy.js";
@@ -110,7 +110,8 @@ export async function wireRoutinesScheduler(ctx: BootContext): Promise<void> {
   const runConnected = async (routine: RoutineRecord, targetSessionId: string, firedAt: string, title: string): Promise<RunResult> => {
     const inherited = turnExtensionPolicyContext.getStore();
     const projectFiles = projectFilesOf(routine);
-    const policy = { ...inherited, allowExternalHooks: inherited?.allowExternalHooks ?? true, remoteControllerAuthority: undefined };
+    const policy = { ...inherited, allowExternalHooks: inherited?.allowExternalHooks ?? true, remoteControllerAuthority: undefined,
+      scheduleOwnAddresses: { sessionId: targetSessionId, addresses: savedOwnAddressesOf(routine) } };
     // The chat's session is withheld by id as well for as long as the turn runs, for lookups outside its async context; every exit (done,
     // thrown, aborted) releases it.
     const withheld = async <T>(run: () => Promise<T>): Promise<T> => {
@@ -209,6 +210,7 @@ export async function wireRoutinesScheduler(ctx: BootContext): Promise<void> {
         scope: routine.scope,
         firedAt,
         ...(projectFiles ? { projectFiles } : {}),
+        ownAddresses: savedOwnAddressesOf(routine),
       });
     };
     const captured = captureRoutineRun(() => ownerEvidence ? runWithScheduledSkillEvidence(ownerEvidence, run) : run());

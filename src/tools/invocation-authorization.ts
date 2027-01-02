@@ -53,6 +53,7 @@ import type { ApprovalPurposeSuggestion } from "../shared/permission-review-stat
 import { t } from "../i18n/index.js";
 import { isExtensionSwitchedOffAbort } from "../shared/extension-switched-off-abort.js";
 import { unansweredNotice, unansweredRefusal } from "./headless-denial-notice.js";
+import { isOwnAddressInSchedule, SAVE_SCHEDULE_HINT } from "./host-refusal.js";
 import { fileTargetSealFailureKey } from "../permissions/target-seal.js";
 import { withLocalityDecision } from "../shared/local-path-io.js";
 import { abortSupersedesApprovalDecision, answeredPermission, approvalFailureOutcome, hostShutdownDenial, isSettledRefusal, refusal } from "./pipeline/approval-outcome.js";
@@ -275,9 +276,11 @@ export async function authorizeToolInvocation(
     emitToolStart(callbacks, toolUse.name, finalInput, meta);
     const explicitAsk = endMeta.hostDenial === "no-approver" && permission.reasonCode === RULE_ASK_NO_APPROVER_CODE;
     const unanswered = endMeta.hostDenial === "no-approver" && !explicitAsk;
+    const savingHelps = unanswered && isCanonicalWebFetchTool(tool) && isOwnAddressInSchedule(finalInput.url);
     const notice = explicitAsk ? t("be_executor.headlessExplicitAsk")
+      : savingHelps ? t("be_executor.saveScheduleForOwnAddress")
       : unanswered ? unansweredNotice(toolUse.name, source, permission, hostShellExecutionPlanAudit) : message;
-    if (endMeta.hostDenial === "no-approver") message = unansweredRefusal(message, permission);
+    if (endMeta.hostDenial === "no-approver") message = `${unansweredRefusal(message, permission)}${savingHelps ? ` ${SAVE_SCHEDULE_HINT}` : ""}`;
     const completionMeta: typeof meta = explicitAsk ? { ...endMeta, hostDenialReason: RULE_ASK_NO_APPROVER_CODE }
       : unanswered ? { ...endMeta, hostDenialReason: "no-approver" }
         : permission.reasonCode === "policy-unreadable" ? { ...endMeta, refusalNotice: services.permissionManager?.unreadableRulesNotice(loadedRulesCwd) ?? permission.reason } : endMeta;
@@ -428,7 +431,7 @@ export async function authorizeToolInvocation(
       ...(requireHuman ? { manualRerun: true as const } : {}),
       decisionOverride: metaOverride,
       fileWritePolicy: fileWritePolicy && projectApprovalGeneration !== undefined ? { ...fileWritePolicy, projectApprovalGeneration } : fileWritePolicy,
-      floor: floor?.code === "other-principal" && typedAddressesHold && typedOwnAddress() ? undefined : floor,
+      ...(typedAddressesHold && typedOwnAddress() ? { ownAddress: true as const, floor: floor?.code === "other-principal" ? undefined : floor } : { floor }),
       ...(context.taintedProjectRead ? { taintedProjectRead: true as const } : {}),
       admissionDenial: context.admissionDenial
         ?? browserExactOriginAdmissionDenial(

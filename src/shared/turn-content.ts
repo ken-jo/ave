@@ -66,7 +66,7 @@ export const onlyReadContent = (content: TurnContent | undefined): boolean =>
 /** What a turn read does not close an address of this computer that the person typed; the words of another agent or an app do. So does the task of
  * a schedule that no window shows. */
 export const typedAddressesHoldIn = ({ content, trustOrigin }: { readonly content?: TurnContent; readonly trustOrigin: string }): boolean =>
-  content?.speaks !== "others" && content?.speaks !== "schedule" && trustOrigin !== "agent-message";
+  content?.speaks !== "others" && trustOrigin !== "agent-message";
 
 /** What the turn read takes no isolated command from it: the person's own turn, the command line's Allow, or file reads alone in Allow mode. */
 export const keepsIsolatedCommands = (content: TurnContent | undefined, start: TurnStart | undefined, allow: boolean): boolean =>

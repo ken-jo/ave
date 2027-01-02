@@ -286,6 +286,8 @@ export interface PermissionCheckContext {
   content?: TurnContent;
   /** What the turn read does not close an address of this computer that the user wrote; absent where another agent or an app speaks. */
   typedAddressesHold?: true;
+  /** The call opens an address of this computer that the user wrote, so nobody has to see the chat for it. */
+  ownAddress?: true;
   /** Folders allowed for the conversation, each with the work it was allowed for; present where the person's conversation answers hold. */
   conversationAnswers?: { sessionIds(): readonly string[]; folders(): readonly { readonly directory: string; readonly work: string }[] };
   exfiltration?: PermissionDecisionRequest["exfiltration"];
@@ -1742,7 +1744,7 @@ export class PermissionManager {
     const rule = matched?.decision !== "allow" || destination.network === "public" && destination.ruleScopes?.includes(matched.scope) ? matched : undefined;
     const unattended = registeredUnattendedStageOf(context.sessionId) !== undefined;
     const inputs: PermissionCheckContext = {
-      headless: context.headless, start: context.start, approvalSurface: context.approvalSurface,
+      headless: context.headless, start: context.start, ownAddress: context.ownAddress, approvalSurface: context.approvalSurface,
       sessionId: context.sessionId, projectRulesCwd: context.projectRulesCwd, permissionStoreError: context.permissionStoreError,
       remoteControllerAuthority: context.remoteControllerAuthority, exfiltration: context.exfiltration, paths: context.paths,
       // The hosts a stage names are confirmed by the person, whatever it read.
@@ -2458,7 +2460,7 @@ export class PermissionManager {
   ): PreparedPermission {
     // The task of a schedule that no window showed at the start is decided as with nobody there. A window that shows the chat by now takes the
     // card for what would be refused, and for a review that needs a person.
-    if (beganUnseen(context.start) && !nobodyToAsk(context)) {
+    if (beganUnseen(context.start) && !nobodyToAsk(context) && !context.ownAddress) {
       const unseen = this.evaluatePermission(toolName, source, category, overlayTriggerOrigin, { ...context, headless: true, reportUnattendedDenials: false });
       const decision = decidePermission(unseen.pipelineRequest);
       if (decision.reviewRequired) return this.capturePermission({ ...unseen.pipelineRequest, headless: false }, context);
