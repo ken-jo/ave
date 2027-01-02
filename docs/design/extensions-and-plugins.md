@@ -731,7 +731,7 @@ the same confinement class as a bundled MCP stdio server:
   with the sandbox off (protocol design §13, decision 3). The consent sheet then says,
   in those words, that the hook runs with the user's own permissions and no OS
   confinement; the sheet never says "confined" for a spawn that is not.
-- **User hooks** in `~/.config/ave/hooks` and the user's own `hooks.json` keep today's
+- **User hooks** in `~/.ave/hooks` and the user's own `hooks.json` keep today's
   behaviour: they are the user's scripts, and changing them is outside this design.
 
 The wrap is lifted out of the MCP client into one shared helper (`src/sandbox/`, used

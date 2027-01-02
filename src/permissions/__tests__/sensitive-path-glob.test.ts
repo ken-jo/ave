@@ -1,7 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 import { globToRegExp } from "../../lib/glob-matcher.js";
 import { compileSensitivePathGlob } from "../sensitive-path-glob.js";
-import { createSensitivePathMatcher, policyMatchPaths, SENSITIVE_PATH_PATTERNS } from "../sensitive-paths.js";
+import { setProcessPlatform } from "../../__tests__/support/process-platform.js";
+import { createPermissionPathEvidence, createSensitivePathMatcher, policyMatchPaths, SENSITIVE_PATH_PATTERNS } from "../sensitive-paths.js";
 
 const PATTERNS = ["", "*", "**", "?", "**/", "**/a", "a/**/b", "a/*/b", "**/.env*", "**/A?b/**", "a**b*c", "a/[x]/b", "**/İ", "**/ß", "**/ſ", "**/K"];
 const ALPHABET = ["a", "A", "b", "/", ".", "\n", "\r", "İ", "ß", "ſ", "K", "\u2028"];
@@ -19,10 +20,18 @@ describe("deterministic sensitive path glob matching", () => {
   });
 
   it("keeps every catalogue pattern reachable through the segment index", () => {
-    const match = createSensitivePathMatcher("write");
+    const here = process.platform;
     for (const pattern of SENSITIVE_PATH_PATTERNS) {
       const path = pattern.replace(/\*\*\//g, "probe/").replace(/\*/g, "probe").replace(/\?/g, "x");
-      expect(match(path.startsWith("/") ? path : `/${path}`), pattern).not.toBeNull();
+      // A default data folder is reached on the platform that creates it.
+      const platforms = pattern === "**/Library/Application Support/Ave/**" ? ["darwin"] as const : pattern === "**/AppData/Roaming/Ave/**" ? ["win32"] as const
+        : pattern === "**/.config/Ave/**" ? ["linux"] as const : [here];
+      for (const platform of platforms) {
+        setProcessPlatform(platform);
+        try { expect(createPermissionPathEvidence("/work", undefined, { inspectHostFiles: false })({ lexical: path.startsWith("/") ? path : `/${path}`,
+          canonical: path.startsWith("/") ? path : `/${path}`, effect: "write" }).secret, pattern).not.toBeNull(); }
+        finally { setProcessPlatform(here); }
+      }
     }
   });
 

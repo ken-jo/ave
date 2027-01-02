@@ -30,7 +30,7 @@ import {
 import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
 import { INVOCATION_PROXY_REFUSED_STATUS, openInvocationProxyListener, openInvocationProxySocketListener } from "./egress-invocation-listener.js";
 import {
-  appOwnedSandboxPrivateRoots, aveHomeReadBoundaryRoots, getDefaultSensitiveReadDenyPaths, getDefaultSensitiveWriteDenyEntries,
+  appOwnedSandboxPrivateRoots, aveHomeReadBoundaryRoots, holderReadBoundaries, getDefaultSensitiveWriteDenyEntries,
   getProtectedReadDenyFloor, getUserReadDenies, isOfflineHolderConfinementActive, runWithSandboxWritePreflight,
 } from "./os-sandbox.js";
 import { assertContainedHolderEnvironment, assertShellExportableName } from "./launcher-environment.js";
@@ -604,7 +604,7 @@ export async function linuxHolderPolicyModel(input: {
   const userDenyRead = getUserReadDenies();
   // The read boundaries a shell's caller states for it, which a holder caller never passes: the sensitive read floor,
   // the Ave home and the sandbox private roots (the same set as a macOS holder's floor).
-  const denyRead = [...getDefaultSensitiveReadDenyPaths(), ...aveHomeReadBoundaryRoots(), ...appOwnedSandboxPrivateRoots()];
+  const denyRead = holderReadBoundaries(input.floorPierces);
   const saved = await heldLinuxFileDenies({
     denies: input.fileDenies.rules, own: [...input.fileDenies.own, input.programs.launcher, input.programs.helper],
     lookups: input.lookups, signal, allowRead: input.allowRead, allowWrite: mandatory.allowWrite, floorPierces: input.floorPierces,

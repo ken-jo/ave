@@ -143,7 +143,7 @@ describe("hook matcher safety", () => {
 
   it.each(["pre", "perm"] as const)("invalid legacy %s matcher retains a denial guard", async (event) => {
     const manager = new ScriptHookManager();
-    manager.setTrustedHooks([{ path: `/home/alice/.config/ave/hooks/${event}-guard.sh`, fileName: `${event}-guard.sh`, hookType: event, matcher: "*danger*", sha256: "hash", size: 1 }]);
+    manager.setTrustedHooks([{ path: `/home/alice/.ave/hooks/${event}-guard.sh`, fileName: `${event}-guard.sh`, hookType: event, matcher: "*danger*", sha256: "hash", size: 1 }]);
     const result = await (event === "pre" ? manager.runPreToolUse(PAYLOAD) : manager.runPermissionRequest(PAYLOAD));
     expect(result.decision).toBe("deny");
     expect(result.reason).toContain(`${event}-guard.sh`);

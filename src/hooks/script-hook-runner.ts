@@ -43,7 +43,7 @@ import {
   type ScriptHookStdin,
   type ScriptHookStdout,
 } from "./script-hook-types.js";
-import { defaultHooksDir, type DiscoveredHook } from "./hook-discovery.js";
+import { defaultHooksDir, isSameHooksDir, type DiscoveredHook } from "./hook-discovery.js";
 import type { PluginHookOwner } from "./hook-registry.js";
 import type { HookSourceKind } from "./hook-source-policy.js";
 import { sha256Hex } from "../lib/hex-digest-equal.js";
@@ -383,7 +383,9 @@ export async function runOneHookScript(
   // Only host-recorded, reviewed file dependencies inside this hook directory can pierce its read floor.
   const userScriptReads = withLocalityDecision(() => (runnable.fileDependencies ?? [])
     .map((file) => resolve(canonicalizePathForMatch(resolve(cwd, file))))
-    .filter((file) => isPathWithin(caseFoldForMatch(resolve(defaultHooksDir())), caseFoldForMatch(file))));
+    .filter((file) => isPathWithin(caseFoldForMatch(resolve(canonicalizePathForMatch(defaultHooksDir()))), caseFoldForMatch(file))));
+  // A hook of the person's own folder reads that folder, which is closed to everything else; it stays closed for writes.
+  const ownFolder = userHook && isSameHooksDir(cwd) ? [cwd] : undefined;
   // A user hook has no plugin, so its egress gets no extension allowlist.
   const hookEgressOwner: WorkerEgressOwner = confinement
     ? { kind: "worker", role: "hook", pluginId: confinement.pluginId }
@@ -452,7 +454,8 @@ export async function runOneHookScript(
             const holder = await spawnMxcBundledHolder({
               label: `hook:${confinement?.pluginId ?? "user"}`,
               command: spawnCmd, args: spawnArgs, baseEnv: spawnEnv, holderEnv: hookHostEnv, cwd,
-              allowRead: confinement ? [confinement.generationRoot] : userScriptReads,
+              allowRead: confinement ? [confinement.generationRoot] : ownFolder ?? userScriptReads,
+              ...(ownFolder ? { floorPierces: ownFolder } : {}),
               allowWrite: confinement ? [confinement.dataDir] : [projectDir],
               ownedReadRoots: confinement ? [confinement.generationRoot] : [],
               egressOwner: hookEgressOwner,

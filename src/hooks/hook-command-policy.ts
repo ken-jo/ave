@@ -16,6 +16,7 @@ import { bindPendingAnswerRequest, openPendingAnswerCard, personAnswerStands, sa
 import { t } from "../i18n/index.js";
 import { shellQuote } from "../lib/shell-resolver.js";
 import { expandLeadingTilde } from "../shared/home-tilde.js";
+import { isSameHooksDir } from "./hook-discovery.js";
 import type { RunnableHook } from "./script-hook-runner.js";
 import type { ScriptHookInvocationResult, ScriptHookStdin } from "./script-hook-types.js";
 import { DEFAULT_HOOK_TIMEOUT_MS } from "./script-hook-types.js";
@@ -61,6 +62,8 @@ export function createHookCommandAuthorizer(deps: {
     if (plan.mode === "plain" && projectRulesCwd !== cwdIdentity.realpath && noApprover()) {
       await deps.permissionManager.ensureProjectRulesLoaded(cwdIdentity.realpath);
     }
+    // No tool reads the folder of the person's hooks; the start of a reviewed hook from there does. A plugin's hook has a folder of its own.
+    const inHookFolder = !hook.pluginOwner && !hook.confinement && isSameHooksDir(cwd);
     const args = { command, cwd, timeoutSeconds: Math.ceil((hook.timeoutMs ?? DEFAULT_HOOK_TIMEOUT_MS) / 1000),
       ...(hook.env ? { env: { ...hook.env } } : {}) };
     const context = {
@@ -68,6 +71,7 @@ export function createHookCommandAuthorizer(deps: {
       ruleSubject: { kind: "shell", dialect: "bash", command, cwd },
       get projectRulesCwd() { return plan.mode === "plain" && noApprover() ? cwdIdentity.realpath : projectRulesCwd; },
       hostShellCwdIdentity: cwdIdentity,
+      ...(inHookFolder ? { hookStartFolder: cwd } : {}),
       sessionId: payload.sessionId,
       get headless() { return plan.mode === "plain" ? noApprover() : turnPolicy?.headless; },
       start: turnPolicy?.start,

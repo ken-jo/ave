@@ -1,8 +1,9 @@
 // Hook hashes require explicit acceptance; new or changed hooks stay quarantined in .disabled. Fresh installs ship an empty protected directory without bootstrapping trust (docs/architecture/permission-policy-design.md).
 import { existsSync, lstatSync, readFileSync, readdirSync } from "node:fs";
-import { homedir } from "node:os";
 import { dirname, extname, join, resolve as pathResolve } from "node:path";
 import { createLogger } from "../lib/logger.js";
+import { aveHome } from "../shared/ave-home.js";
+import { canonicalizePathForMatch, caseFoldForMatch } from "../permissions/sensitive-paths.js";
 import { bindAveHomeFilesSync, withAveHomeAuthorityLock, writeAveHomeAuthorityFileAsync } from "../shared/ave-home-authority.js";
 import { readEntryState } from "../lib/entry-state.js";
 import { sha256Hex } from "../lib/hex-digest-equal.js";
@@ -117,9 +118,15 @@ export interface HookDiff {
   judged?: readonly JudgedCalls[];
 }
 
-// Keep hooks outside the app home so a compromised app cannot mutate its own trust root.
+// No tool may change this folder (its row in `sensitive-paths.ts`), and a changed hook waits for the person's review.
 export function defaultHooksDir(): string {
-  return pathResolve(homedir(), ".config", "ave", "hooks");
+  return pathResolve(aveHome(), "hooks");
+}
+
+/** Whether two spellings name one folder on this disk. */
+export function isSameHooksDir(path: string, hooksDir: string = defaultHooksDir()): boolean {
+  const physical = (folder: string) => caseFoldForMatch(canonicalizePathForMatch(folder));
+  return physical(path) === physical(hooksDir);
 }
 
 export function defaultLockfilePath(): string {
