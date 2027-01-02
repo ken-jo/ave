@@ -166,7 +166,7 @@ export function GrantWorkDialog({ own, computers, projects, ngrok, hasConnected,
         {isByKey ? (
           <NgrokOpening ngrok={ngrok} problem={problem} time={time} onTime={setTime} busy={isOpening} checking={checking} onCheckAgain={() => { void checkAgain(); }} onRun={onClose} />
         ) : <p className="text-micro text-muted-foreground">{t("connections.grantHow")}</p>}
-        {message ? <p role="alert" className="text-body-sm text-destructive">{message}</p> : null}
+        {message ? <p role="alert" className="text-body-sm ave-mark-destructive">{message}</p> : null}
         <DialogFooter className="sm:justify-start">
           {reopen || offered.length > 0 ? action : null}
           <Button type="button" variant="outline" onClick={close}>{t("ownComputers.cancel")}</Button>

@@ -305,8 +305,8 @@ export function StartupTab() {
         description={t("startupTab.description")}
       />
 
-      {saveError !== null ? <p role="alert" className="text-body-sm text-destructive" data-testid="startup-save-error">{saveError}</p> : null}
-      {bootReadError ? <p role="alert" className="text-body-sm text-destructive">{t("settingsRestart.readFailed")}</p> : null}
+      {saveError !== null ? <p role="alert" className="text-body-sm ave-mark-destructive" data-testid="startup-save-error">{saveError}</p> : null}
+      {bootReadError ? <p role="alert" className="text-body-sm ave-mark-destructive">{t("settingsRestart.readFailed")}</p> : null}
       <RestartRequiredRow pending={loaded && bootSettings !== null && (
         bootSettings.hardwareAcceleration !== hardwareAcceleration || bootSettings.corpCaEnabled !== corpCaEnabled
         || bootSettings.corpCaCommonName !== corpCaCommonName || bootSettings.corpCaDebugLog !== corpCaDebugLog
@@ -362,7 +362,6 @@ export function StartupTab() {
               <Button
                 type="button"
                 variant="outline"
-                size="sm"
                 onClick={startCapture}
                 disabled={!loaded}
                 data-testid="startup-accelerator-record"
@@ -373,7 +372,6 @@ export function StartupTab() {
               <Button
                 type="button"
                 variant="ghost"
-                size="sm"
                 onClick={handleClearAccelerator}
                 disabled={!loaded || toggleWindow === null}
                 data-testid="startup-accelerator-clear"
@@ -382,9 +380,9 @@ export function StartupTab() {
               </Button>
             </div>
           </div>
-          {captureError !== null ? <p role="alert" className="text-micro text-warning">{captureError}</p> : null}
+          {captureError !== null ? <p role="alert" className="text-micro ave-mark-warning">{captureError}</p> : null}
           {enabled && toggleWindow === null ? (
-            <p className="text-micro text-warning">
+            <p className="text-micro ave-mark-warning">
               {t("startupTab.shortcutEnabledNoAccelerator")}
             </p>
           ) : null}

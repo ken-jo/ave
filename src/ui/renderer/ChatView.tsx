@@ -4,7 +4,7 @@ import { useFocusOnce } from "./hooks/use-focus-once.js";
 import { indexTurnSummaries } from "./utils/index-turn-summaries.js";
 import { useScheduleRunRecords } from "./hooks/use-schedule-run-records.js";
 import { chatSurface } from "./components/chat-surface.js";
-import { resolveConversationTitle } from "../../shared/conversation-title.js";
+import { isIdStandInTitle, resolveConversationTitle } from "../../shared/conversation-title.js";
 import type { RewindMode } from "../../shared/code-rewind.js";
 import type { SessionKind } from "../../shared/session-lookup.js";
 import { RewindDialog } from "./dialogs/RewindDialog.js";
@@ -418,16 +418,18 @@ export function ChatView({ transcriptView, api, onOpenRoutine, sessionChangePend
   const approvalTrigger = useMemo(() => sessionApproval
     ? approvalTriggerMessage(approvalEntries, sessionApproval.createdAt) : undefined,
     [sessionApproval, approvalEntries]);
-  const approvalConversationLabel = useMemo(() => {
+  const approvalConversationTitle = useMemo(() => {
     if (approvalHead === null) return "";
-    return approvalTrigger ?? resolveConversationTitle({
+    return resolveConversationTitle({
       sessionId: currentSessionId ?? "",
       title: currentSessionTitle,
       messages: currentSessionTitle ? undefined : entries.flatMap((entry) => entry.kind === "assistant"
         || entry.kind === "user" && entry.injectHint !== "sub-agent" && !entry.resumesInterruptedTurn
         ? [{ role: entry.kind, content: entry.text }] : []),
     }, t);
-  }, [approvalHead, approvalTrigger, currentSessionId, currentSessionTitle, entries, t]);
+  }, [approvalHead, currentSessionId, currentSessionTitle, entries, t]);
+  // On the card the message that caused the request says more than the title of the conversation it stands in; the details name the conversation.
+  const approvalConversationLabel = approvalTrigger ?? approvalConversationTitle;
 
   const dockedPanelWidth = revealedPanelOverlay
     ? Math.min(panelLayout.max, Math.max(panelLayout.min, sidePanelWidth)) : columns.panelWidth;
@@ -1107,9 +1109,8 @@ export function ChatView({ transcriptView, api, onOpenRoutine, sessionChangePend
       {(laterMessages ? canPage && laterMessages.latest : showJumpToBottom) && (
         <Button
           type="button"
-          size="sm"
-          variant="secondary"
-          className="absolute bottom-4 right-5 z-20 h-8 rounded-full px-3 text-micro shadow-(--depth-plane)"
+          variant="outline"
+          className="absolute bottom-4 right-5 z-20    shadow-(--depth-plane)"
           onClick={() => {
             if (laterMessages && historyProtection?.current?.()) return;
             laterMessages?.latest?.();
@@ -1147,7 +1148,7 @@ export function ChatView({ transcriptView, api, onOpenRoutine, sessionChangePend
           {memoryFix && visibleEntries.length === 0 ? <MemoryFixCard memory={memoryFix} onDismiss={onDismissMemoryFix} /> : null}
           <ComposerContextNotice percent={contextOverflowPct} autoCompactEnabled={autoCompactEnabled} />
           {typeof tpmPct === "number" && typeof tpmLimit === "number" && tpmPct >= 0.80 && (
-            <div className={`${chatSurface({ edge: "quiet", elevation: "flat" })} mb-2 flex min-w-0 flex-wrap items-center gap-2 px-3 py-2 text-micro text-warning`} role="status" aria-live="polite">
+            <div className={`${chatSurface({ edge: "quiet", elevation: "flat" })} mb-2 flex min-w-0 flex-wrap items-center gap-2 px-3 py-2 text-micro ave-mark-warning`} role="status" aria-live="polite">
               <span className="font-medium">{t("chatView.tpmUsagePercent", { pct: Math.round(tpmPct * 100), used: formatTokensExact(usedTokens), limit: formatTokensExact(tpmLimit) })}</span>
               <span>{t(tpmPct >= 0.95 ? "chatView.tpmOverflowWarning" : "chatView.tpmNearingWarning")}</span>
             </div>
@@ -1258,6 +1259,7 @@ export function ChatView({ transcriptView, api, onOpenRoutine, sessionChangePend
       <ApprovalDock
         queue={pendingApprovals}
         conversationLabel={approvalConversationLabel}
+        {...(isIdStandInTitle(currentSessionId ?? "", approvalConversationTitle) ? {} : { conversationTitle: approvalConversationTitle })}
         proposedChoice={
           approvalHead !== null && approvals.proposal?.requestId === approvalHead.id
             ? approvals.proposal.choice

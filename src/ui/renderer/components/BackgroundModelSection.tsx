@@ -90,9 +90,9 @@ function BackgroundModel({ api, job, models: { snapshot, failed }, onSaved, onOp
         onOpenProvider={onOpenProviders}
         onChange={(picked) => { void change(picked ?? null); }}
       />
-      {isGone && <p role="alert" data-testid={`${id}-unavailable`} className="text-micro text-destructive">{t(`${texts}.selectedUnavailable`)}</p>}
-      {failed && <p role="alert" className="text-micro text-destructive">{t("permissionJudge.readFailed")}</p>}
-      {saveFailed && <p role="alert" className="text-micro text-destructive">{t(`${texts}.saveFailed`)}</p>}
+      {isGone && <p role="alert" data-testid={`${id}-unavailable`} className="text-micro ave-mark-destructive">{t(`${texts}.selectedUnavailable`)}</p>}
+      {failed && <p role="alert" className="text-micro ave-mark-destructive">{t("permissionJudge.readFailed")}</p>}
+      {saveFailed && <p role="alert" className="text-micro ave-mark-destructive">{t(`${texts}.saveFailed`)}</p>}
     </SetupRow>
   );
 }

@@ -115,7 +115,7 @@ export function tabIcon(kind: WorkspaceTabKind): LucideIcon {
 /** A target's status word. Running is activity, drawn in the neutral working tone and never warning (docs/DESIGN.md,
  * "Agent status slot"); only an error takes a status colour. */
 export function statusTone(status: ChatPreviewTarget["status"] | WorkspaceFileItem["status"]): string {
-  if (status === "error") return "text-destructive";
+  if (status === "error") return "ave-mark-destructive";
   return "text-muted-foreground";
 }
 
@@ -200,7 +200,7 @@ function OpenInDefaultAppButton({ path }: { path: string }) {
         <ExternalLink className="h-3.5 w-3.5" />
         <span>{t("chatPreviewRail.openFile")}</span>
       </Button>
-      {errorKey ? <p role="alert" className="w-full basis-full text-micro text-destructive" data-testid="preview-image-open-error">{t(errorKey)}</p> : null}
+      {errorKey ? <p role="alert" className="w-full basis-full text-micro ave-mark-destructive" data-testid="preview-image-open-error">{t(errorKey)}</p> : null}
     </>
   );
 }
@@ -360,7 +360,7 @@ export function PreviewBody({
 
   return (
     <div className="space-y-3">
-      {loadError ? <div className="text-micro text-destructive">{loadError}</div> : null}
+      {loadError ? <div className="text-micro ave-mark-destructive">{loadError}</div> : null}
       {target.kind === "tool-result" && target.isStub && loadedStub == null && !loadError ? (
         <div className="text-micro text-muted-foreground">{t("chatPreviewRail.loadingFullResult")}</div>
       ) : null}
@@ -485,9 +485,9 @@ export function UrlDocumentViewer({
             <TooltipTrigger asChild>
               <Button
                 type="button"
-                size="icon"
+                size="icon-sm"
                 variant="ghost"
-                className="h-7 w-7 shrink-0"
+                className="shrink-0"
                 disabled={externalUrl === null}
                 onClick={() => {
                   if (externalUrl !== null) void api.openExternalUrl(externalUrl);

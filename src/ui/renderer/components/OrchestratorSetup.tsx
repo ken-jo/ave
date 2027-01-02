@@ -34,9 +34,9 @@ export function OrchestratorSetup({ settings, onOpenProvider, onBack, onDone }: 
       </div>
       {orchestrator ? (
         <OrchestratorModels api={api} settings={settings} orchestrator={orchestrator} compact turningOn onOpenProviders={onOpenProvider} />
-      ) : failed ? <p role="alert" className="text-body-sm text-destructive">{t("settingsEditor.defaultsFailed")}</p> : <Loader />}
+      ) : failed ? <p role="alert" className="text-body-sm ave-mark-destructive">{t("settingsEditor.defaultsFailed")}</p> : <Loader />}
       <p role="status" className="text-body-sm">{isOn ? t("agentSetup.isOn") : ""}</p>
-      {refusal === null ? null : <p role="alert" className="text-body-sm text-destructive">{refusal}</p>}
+      {refusal === null ? null : <p role="alert" className="text-body-sm ave-mark-destructive">{refusal}</p>}
       <div className="flex flex-wrap items-center gap-2">
         {isOn ? <Button size="sm" onClick={onDone}>{t("agentSetup.done")}</Button> : (
           <>

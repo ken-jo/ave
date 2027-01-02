@@ -1465,7 +1465,10 @@ describe("Sidebar rail", () => {
     const onSelect = vi.fn();
     const home = renderSidebar({ onSelect, projectSelection: { kind: "root", root: OTHER_APP.projectRoot }, selectedProject: OTHER_APP });
     const row = home.getByTestId("sidebar-project-home");
-    expect(row.textContent).toContain("other-app 홈");
+    // The row says "홈" once; the project is named by the header above it and by the row's accessible name.
+    expect(row.textContent).toContain("홈");
+    expect(row.textContent).not.toContain("other-app");
+    expect(row.getAttribute("aria-label")).toBe("other-app 홈");
     expect(row.getAttribute("aria-current")).toBeNull();
     fireEvent.click(row);
     expect(onSelect).toHaveBeenCalledWith("project-home");
@@ -2433,7 +2436,7 @@ it("shows the owning conversation's queue count and names its paused state", asy
     expect(queryByTestId("sidebar-queue-count-queued-paused-icon")).toBeNull();
     expect(queryByTestId("sidebar-queue-count-empty")).toBeNull();
     rerenderSidebar({ queueCounts: new Map([["queued", { count: 2, paused: true }]]) });
-    expect(badge).toHaveClass("border-warning");
+    expect(badge).toHaveClass("border-warning-fill");
     // Paused differs by more than the border colour: it carries the pause mark, and keeps its accessible name.
     const pausedIcon = getByTestId("sidebar-queue-count-queued-paused-icon");
     expect(pausedIcon).toHaveClass("lucide-pause", "fill-current");
@@ -2879,15 +2882,16 @@ describe("Sidebar project tree (cases 05, 18, 19, 20)", () => {
     }
   });
 
-  it("keeps the work board and memory under the list, outside its scroller", () => {
+  it("names the work board and memory once, on the rail, not again under the list", () => {
     const onSelect = vi.fn();
-    const { getByTestId, restore } = renderSidebar({ ...inProject(DEFAULT_PROJECT), onSelect });
+    const { getByTestId, queryByTestId, restore } = renderSidebar({ ...inProject(DEFAULT_PROJECT), onSelect });
     try {
-      const footer = getByTestId("sidebar-card-footer");
-      expect(footer.closest("[data-radix-scroll-area-viewport]")).toBeNull();
+      expect(queryByTestId("sidebar-card-footer")).toBeNull();
+      expect(queryByTestId("sidebar-card-work-board")).toBeNull();
+      expect(queryByTestId("sidebar-card-memory")).toBeNull();
       expect(getByTestId("sidebar-tree").closest("[data-radix-scroll-area-viewport]")).not.toBeNull();
-      fireEvent.click(getByTestId("sidebar-card-work-board"));
-      fireEvent.click(getByTestId("sidebar-card-memory"));
+      fireEvent.click(getByTestId("toolbar-work-board"));
+      fireEvent.click(getByTestId("sidebar-memory"));
       expect(onSelect.mock.calls).toEqual([["work-board"], ["memory"]]);
     } finally {
       restore();

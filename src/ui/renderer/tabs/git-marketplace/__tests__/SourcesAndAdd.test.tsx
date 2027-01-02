@@ -970,7 +970,8 @@ describe("folder sources (§18.4.8)", () => {
     const shown = screen.getByTestId(`git-marketplace:source:team:badge:${badge}`);
     expect(shown).toHaveTextContent(label);
     expect(shown.getAttribute("title")).toContain(advice);
-    expect(shown).toHaveClass("text-warning");
+    // The caution is the badge's edge; its words are ink.
+    expect(shown).toHaveClass("border-warning-fill", "text-foreground");
     // The row's own actions stay: only the badge says what is wrong.
     expect(screen.getByTestId("git-marketplace:source:team:remove")).toBeInTheDocument();
   });

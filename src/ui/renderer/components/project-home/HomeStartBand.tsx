@@ -79,7 +79,7 @@ export function HomeStartBand({ chips, inDefaultProject, now, onStart, onContinu
           className="min-w-0 flex-[1_1_12rem]"
           data-testid="home-start-input"
         />
-        <Button type="submit" size="sm" disabled={!draft.trim() || starting} data-testid="home-start-submit">
+        <Button type="submit" disabled={!draft.trim() || starting} data-testid="home-start-submit">
           <MessageSquareText className="h-4 w-4" aria-hidden="true" />
           {t("projectHome.startSubmit")}
         </Button>

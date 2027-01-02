@@ -58,7 +58,7 @@ export function RemoveProjectDialog({ prompt, projectName, onConfirm, onCancel }
         {/* The dialog opens only when something is lost, and 되돌리기 brings back none of it. */}
         {prompt ? <p className="text-micro text-muted-foreground" data-testid="remove-project-undo-limit">{t("sidebar.removeProjectUndoLimit")}</p> : null}
         <DialogFooter>
-          <Button ref={cancelButton} variant="secondary" onClick={onCancel} data-testid="remove-project-cancel">
+          <Button ref={cancelButton} variant="outline" onClick={onCancel} data-testid="remove-project-cancel">
             {t("sidebar.removeProjectCancel")}
           </Button>
           <Button variant="destructive" onClick={onConfirm} data-testid="remove-project-confirm">
