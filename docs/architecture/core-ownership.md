@@ -356,6 +356,17 @@ late replies. Pairing, HTTP and model execution still run in the host.
 
 ### Policy decisions
 
+A host selecting session control uses the same Rust policy on Windows,
+macOS and Linux. The handshake must also advertise `sessionPolicy`. Without
+it, a policy request fails before transmission. The host checks its
+profile and generation again after the response. The older Windows method
+continues to use the same evaluator for clients that still send it.
+
+The private channel check compares the five projections of each request
+with the host decision pipeline. It checks reconnected and stale epochs
+separately. The Unix probe also revokes the host lock during a pending
+request. These checks do not grant filesystem access to the Unix core.
+
 For initial and post-review decisions including unattended calls, the service receives
 bounded decision facts and returns a verdict code. The host holds the
 original request, validates mutable inputs again after the reply and issues

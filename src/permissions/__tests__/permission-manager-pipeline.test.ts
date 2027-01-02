@@ -25,6 +25,8 @@ import { configureHostResources } from "../../main/host-resources.js";
 import { withLocalityDecision } from "../../shared/local-path-io.js";
 import { turnExtensionPolicyContext, withholdSessionAuthorityFor } from "../../shared/turn-extension-policy.js";
 import * as windowsPathFacts from "../../shared/windows-path-facts.js";
+import { SessionCore } from "../../main/session-core.js";
+import * as sessionRuntime from "../../main/session-runtime.js";
 import * as queryService from "../../main/windows-paths/query-core.js";
 import { admitWindowsLookupPaths } from "../admitted-obligation.js";
 import { ProjectRuleScopes } from "../rules/rule-scopes.js";
@@ -271,12 +273,19 @@ describe("permission manager pipeline integration", () => {
       }
     });
 
-  it("binds synchronous rechecks and grant projections to the exact issued action", async () => {
+  it.each(["host", "windows"] as const)("binds %s rechecks and grant projections to the exact issued action", async (lock) => {
     manager.setMode("auto");
-    const owner = new queryService.WindowsQueryCore("unused", "");
+    const select = () => {
+      if (lock === "windows") {
+        const owner = new queryService.WindowsQueryCore("unused", "");
+        return { owner, selected: vi.spyOn(queryService, "windowsQueryCore").mockReturnValue(owner) };
+      }
+      const owner = new SessionCore("unused", () => { throw new Error("Unexpected launch"); }, 1000);
+      return { owner, selected: vi.spyOn(sessionRuntime, "sessionCore").mockReturnValue(owner) };
+    };
+    const { owner, selected } = select();
     const epoch = vi.spyOn(owner, "profileEpoch", "get").mockReturnValue(1);
     const alive = vi.spyOn(owner, "ownsProfile", "get").mockReturnValue(true);
-    const selected = vi.spyOn(queryService, "windowsQueryCore").mockReturnValue(owner);
     onTestFinished(() => { selected.mockRestore(); });
     const decide = vi.spyOn(owner, "decidePolicy").mockResolvedValue("review-required,remembered-approval,manual-rerun,network-approval,review-required");
     const context = { sessionId: "test-session" };

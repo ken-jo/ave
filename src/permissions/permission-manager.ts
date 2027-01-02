@@ -4,7 +4,8 @@ import { isOwnNetworkHostname } from "../shared/typed-own-address.js";
 import { beganUnseen, nobodyToAsk, startedOnCommandLine, type TurnStart } from "../shared/turn-start.js";
 import { hostFolderHoldsNoRepository, hostPathIsAbsent } from "./new-repository.js";
 import { recordPolicyExplanation } from "./decision-pipeline.js";
-import { windowsQueryCore, type WindowsQueryCore } from "../main/windows-paths/query-core.js";
+import { sessionCore } from "../main/session-runtime.js";
+import type { SessionCore } from "../main/session-core.js";
 import type { WindowsNativeInvocation } from "./windows-native-invocation.js";
 import { isStageReportFailureTool } from "../shared/workflow-template-types.js";
 import { logPermissionEvent, permissionLogId } from "../lib/permission-log.js";
@@ -377,11 +378,11 @@ type PreparedPermission = {
 };
 // The adapter survives a restart. Its prior decisions do not.
 function currentNativePolicy({ owner, epoch }: Pick<NativePolicy, "owner" | "epoch">): boolean {
-  return owner === windowsQueryCore() && owner.ownsProfile && owner.profileEpoch === epoch;
+  return owner === sessionCore() && owner.ownsProfile && owner.profileEpoch === epoch;
 }
 
 type NativePolicy = {
-  owner: WindowsQueryCore;
+  owner: SessionCore;
   epoch: number;
   facts: string;
   code: string;
@@ -2115,7 +2116,7 @@ export class PermissionManager {
     return withLocalityDecision(() => {
       const stage = this.evaluatePermission(toolName, source, category, overlayTriggerOrigin, context);
       const { pipelineRequest: request, hostTerminalContext, reportDenial, onIssue } = stage;
-      const owner = windowsQueryCore();
+      const owner = sessionCore();
       if (owner && initial && !("recheck" in initial)) {
         const issued = { request, hostTerminalContext, policyEpoch: this.requestPolicyEpoch(request),
           chatRuntimeGeneration: this.chatRuntimeReviewerGeneration };
@@ -2180,7 +2181,7 @@ export class PermissionManager {
 
   private pipelineResult(evidence: PermissionDecisionRequest, context?: HostTerminalPermissionContext, reportDenial = true): PermissionCheckResult {
     const { request, hostTerminalContext } = this.preparePipeline(evidence, context);
-    if (windowsQueryCore()) return this.refusedPolicy(request, hostTerminalContext, reportDenial);
+    if (sessionCore()) return this.refusedPolicy(request, hostTerminalContext, reportDenial);
     return this.issueDecision(request, hostTerminalContext, decidePermission(request), reportDenial);
   }
 
@@ -2369,7 +2370,7 @@ export class PermissionManager {
     } };
     const reviewer = { route: result.reviewer.route, ...(review.requestId === undefined ? {} : { requestId: review.requestId }), verdict: review.verdict, outcome: review.outcome,
       ...(review.approvalBasis ? { approvalBasis: review.approvalBasis } : {}) };
-    const owner = windowsQueryCore();
+    const owner = sessionCore();
     if (issued.native && !currentNativePolicy(issued.native)) return this.refusedPolicy(evidence, issued.hostTerminalContext);
     if (owner) {
       if (!options || !issued.pendingReview) throw new JudgeContractError("The selected owner requires an asynchronous pending review");
@@ -2380,7 +2381,7 @@ export class PermissionManager {
     return resolved;
   }
 
-  private async resolveOwnedPolicy(owner: WindowsQueryCore, issued: Omit<IssuedPipelineRequest, "policyContextEpoch">,
+  private async resolveOwnedPolicy(owner: SessionCore, issued: Omit<IssuedPipelineRequest, "policyContextEpoch">,
       evidence: PermissionDecisionRequest, reviewer: PermissionCheckResult["reviewer"], signal?: AbortSignal, stage?: PreparedPermission): Promise<PermissionCheckResult> {
     const refuse = (denial: { code: string; reason: string }) => {
       const request = Object.freeze({ ...evidence, admissionDenial: Object.freeze(denial) });
@@ -2399,7 +2400,7 @@ export class PermissionManager {
       const facts = policyEvidence(prepared, true);
       const reply = await owner.decidePolicy(facts);
       if (reply === "invalid-evidence") {
-        return refuse({ code: "policy-unavailable", reason: "The Windows core rejected the permission request format. Check that Ave and its core are from the same build. Nothing ran." });
+        return refuse({ code: "policy-unavailable", reason: "The session core rejected the permission request format. Check that Ave and its core are from the same build. Nothing ran." });
       }
       const codes = reply.split(",");
       if (codes.length !== 5) throw new Error("Missing core policy projections");
@@ -2431,7 +2432,7 @@ export class PermissionManager {
       if (!currentNativePolicy(native) || issued.policyEpoch !== this.requestPolicyEpoch(request)) return undefined;
       return policyDecision(request, native.effect);
     }
-    if (windowsQueryCore()) return undefined;
+    if (sessionCore()) return undefined;
     const { floor: _floor, floorSessionEligible: _eligible, ...unfloored } = request;
     return decidePermission({ ...unfloored, mode: request.mode === "auto" ? "strict" : request.mode });
   }
@@ -2444,7 +2445,7 @@ export class PermissionManager {
       ...(stale ? { admissionDenial: { code: "policy-changed", reason: "Permission policy changed during approval lookup." } } : {}),
       rules: { ...issued.request.rules, remembered: rememberedReason },
     };
-    if (!windowsQueryCore() && !issued.native) return this.pipelineResult(evidence, issued.hostTerminalContext);
+    if (!sessionCore() && !issued.native) return this.pipelineResult(evidence, issued.hostTerminalContext);
     const { request, hostTerminalContext } = this.preparePipeline(evidence, issued.hostTerminalContext);
     const receipt = issued.native;
     if (!receipt || stale || !currentNativePolicy(receipt) ||
@@ -3394,7 +3395,7 @@ export class PermissionManager {
     let verifiedSurfaceReview = false;
     if (logicalSurface) {
       const prepared = this.preparePipeline(issued.request, issued.hostTerminalContext);
-      const current = windowsQueryCore()
+      const current = sessionCore()
         ? this.revalidateNative(permission, prepared.request, prepared.hostTerminalContext)
         : this.pipelineResult(issued.request, issued.hostTerminalContext);
       const currentRequest = this.pipelineRequests.get(current)!.request;

@@ -275,7 +275,6 @@ async function checkWindowsSharing(recovery = false) {
     await assert.rejects(first.core.windowsTurn(1, sessionId, ticket));
     await assert.rejects(first.core.windowsTurn(1, sessionId, 0));
     await first.core.windowsTurn(1, sessionId, next);
-    const { checkWindowsPolicies } = await import("./lib/windows-policy-check.js");
     // Exercise both snapshot encodings on the real pipe. A prepared upload
     // cannot grant authority to another profile, or leave an empty file on cancel.
     const sessions = join(first.home, "sessions");
@@ -315,7 +314,13 @@ async function checkWindowsSharing(recovery = false) {
       }
     }
 
-    const policies = await checkWindowsPolicies(first.core, first.home);
+    const { checkSessionPolicies } = await import("./lib/session-policy-check.js");
+    const { policies, probe } = await checkSessionPolicies(first.home, async evidence => {
+      const decision = await first.core.sessionPolicy(1, evidence);
+      assert.equal(decision, await first.core.windowsPolicy(1, evidence));
+      return decision;
+    });
+    assert.equal(first.core.epoch, 1);
     const elected = await pids();
     const relays = [first.children[0].pid, survivor.children[0].pid];
     assert.equal(elected.length, 3);
@@ -420,8 +425,11 @@ async function checkWindowsSharing(recovery = false) {
     await assert.rejects(intruder.core.windowsProfile(1, "reserve"), { code: "core-internal" });
     await prepare(intruder, document("unowned"), "refused");
     await intruder.core.shutdown();
+    await assert.rejects(first.core.sessionPolicy(2, probe), { code: "channel-closed" });
     await first.core.windowsProfile(2, "resume");
     await first.core.windowsProfile(2, "confirm");
+    await assert.rejects(first.core.sessionPolicy(1, probe), { code: "channel-closed" });
+    assert.equal(await first.core.sessionPolicy(2, probe), await survivor.core.sessionPolicy(1, probe));
     // A new relay cannot inherit an unfinished turn. The surviving relay
     // still owns its ticket on the same service.
     await assert.rejects(first.core.windowsRemoteTurn(1, "finish", binding, interrupted), { code: "channel-closed" });
@@ -467,13 +475,13 @@ async function checkHostLockedSession() {
     await copyFile(executable, image);
     await chmod(image, 0o500);
     configureHostResources({ resourcePath: join(scratch, "resources"), isPackaged: false });
-    await exerciseSessionControl(image, sha256);
+    return await exerciseSessionControl(image, sha256, scratch);
   } finally {
     await rm(scratch, { recursive: true, force: true });
   }
 }
 
-async function exerciseSessionControl(image: string, sha256: string) {
+async function exerciseSessionControl(image: string, sha256: string, workspaceRoot: string) {
   const children: ChildProcess[] = [];
   const service = new SessionCore(image, (file, args, options) => {
     const child = launchPosixCore(file, sha256, args, options);
@@ -483,8 +491,14 @@ async function exerciseSessionControl(image: string, sha256: string) {
   const sessionId = "00000000-0000-0000-0000-000000000001";
   const digest = "9".repeat(64);
   let held = true;
+  let policies: number;
   try {
     await service.attachHostLock(() => held);
+    const { checkSessionPolicies } = await import("./lib/session-policy-check.js");
+    const checked = await checkSessionPolicies(workspaceRoot, evidence => service.decidePolicy(evidence));
+    policies = checked.policies;
+    const initialDecision = await service.decidePolicy(checked.probe);
+    assert.equal(service.profileEpoch, 1);
     const initial = service.profileSignal;
     const oldFinish = await service.beginTurn(sessionId);
     await assert.rejects(service.beginTurn(sessionId));
@@ -498,13 +512,18 @@ async function exerciseSessionControl(image: string, sha256: string) {
     assert(await service.profileRestored());
     const next = service.profileSignal;
     assert.equal(service.profileEpoch, 2);
+    assert.equal(await service.decidePolicy(checked.probe), initialDecision);
     await assert.rejects(service.remoteTurn("finish", digest, ticket, initial));
     assert.equal(await service.localApi("check", digest, next), false);
     const finish = await service.beginTurn(sessionId);
     await oldFinish();
     await assert.rejects(service.beginTurn(sessionId));
     await finish();
+    // The host may lose its reader while a valid decision is on the wire.
+    const pending = service.decidePolicy(checked.probe);
     held = false;
+    await assert.rejects(pending, /Session owner changed/u);
+    await assert.rejects(service.decidePolicy(checked.probe), /Session owner unavailable/u);
     await assert.rejects(service.beginTurn(sessionId));
     await assert.rejects(service.localApi("open", digest, next));
   } finally {
@@ -512,6 +531,7 @@ async function exerciseSessionControl(image: string, sha256: string) {
   }
   assert.equal(children.length, 2);
   assert(children.every(child => child.exitCode !== null || child.signalCode !== null));
+  return policies;
 }
 
 async function main() {
@@ -525,13 +545,14 @@ async function main() {
     console.log(JSON.stringify({ protocol: CORE_PROTOCOL_VERSION, sharing: await checkWindowsSharing() }));
     return;
   }
+  let policies: number | undefined;
   if (process.platform === "win32") await checkIndependentClose();
-  else await checkHostLockedSession();
+  else policies = await checkHostLockedSession();
   await run("wrong-key");
   await run("replacement-refused");
   await run("crash");
   for (let n = 0; n < 10; n++) await run("shutdown");
-  console.log(JSON.stringify({ protocol: CORE_PROTOCOL_VERSION, startup: summary(startup), ping: summary(roundTrips), shutdown: summary(shutdown) }));
+  console.log(JSON.stringify({ protocol: CORE_PROTOCOL_VERSION, policies, startup: summary(startup), ping: summary(roundTrips), shutdown: summary(shutdown) }));
 }
 
 void main().catch(error => {

@@ -208,6 +208,10 @@ export class CoreProcess {
     return this.#control(epoch, session => session.sessionRemoteTurn(operation, binding, ticket, this.deadlineMs));
   }
 
+  sessionPolicy(epoch: number, evidence: string): Promise<string> {
+    return this.#control(epoch, session => session.sessionPolicy(evidence, this.deadlineMs));
+  }
+
   async #control<T>(epoch: number, call: (session: CoreSession) => Promise<T>): Promise<T> {
     const active = this.#active;
     if (!this.sessionControl || this.#state !== "ready" || epoch !== this.#epoch || !active ||

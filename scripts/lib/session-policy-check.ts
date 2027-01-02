@@ -1,16 +1,11 @@
 import { strict as assert } from "node:assert";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
-import { configureHostResources } from "../../src/main/host-resources.js";
-import type { CoreProcess } from "../../src/main/core-process.js";
 import {
   decidePermission, policyDecision, policyEvidence, type PermissionDecisionRequest as Request,
 } from "../../src/permissions/decision-pipeline.js";
 
-/** Compare actual wire decisions while the Windows service owns the profile. */
-export async function checkWindowsPolicies(core: CoreProcess, workspaceRoot: string): Promise<number> {
-  configureHostResources({ resourcePath: fileURLToPath(new URL("../../resources", import.meta.url)), isPackaged: false });
-  const epoch = core.epoch;
+/** Compare the same wire decisions against the host pipeline on every platform. */
+export async function checkSessionPolicies(workspaceRoot: string, decide: (evidence: string) => Promise<string>) {
   let checked = 0;
   const read = { name: "read_file", source: "builtin", kind: "read" } as const;
   const write = { name: "write_file", source: "builtin", kind: "file-write" } as const;
@@ -29,7 +24,7 @@ export async function checkWindowsPolicies(core: CoreProcess, workspaceRoot: str
   async function compare(request: Request) {
     const facts = policyEvidence(request, true);
     if (request.unattended) assert.equal(JSON.parse(facts).insideEnvelope, true);
-    const codes = (await core.windowsPolicy(epoch, facts)).split(",");
+    const codes = (await decide(facts)).split(",");
     assert.equal(codes.length, 5);
     const { floor: _floor, floorSessionEligible: _eligible, ...ordinary } = request;
     const projections: Request[] = [
@@ -102,9 +97,8 @@ export async function checkWindowsPolicies(core: CoreProcess, workspaceRoot: str
   const probe: Request = { mode: "auto", headless: false, tool: read };
   const facts = policyEvidence(probe, true);
   for (const invalid of [facts.replace('"deny":false,', ""), facts.replace("{", '{"unknown":true,')]) {
-    assert.equal(await core.windowsPolicy(epoch, invalid), "invalid-evidence");
+    assert.equal(await decide(invalid), "invalid-evidence");
   }
   await compare(probe);
-  assert.equal(core.epoch, epoch);
-  return checked * 5;
+  return { policies: checked * 5, probe: facts };
 }
