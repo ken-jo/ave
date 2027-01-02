@@ -5,7 +5,7 @@ import { join, resolve } from "node:path";
 import { macKeychainArgs, readMacAppSignatureInfo } from "./lib/macos-keychain-args.mjs";
 import { readProductionLogsSince } from "./lib/packaged-smoke-readiness.mjs";
 import { requireOfficialFeedConfig, requireUpdaterOffer, startFeedTunnel, updaterObservation } from "./lib/published-updater-observation.mjs";
-import { verifyRehearsalAppVersion } from "./lib/release-rehearsal-smoke.mjs";
+import { verifyRehearsalAppVersion, writeReleaseSettings } from "./lib/release-rehearsal-smoke.mjs";
 import { runPackagedAppOnce } from "./smoke-packaged-app.mjs";
 import { prepareElectronLaunchEnv } from "./lib/electron-launch-options.mjs";
 import { appendFailure, failureDetails } from "./published-release-summary.mjs";
@@ -26,10 +26,7 @@ function run(command, args, options = {}) {
 
 async function observeUnix(target, file, version, directory, env, cleanups, state) {
   const userData = join(directory, "user-data");
-  await mkdir(userData);
-  await writeFile(join(userData, "ave-settings.json"), JSON.stringify({
-    updates: { autoCheckEnabled: true }, telemetry: { enabled: false },
-  }));
+  writeReleaseSettings(userData, env.AVE_HOME, { updates: { autoCheckEnabled: true }, telemetry: { enabled: false } });
   env.AVE_USER_DATA_DIR = userData;
   let executable = file;
   let macSignatureInfo = "";

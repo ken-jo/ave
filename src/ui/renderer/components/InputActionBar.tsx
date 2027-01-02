@@ -105,6 +105,7 @@ function attachButtonLabel(
       provider: subscriptionProvider ?? "subscription",
     });
   }
+  if (typeof reason === "object") return t("homePrivacy.settingsNotReadTitle");
   if (reason === "provider-withheld") return t("chatView.providerWithheldTitle");
   if (reason === "model") return t("composerPlaceholder.modelMissing");
   if (reason === "key") return t("inputActionBar.attachDisabledNoApiKey");

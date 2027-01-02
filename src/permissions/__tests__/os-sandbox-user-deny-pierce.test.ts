@@ -98,22 +98,22 @@ describe("a user's read deny in the container launch", () => {
     });
 
     it("keeps the holder notice available when ranking refuses a pierce", async () => {
-      const hooks = join(scratch, ".config", "ave", "hooks");
-      const hook = join(hooks, "fixture-hook");
-      mkdirSync(hooks, { recursive: true });
-      writeFileSync(hook, "");
-      // The default denies cover the hook only while its home is the policy's home; the profile names the hook directory.
-      const defaultHookDenies = () => getDefaultSensitiveReadDenyPaths().filter((path) => path === `${hooks}\\`);
-      expect(defaultHookDenies()).toHaveLength(0);
+      const closed = join(scratch, ".config", "gh");
+      const file = join(closed, "fixture");
+      mkdirSync(closed, { recursive: true });
+      writeFileSync(file, "");
+      // The default denies cover the file only while its home is the policy's home.
+      const defaultDenies = () => getDefaultSensitiveReadDenyPaths().filter((path) => path === `${closed}\\`);
+      expect(defaultDenies()).toHaveLength(0);
       const anchors = vi.spyOn(policyHome, "policyHomeAnchors").mockReturnValue([scratch]);
       vi.stubEnv("USERPROFILE", scratch);
       try {
-        expect(defaultHookDenies()).toHaveLength(1);
-        await initializeWith([corp(), hook]);
+        expect(defaultDenies()).toHaveLength(1);
+        await initializeWith([corp(), file]);
         setProcessPlatform("win32");
         expect(() => rankMxcFilesystem(admitMxcExtensionFilesystem({
-          allowRead: [certs(), corp(), hook], allowWrite: [], floorPierces: [certs(), hook],
-        }).model)).toThrow(`Your read deny ${hook} covers ${hook}`);
+          allowRead: [certs(), corp(), file], allowWrite: [], floorPierces: [certs(), file],
+        }).model)).toThrow(`Your read deny ${file} covers ${file}`);
 
         expect(grantsFor().readonly).toEqual([certs()]);
         expect(userDenyInsidePierceNotices([certs()])).toEqual([

@@ -502,6 +502,15 @@ describe("ensureAveHomePrivate", () => {
       .toEqual({ enforcement: "posix-mode", home: dir });
 
   });
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)("opens its folders again when the person closed them", () => {
+    const dir = home();
+    ensureAveHomePrivate(dir);
+    writeFileSync(join(dir, "config", "ave-settings.json"), "{}");
+    for (const name of ["config", "runtime"]) chmodSync(join(dir, name), 0);
+    expect(ensureAveHomePrivate(dir)).toEqual({ enforcement: "posix-mode", home: dir });
+    for (const name of ["config", "runtime"]) expect(statSync(join(dir, name)).mode & 0o777).toBe(0o700);
+    expect(readFileSync(join(dir, "config", "ave-settings.json"), "utf8")).toBe("{}");
+  });
   it.skipIf(process.platform === "win32")("creates the POSIX home with owner-only mode", () => {
     const dir = home();
     ensureAveHomePrivate(dir, { platform: "darwin", readDacls: () => [] });

@@ -7,7 +7,7 @@ import { describe, expect, it, vi } from "vitest";
 import * as storeModule from "../store.js";
 import * as ledgerModule from "../ledger.js";
 import { EMPTY_MARKETPLACE_POLICY } from "../../sources/policy.js";
-import { SettingsService, settingsFilePath, type AppSettings } from "../../../data/settings-store.js";
+import { SettingsService, type AppSettings } from "../../../data/settings-store.js";
 import { unavailableSecretEncryption } from "../../../__tests__/support/host-runtime.js";
 import { marketplaceProviderPresetSecretKey } from "../../../shared/marketplace-package-assets.js";
 import { deferred } from "../../../__tests__/support/deferred.js";
@@ -22,6 +22,7 @@ import { McpManager } from "../../../mcp/mcp-manager.js";
 import { ToolRegistry } from "../../../tools/registry.js";
 import { InstalledContentService } from "../service.js";
 import { revocationRegistry } from "../../../plugins/revocation/revocation-registry.js";
+import { seedableSettingsFile } from "../../../__tests__/support/settings-file.js";
 
 const { ContentStore, stageLocalAgentPlugin } = storeModule;
 const { ContentLedger } = ledgerModule;
@@ -397,7 +398,7 @@ describe("installed content mutation admission", () => {
       settingsSelections: () => settingsService.getSavedMarketplaceContentSelection(),
     });
     const active = await open(settings);
-    const settingsPath = settingsFilePath(fixture.root);
+    const settingsPath = seedableSettingsFile();
     const original = readFileSync(settingsPath);
     const refused = new Error("Fixture refused before settings write");
     // A cut-off install never reaches the step that takes its row back.
@@ -454,7 +455,7 @@ describe("installed content mutation admission", () => {
       await bootFixture();
       const packageRoot = join(fixture.root, "packages");
       const ledgerPath = join(packageRoot, "ledger.json");
-      const settingsPath = settingsFilePath(fixture.root);
+      const settingsPath = seedableSettingsFile();
       const options = { userDataPath: fixture.root, encryption: unavailableSecretEncryption, secretPolicy: "development" } as const;
       const bootSettings = () => new SettingsService({ ...options, sealLegacyMarketplace: true });
       const initial = new SettingsService(options);

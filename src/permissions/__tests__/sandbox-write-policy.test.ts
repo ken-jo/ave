@@ -26,8 +26,8 @@ import { userApprovalFilePath } from "../user-approval-store.js";
 import { permissionsFilePath } from "../permissions-store.js";
 import { getAdminPolicyPath, userPolicyPath } from "../policy-store.js";
 import { projectRulesDirectory } from "../rules/project-rule-files.js";
-import { settingsFilePath } from "../../data/settings-store.js";
 import type { FilesystemPathEntry } from "../sandbox-config-types.js";
+import { secretsFilePath, settingsFilePath } from "../../data/settings-file-path.js";
 
 vi.mock("node:fs", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs")>();
@@ -937,7 +937,7 @@ describe("mandatory sandbox control-file writes", () => {
     const userData = join(root, "desktop-data");
     const denies = buildMandatorySandboxWritePolicy([root], userData).denyWrite;
     for (const path of [
-      settingsFilePath(userData), permissionSettingsPath(), permissionsFilePath(),
+      settingsFilePath(), secretsFilePath(userData), permissionSettingsPath(), permissionsFilePath(),
       userPolicyPath(), getAdminPolicyPath(), egressGrantFilePath(), userApprovalFilePath(), dirname(projectRulesDirectory(join(root, "ave"))),
     ]) expectLiteralDenyCovers(denies, path);
   });

@@ -133,7 +133,7 @@ async function measureProbes(executable, scratch) {
 async function measureControl(executable, scratch) {
   const userDataDir = join(scratch, "user-data");
   mkdirSync(userDataDir, { recursive: true });
-  seedRehearsalSettings(userDataDir);
+  seedRehearsalSettings(userDataDir, join(scratch, ".ave"));
   const env = prepareElectronLaunchEnv({
     ...packagedEscapeGateEnvironment(),
     ...(process.env.AVE_RELEASE_REHEARSAL === "1" ? { AVE_TELEMETRY: "off", AVE_MARKETPLACE_UPDATE_CHECK: "false" } : {}),

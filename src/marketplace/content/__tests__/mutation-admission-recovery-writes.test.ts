@@ -7,12 +7,12 @@ import * as filesystem from "node:fs";
 import { existsSync, promises as fs, readFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import * as homeTrust from "../../../shared/ave-home-trust.js";
-import { basename, join } from "node:path";
+import { dirname, basename, join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import * as storeModule from "../store.js";
 import * as ledgerModule from "../ledger.js";
 import { EMPTY_MARKETPLACE_POLICY } from "../../sources/policy.js";
-import { SettingsService, settingsFilePath } from "../../../data/settings-store.js";
+import { SettingsService } from "../../../data/settings-store.js";
 import * as settingsNormalization from "../../../data/settings-normalization.js";
 import { unavailableSecretEncryption } from "../../../__tests__/support/host-runtime.js";
 import { marketplaceProviderPresetSecretKey } from "../../../shared/marketplace-package-assets.js";
@@ -20,6 +20,7 @@ import { deferred } from "../../../__tests__/support/deferred.js";
 import * as homeAuthority from "../../../shared/ave-home-authority.js";
 import * as windowsPathFacts from "../../../shared/windows-path-facts.js";
 import * as featureNamespace from "../../../main/storage/feature-namespace.js";
+import { seedableSettingsFile } from "../../../__tests__/support/settings-file.js";
 
 const { ContentLedger } = ledgerModule;
 
@@ -32,7 +33,7 @@ describe("installed content mutation admission", () => {
     const packages = join(fixture.root, "packages");
     const ledgerPath = join(packages, "ledger.json");
     const recordPath = join(packages, "recovery-identities.json");
-    const path = settingsFilePath(fixture.root);
+    const path = seedableSettingsFile();
     const provider = stagedProvider();
     const name = provider.plan.name;
     const key = `provider:${name}`;
@@ -182,7 +183,7 @@ describe("installed content mutation admission", () => {
     const packages = join(fixture.root, "packages");
     const ledgerPath = join(packages, "ledger.json");
     const recordPath = join(packages, "recovery-identities.json");
-    const path = settingsFilePath(fixture.root);
+    const path = seedableSettingsFile();
     const id = randomUUID();
     const key = "provider:retained-router";
     const unrelated = "messaging-connection:unrelated";
@@ -223,7 +224,7 @@ describe("installed content mutation admission", () => {
     const packages = join(fixture.root, "packages");
     const ledgerPath = join(packages, "ledger.json");
     const recordPath = join(packages, "recovery-identities.json");
-    const path = settingsFilePath(fixture.root);
+    const path = seedableSettingsFile();
     const provider = stagedProvider();
     const key = `provider:${provider.plan.name}`;
     const raw = source === "M" ? undefined : source === "U" ? "{bad JSON" : JSON.stringify({
@@ -309,7 +310,7 @@ describe("installed content mutation admission", () => {
       const packages = join(fixture.root, "packages");
       const ledgerPath = join(packages, "ledger.json");
       const recordPath = join(packages, "recovery-identities.json");
-      const path = settingsFilePath(fixture.root);
+      const path = seedableSettingsFile();
       const name = stagedProvider().plan.name;
       const key = `provider:${name}`;
       const disjoint = "messaging-connection:unrelated";
@@ -470,7 +471,7 @@ describe("installed content mutation admission", () => {
     async (source) => {
       await bootFixture();
       const packages = join(fixture.root, "packages");
-      const path = settingsFilePath(fixture.root);
+      const path = seedableSettingsFile();
       const original = Buffer.from("corrupt settings evidence");
       const options = { userDataPath: fixture.root, encryption: unavailableSecretEncryption };
       if (source === "corrupt") await fs.writeFile(path, original);
@@ -505,8 +506,8 @@ describe("installed content mutation admission", () => {
         expect(persisted.marketplaceContentRecoveryRequired).toEqual({ "provider:fixture-router": null });
         expect(persisted.features.onboardingCompleted).toBe(true);
       }
-      const backups = (await readdir(fixture.root)).filter((name) => name.endsWith(".bak"));
-      expect(backups.map((name) => readFileSync(join(fixture.root, name)))).toEqual(source === "corrupt" ? [original] : []);
+      const backups = (await readdir(dirname(seedableSettingsFile()))).filter((name) => name.endsWith(".bak"));
+      expect(backups.map((name) => readFileSync(join(dirname(seedableSettingsFile()), name)))).toEqual(source === "corrupt" ? [original] : []);
       const restarted = await reopenRecovery(options, packages);
       expect(restarted.view.marketplaceRecoveryPackages).toEqual(["provider:fixture-router"]);
     },

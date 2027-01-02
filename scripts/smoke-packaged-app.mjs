@@ -554,7 +554,7 @@ async function launchSmoke(executable, timeoutMs, ownsProcessGroup) {
   // A published app can predate the "main interface drawn" record.
   const requireInterface = process.env.AVE_PUBLISHED_BOOT_ONLY !== "1";
   try {
-    seedRehearsalSettings(userDataDir);
+    seedRehearsalSettings(userDataDir, aveHomeDir);
     await runPackagedAppOnce(executable, timeoutMs, env, "first launch", macSignatureInfo, ownsProcessGroup, requireInterface);
     assertProductionLogFile(aveHomeDir);
     if (process.env.AVE_PUBLISHED_BOOT_ONLY === "1") return;

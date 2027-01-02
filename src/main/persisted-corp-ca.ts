@@ -2,13 +2,12 @@
 import { resolveCorpCaConfig, type CorpCaConfig } from "../shared/corp-ca-config.js";
 import { readPersistedSystemSectionSync } from "./persisted-settings-sync.js";
 
-// {@link resolveCorpCaConfig} against the settings file for this profile.
+// {@link resolveCorpCaConfig} against the settings file.
 export function readPersistedCorpCaConfigSync(
-  userDataPath: string,
   env: NodeJS.ProcessEnv = process.env,
 ): CorpCaConfig {
   // An atomic settings replacement must never mix one policy's switch with another's trust anchor.
-  const system = readPersistedSystemSectionSync(userDataPath);
+  const system = readPersistedSystemSectionSync();
   return resolveCorpCaConfig(
     {
       enabled: typeof system?.corpCaEnabled === "boolean" ? system.corpCaEnabled : undefined,

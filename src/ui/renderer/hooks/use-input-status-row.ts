@@ -84,6 +84,10 @@ export function useInputStatusRow(api: AveApi, sessionId?: string | null, conver
         setVendorModel(t("modelPicker.choose"));
         return;
       }
+      if (active.kind === "none" && active.reason === "settings-not-read") {
+        setVendorModel(t("homePrivacy.settingsNotReadTitle"));
+        return;
+      }
       if (active.kind === "none" && active.reason === "provider-withheld") {
         setVendorModel(t("chatView.providerWithheldTitle"));
         return;

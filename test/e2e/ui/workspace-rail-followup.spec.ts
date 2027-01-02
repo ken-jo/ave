@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import { setWindowSize, buildE2eBaseSettings, buildIsolatedElectronEnv, launchElectron } from "./seeded-electron";
 import { TEST_IDS, chatSidePanelLauncherTestId } from "../../../src/shared/test-ids.js";
 import { makeTestT } from "./i18n.js";
+import { e2eSettingsFile } from "./settings-file.js";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 // buildE2eBaseSettings seeds the Korean UI.
@@ -36,7 +37,7 @@ test.describe("workspace rail follow-up", () => {
       "utf-8",
     );
     writeFileSync(
-      resolve(userDataDir, "ave-settings.json"),
+      e2eSettingsFile(resolve(tempHome, ".ave")),
       JSON.stringify(buildE2eBaseSettings(true), null, 2) + "\n",
       "utf-8",
     );

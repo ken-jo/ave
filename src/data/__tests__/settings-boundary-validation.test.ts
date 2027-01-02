@@ -3,6 +3,7 @@ import { useConfigurationOwner as configureTestOwner } from "../../__tests__/sup
 configureTestOwner();
 
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { seedableSettingsFile } from "../../__tests__/support/settings-file.js";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -42,7 +43,7 @@ describe("settings field validation at load and patch boundaries", () => {
   it("uses validated defaults for malformed stored values and drops unknown fields", async () => {
     const original = createSettingsService(directory);
     await original.patch({});
-    const file = join(directory, "ave-settings.json");
+    const file = seedableSettingsFile();
     const baseline = original.getAll();
     writeFileSync(file, JSON.stringify({ ...baseline,
       webSearch: { provider: false, injected: true }, privacy: { piiRedactEnabled: "false", injected: true },

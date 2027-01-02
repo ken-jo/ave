@@ -130,6 +130,8 @@ export interface SensitiveEntry {
   readonly access?: "read-only";
   // The one OS whose software keeps this store at this path; absent when a store can sit here on any OS (the macOS-named rows stay untagged too: they cost nothing to keep and ported tools may reuse them). `win32` marks a Windows location (`%APPDATA%`, `%LOCALAPPDATA%`): Windows paths are case-insensitive, so its glob matches case-insensitively on EVERY platform — a command scanned on a POSIX host (a PowerShell script, a staged copy) must not slip past by spelling `appdata\roaming` in lower case. Stores that sit at the same place under the profile on every OS (`.ssh`, `.aws`, `.kube/config`, …) are untagged rows, which the anchor-free host guard already matches under `C:/Users/<name>/`. `linux` marks a snap or Flatpak home, packaging that exists only on Linux. The host guard keeps every row on every OS (it catches staged copies); only the macOS Seatbelt floor drops a row tagged for another OS — see sensitiveEntryOnSandboxFloor.
   readonly platform?: "win32" | "linux";
+  // A row of its own folder closes this file in the OS sandboxes, so it is not named there again: an absent file would get a placeholder.
+  readonly closedByFolder?: true;
   // The row means the folder of the Ave home itself and has no host glob: `<project>/.ave/<name>` is a folder of the project, with its own answers.
   readonly homeOnly?: true;
   // Why this is secret. Kept next to the row so neither side drifts alone.
@@ -271,6 +273,8 @@ export const SENSITIVE_PATH_ENTRIES: readonly SensitiveEntry[] = Object.freeze([
   { anchor: "ave-home", segments: ["subscription-runtimes"], kind: "dir", why: "subscription credentials, executable grants, and host-owned runtime state" },
   { anchor: "ave-home", segments: ["keys"], kind: "dir", why: "signing / encryption keys" },
   { anchor: "ave-home", segments: ["config"], kind: "dir", why: "permission settings, user policy, and legacy secrets" },
+  { anchor: "ave-home", segments: ["config", "ave-settings.json"], kind: "file", rotations: true, closedByFolder: true, why: "app settings: closed to every tool in every mode" },
+  { anchor: "ave-home", segments: ["config", ".ave-settings.json"], kind: "file", rotations: true, closedByFolder: true, why: "app settings: what an interrupted save leaves" },
   { anchor: "ave-home", segments: ["ave-secrets.json"], kind: "file", rotations: true, why: "legacy consolidated secrets file, and fresh copies preserved by configuration cleanup" },
   { anchor: "ave-home", segments: ["settings.json"], kind: "file", rotations: true, why: "app settings + permission configuration, and fresh copies preserved by configuration cleanup" },
   { anchor: "ave-home", segments: ["permissions.json"], kind: "file", rotations: true, why: "permission settings and protected backup names; staged replacement deletes the previous file" },
@@ -446,7 +450,7 @@ function isAdmissionEntry(entry: SensitiveEntry): boolean {
   const [first, second, third] = entry.segments;
   // `terminal-state` is the user's own terminal screen kept for restoring a tab: no rule, remembered grant, reviewer or mode opens it to a tool.
   if (entry.anchor === "ave-home") return ["secrets", "keys", "subscription-runtimes", "ave-secrets.json", "auth-partitions.json", "host-runtime", "terminal-state", "diff-cache", "browser-downloads", "hooks"].includes(first!)
-    || (first === "plugins" && second === "auth-partitions.json");
+    || (first === "plugins" && second === "auth-partitions.json") || (first === "config" && /^\.?ave-settings\.json$/u.test(second ?? ""));
   if (entry.anchor === "root") return second === "shadow";
   if (["Library", "AppData", ".mozilla", ".thunderbird", "snap", ".var", ".password-store"].includes(first!)) return true;
   if (first === ".local" && second === "share") return third === "keyrings" || third === "kwalletd";
@@ -869,15 +873,26 @@ export function keepProjectEscapes(paths: readonly PermissionPathEvidence[], pro
 
 /** What the matchers report for the folder of the person's own hooks. */
 const HOOK_FOLDER_ROW = "ave-home:hooks";
+/** What they report for the folder that holds the app settings. A file in it keeps its own row. */
+const SETTINGS_FOLDER_ROW = "ave-home:config";
 
 /**
- * The folder of the person's hooks by its own name, also where that name is a link, and for a write the Ave home that holds it:
- * to move, delete or replace the home does the same to the hooks. The matchers know the folder by what it resolves to.
+ * The row of a folder of the Ave home that is closed as a whole. The folder of the person's hooks is closed with everything in it. The
+ * settings folder is closed itself: to read, move, delete, link or change it does the same to the settings file. Both go by their own
+ * name, also where that name is a link, and for a write the home that holds them counts too. The matchers know a folder by what it
+ * resolves to.
  */
-function touchesHookFolder(spellings: readonly string[], effect: PathEffect, canonicalize: (path: string) => string): boolean {
+function closedHomeFolder(spellings: readonly string[], effect: PathEffect, canonicalize: (path: string) => string): string | null {
   const folded = (path: string) => caseFoldForMatch(normalizePath(path).normalize("NFC")).replace(/\/+$/u, "");
-  return [pathResolve(aveHome()), canonicalize(aveHome())].map(folded).some((home) => spellings.map(folded)
-    .some((path) => path === home ? effect === "write" : `${path}/`.startsWith(`${home}/hooks/`)));
+  const homes = [pathResolve(aveHome()), canonicalize(aveHome())].map(folded);
+  const paths = spellings.map(folded);
+  if (homes.some((home) => paths.some((path) => path === home ? effect === "write" : `${path}/`.startsWith(`${home}/hooks/`)))) return HOOK_FOLDER_ROW;
+  return homes.some((home) => paths.includes(`${home}/config`)) ? SETTINGS_FOLDER_ROW : null;
+}
+
+/** To change into the settings folder touches nothing in it; what the command does there is judged by its own paths. */
+export function enterSettingsFolder(path: PermissionPathEvidence): PermissionPathEvidence {
+  return path.effect === "read" && path.admissionDenial === SETTINGS_FOLDER_ROW ? { ...path, admissionDenial: null } : path;
 }
 
 /** What a reviewed hook's own start reads in the folder of the person's hooks. Everything else, and every write, keeps its answer. */
@@ -951,7 +966,7 @@ export function createPermissionPathEvidence(
     const observation = {
       secret: secretMatcher(secretLexical) ?? (secretCanonical === secretLexical ? null : secretMatcher(secretCanonical)) ?? opaque ?? null,
       admissionDenial: matcher.admission(lexical) ?? (canonical === lexical ? null : matcher.admission(canonical))
-        ?? (inspectHostFiles && touchesHookFolder([lexical, canonical], path.effect, matchingCanonicalize) ? HOOK_FOLDER_ROW : null),
+        ?? (inspectHostFiles ? closedHomeFolder([lexical, canonical], path.effect, matchingCanonicalize) : null),
       protectedControl: path.effect === "write" ? protectedControlEntryFor(lexical, matchingCanonicalize, { inspectHostFiles }) ?? protectedControlEntryFor(canonical, matchingCanonicalize, { inspectHostFiles }) ?? opaque : undefined,
       projectEscape,
       ...(projectEscape && !unmapped && !within(posix.normalize(named)) ? { parentPathOnly: true as const } : {}),

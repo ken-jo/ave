@@ -10,9 +10,10 @@ import { unavailableSecretEncryption } from "../../__tests__/support/host-runtim
 import { directHostFetchTransport } from "../../__tests__/support/host-fetch-transport.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { deferred } from "../../__tests__/support/deferred.js";
-import { SettingsService, SettingsWriteRefusedError, settingsFilePath } from "../settings-store.js";
+import { SettingsService, SettingsWriteRefusedError } from "../settings-store.js";
 import { CredentialLeaseRegistry } from "../../plugins/secret-access/credential-lease-registry.js";
 import { evaluateHostFetch, runHostFetchHops } from "../../main/host-fetch-guard.js";
+import { seedableSettingsFile } from "../../__tests__/support/settings-file.js";
 
 let root: string;
 let service: SettingsService;
@@ -168,7 +169,7 @@ describe("settings persistence", () => {
   });
 
   it.skipIf(process.platform === "win32")("lets an existing reader finish the previous complete settings while publishing the next version", async () => {
-    const path = settingsFilePath(root);
+    const path = seedableSettingsFile();
     const before = readFileSync(path, "utf8");
     const fd = openSync(path, "r");
     try {
@@ -185,7 +186,7 @@ describe("settings persistence", () => {
 
   // When Windows replacement exhausts lock retries, both readers and disk must retain complete prior settings.
   it.runIf(process.platform === "win32")("keeps the previous complete settings for an open reader when Windows refuses the publish", async () => {
-    const path = settingsFilePath(root);
+    const path = seedableSettingsFile();
     const before = readFileSync(path, "utf8");
     const fd = openSync(path, "r");
     try {
@@ -202,7 +203,7 @@ describe("settings persistence", () => {
   });
 
   it.skipIf(process.platform === "win32")("replaces a settings symlink without overwriting its target", async () => {
-    const path = settingsFilePath(root);
+    const path = seedableSettingsFile();
     const outside = join(root, "separate-document.json");
     const original = "{\"keep\":true}\n";
     writeFileSync(outside, original);
@@ -217,7 +218,7 @@ describe("settings persistence", () => {
   });
 
   it.skipIf(process.platform === "win32")("keeps memory on the saved settings when a write fails", async () => {
-    const path = settingsFilePath(root);
+    const path = seedableSettingsFile();
     unlinkSync(path);
     mkdirSync(path);
 
@@ -249,7 +250,7 @@ describe("settings persistence", () => {
     expect(service.getPluginConfig("sample")).toEqual({});
 
     await service.setPluginConfig("sample", { mode: "slow" });
-    const saved = JSON.parse(readFileSync(settingsFilePath(root), "utf8"));
+    const saved = JSON.parse(readFileSync(seedableSettingsFile(), "utf8"));
     expect(saved.system.hardwareAcceleration).toBe(false);
     expect(saved.pluginConfigs.sample).toEqual({ mode: "slow" });
   });
@@ -265,7 +266,7 @@ describe("settings persistence", () => {
     const built = service.set("pluginConfigs", { ...service.get("pluginConfigs"), other: { mode: "slow" } });
 
     await Promise.all([first, queued, built]);
-    const saved = JSON.parse(readFileSync(settingsFilePath(root), "utf8"));
+    const saved = JSON.parse(readFileSync(seedableSettingsFile(), "utf8"));
     expect(saved.system.hardwareAcceleration).toBe(true);
     expect(saved.pluginConfigs).toMatchObject({ sample: { mode: "fast" }, other: { mode: "slow" } });
   });
@@ -285,7 +286,7 @@ describe("settings persistence", () => {
       canCommit: () => true,
     });
     expect(service.get("memoryEmbedding")).toEqual(value);
-    expect(JSON.parse(readFileSync(settingsFilePath(root), "utf8")).memoryEmbedding).toEqual(value);
+    expect(JSON.parse(readFileSync(seedableSettingsFile(), "utf8")).memoryEmbedding).toEqual(value);
     const reloaded = new SettingsService({ userDataPath: root, encryption: unavailableSecretEncryption });
     expect(reloaded.get("memoryEmbedding")).toMatchObject(value);
   });
@@ -308,7 +309,7 @@ describe("settings persistence", () => {
     await refused;
 
     expect(service.get("memoryEmbedding")).toBeUndefined();
-    expect(JSON.parse(readFileSync(settingsFilePath(root), "utf8"))).not.toHaveProperty("memoryEmbedding");
+    expect(JSON.parse(readFileSync(seedableSettingsFile(), "utf8"))).not.toHaveProperty("memoryEmbedding");
   });
 
   it.runIf(process.platform === "win32")("keeps Memory Map settings absent when an admitted write only removes fields", async () => {
@@ -317,7 +318,7 @@ describe("settings persistence", () => {
       canCommit: () => true,
     });
     expect(service.get("memoryEmbedding")).toBeUndefined();
-    expect(JSON.parse(readFileSync(settingsFilePath(root), "utf8"))).not.toHaveProperty("memoryEmbedding");
+    expect(JSON.parse(readFileSync(seedableSettingsFile(), "utf8"))).not.toHaveProperty("memoryEmbedding");
   });
 
   it.runIf(process.platform === "win32")("keeps a switch that lost its admission while its save waited out of the file, and saves the changes around it", async () => {
@@ -346,7 +347,7 @@ describe("settings persistence", () => {
     expect.soft(service.getAll().memoryEmbedding).toEqual({ source: "local", localInferenceWithoutSandbox: true });
 
     await Promise.all([first, around]);
-    const saved = JSON.parse(readFileSync(settingsFilePath(root), "utf8"));
+    const saved = JSON.parse(readFileSync(seedableSettingsFile(), "utf8"));
     expect(saved.features.sessionIndexingWithoutContainment).toBe(true);
     expect(saved.memoryEmbedding).toEqual({ source: "local", localInferenceWithoutSandbox: true });
     expect(saved.system.hardwareAcceleration).toBe(true);
@@ -377,14 +378,14 @@ describe("settings persistence", () => {
     release();
     await first;
     expect(await next).toBeInstanceOf(SettingsWriteRefusedError);
-    expect(JSON.parse(readFileSync(settingsFilePath(root), "utf8")).memoryEmbedding).toEqual({ source: "local", localInferenceWithoutSandbox: true });
+    expect(JSON.parse(readFileSync(seedableSettingsFile(), "utf8")).memoryEmbedding).toEqual({ source: "local", localInferenceWithoutSandbox: true });
   });
 
   it.runIf(process.platform === "win32")("saves a switch whose admission still holds in the step that writes it", async () => {
     await service.patch({ features: { sessionIndexingWithoutContainment: false } }, {
       admission: { field: ["features", "sessionIndexingWithoutContainment"], canCommit: () => true },
     });
-    expect(JSON.parse(readFileSync(settingsFilePath(root), "utf8")).features.sessionIndexingWithoutContainment).toBe(false);
+    expect(JSON.parse(readFileSync(seedableSettingsFile(), "utf8")).features.sessionIndexingWithoutContainment).toBe(false);
   });
 });
 
@@ -410,7 +411,7 @@ it("notifies feature listeners after each save without waiting for asynchronous 
   });
   service.onChanged("features", () => {
     const saved = service.getSaved("features")?.automaticSkillMemory;
-    expect(JSON.parse(readFileSync(settingsFilePath(root), "utf8")).features.automaticSkillMemory).toBe(saved);
+    expect(JSON.parse(readFileSync(seedableSettingsFile(), "utf8")).features.automaticSkillMemory).toBe(saved);
     observed.push(saved);
   });
   const off = service.patch({ features: { automaticSkillMemory: false } });
