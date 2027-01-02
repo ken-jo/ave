@@ -1,5 +1,6 @@
 import { acceptedTextKeeper, hookChange, readHookText, type HookChange, type HookTextFile } from "./hook-accepted-text.js";
 import { homeAsTilde } from "../shared/home-tilde.js";
+import { addressForDisplay } from "../shared/git-marketplace.js";
 import { isEntryMissing } from "../lib/entry-state.js";
 import { bindAveHomeFilesSync } from "../shared/ave-home-authority.js";
 import { join } from "node:path";
@@ -29,7 +30,6 @@ import { collectHookMatcherDiagnostics } from "./hook-matcher-diagnostics.js";
 import { clearHookDisableCause, disabledHookOriginalName, LEGACY_HOOK_DISABLE_NOTICE, readHookDisableCause, writeHookDisableCause } from "./hook-disable-state.js";
 import type { HookSourceKind } from "./hook-source-policy.js";
 import { createHookTrustValidator } from "./hook-trust-validator.js";
-import { createHash } from "node:crypto";
 
 export interface HookTrustCommandOptions {
   /** Put the text of new and changed hooks on the listed rows. Only the settings list asks for it. */
@@ -158,11 +158,8 @@ function withConfigSummary(row: HookTrustRow, entries: HookConfigEntry[], errors
 export function hookDefinitionSummary(entry: HookConfigEntry): string {
   // The bound command holds whole paths; a path in the person's home reads from `~/`.
   if (!entry.http) return entry.command.map(homeAsTilde).join(" ");
-  try {
-    const target = new URL(entry.http.url);
-    const route = createHash("sha256").update(`${target.pathname}${target.search}`).digest("hex").slice(0, 12);
-    return `${entry.http.method} ${target.origin} (route ${route})`;
-  } catch { return "HTTP hook"; }
+  // Where it goes; the rest of the address can be a credential and is not shown, as a value or as a hash of it.
+  return `${entry.http.method} ${addressForDisplay(entry.http.url)}`;
 }
 
 function configPath(opts: HookTrustCommandOptions): string {

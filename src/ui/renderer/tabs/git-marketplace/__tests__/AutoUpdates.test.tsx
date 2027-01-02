@@ -762,6 +762,7 @@ describe("the update review's consent rows (§18.7.3)", () => {
         { field: "hook:files", checkpoint: "staged", before, after, runs: { before: ["node a.js", "node b.js"], after: ["node a.js", "node c.js"] } },
         { field: "hook:0", checkpoint: "staged", before, after, event: "pre", runs: { before: ["node server/hook.mjs"], after: ["node server/hook.mjs"] }, changedFiles: { code: ["dist/server.js", "hooks/audit.js"], nonCode: ["README.md"] } },
         { field: "mcpServer:unread", checkpoint: "staged", before, after, changedFiles: { code: ["mcp/unread.js"], nonCode: [] } },
+        { field: "mcpServer:remote", checkpoint: "staged", before, after, runs: { before: ["https://mcp.example.com/…"], after: ["https://mcp.example.com/…"], hiddenChanged: true } },
       ],
     }) });
     renderTab(fake);
@@ -783,6 +784,8 @@ describe("the update review's consent rows (§18.7.3)", () => {
     expect(row("hook:notify")).toHaveTextContent("훅 notify새로 추가되었습니다실행https://hooks.example.com/stop");
     expect(row("hook:old")).toHaveTextContent("훅 old제거되었습니다이전node hooks/old.js");
     expect(within(sheet).getByTestId("git-marketplace:consent-runs:hook:files").querySelector("code")?.textContent).toBe("node a.js\nnode c.js");
+    // The same line on screen, another address behind it: not "the command is the same".
+    expect(row("mcpServer:remote").textContent).toBe("MCP 서버 remote주소의 숨긴 부분이 바뀌었습니다실행https://mcp.example.com/…");
     // No line to show: the sentence and the changed files.
     expect(row("mcpServer:unread").textContent).toBe("MCP 서버 unread내용이 바뀌었습니다");
     // No digest anywhere in the review.

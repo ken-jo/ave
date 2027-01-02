@@ -95,7 +95,7 @@ describe("hook trust review", () => {
       { name: "lib/send.sh", before: "curl https://hooks.example.com/…\n", after: "curl https://hooks.example.com/…\n", hiddenChanged: true },
       { name: "lib/new.sh", after: "echo new\n" },
       { name: "lib/gone.sh", before: "echo gone\n" },
-      { name: "bin/tool", omitted: "not-text" },
+      { name: "bin/tool", omitted: "not-text", omittedChanged: true },
       { name: "data/big.json", omitted: "too-large" },
     ] } })]} refresh={vi.fn(async () => undefined)} review={review} />);
     const files = screen.getAllByTestId("hook-change-file");
@@ -106,7 +106,8 @@ describe("hook trust review", () => {
     expect(files[2]?.textContent).toBe(`lib/send.sh${t("permissionsTab.hookChangeHiddenAddress")}`);
     expect(files[3]?.textContent).toContain(t("permissionsTab.hookChangeFileAdded"));
     expect(files[4]?.textContent).toContain(t("permissionsTab.hookChangeFileRemoved"));
-    expect(files[5]?.textContent).toBe(`bin/tool${t("permissionsTab.hookChangeNotText")}`);
+    // A file whose text is not shown still says when it is the one that changed.
+    expect(files[5]?.textContent).toBe(`bin/tool${t("permissionsTab.hookChangeNotText")} · ${t("permissionsTab.hookChangeFileChanged")}`);
     expect(files[6]?.textContent).toBe(`data/big.json${t("permissionsTab.hookChangeTooLarge")}`);
     fireEvent.click(screen.getByTestId("hook-trust-accept"));
     await waitFor(() => expect(review).toHaveBeenCalledWith({ sourceId: "user", fileName: "pre-changed.sh", expectedSha256: "a".repeat(64), action: "accept" }));

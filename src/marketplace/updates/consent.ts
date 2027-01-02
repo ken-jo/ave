@@ -227,16 +227,16 @@ export function withChangedFiles(delta: ConsentDelta, installed: readonly Payloa
 }
 
 /** What each server and hook of an agent plugin runs, by consent field. */
-export function agentPluginRuns(components: Pick<AgentPluginComponents, "mcpServers" | "hooks">): Map<string, string[]> {
+export function agentPluginRuns(components: Pick<AgentPluginComponents, "mcpServers" | "hooks">, whole = false): Map<string, string[]> {
   const runs = new Map<string, string[]>();
-  for (const [name, server] of Object.entries(components.mcpServers)) runs.set(`mcpServer:${name}`, [serverRunLine(server)]);
-  for (const [index, hook] of components.hooks.entries()) runs.set(`hook:${index}`, [hookRunLine(hook)]);
+  for (const [name, server] of Object.entries(components.mcpServers)) runs.set(`mcpServer:${name}`, [serverRunLine(server, whole)]);
+  for (const [index, hook] of components.hooks.entries()) runs.set(`hook:${index}`, [hookRunLine(hook, whole)]);
   return runs;
 }
 
 /** The same for an extension, read from the files that declare its servers and hooks; a hook file has one line for
  * each entry. A file that is missing or cannot be read has no line, and the review then says only that it changed. */
-export function extensionRuns(manifestDocument: unknown, files: readonly PayloadFile[]): Map<string, string[]> {
+export function extensionRuns(manifestDocument: unknown, files: readonly PayloadFile[], whole = false): Map<string, string[]> {
   const runs = new Map<string, string[]>();
   const byPath = new Map(files.map((file) => [file.path, file]));
   for (const declaration of resolvePluginContributionDeclarations(flattenAgentPluginsManifest(manifestDocument))) {
@@ -251,7 +251,7 @@ export function extensionRuns(manifestDocument: unknown, files: readonly Payload
     }
     if (declaration.kind === "hook") {
       const parsed = parseHookConfig(raw, { bundled: true });
-      if (parsed.errors.length === 0 && parsed.entries.length > 0) runs.set(`hook:${declaration.localId}`, parsed.entries.map(hookRunLine));
+      if (parsed.errors.length === 0 && parsed.entries.length > 0) runs.set(`hook:${declaration.localId}`, parsed.entries.map((entry) => hookRunLine(entry, whole)));
       continue;
     }
     if (typeof raw !== "object" || raw === null) continue;
@@ -262,14 +262,14 @@ export function extensionRuns(manifestDocument: unknown, files: readonly Payload
         ? Object.fromEntries(Object.entries(config.env).filter((pair): pair is [string, string] => typeof pair[1] === "string")) : undefined;
       runs.set(`mcpServer:${declaration.localId}`, [serverRunLine({ transport: "stdio", command: config.command, args, ...(env ? { env } : {}) })]);
     } else if (config.transport === "http" && typeof config.url === "string") {
-      runs.set(`mcpServer:${declaration.localId}`, [serverRunLine({ transport: "http", url: config.url })]);
+      runs.set(`mcpServer:${declaration.localId}`, [serverRunLine({ transport: "http", url: config.url }, whole)]);
     }
   }
   return runs;
 }
 
 /** `extensionRuns` of an installed extension, from its own `plugin.json`; null when that file is missing or is not JSON. */
-export function installedExtensionRuns(files: readonly PayloadFile[]): Map<string, string[]> | null {
+export function installedExtensionRuns(files: readonly PayloadFile[], whole = false): Map<string, string[]> | null {
   const manifest = files.find(({ path }) => path === "plugin.json");
   if (!manifest) return null;
   let document: unknown;
@@ -278,7 +278,7 @@ export function installedExtensionRuns(files: readonly PayloadFile[]): Map<strin
   } catch {
     return null;
   }
-  return extensionRuns(document, files);
+  return extensionRuns(document, files, whole);
 }
 
 /** The event each hook of an agent plugin runs at, by consent field. */
@@ -291,7 +291,9 @@ export function agentPluginHookEvents(...versions: ReadonlyArray<Pick<AgentPlugi
 /** Put on each server and hook row what it ran and what it runs now, and on a hook row the event it runs at. A side
  * the consent record does not know (`unknown`, or absent) gets no line. */
 export function withRuns(delta: ConsentDelta, installed: ReadonlyMap<string, string[]> | null, next: ReadonlyMap<string, string[]> | null,
-  events?: ReadonlyMap<string, string>): ConsentDelta {
+  events?: ReadonlyMap<string, string>,
+  // The same lines with their addresses uncut, compared and never put on a row: lines that read the same may still differ there.
+  whole?: { installed: ReadonlyMap<string, string[]> | null; next: ReadonlyMap<string, string[]> | null }): ConsentDelta {
   return delta.map((entry) => {
     if (!isComponentField(entry.field)) return entry;
     const before = entry.before !== "unknown" && entry.before !== null ? installed?.get(entry.field) : undefined;
@@ -300,7 +302,9 @@ export function withRuns(delta: ConsentDelta, installed: ReadonlyMap<string, str
     if (before === undefined && after === undefined && event === undefined) return entry;
     return {
       ...entry,
-      ...(before !== undefined || after !== undefined ? { runs: { ...(before !== undefined ? { before } : {}), ...(after !== undefined ? { after } : {}) } } : {}),
+      ...(before !== undefined || after !== undefined ? { runs: { ...(before !== undefined ? { before } : {}), ...(after !== undefined ? { after } : {}),
+        ...(before !== undefined && after !== undefined && before.join("\n") === after.join("\n")
+          && whole?.installed?.get(entry.field)?.join("\n") !== whole?.next?.get(entry.field)?.join("\n") ? { hiddenChanged: true as const } : {}) } } : {}),
       ...(event !== undefined ? { event } : {}),
     };
   });

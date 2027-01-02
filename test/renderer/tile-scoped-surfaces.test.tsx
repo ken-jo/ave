@@ -800,9 +800,10 @@ describe("a turn parked on an approval, with two tiles", () => {
 
     await waitFor(() => expect(dock(second!.element)).toHaveLength(1));
     // This conversation has no title yet. Its stored label only spells the start of its id ("Session session-"), which is
-    // no name a person knows it by, so neither the card's line nor the review details name it.
-    expect(second!.element.querySelector('[data-testid="approval-conversation"]')).toBeNull();
-    expect(second!.element.querySelector('[data-testid="approval-conversation-id"]')).toBeNull();
+    // no name a person knows it by: the card calls it what its tile calls it, on its line and in the review details.
+    const label = second!.element.querySelector('[data-testid="approval-conversation"]');
+    expect(label?.textContent?.trim()).toBe(t("mainToolbar.newChat"));
+    expect(second!.element.querySelector('[data-testid="approval-conversation-id"]')?.textContent).toBe(t("mainToolbar.newChat"));
     expect(dock(second!.element)[0]?.textContent).not.toContain("session-");
   });
 

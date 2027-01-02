@@ -32,7 +32,9 @@ export interface HookChange {
   compared: boolean;
   files: Array<{ name: string; before?: string; after?: string; omitted?: HookTextFile["omitted"];
     // The shown text is the same then and now, but a hidden part of an address in it is not.
-    hiddenChanged?: true }>;
+    hiddenChanged?: true;
+    // The file's text is not shown (`omitted`), and the file is not what it was at the acceptance.
+    omittedChanged?: true }>;
 }
 
 interface KeptText { schemaVersion: 1; sha256: string; files: CheckedTextFile[] }
@@ -55,16 +57,18 @@ function textOf(name: string, path: string, left: { bytes: number }): CheckedTex
   } catch {
     return { name, omitted: "unreadable" };
   }
-  if (bytes.byteLength > KEPT_TEXT_FILE_BYTES || bytes.byteLength > left.bytes) return { name, omitted: "too-large" };
-  if (bytes.includes(0)) return { name, omitted: "not-text" };
+  // A file whose text is not shown keeps its check too, so that the row can still say that this is the file that changed.
+  const check = sha256Hex(bytes);
+  if (bytes.byteLength > KEPT_TEXT_FILE_BYTES || bytes.byteLength > left.bytes) return { name, omitted: "too-large", check };
+  if (bytes.includes(0)) return { name, omitted: "not-text", check };
   let text: string;
   try {
     text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
   } catch {
-    return { name, omitted: "not-text" };
+    return { name, omitted: "not-text", check };
   }
   left.bytes -= bytes.byteLength;
-  return { name, text: withoutAddressSecrets(text), check: sha256Hex(bytes) };
+  return { name, text: withoutAddressSecrets(text), check };
 }
 
 /** A file the hook starts, named as the person knows it: inside the hooks folder by its path there, elsewhere by its whole path. */
@@ -202,6 +206,7 @@ export function hookChange(lockfilePath: string, sourceId: string | undefined, h
         ...(omitted ? { omitted } : {}),
         ...(omitted === undefined && then?.text !== undefined && then.text === present?.text && then.check !== undefined && present.check !== undefined
           && then.check !== present.check ? { hiddenChanged: true as const } : {}),
+        ...(omitted !== undefined && then?.check !== present?.check ? { omittedChanged: true as const } : {}),
       };
     }),
   };

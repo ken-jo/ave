@@ -95,7 +95,7 @@ function DeltaRow({ entry, approve }: { entry: ConsentDeltaEntry; approve?: { ch
   const sameRun = ran !== undefined && runs !== undefined && ran.length === runs.length && ran.every((line, index) => line === runs[index]);
   // A server or hook says what it ran and what it runs now. Where both are the same line, something else it reads changed.
   const sentence = known === null ? t("gitMarketplace.consent.change", { before: consentValue(t, entry.before), after: consentValue(t, entry.after) })
-    : ran !== undefined && runs !== undefined ? t(sameRun ? "gitMarketplace.consent.runSame" : "gitMarketplace.consent.runChanged")
+    : ran !== undefined && runs !== undefined ? t(!sameRun ? "gitMarketplace.consent.runChanged" : entry.runs?.hiddenChanged ? "gitMarketplace.consent.runHiddenAddress" : "gitMarketplace.consent.runSame")
     : known;
   const body = (
     <span className="min-w-0 flex-1 space-y-0.5">

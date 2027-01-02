@@ -1784,9 +1784,11 @@ export class MarketplaceService implements RetirementEntryLookup {
       if (key.kind === "agent-plugin" && components) {
         const previous = await this.options.installers.content.installedComponents(key.name);
         componentsDelta = componentDelta(previous, components);
-        consentDelta = withRuns(consentDelta, agentPluginRuns(previous), agentPluginRuns(components), agentPluginHookEvents(previous, components));
+        consentDelta = withRuns(consentDelta, agentPluginRuns(previous), agentPluginRuns(components), agentPluginHookEvents(previous, components),
+          { installed: agentPluginRuns(previous, true), next: agentPluginRuns(components, true) });
       } else if (held.kind === "plugin" && held.staged && staged?.files) {
-        consentDelta = withRuns(consentDelta, baseline.files ? installedExtensionRuns(baseline.files) : null, extensionRuns(held.staged.manifestDocument, staged.files));
+        consentDelta = withRuns(consentDelta, baseline.files ? installedExtensionRuns(baseline.files) : null, extensionRuns(held.staged.manifestDocument, staged.files), undefined,
+          { installed: baseline.files ? installedExtensionRuns(baseline.files, true) : null, next: extensionRuns(held.staged.manifestDocument, staged.files, true) });
       }
       return {
         ...plan,

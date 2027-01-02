@@ -48,7 +48,7 @@ function safeView(before: string, after: string): FileDiffView {
 function HookChangeFile({ file, compared }: { file: HookChange["files"][number]; compared: boolean }) {
   const { t } = useTranslation();
   const view = useMemo(() => file.omitted || !compared ? null : safeView(file.before ?? "", file.after ?? ""), [file, compared]);
-  const state = file.omitted ? t(OMITTED_KEYS[file.omitted])
+  const state = file.omitted ? `${t(OMITTED_KEYS[file.omitted])}${file.omittedChanged ? ` · ${t("permissionsTab.hookChangeFileChanged")}` : ""}`
     : !compared ? null
       : file.before === undefined ? t("permissionsTab.hookChangeFileAdded")
         : file.after === undefined ? t("permissionsTab.hookChangeFileRemoved")

@@ -367,14 +367,17 @@ export type ConsentJson = null | boolean | number | string | ConsentJson[] | { [
 /** Checkpoint distinguishes catalog and staged-byte evidence; null after means removal, added means a new component. Changed paths are display-only.
  * `runs` and `event` are display-only too: what a server or hook ran in the installed version and runs in this one, one
  * command line or address to an item, read from the two versions' own declarations, and the event a hook runs at. The
- * approval binds the digest alone. */
+ * approval binds the digest alone. `whole` on the formatters below gives an address uncut, for a comparison only: it is
+ * never put on a row. */
 export interface ConsentDeltaEntry {
   field: string;
   checkpoint: "catalog" | "staged";
   before: ConsentJson | "unknown";
   after: ConsentJson;
   changedFiles?: { code: string[]; nonCode: string[] };
-  runs?: { before?: string[]; after?: string[] };
+  runs?: { before?: string[]; after?: string[];
+    /** The lines read the same, but a hidden part of an address in them is not the same. */
+    hiddenChanged?: true };
   event?: string;
 }
 
@@ -397,21 +400,24 @@ function withEnv(env: Readonly<Record<string, string>> | undefined, command: str
  */
 export function addressForDisplay(url: string): string {
   try {
-    const { origin, pathname, search } = new URL(url);
-    return pathname === "/" && search === "" ? origin : `${origin}/…`;
+    const { origin } = new URL(url);
+    // Only an address that is nothing but its origin hides nothing: a name and password before the host, a path, a
+    // query or a fragment behind it are all cut.
+    return url === origin || url === `${origin}/` ? origin : `${origin}/…`;
   } catch {
     return "…";
   }
 }
 
 /** What a bundled server runs, as the review shows it: its command line with the values it sets, or where it calls. */
-export function serverRunLine(server: { transport: "stdio"; command: string; args?: readonly string[]; env?: Readonly<Record<string, string>> } | { transport: "http"; url: string }): string {
-  return server.transport === "stdio" ? withEnv(server.env, [server.command, ...(server.args ?? [])].join(" ")) : addressForDisplay(server.url);
+export function serverRunLine(server: { transport: "stdio"; command: string; args?: readonly string[]; env?: Readonly<Record<string, string>> } | { transport: "http"; url: string },
+  whole = false): string {
+  return server.transport === "stdio" ? withEnv(server.env, [server.command, ...(server.args ?? [])].join(" ")) : whole ? server.url : addressForDisplay(server.url);
 }
 
 /** What a bundled hook runs, as the review shows it: its command line with the values it sets, or where it calls. */
-export function hookRunLine(hook: { command: readonly string[]; env?: Readonly<Record<string, string>>; handlerType?: "http"; http?: { url: string } }): string {
-  return hook.handlerType === "http" && hook.http ? addressForDisplay(hook.http.url) : withEnv(hook.env, hook.command.join(" "));
+export function hookRunLine(hook: { command: readonly string[]; env?: Readonly<Record<string, string>>; handlerType?: "http"; http?: { url: string } }, whole = false): string {
+  return hook.handlerType === "http" && hook.http ? whole ? hook.http.url : addressForDisplay(hook.http.url) : withEnv(hook.env, hook.command.join(" "));
 }
 
 export type ConsentDelta = ConsentDeltaEntry[];

@@ -305,6 +305,9 @@ describe("what a changed server or hook ran and runs: shown, never decided on", 
       "hook:1": ["https://hooks.example.com/…"],
     });
     expect(JSON.stringify([...runs])).not.toMatch(/secret|T0KEN/u);
+    // Uncut, for a comparison only.
+    expect(agentPluginRuns(components({ mcpServers: { remote: { transport: "http", url: "https://mcp.example.com/notes?key=secret", digest: D2 } }, hooks: [] }), true).get("mcpServer:remote"))
+      .toEqual(["https://mcp.example.com/notes?key=secret"]);
     expect(Object.fromEntries(agentPluginHookEvents(components(), null, undefined))).toEqual({ "hook:0": "PreToolUse" });
   });
 
@@ -341,6 +344,15 @@ describe("what a changed server or hook ran and runs: shown, never decided on", 
       undefined,
       undefined,
     ]);
+    // Lines that read the same after the cut, but call another address: the row says so, and the address itself is not on it.
+    const hidden = withRuns([{ field: "mcpServer:remote", checkpoint: "staged", before: D1, after: D2 }, { field: "hook:0", checkpoint: "staged", before: D1, after: D2 }],
+      new Map([["mcpServer:remote", ["https://mcp.example.com/…"]], ["hook:0", ["node hook.js"]]]), new Map([["mcpServer:remote", ["https://mcp.example.com/…"]], ["hook:0", ["node hook.js"]]]), undefined,
+      { installed: new Map([["mcpServer:remote", ["https://mcp.example.com/team-a"]], ["hook:0", ["node hook.js"]]]), next: new Map([["mcpServer:remote", ["https://mcp.example.com/team-b"]], ["hook:0", ["node hook.js"]]]) });
+    expect(hidden.map((entry) => entry.runs)).toEqual([
+      { before: ["https://mcp.example.com/…"], after: ["https://mcp.example.com/…"], hiddenChanged: true },
+      { before: ["node hook.js"], after: ["node hook.js"] },
+    ]);
+    expect(JSON.stringify(hidden)).not.toContain("team-");
     // The digests the approval binds are the ones the delta had.
     expect(delta.map(({ before, after }) => [before, after])).toEqual([[D1, D2], ["unknown", D2], [null, D2], [D1, null], [D1, D2], [["a"], ["a", "b"]]]);
   });
