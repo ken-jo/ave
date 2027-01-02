@@ -3479,6 +3479,34 @@ describe("phone work reviews", () => {
     }
   });
 
+  it.each([
+    ["a message that waits", { waiting: true }, "접수되었습니다.", ""],
+    ["no window to wait in", null, "아직 답변하는 중이라 이 메시지를 대기시킬 수 없습니다. 답변이 끝난 뒤 다시 보내세요.", "next"],
+    ["a full list", { refused: "queue-full" }, "대기 중인 메시지가 너무 많습니다. 나중에 다시 보내세요.", "next"],
+    ["a code without a sentence", "never-heard-of", "메시지를 보내지 못했습니다.", "next"],
+  ])("tells the phone in words about %s", async (_case, outcome, sentence, draft) => {
+    const submit = vi.fn(() => typeof outcome === "object" && outcome ? { completion: Promise.resolve({ ok: true }), ...outcome } : null);
+    const { server } = await fixture({
+      controllerCommandPort: { execute: vi.fn(), submit, ownTurn: () => undefined } as unknown as ConversationCommandPort,
+      pairedSharing: pairedSharing({ observe: true, control: true }).authorizer,
+      web: { origin: WEB_ORIGIN },
+    });
+    const { browser } = await openPhoneReviewDocument(server, "ko-KR");
+    try {
+      const at = (id: string) => browser.window.document.getElementById(id);
+      await waitForPhoneDom(browser, () => expect(at("command")?.hidden).toBe(false));
+      if (typeof outcome === "string") Object.assign(browser.window, { fetch: async () => Response.json({ ok: false, error: outcome }, { status: 409 }) });
+      const input = at("input") as HTMLTextAreaElement;
+      input.value = "next";
+      at("command")?.dispatchEvent(new browser.window.Event("submit", { cancelable: true }));
+      await waitForPhoneDom(browser, () => expect(at("command-status")?.textContent).toBe(sentence));
+      expect(input.value).toBe(draft);
+      expect(at("cancel-turn")?.hidden).toBe(true);
+    } finally {
+      browser.window.close();
+    }
+  });
+
   it("shows what waits and the isolation switch with its warning, and asks for the change once", async () => {
     let off: boolean | undefined = false;
     let waiting = { count: 2, held: true };
@@ -3843,7 +3871,7 @@ describe("phone work reviews", () => {
   const refreshedOutputHash = "5".repeat(64);
   const refreshCases = [
     [views[0], { ...views[0], binding: { ...views[0].binding, input: { runId, planHash: refreshedPlanHash } },
-      review: { ...views[0].review, plan: "A revised plan", planHash: refreshedPlanHash, revision: 1, planNumber: 2 } }, refreshedPlanHash, "plan_mismatch", "Decision refused (plan_mismatch)."],
+      review: { ...views[0].review, plan: "A revised plan", planHash: refreshedPlanHash, revision: 1, planNumber: 2 } }, refreshedPlanHash, "plan_mismatch", "The plan changed in the meantime. Check the current one."],
     [views[1], { ...views[1], binding: { ...views[1].binding, input: refreshedStageBinding },
       review: { ...views[1].review, binding: refreshedStageBinding, outputs: [] } }, refreshedStageBinding.resultHash, "result_mismatch", "The result changed."],
     [views[2], { ...views[2], binding: { ...views[2].binding, input: refreshedJoinBinding },
@@ -4081,7 +4109,7 @@ describe("phone work reviews", () => {
       refreshPhoneReviews(browser);
       await waitForPhoneDom(browser, () => expect(reviewStatus(browser, "plan")).toBeUndefined());
       result.resolve({ ok: false, error: "not_pending" });
-      await waitForPhoneDom(browser, () => expect(recentPhoneResults(browser)?.textContent ?? "").toContain("Decision refused (not_pending)."));
+      await waitForPhoneDom(browser, () => expect(recentPhoneResults(browser)?.textContent ?? "").toContain("This is no longer waiting for a decision."));
       const recent = recentPhoneResults(browser);
       expect(recent?.parentElement?.querySelector("h3")?.textContent).toBe("Recent results");
       expect(recent?.textContent).toContain("Plan approval");
@@ -4096,8 +4124,8 @@ describe("phone work reviews", () => {
   });
 
   it.each([
-    ["en", "Plan approval", "Approve", "Reject", "Revision 2", "Revision 3", "Decision refused (plan_mismatch).", "Decision submitted."],
-    ["ko", "계획 승인", "승인", "거절", "리비전 2", "리비전 3", "결정이 거부되었습니다(plan_mismatch).", "결정을 제출했습니다."],
+    ["en", "Plan approval", "Approve", "Reject", "Revision 2", "Revision 3", "The plan changed in the meantime. Check the current one.", "Decision submitted."],
+    ["ko", "계획 승인", "승인", "거절", "리비전 2", "리비전 3", "그사이 계획이 바뀌었습니다. 지금 계획을 확인하세요.", "결정을 제출했습니다."],
   ])("lists both plan decisions in submission order in %s", async (locale, kind, approve, reject, firstRevision, secondRevision, refusal, success) => {
     const title = 'Quarterly report <img src="review-title">';
     const first = { ...views[0], review: { ...views[0].review, title, revision: 2, planNumber: 3 } };

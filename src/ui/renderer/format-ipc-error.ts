@@ -105,6 +105,7 @@ export const COMMON_IPC_ERROR_MESSAGES: Readonly<Record<string, string>> = {
 
   // ── Permission manager / audit state ──
   "approval-already-resolved": "reasonCodes.approval-already-resolved",
+  "remote-controller-revoked": "reasonCodes.remote-controller-revoked",
   "no-permission-manager": "formatIpcError.noPermissionManager",
   "rerun-unavailable": "recentlyDenied.unavailable",
   "rerun-failed": "recentlyDenied.error",

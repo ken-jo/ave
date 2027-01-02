@@ -1276,8 +1276,22 @@ export function registerChatHandlers(deps: IpcDeps): ChatRegistration {
       isResetting: () => group.resetting === true,
       isBusy: () => activity.isBusy() || loop.hasActiveTurn(),
       isTurnRunning: () => activity.activeTurn() !== null || loop.hasActiveTurn(),
-      send: (claim, admission, finish, keyboardIntent) => {
+      send: (claim, admission, finish, keyboardIntent, sendFromPage) => {
         if (activity.isBusy() || loop.hasActiveTurn()) return false;
+        const trackStreamTurn: ChatSendContext["trackStreamTurn"] = factory => activity.trackTurn(async signal => {
+          try {
+            const receipt = await factory(signal);
+            finish(receipt);
+            return receipt;
+          } catch (error) {
+            finish(error);
+            throw error;
+          }
+        });
+        if (sendFromPage) {
+          void sendFromPage(claim.rows[0].text, { queueAdmission: admission, trackStreamTurn }).then(finish, finish);
+          return true;
+        }
         const source = queueAppSource(claim.rows);
         const text = formatQueueInject(claim.rows);
         const result = sendInChat(group, {
@@ -1289,16 +1303,7 @@ export function registerChatHandlers(deps: IpcDeps): ChatRegistration {
           queueAdmission: source === undefined || admission.displayText === undefined ? admission : {
             ...admission, displayText: formatAppMessageEnvelope(admission.displayText, source),
           },
-          trackStreamTurn: factory => activity.trackTurn(async signal => {
-            try {
-              const receipt = await factory(signal);
-              finish(receipt);
-              return receipt;
-            } catch (error) {
-              finish(error);
-              throw error;
-            }
-          }),
+          trackStreamTurn,
         });
         if (!result) return false;
         // Parse refusals can return before acquiring the activity lease.

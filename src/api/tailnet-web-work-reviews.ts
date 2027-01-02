@@ -172,6 +172,14 @@ export const TAILNET_WORK_REVIEW_SCRIPT = String.raw`
     return text.replace(/\{([a-zA-Z]+)\}/g, (token, name) => Object.hasOwn(args, name) ? args[name] : token);
   };
   const workText = (key, args) => message("tailnetWorkReviews." + key, args);
+  const refused = (code) => Object.assign(new Error("refused"), { code });
+  // A code is for the host; the person reads its sentence, or the general one.
+  const ENDED_ACCESS = new Set(["web-session-required", "web-session-revoked", "web-session-expired", "csrf-required", "unauthorized", "pairing-share-required", "tailnet-role-required", "controller-disabled"]);
+  const refusalText = (code, general) => {
+    if (ENDED_ACCESS.has(code)) return workText("reauthorizeRequired");
+    const key = "reasonCodes." + String(code).replaceAll("_", "-");
+    return Object.hasOwn(boot.messages, key) ? message(key) : workText(general);
+  };
   function workReviewUi() {
     const section = document.getElementById("work-reviews");
     const list = document.getElementById("work-review-list");
@@ -872,8 +880,7 @@ export const TAILNET_WORK_REVIEW_SCRIPT = String.raw`
         return message("reasonCodes.remote-controller-authority-revoked");
       }
       if (code === "idempotency-conflict") return message("reasonCodes.work-decision-replayed");
-      const key = "reasonCodes." + code.replaceAll("_", "-");
-      return Object.hasOwn(boot.messages, key) ? message(key) : workText("refused", { code });
+      return refusalText(code, "refused");
     }
     function resultText(result) {
       return result.status === "refused" ? refusal(result.code)

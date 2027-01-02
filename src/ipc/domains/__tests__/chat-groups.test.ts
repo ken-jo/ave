@@ -239,9 +239,10 @@ async function registerWithGroups(
     save: async (sessionId, goal) => { goalDisk.set(sessionId, goal); },
   });
 
-  registerChatHandlers({
+  const surfaceRuntime = createConversationSurfaceRuntime();
+  const deps = {
     conversationLoop: main,
-    conversationSurfaceRuntime: createConversationSurfaceRuntime(),
+    conversationSurfaceRuntime: surfaceRuntime,
     chatGroupLifecycle: lifecycle,
     settingsService: {
       get: vi.fn((key?: string) => (key === "llm" ? fakeLlmSettings() : {})),
@@ -251,9 +252,10 @@ async function registerWithGroups(
     sessionGoalStore,
     getMainWindow: vi.fn(() => window ?? null),
     ...(approvalGate && { approvalGate }),
-  } as unknown as Parameters<typeof registerChatHandlers>[0]);
+  } as unknown as Parameters<typeof registerChatHandlers>[0];
+  registerChatHandlers(deps);
   const invoke = (channel: string, ...args: unknown[]) => handlers.get(channel)!(nativeChatFrameEvent(), ...args);
-  return { main, groups, createGroupLoop, onLoopCleaned, invoke, memoryManager, sessionGoalStore, lifecycle };
+  return { main, groups, createGroupLoop, onLoopCleaned, invoke, memoryManager, sessionGoalStore, lifecycle, deps, surfaceRuntime };
 }
 
 function fakeRenderer(): {
@@ -400,6 +402,78 @@ describe("ave:chat:* with chat groups", () => {
     expect(await add("claimed")).toMatchObject({ ok: true, snapshot: { rows: [{ text: "typed", typed: true }, { text: "claimed" }] } });
     const { snapshot: { rows } } = await invoke(CHANNELS.chat.queueInput, { kind: "snapshot" }, id) as Extract<ConversationInputReply, { ok: true }>;
     expect(rows.map((row) => row.typed)).toEqual([true, undefined]);
+  });
+
+  describe("a message sent from the paired page while an answer runs", () => {
+    async function answering() {
+      const { createConversationCommandPort, createTailnetControllerActor } = await import("../../../main/conversation-command-port.js");
+      const { invoke, main, deps, surfaceRuntime } = await registerWithGroups();
+      main.hasProvider.mockReturnValue(true);
+      const share = { current: true };
+      const actor = createTailnetControllerActor("a".repeat(64), {
+        pairedShare: { pairingId: crypto.randomUUID(), pairingEpoch: 1, shareId: crypto.randomUUID(), shareEpoch: 1, scope: crypto.randomUUID() },
+        pairedShareGuard: { isCurrent: () => share.current, refreshCurrent: async () => share.current },
+      });
+      const port = createConversationCommandPort(deps, surfaceRuntime);
+      const turns: { input: string; options: Record<string, unknown>; end: () => void }[] = [];
+      Object.assign(main, { runTurn: (input: string, ...args: unknown[]) => new Promise((resolve) => {
+        const options = args.find((arg) => typeof arg === "object" && arg !== null && "inputOrigin" in arg) as Record<string, unknown>;
+        (args.find((arg) => typeof arg === "object" && arg !== null && "onEvent" in arg) as { onEvent?: (event: unknown) => void } | undefined)?.onEvent?.({ kind: "turn.started" });
+        turns.push({ input, options, end: () => { resolve({ text: "", toolCalls: [], route: "default", stopReason: "end_turn" }); } });
+      }) });
+      const queue = async (command: object) => await invoke(CHANNELS.chat.queueInput, command, MAIN_CHAT_GROUP_ID) as Extract<ConversationInputReply, { ok: true }>;
+      const { snapshot: { generation } } = await queue({ kind: "snapshot" });
+      void invoke(CHANNELS.chat.send, { ...KEYBOARD_GESTURE, input: "at the desk" }, MAIN_CHAT_GROUP_ID);
+      await vi.waitFor(() => expect(turns).toHaveLength(1));
+      const fromPage = (input: string, mark: string, attachments?: unknown[]) => port.submit?.(actor, {
+        kind: "message.send", payload: { input, ...(attachments && { attachments }) },
+        publicTurn: { turnId: `tailnet-turn_${mark.repeat(43)}`, abortController: new AbortController() },
+      });
+      return { queue, turns, port, actor, share, fromPage, atDesk: (text: string) => queue({ kind: "add", mode: "queue", generation, text }) };
+    }
+
+    it("waits in the desk's list and runs in its turn with the page's own authority", async () => {
+      const { queue, turns, port, actor, fromPage, atDesk } = await answering();
+      expect(fromPage("from the phone", "A")).toMatchObject({ waiting: true });
+      await atDesk("typed later");
+      fromPage("again from the phone", "B");
+      expect((await queue({ kind: "snapshot" })).snapshot.rows).toMatchObject([
+        { text: "from the phone", mode: "queue", fromPage: true }, { text: "typed later" }, { text: "again from the phone", fromPage: true },
+      ]);
+      expect(port.ownTurn?.(actor)).toBeUndefined();
+      const own = [];
+      for (let index = 0; index < 4; index += 1) {
+        await vi.waitFor(() => expect(turns).toHaveLength(index + 1));
+        own.push(port.ownTurn?.(actor)?.at(-1));
+        turns[index].end();
+      }
+      expect(own).toEqual([undefined, "A", undefined, "B"]);
+      expect(turns.map(({ input, options }) => [input, options.inputOrigin, (options.remoteControllerAuthority as RemoteControllerAuthority | undefined)?.actorId])).toEqual([
+        ["at the desk", "user-keyboard", undefined],
+        ["from the phone", "tailnet-surface", actor.actorId],
+        ["typed later", "queue-auto", undefined],
+        ["again from the phone", "tailnet-surface", actor.actorId],
+      ]);
+      await vi.waitFor(async () => expect((await queue({ kind: "snapshot" })).snapshot.rows).toEqual([]));
+    });
+
+    it("does not run once the share has ended, and holds up nothing else", async () => {
+      const { queue, turns, share, fromPage, atDesk } = await answering();
+      fromPage("from the phone", "A");
+      await atDesk("typed later");
+      share.current = false;
+      turns[0].end();
+      await vi.waitFor(() => expect(turns.map(({ input }) => input)).toEqual(["at the desk", "typed later"]));
+      expect((await queue({ kind: "snapshot" })).snapshot.rows).toMatchObject([{ text: "from the phone", delivery: { state: "paused", reason: "remote-controller-revoked" } }]);
+      turns[1].end();
+    });
+
+    it("says why a message with an image cannot wait", async () => {
+      const { queue, turns, fromPage } = await answering();
+      expect(fromPage("look", "A", [{ type: "image" }])).toMatchObject({ refused: "attachment-while-running" });
+      expect((await queue({ kind: "snapshot" })).snapshot.rows).toEqual([]);
+      turns[0].end();
+    });
   });
 
   it("names its group or is refused — there is no default tile", async () => {
