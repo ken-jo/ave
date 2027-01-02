@@ -71,13 +71,13 @@ export function LocalContentView({ api, setContributionTrust, subscribe }: {
   };
   return <div className="space-y-3">
     <div className="flex flex-wrap gap-2">
-      <Button size="sm" disabled={busy} onClick={() => void update("link")}>{t("pluginStudio.linkFolder")}</Button>
-      <Button size="sm" variant="outline" disabled={busy} onClick={() => void update("trust")}>{t("pluginStudio.trustProject")}</Button>
-      <Button size="sm" variant="outline" disabled={busy} onClick={() => void update("reload")}>{t("pluginStudio.reloadLocalContent")}</Button>
-      <Button size="sm" variant="outline" disabled={busy} onClick={() => void update("open")}>{t("pluginStudio.openAuthoringDirectory")}</Button>
+      <Button disabled={busy} onClick={() => void update("link")}>{t("pluginStudio.linkFolder")}</Button>
+      <Button variant="outline" disabled={busy} onClick={() => void update("trust")}>{t("pluginStudio.trustProject")}</Button>
+      <Button variant="outline" disabled={busy} onClick={() => void update("reload")}>{t("pluginStudio.reloadLocalContent")}</Button>
+      <Button variant="outline" disabled={busy} onClick={() => void update("open")}>{t("pluginStudio.openAuthoringDirectory")}</Button>
     </div>
     <div className="flex flex-wrap items-center gap-2">
-      <Button size="sm" variant="outline" disabled={busy} onClick={() => void update("skills")}>{t("pluginStudio.registerSkills")}</Button>
+      <Button variant="outline" disabled={busy} onClick={() => void update("skills")}>{t("pluginStudio.registerSkills")}</Button>
       <div className="flex items-center gap-1 text-body-sm">
         <Checkbox aria-labelledby={profileScopeLabel} checked={profileSkills} onCheckedChange={(value) => setProfileSkills(value === true)} />
         <span id={profileScopeLabel}>{t("pluginStudio.profileScope")}</span>

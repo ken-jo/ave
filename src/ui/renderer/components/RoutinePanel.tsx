@@ -52,18 +52,18 @@ export function describeSchedule(routine: Pick<RoutineRecord, "schedule" | "trig
 /** A stored routine the host holds back: shown as an error with its reason and a remove action. */
 export function InvalidRoutineRow({ routine, onRemove }: { routine: InvalidRoutine; onRemove: (id: string) => void }) {
   return (
-    <div className="rounded-lg border border-destructive/(--opacity-strong) bg-destructive/(--opacity-subtle) p-3 outline-none focus-visible:ring-2 focus-visible:ring-ring" data-testid="invalid-routine-row" data-routine-id={routine.id} tabIndex={-1} role="alert">
+    <div className="rounded-lg border border-destructive-fill bg-destructive-wash p-3 outline-none focus-visible:ring-2 focus-visible:ring-ring" data-testid="invalid-routine-row" data-routine-id={routine.id} tabIndex={-1} role="alert">
       <div className="flex items-start justify-between gap-2">
         <div className="min-w-0 flex-1">
           <span className="text-body-sm font-semibold leading-snug text-foreground">{routine.id.slice(0, 8)}</span>
-          <p className="mt-1 break-words text-micro text-destructive">
+          <p className="mt-1 break-words text-micro ave-mark-destructive">
             {t("routinePanel.invalidPluginId", { value: routine.value, field: routine.field })}
           </p>
         </div>
         <Button
           size="sm"
-          variant="ghost"
-          className="h-7 shrink-0 px-2 text-dense text-destructive"
+          variant="danger"
+          className="shrink-0"
           onClick={() => onRemove(routine.id)}
         >
           {t("routinePanel.deleteButton")}
@@ -297,7 +297,7 @@ export function AddRoutineModal({ api, onClose, onAdded, template, initialAt: sl
         <DialogHeader className="flex flex-row items-center justify-between space-y-0">
           <DialogTitle className="text-body">{t("routinePanel.addRoutineTitle")}</DialogTitle>
           <DialogClose asChild>
-            <Button size="sm" variant="ghost" className="-mr-2 h-7 w-7 p-0" aria-label={t("routinePanel.closeAriaLabel")}>✕</Button>
+            <Button size="icon-sm" variant="ghost" className="-mr-2" aria-label={t("routinePanel.closeAriaLabel")}>✕</Button>
           </DialogClose>
         </DialogHeader>
 
@@ -411,7 +411,7 @@ export function AddRoutineModal({ api, onClose, onAdded, template, initialAt: sl
                 aria-invalid={cronError ? "true" : undefined}
               />
               {cronError && (
-                <p className="text-body-sm text-destructive" data-testid="cron-error">{cronError}</p>
+                <p className="text-body-sm ave-mark-destructive" data-testid="cron-error">{cronError}</p>
               )}
               <div className="text-dense text-muted-foreground">
                 {t("routinePanel.cronExamplePrefix")} <code>0 9 * * 1-5</code> = {t("routinePanel.cronExample1")} &nbsp;·&nbsp;
@@ -441,7 +441,7 @@ export function AddRoutineModal({ api, onClose, onAdded, template, initialAt: sl
               {t("routinePanel.naturalLanguageHint")}
             </div>
             {naturalError && (
-              <p className="text-body-sm text-destructive">{naturalError}</p>
+              <p className="text-body-sm ave-mark-destructive">{naturalError}</p>
             )}
             <div className="flex justify-end gap-2">
               <Button size="sm" variant="outline" onClick={onClose}>{t("routinePanel.cancelButton")}</Button>
@@ -480,7 +480,6 @@ export function AddRoutineModal({ api, onClose, onAdded, template, initialAt: sl
                         type="button"
                         size="sm"
                         variant="ghost"
-                        className="h-7 px-2 text-dense"
                         onClick={() => setAllowedPluginIds([])}
                         data-testid="routine-clear-allowed-plugins"
                       >
@@ -489,7 +488,7 @@ export function AddRoutineModal({ api, onClose, onAdded, template, initialAt: sl
                     )}
                   </div>
                   {pluginScopeError ? (
-                    <p className="text-body-sm text-destructive">{pluginScopeError}</p>
+                    <p className="text-body-sm ave-mark-destructive">{pluginScopeError}</p>
                   ) : pluginCards.length === 0 ? (
                     <p className="text-dense text-muted-foreground">{t("routinePanel.noPluginsAvailable")}</p>
                   ) : (
@@ -543,7 +542,7 @@ export function AddRoutineModal({ api, onClose, onAdded, template, initialAt: sl
               <ScheduleFilesSwitch project={filesProject} checked={changesProjectFiles} onChange={setChangesProjectFiles} disabled={submitting} />
             )}
 
-            {error && <p className="text-body-sm text-destructive">{error}</p>}
+            {error && <p className="text-body-sm ave-mark-destructive">{error}</p>}
 
             <div className="flex justify-end gap-2">
               <Button size="sm" variant="outline" onClick={onClose}>{t("routinePanel.cancelButton")}</Button>

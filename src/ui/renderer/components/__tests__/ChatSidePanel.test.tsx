@@ -2027,7 +2027,7 @@ describe("ChatSidePanel", () => {
   it.each([
     { status: "running", working: true, badge: null, label: "실행 중", tone: "text-muted-foreground" },
     { status: "waiting", working: false, badge: "waiting", label: "대기 중", tone: "text-signal" },
-    { status: "error", working: false, badge: "error", label: "오류", tone: "text-destructive" },
+    { status: "error", working: false, badge: "error", label: "오류", tone: "ave-mark-destructive" },
     { status: "interrupted", working: false, badge: "exited", label: "중단됨", tone: "text-muted-foreground" },
     { status: "done", working: false, badge: null, label: "완료", tone: "text-muted-foreground" },
   ] as const)("subagent tab: a $status row draws its status slot and a $tone label", ({ status, working, badge, label, tone }) => {

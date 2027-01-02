@@ -61,7 +61,6 @@ function ConnectButton({
 }) {
   return (
     <Button
-      size="sm"
       className="gap-1.5"
       disabled={busy}
       onClick={() => void onConnect()}
@@ -220,7 +219,7 @@ export function TailnetSetupCard({ api, onCreateInvitation, onSetupClosed, onSna
         data-settings-section="remote-tailnet-observer"
         title={t("tailnetSetup.sectionTitle")}
       >
-        <p className="text-body-sm text-destructive" data-testid="tailnet-setup-error">
+        <p className="text-body-sm ave-mark-destructive" data-testid="tailnet-setup-error">
           {error === null
             ? t("tailnetObserver.errorUnavailable")
             : tailnetObserverErrorText(error, t)}
@@ -245,12 +244,12 @@ export function TailnetSetupCard({ api, onCreateInvitation, onSetupClosed, onSna
   const portBlockText = tailnetObserverPortBlockText(snapshot, t);
   const failure = error === null || (error === TAILNET_OBSERVER_PORT_BLOCKED && portBlockText !== null) ? null : (
     <>
-      <p className="text-body-sm text-destructive" data-testid="tailnet-setup-error">
+      <p className="text-body-sm ave-mark-destructive" data-testid="tailnet-setup-error">
         {tailnetObserverErrorText(error, t)}
       </p>
       {errorOutput === null ? null : (
         <pre
-          className="max-h-40 overflow-auto whitespace-pre-wrap rounded-md border border-destructive/(--opacity-medium) bg-destructive/(--opacity-subtle) px-3 py-2 text-micro text-destructive"
+          className="max-h-40 overflow-auto whitespace-pre-wrap rounded-md border border-destructive-fill bg-destructive-wash px-3 py-2 text-micro text-foreground [&>svg]:text-destructive-fill"
           data-testid="tailnet-setup-error-output"
         >
           {errorOutput}
@@ -284,7 +283,6 @@ export function TailnetSetupCard({ api, onCreateInvitation, onSetupClosed, onSna
         {snapshot.ownDeviceAdmission !== false ? (
           <Button
             key="release"
-            size="sm"
             variant="ghost"
             disabled={admissionBusy}
             onClick={() => void setOwnDeviceAdmission(false)}
@@ -294,7 +292,6 @@ export function TailnetSetupCard({ api, onCreateInvitation, onSetupClosed, onSna
           </Button>
         ) : (
           <Button
-            size="sm"
             variant="outline"
             disabled={admissionBusy}
             onClick={() => void setOwnDeviceAdmission(true)}
@@ -311,7 +308,7 @@ export function TailnetSetupCard({ api, onCreateInvitation, onSetupClosed, onSna
             : t("tailnetSetup.ownDeviceAdmissionOffDescription")}
         </p>
       ) : (
-        <p role="alert" className="text-body-sm text-destructive" data-testid="tailnet-own-device-admission-error">
+        <p role="alert" className="text-body-sm ave-mark-destructive" data-testid="tailnet-own-device-admission-error">
           {admissionWarning}
         </p>
       )}
@@ -320,7 +317,6 @@ export function TailnetSetupCard({ api, onCreateInvitation, onSetupClosed, onSna
 
   const manualToggle = (
     <Button
-      size="sm"
       variant="ghost"
       aria-expanded={showManualForm}
       onClick={() => setShowManualForm((shown) => !shown)}
@@ -346,7 +342,7 @@ export function TailnetSetupCard({ api, onCreateInvitation, onSetupClosed, onSna
     >
       {admissionTarget ? createPortal(ownDeviceAdmissionControl, admissionTarget) : null}
       {portBlockText !== null && !showManualForm ? (
-        <p className="mb-3 text-body-sm text-destructive" role="alert" data-testid="tailnet-setup-port-blocked">
+        <p className="mb-3 text-body-sm ave-mark-destructive" role="alert" data-testid="tailnet-setup-port-blocked">
           {portBlockText}
         </p>
       ) : null}
@@ -371,7 +367,6 @@ export function TailnetSetupCard({ api, onCreateInvitation, onSetupClosed, onSna
                 {derivedOrigin}
               </code>
               <Button
-                size="sm"
                 variant="outline"
                 onClick={() => copyToClipboard(derivedOrigin)}
                 data-testid="tailnet-setup-status-copy"
@@ -416,7 +411,6 @@ export function TailnetSetupCard({ api, onCreateInvitation, onSetupClosed, onSna
                 {derivedOrigin}
               </code>
               <Button
-                size="sm"
                 variant="outline"
                 onClick={() => copyToClipboard(derivedOrigin)}
                 data-testid="tailnet-setup-done-copy"
@@ -433,14 +427,13 @@ export function TailnetSetupCard({ api, onCreateInvitation, onSetupClosed, onSna
           <p className="text-body-sm text-muted-foreground">{t("tailnetSetup.doneOwnDevice")}</p>
           <div className="flex flex-wrap items-center gap-2">
             <Button
-              size="sm"
               variant="outline"
               onClick={onCreateInvitation}
               data-testid="tailnet-setup-create-invitation"
             >
               {t("tailnetSetup.createInvitation")}
             </Button>
-            <Button size="sm" onClick={closeSetup} data-testid="tailnet-setup-close">
+            <Button onClick={closeSetup} data-testid="tailnet-setup-close">
               {t("tailnetSetup.close")}
             </Button>
           </div>

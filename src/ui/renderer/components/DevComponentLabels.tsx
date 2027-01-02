@@ -181,7 +181,7 @@ export function DevComponentLabels(): React.JSX.Element | null {
       {labels.map((label) => (
         <div
           key={`${label.id}:${label.occurrence}:${label.left}:${label.top}:${label.depth}`}
-          className="absolute border border-dashed border-warning/(--opacity-medium)"
+          className="absolute border border-dashed border-warning-fill"
           style={{
             left: label.left,
             top: label.top,
@@ -190,7 +190,7 @@ export function DevComponentLabels(): React.JSX.Element | null {
           }}
         >
           <span
-            className="absolute left-0 max-w-full truncate rounded-br-sm bg-warning/(--opacity-strong) px-1 font-mono text-tiny leading-[13px] text-warning-foreground"
+            className="absolute left-0 max-w-full truncate rounded-br-sm bg-warning-wash px-1 font-mono text-tiny leading-[13px] text-foreground"
             // Nested regions share a top-left corner, so each level steps down by one badge height and the chain reads as a chain.
             style={{ top: label.depth * DEPTH_STEP }}
           >

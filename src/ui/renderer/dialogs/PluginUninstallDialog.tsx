@@ -23,7 +23,7 @@ export function PluginUninstallDialog({ target, onClose, onConfirm, working }: P
           </DialogDescription>
         </DialogHeader>
         <DialogFooter>
-          <Button variant="secondary" onClick={onClose} disabled={working}>{t("pluginUninstallDialog.cancelButton")}</Button>
+          <Button variant="outline" onClick={onClose} disabled={working}>{t("pluginUninstallDialog.cancelButton")}</Button>
           <Button
             variant="destructive"
             onClick={async () => {

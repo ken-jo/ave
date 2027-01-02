@@ -153,7 +153,7 @@ function AgentPresets({ api, settings, orchestrator, onSaved, filter }: {
         <span role="status" className="not-empty:mt-2">{note && !note.failed ? note.text : ""}</span>
         {mayUndo ? <Button type="button" size="sm" variant="outline" className="mt-2" disabled={busy} data-testid="agent-setup-undo" onClick={() => { void undo(); }}>{t("agentPresets.undo")}</Button> : null}
       </div>
-      {note?.failed ? <p role="alert" className="text-body-sm text-destructive">{note.text}</p> : null}
+      {note?.failed ? <p role="alert" className="text-body-sm ave-mark-destructive">{note.text}</p> : null}
       {review === null ? null : "preset" in review ? (
         <PlanDialog
           title={t("agentPresets.reviewPreset", { name: t(review.preset.label) })}
@@ -236,7 +236,7 @@ function PlanDialog({ title, description, rows: listed, busy, openerRef, onApply
                       {row.state === "change"
                         ? <p><span className="sr-only">{t("agentPresets.to", { from: row.from, to: row.to })}</span><span aria-hidden="true"><span className="text-muted-foreground">{row.from} →</span> {row.to}</span></p>
                         : <p className="text-micro text-muted-foreground">{reason(row)}</p>}
-                      {row.weaker ? <p className="text-micro text-warning">{t("agentPresets.weaker")}</p> : null}
+                      {row.weaker ? <p className="text-micro ave-mark-warning">{t("agentPresets.weaker")}</p> : null}
                     </div>
                     {row.state === "needed" || row.state === "by-hand"
                       ? <Button type="button" size="sm" variant="outline" className="shrink-0" aria-label={`${row.label}: ${t("agentPresets.open")}`} onClick={() => show(row)}>{t("agentPresets.open")}</Button>
@@ -249,7 +249,7 @@ function PlanDialog({ title, description, rows: listed, busy, openerRef, onApply
           {changes.length + needed.length === 0
             ? <p role="status" className="text-body-sm">{t(listed === null ? "agentPresets.waiting" : "agentPresets.nothing")}</p> : null}
         </div>
-        {refusal === null ? null : <p role="alert" className="text-body-sm text-destructive">{refusal}</p>}
+        {refusal === null ? null : <p role="alert" className="text-body-sm ave-mark-destructive">{refusal}</p>}
         <DialogFooter>
           <Button type="button" variant="outline" disabled={busy} onClick={onClose}>{t("agentSetup.cancel")}</Button>
           <Button type="button" disabled={busy || needed.length > 0 || changes.length === 0} data-testid="agent-setup-apply"

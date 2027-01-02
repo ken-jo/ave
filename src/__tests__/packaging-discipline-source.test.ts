@@ -2365,6 +2365,7 @@ describe("installer smoke and packaging discipline", () => {
       "bun run check:boot-splash",
       "node scripts/check-no-tls-bypass.mjs",
       "node scripts/check-color-tokens.mjs",
+      "node scripts/check-control-tokens.mjs",
       "node scripts/check-type-tokens.mjs",
       "node scripts/check-shape-tokens.mjs",
       "node scripts/check-motion-tokens.mjs",
@@ -2375,7 +2376,7 @@ describe("installer smoke and packaging discipline", () => {
       "bun run check:source-text-safe",
     ]);
 
-    // Of those seventeen, the seven that a later command in the same composite
+    // Of those eighteen, the seven that a later command in the same composite
     // compiles behind. ci.yml's comment states this number; this is where it
     // comes from.
     const lastCompile = commands.reduce(

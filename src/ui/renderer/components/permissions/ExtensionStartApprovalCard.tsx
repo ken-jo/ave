@@ -80,7 +80,7 @@ export function ExtensionStartApprovalCard({ request, conversationLabel, interac
         <h3 className="text-body-sm font-semibold">{t("extensionStartCard.title")}</h3>
         {rows === undefined ? (
           // A request of this kind always lists its starts; one that does not can only be refused.
-          <p className="text-micro text-destructive" role="alert">{t("extensionStartCard.invalid")}</p>
+          <p className="text-micro ave-mark-destructive" role="alert">{t("extensionStartCard.invalid")}</p>
         ) : (
           <>
             <p className="min-w-0 break-words text-micro text-muted-foreground">{t("extensionStartCard.body")}</p>

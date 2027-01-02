@@ -81,7 +81,7 @@ import { currentHostTerminalTurn } from "../../tools/host-terminal-turn.js";
 import { clearTurnDenials, clearUnansweredInTurn, UNANSWERED_REPEAT_LIMIT } from "../../tools/pipeline/turn-denials.js";
 import { t } from "../../i18n/index.js";
 import { createLogger } from "../../lib/logger.js";
-import { toolRoundLimit } from "./tool-round-limit.js";
+import { countedNames, holdCallsOverLimit, overLimitText, toolRoundLimit } from "./tool-round-limit.js";
 import { getLlmVendorSettings } from "../../shared/llm-vendor-defaults.js";
 import { apiRoundLlmSettings } from "./round-llm-settings.js";
 import { planReasoning } from "../llm/reasoning-plan.js";
@@ -1193,9 +1193,12 @@ export async function queryLoop(
         thought: carryThoughtAtStreamStart + streamedThought,
       });
       // A failed round's shown text stays above the notice that ends the turn. Not marked interrupted: nobody stopped it.
-      const keepShownText = () => {
-        const { content } = renderPartial();
-        if (content.trim() === "") return;
+      const keepShownText = (droppedCalls: readonly string[] = []) => {
+        const shown = renderPartial().content;
+        // The next request shows the model this row, so it learns here that its calls did nothing.
+        const dropped = droppedCalls.length > 0 ? t("be_conversationLoop.toolCallsDropped", { names: countedNames(droppedCalls) }) : "";
+        const content = [shown, dropped].filter((part) => part.trim() !== "").join("\n\n");
+        if (content === "") return;
         self.history.append({
           role: "assistant",
           content,
@@ -1499,7 +1502,7 @@ export async function queryLoop(
         }
         callbacks?.onError?.(stream.userMessage, "stream-error", stream.classification);
         // A declined answer stays out: later requests keep being declined while its text is in them.
-        if (stream.classification !== "refusal") keepShownText();
+        if (stream.classification !== "refusal") keepShownText(stream.droppedCalls);
         self.history.append({
           role: "assistant",
           content: stream.userMessage,
@@ -1552,7 +1555,7 @@ export async function queryLoop(
       // Keep cache reads and writes separate for their distinct prices.
       if (stream.usage) recordProviderUsage(stream.usage, true);
 
-      const { text: streamText, thought: thoughtContent, thinkingBlocks: roundThinkingBlocks, thoughtVendor, toolCalls: writtenToolCalls } = stream;
+      const { text: streamText, thought: thoughtContent, thinkingBlocks: roundThinkingBlocks, thoughtVendor, toolCalls: writtenToolCalls, callsMayBeMissing } = stream;
       // A terminal frame can accompany malformed arguments. Never execute it or leave an
       // unanswered call in the journal. Let the model correct it within the same round budget.
       const conflictingStop = scope.fileBatches && stream.stopReason === "end_turn" && writtenToolCalls.length > 0;
@@ -1640,7 +1643,7 @@ export async function queryLoop(
         continue;
       }
 
-      // Cap before persistence so every stored call receives a matching executed result.
+      // Calls over the limit are kept: each gets its own answer that it did not run.
       const callLimit = toolRoundLimit(pendingToolCalls, roundBudget);
       let pendingToolCallsCapped = pendingToolCalls;
       const wasCapped = pendingToolCalls.length > callLimit;
@@ -1648,7 +1651,7 @@ export async function queryLoop(
         log.warn(
           `conversation-loop: round ${roundIndex} emitted ${pendingToolCalls.length} tool_use blocks, capping to ${callLimit}`,
         );
-        pendingToolCallsCapped = pendingToolCalls.slice(0, callLimit);
+        pendingToolCallsCapped = holdCallsOverLimit(pendingToolCalls, callLimit);
       }
 
       // Persist registry-owned tool provenance so reloaded action panels retain plugin and MCP attribution.
@@ -1673,12 +1676,9 @@ export async function queryLoop(
         role: "assistant",
         // A committed row supersedes its partial snapshot by sharing the same ID.
         ...(roundJournal ? { meta: { messageId: roundJournal.currentRoundRowId() } } : {}),
-        content: wasCapped
-          ? `${storedText(mergedText)}\n\n[capped at ${callLimit} of ${pendingToolCalls.length} tool_use blocks]`
-          : storedText(mergedText),
+        content: storedText(mergedText),
         ...(mergedThought && { thought: mergedThought, ...(thoughtVendor ? { thoughtVendor } : {}) }),
         ...(preserveThinkingBlocks && roundThinkingBlocks.length > 0 && { thinkingBlocks: roundThinkingBlocks }),
-        // Persist only executed calls; live UI may still report the full intended count.
         ...(persistedToolCalls.length > 0 && { toolCalls: persistedToolCalls }),
       });
       continuationCarryText = "";
@@ -1817,6 +1817,13 @@ export async function queryLoop(
         });
       }
 
+      // On the first result of the round, whichever way it comes: a round may have only refused calls.
+      let missingNote = callsMayBeMissing ? `\n\n${t("be_conversationLoop.toolCallsMayBeMissing")}` : "";
+      const withMissingNote = (content: string): string => {
+        const noted = content + missingNote;
+        missingNote = "";
+        return noted;
+      };
       // Malformed argument calls receive per-call errors without reaching execution.
       // Persisted results preserve replay pairing even though intercepted errors have no live tool card.
       for (const tc of pendingToolCallsCapped) {
@@ -1824,6 +1831,10 @@ export async function queryLoop(
         const cutOff = stopReason === "max_tokens" && tc === pendingToolCalls.at(-1);
         const content = cutOff
           ? t("be_conversationLoop.toolCallCutOff")
+          : tc.invalidInput.reason === "over-limit"
+            ? overLimitText(pendingToolCallsCapped, tc, callLimit)
+          : tc.invalidInput.reason === "not-run"
+            ? t("be_conversationLoop.toolCallNotRun")
           : tc.invalidInput.reason === "unknown-tool"
             ? t("be_conversationLoop.toolCallUnknownTool", { name: tc.name })
             : t("be_conversationLoop.toolCallInvalidArguments", { excerpt: tc.invalidInput.raw });
@@ -1831,7 +1842,7 @@ export async function queryLoop(
           role: "tool_result",
           toolUseId: tc.id,
           toolName: tc.name,
-          content,
+          content: withMissingNote(content),
           isError: true,
         }));
         allToolCalls.push({ name: tc.name, input: {}, result: content });
@@ -1848,7 +1859,7 @@ export async function queryLoop(
         const content = callRefusals.get(tc.id);
         if (content === undefined) continue;
         noteFirstBrowserResult(tc.name, self.history.appendToolResult({
-          role: "tool_result", toolUseId: tc.id, toolName: tc.name, content, isError: true,
+          role: "tool_result", toolUseId: tc.id, toolName: tc.name, content: withMissingNote(content), isError: true,
         }));
         allToolCalls.push({ name: tc.name, input: tc.input, result: content });
         refusedToolCalls += 1;
@@ -2115,7 +2126,7 @@ export async function queryLoop(
           ? { ...withPointer, directoryInstructions: directoryInstructions.attached }
           : withPointer;
         const misfit = tr.is_error === true && tr.refusedBeforeRun !== true ? misfits.get(tr.tool_use_id) : undefined;
-        const content = misfit === undefined ? tr.content : `${tr.content}\n\n${misfit}`;
+        const content = withMissingNote(misfit === undefined ? tr.content : `${tr.content}\n\n${misfit}`);
         noteFirstBrowserResult(toolUse?.name, self.history.appendToolResult({
           role: "tool_result",
           toolUseId: tr.tool_use_id,

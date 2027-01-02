@@ -288,7 +288,7 @@ function MessageQueueRow({
   return (
     <li
       ref={rowRef}
-      className={`group col-span-4 grid grid-cols-subgrid items-center rounded border border-transparent px-2 py-1 ${FOCUS_RING} ${selected ? "bg-info/(--opacity-subtle) hover:border-info" : locked ? "" : "hover:border-ui-line hover:bg-accent"}`}
+      className={`group col-span-4 grid grid-cols-subgrid items-center rounded border border-transparent px-2 py-1 ${FOCUS_RING} ${selected ? "bg-info-wash hover:border-info-fill" : locked ? "" : "hover:border-ui-line hover:bg-accent"}`}
       data-testid="message-queue-row"
       data-selected={selected ? "true" : "false"}
       aria-label={label}
@@ -309,7 +309,7 @@ function MessageQueueRow({
           tabIndex={-1}
           onClick={onToggle}
           disabled={editing}
-          className={`flex size-3.5 shrink-0 items-center justify-center rounded border ${FOCUS_RING} ${selected ? "border-info bg-info text-info-foreground" : "border-ui-line hover:border-info"}`}
+          className={`flex size-3.5 shrink-0 items-center justify-center rounded border ${FOCUS_RING} ${selected ? "border-info-fill bg-info text-info-foreground" : "border-ui-line hover:border-info-fill"}`}
           aria-label={t("messageQueuePanel.selectAriaLabel", { text: label })}
           aria-pressed={selected}
         >
@@ -351,7 +351,7 @@ function MessageQueueRow({
           {item.mode && (
             <Badge
               variant="outline"
-              className={`col-start-3 justify-self-end px-1.5 py-0 text-tiny @max-[360px]:px-1 @max-[360px]:py-0.5 ${selected ? "border-info" : "border-ui-line"}`}
+              className={`col-start-3 justify-self-end px-1.5 py-0 text-tiny @max-[360px]:px-1 @max-[360px]:py-0.5 ${selected ? "border-info-fill" : "border-ui-line"}`}
               title={t(item.mode === "steer" ? "messageQueuePanel.modeSteerTitle" : "messageQueuePanel.modeQueueTitle")}
               data-testid="message-queue-row-mode"
               data-mode={item.mode}

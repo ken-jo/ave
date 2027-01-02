@@ -60,6 +60,8 @@ export const ACP_SUBSCRIPTION_IMAGE_ATTACHMENT_LIMITS: SubscriptionImageAttachme
 const MAX_PROMPT_TEXT_BYTES = 512 * 1024;
 const MAX_STREAM_CHUNK_BYTES = 256 * 1024;
 const MAX_SESSION_ID_LENGTH = 512;
+const MAX_ANNOUNCED_TOOL_LENGTH = 256;
+const MAX_STREAMED_CALLS = 256;
 const MAX_RPC_METHOD_LENGTH = 256;
 const MAX_RPC_ID_LENGTH = 512;
 const DEFAULT_REQUEST_TIMEOUT_MS = TOOL_TIMEOUT_POLICY.mcpRequestDefaultMs;
@@ -193,7 +195,15 @@ export interface AcpSubscriptionSessionInfo {
   readonly sessionId: string;
 }
 
+/** What the program says about its answers. Id and tool are its words: they may name a call, never run one. */
+export interface AcpSubscriptionAnswerNotes {
+  begin(): void;
+  /** `answerComplete`: the program said that its answer is finished, and this is its last call. */
+  announce(id: string, tool: string, answerComplete: boolean): void;
+}
+
 export interface AcpSubscriptionPromptInput {
+  readonly notes?: AcpSubscriptionAnswerNotes;
   text: string;
   // Original image bytes permitted only after ACP initialize negotiation.
   attachments?: readonly SubscriptionPromptAttachment[];
@@ -227,6 +237,10 @@ interface StartedPrompt {
   abortListener?: () => void;
   cancelTimer?: NodeJS.Timeout;
   cancelling: boolean;
+  readonly notes?: AcpSubscriptionAnswerNotes;
+  /** Grok Build: the calls of the answer by position, as it streams them, until each is announced. */
+  readonly streamedCalls: Map<number, string>;
+  answerEnded: boolean;
 }
 
 class AcpRemoteRpcError extends Error {
@@ -395,6 +409,9 @@ export class AcpSubscriptionSessionClient {
       reject: rejectCompletion,
       ...(input.abortSignal ? { abortSignal: input.abortSignal } : {}),
       cancelling: false,
+      ...(input.notes ? { notes: input.notes } : {}),
+      streamedCalls: new Map(),
+      answerEnded: false,
     };
     if (input.abortSignal) {
       const listener = () => {
@@ -734,7 +751,39 @@ export class AcpSubscriptionSessionClient {
     this.abortTransport(new AcpSubscriptionSessionError("acp-session-invalid-response"));
   }
 
+  /** Grok Build streams the calls of an answer, says that the answer is complete, announces each call and only then starts them. */
+  private noteAnswer(params: unknown): void {
+    const active = this.activePrompt;
+    if (!active || active.cancelling || !isRecord(params) || params.sessionId !== this.sessionId || !isRecord(params.update)) return;
+    const { sessionUpdate, tool_index: index, tool_call_id: id } = params.update;
+    if (sessionUpdate === "response_completed") { active.answerEnded = true; return; }
+    if (sessionUpdate !== "response_started" && sessionUpdate !== "tool_call_delta_chunk") return;
+    if (active.answerEnded || sessionUpdate === "response_started") {
+      active.streamedCalls.clear();
+      active.answerEnded = false;
+      active.notes?.begin();
+    }
+    if (sessionUpdate === "response_started") return;
+    // A call without an id or beyond the limit is never crossed off, so this answer counts as not known to be complete.
+    const known = boundedString(id, MAX_ANNOUNCED_TOOL_LENGTH);
+    const position = typeof index === "number" && active.streamedCalls.size < MAX_STREAMED_CALLS ? index : -1;
+    if (known || !active.streamedCalls.has(position)) active.streamedCalls.set(position, position < 0 ? "" : known ?? "");
+  }
+
+  private noteAnnouncedCall(update: Record<string, unknown>): void {
+    const active = this.activePrompt;
+    const id = boundedString(update.toolCallId, MAX_ANNOUNCED_TOOL_LENGTH);
+    const title = boundedString(update.title, MAX_ANNOUNCED_TOOL_LENGTH);
+    if (!id || !title || !active || active.cancelling) return;
+    // Grok Build reaches the tools of an MCP server through a tool of its own.
+    const wrapped = title === "use_tool" && isRecord(update.rawInput) ? boundedString(update.rawInput.tool_name, MAX_ANNOUNCED_TOOL_LENGTH) : null;
+    const streamed = [...active.streamedCalls].find(([, known]) => known === id);
+    if (streamed) active.streamedCalls.delete(streamed[0]);
+    active.notes?.announce(id, wrapped ?? title, streamed !== undefined && active.answerEnded && active.streamedCalls.size === 0);
+  }
+
   private handleNotification(method: string, params: unknown): void {
+    if (method === "_x.ai/session_notification") { this.noteAnswer(params); return; }
     // A notification asks for no answer, so one that Ave does not know is ignored.
     if (method !== "session/update") return;
     const root = isRecord(params) ? params : null;
@@ -744,11 +793,15 @@ export class AcpSubscriptionSessionClient {
       this.abortTransport(new AcpSubscriptionSessionError("acp-session-invalid-response"));
       return;
     }
+    if (updateType === "tool_call") {
+      if (root.sessionId === this.sessionId) this.noteAnnouncedCall(update);
+      return;
+    }
     let eventType: "text_delta" | "reasoning_delta";
     if (updateType === "agent_message_chunk") eventType = "text_delta";
     else if (updateType === "agent_thought_chunk" || updateType === "agent_reasoning_chunk") eventType = "reasoning_delta";
     // Every other update is dropped, also before the session is open. Tool updates carry untrusted content without portable provenance:
-    // only the session-scoped authenticated MCP bridge may emit a validated host tool call.
+    // only the session-scoped authenticated MCP bridge may emit a validated host tool call. The announcement above only names one.
     else return;
     if (root.sessionId !== this.sessionId) {
       this.abortTransport(new AcpSubscriptionSessionError("acp-session-invalid-response"));

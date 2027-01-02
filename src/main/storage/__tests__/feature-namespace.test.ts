@@ -432,6 +432,29 @@ describe("feature-namespace", () => {
     }
   });
 
+  it("keeps a competing change made while a JSON stage is being synced", async () => {
+    const path = join(tempDir, "record.json");
+    writeFileSync(path, '{"v":1}');
+    const original = fs.open;
+    let changed = false;
+    vi.spyOn(fs, "open").mockImplementation(async (target, ...args) => {
+      const file = await original(target, ...args);
+      if (String(target).startsWith(`${path}.`) && args[0] === "wx") {
+        const sync = file.sync.bind(file);
+        file.sync = async () => {
+          await sync();
+          writeFileSync(path, '{"v":"newer"}');
+          changed = true;
+        };
+      }
+      return file;
+    });
+    await expect(writeJsonAtomic(tempDir, "record.json", { v: 2 })).rejects.toThrow("changed before commit");
+    expect(changed).toBe(true);
+    expect(readFileSync(path, "utf8")).toBe('{"v":"newer"}');
+    expect(readdirSync(tempDir).filter(name => name.endsWith(".tmp"))).toHaveLength(0);
+  });
+
   it("writeJsonAtomic overwrites an existing file in place", async () => {
     const dir = join(tempDir, "widgets");
     await writeJsonAtomic(dir, "config.json", { v: 1 });

@@ -103,7 +103,7 @@ export function SkillMemoryContent({ api }: { api: SkillMemoryApi }) {
   </div>;
   return <div className="min-h-0 flex-1 space-y-4 overflow-auto rounded-lg border p-4">
     {(snapshot === null || decisionFailed) && <div className="flex flex-wrap items-center gap-2">
-      <p className="text-body-sm text-destructive" role="alert">{t(snapshot === null ? "skillMemory.storeUnavailable" : "skillMemory.unavailable")}</p>
+      <p className="text-body-sm ave-mark-destructive" role="alert">{t(snapshot === null ? "skillMemory.storeUnavailable" : "skillMemory.unavailable")}</p>
       {retry}
     </div>}
     {snapshot?.review === "unavailable" && <div className="flex flex-wrap items-center gap-2 rounded-md border p-3">

@@ -167,7 +167,7 @@ function NetworkApprovalCard({
           {egressTargetLabel(payload.host, payload.port)}
         </code>
         {banner !== null ? (
-          <p role="note" className="min-w-0 break-words text-micro font-medium text-warning" data-testid={`egress-approval-${payload.network}-warning`}>
+          <p role="note" className="min-w-0 break-words text-micro font-medium ave-mark-warning" data-testid={`egress-approval-${payload.network}-warning`}>
             {banner}
           </p>
         ) : payload.mayBeUnchecked ? (
@@ -203,10 +203,10 @@ function NetworkApprovalCard({
           <p className="text-micro text-muted-foreground" data-testid="approval-refused-deny-scope">{choiceOutcomeText(t, selection, "hint")}</p>
         ) : null}
         {error ? (
-          <p className="text-dense text-destructive" role="alert" data-testid="egress-approval-save-error">{error}</p>
+          <p className="text-dense ave-mark-destructive" role="alert" data-testid="egress-approval-save-error">{error}</p>
         ) : null}
         {warning ? (
-          <p className="text-dense font-medium text-warning" role="note" data-testid="egress-approval-save-warning">{warning}</p>
+          <p className="text-dense font-medium ave-mark-warning" role="note" data-testid="egress-approval-save-warning">{warning}</p>
         ) : null}
         {durableAllows.length > 0 && durableAllows.every(({ outcome }) => outcome.persisted && outcome.subject.kind === "destination") ? (
           <p className="min-w-0 break-words text-micro text-muted-foreground">{t("egressApprovalCard.revokeHint")}</p>
@@ -224,7 +224,7 @@ function InvalidEgressRequest({ request, locked, onDecide }: { request: Approval
   const disabled = decisionSlotsDisabled(model, state, { locked });
   return (
     <div className="space-y-2 p-3 text-micro" data-testid="egress-approval-card" role="alert">
-      <p className="text-destructive">{t("egressApprovalCard.invalid")}</p>
+      <p className="ave-mark-destructive">{t("egressApprovalCard.invalid")}</p>
       <ApprovalDecisionBar model={model} state={state} disabled={disabled} hideAllows
         onCommit={(choice) => { if (choice === "deny-once") onDecide("deny-once"); }} />
     </div>

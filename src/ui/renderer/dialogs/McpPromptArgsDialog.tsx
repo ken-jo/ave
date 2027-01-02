@@ -142,7 +142,7 @@ export function McpPromptArgsDialog({ prompt, onCancel, onSubmit }: McpPromptArg
           <p className="text-micro text-muted-foreground">{t("app.mcpPromptArgsUntrusted")}</p>
 
           {droppedRequired ? (
-            <p className="text-micro text-destructive" data-testid="mcp-prompt-args-unrunnable" role="alert">
+            <p className="text-micro ave-mark-destructive" data-testid="mcp-prompt-args-unrunnable" role="alert">
               {t("app.mcpPromptArgsUnrunnable")}
             </p>
           ) : null}
