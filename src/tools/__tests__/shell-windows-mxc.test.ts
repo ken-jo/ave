@@ -1207,13 +1207,13 @@ describe("builtin shell — Windows MXC containers", () => {
         const pid = MADE_UP_PID + 1 + parsers.length;
         const child = Object.assign(hangingChild(), { pid });
         const end = (code: number) => {
-          (child["stdout"] as PassThrough).end();
-          (child["stderr"] as PassThrough).end();
+          (child.stdout as PassThrough).end();
+          (child.stderr as PassThrough).end();
           Object.assign(child, { exitCode: code });
           child.emit("exit", code, null);
           child.emit("close", code, null);
         };
-        parsers.push({ pid, write: (text) => { (child["stdout"] as PassThrough).write(text); }, end,
+        parsers.push({ pid, write: (text) => { (child.stdout as PassThrough).write(text); }, end,
           stopped: vi.fn(() => { queueMicrotask(() => { end(1); }); }) });
         return child;
       });
@@ -1222,7 +1222,12 @@ describe("builtin shell — Windows MXC containers", () => {
     const launches = (parser: boolean) => mxcLaunchMock.prepare.mock.calls
       .filter(([input]) => isParserLaunch(input as { commandLine: string }) === parser).length;
     const homes = () => sandboxHomeMock.onCreate.mock.calls.length;
-    const parserStarted = (parsers: HeldParser[], count = 1) => vi.waitFor(() => { expect(parsers).toHaveLength(count); });
+    /** The parser started last, once there are `count`. */
+    const parserStarted = (parsers: HeldParser[], count = 1): Promise<HeldParser> => vi.waitFor(() => {
+      const parser = parsers[count - 1];
+      if (parser === undefined) throw new Error("Expected the parser's start");
+      return parser;
+    });
     /** The command has its home and its folder hold, and waits for the parser's end. */
     const prepared = async (count = 2) => {
       await vi.waitFor(() => { expect(holds.taken).toBe(count); });
@@ -1253,12 +1258,12 @@ describe("builtin shell — Windows MXC containers", () => {
     it("starts after the parser's clean end, and is not launched before it", async () => {
       const parsers = holdParsers();
       const executing = executePowerShell({ ...context("early-clean"), cwd });
-      await parserStarted(parsers);
-      parsers[0]!.write(ANSWER);
+      const parser = await parserStarted(parsers);
+      parser.write(ANSWER);
       await prepared();
       expect(homes()).toBe(2);
       expect(launches(false)).toBe(0);
-      parsers[0]!.end(0);
+      parser.end(0);
       expect(await executing).toMatchObject({ isError: false, metadata: { sandboxed: true } });
       expect([launches(true), launches(false), homes()]).toEqual([1, 1, 2]);
       expect(holds.given).toBe(holds.taken);
@@ -1270,11 +1275,11 @@ describe("builtin shell — Windows MXC containers", () => {
     ])("starts nothing when the parser $what after a good answer", async ({ late, code, message }) => {
       const parsers = holdParsers();
       const executing = executePowerShell({ ...context("early-unclean"), cwd });
-      await parserStarted(parsers);
-      parsers[0]!.write(ANSWER);
+      const parser = await parserStarted(parsers);
+      parser.write(ANSWER);
       await prepared();
-      parsers[0]!.write(late);
-      parsers[0]!.end(code);
+      parser.write(late);
+      parser.end(code);
       expect(await executing).toMatchObject({ isError: true, output: message });
       nothingStarted();
     });
@@ -1282,13 +1287,13 @@ describe("builtin shell — Windows MXC containers", () => {
     it("gives back what it prepared when the parser hangs after a good answer, and shows the parser's limit", async () => {
       const parsers = holdParsers();
       const executing = new PowerShellTool().execute({ command: "Write-Output hi", timeoutSeconds: 4 }, { ...context("early-hang"), cwd });
-      await parserStarted(parsers);
-      parsers[0]!.write(ANSWER);
+      const parser = await parserStarted(parsers);
+      parser.write(ANSWER);
       await prepared();
       // The parser still has its folder hold and its HOME.
       await vi.waitFor(() => { expect(holds.given).toBe(1); }, { timeout: 3_000 });
       expect(sandboxHomeMock.onCleanup).toHaveBeenCalledOnce();
-      expect(parsers[0]!.stopped).not.toHaveBeenCalled();
+      expect(parser.stopped).not.toHaveBeenCalled();
       expect(await executing).toMatchObject({ isError: true, output: "PowerShell parser timed out after 4 seconds." });
       nothingStarted();
     }, 15_000);
@@ -1296,11 +1301,11 @@ describe("builtin shell — Windows MXC containers", () => {
     it("prepares afresh when the parser ends cleanly after the wait", async () => {
       const parsers = holdParsers();
       const executing = executePowerShell({ ...context("early-late"), cwd });
-      await parserStarted(parsers);
-      parsers[0]!.write(ANSWER);
+      const parser = await parserStarted(parsers);
+      parser.write(ANSWER);
       await prepared();
       await vi.waitFor(() => { expect(holds.given).toBe(1); }, { timeout: 3_000 });
-      parsers[0]!.end(0);
+      parser.end(0);
       expect(await executing).toMatchObject({ isError: false });
       expect([launches(true), launches(false), homes()]).toEqual([1, 1, 3]);
     }, 15_000);
@@ -1309,28 +1314,28 @@ describe("builtin shell — Windows MXC containers", () => {
       const abort = new AbortController();
       const parsers = holdParsers();
       const executing = executePowerShell({ ...context("early-cancel"), cwd, abortSignal: abort.signal });
-      await parserStarted(parsers);
-      parsers[0]!.write(ANSWER);
+      const parser = await parserStarted(parsers);
+      parser.write(ANSWER);
       await prepared();
       abort.abort(new Error("stopped"));
       expect(await executing).toMatchObject({ isError: true, output: "Shell command cancelled." });
-      expect(parsers[0]!.stopped).toHaveBeenCalled();
+      expect(parser.stopped).toHaveBeenCalled();
       nothingStarted();
     });
 
     it("keeps two commands at once to their own parsers", async () => {
       const parsers = holdParsers();
       const first = executePowerShell({ ...context("early-first"), cwd });
-      await parserStarted(parsers);
+      const firstParser = await parserStarted(parsers);
       const second = executePowerShell({ ...context("early-second"), cwd });
-      await parserStarted(parsers, 2);
-      parsers[0]!.write(ANSWER);
-      parsers[1]!.write(ANSWER);
+      const secondParser = await parserStarted(parsers, 2);
+      firstParser.write(ANSWER);
+      secondParser.write(ANSWER);
       await prepared(4);
-      parsers[1]!.end(0);
+      secondParser.end(0);
       expect(await second).toMatchObject({ isError: false });
       expect(launches(false)).toBe(1);
-      parsers[0]!.end(1);
+      firstParser.end(1);
       expect(await first).toMatchObject({ isError: true, output: "PowerShell parser exited with code 1." });
       expect(launches(false)).toBe(1);
     });
@@ -1341,30 +1346,32 @@ describe("builtin shell — Windows MXC containers", () => {
     ])("prepares nothing on an answer without $what", async ({ part, rest }) => {
       const parsers = holdParsers();
       const executing = executePowerShell({ ...context("early-part"), cwd });
-      await parserStarted(parsers);
-      parsers[0]!.write(part);
+      const parser = await parserStarted(parsers);
+      parser.write(part);
       await new Promise((resolve) => { setTimeout(resolve, 100); });
       expect([homes(), holds.taken]).toEqual([1, 1]);
-      parsers[0]!.write(rest);
-      parsers[0]!.end(0);
+      parser.write(rest);
+      parser.end(0);
       await executing;
     });
 
     it("waits for the end of a parse that began before the card", async () => {
       const parsers = holdParsers();
       const ctx = { ...context("early-card"), cwd };
+      const plan = ctx.hostShellExecutionPlan;
+      if (plan === undefined) throw new Error("Expected the container plan");
       let running: RunningPowerShellParse | undefined;
       _setPreCardParseBudgetForTest(50);
       try {
-        expect(await parsePowerShellAstBeforeCard("Write-Output hi", cwd, ctx.hostShellExecutionPlan!, undefined, undefined,
+        expect(await parsePowerShellAstBeforeCard("Write-Output hi", cwd, plan, undefined, undefined,
           { timeoutSeconds: 7, keep: (kept) => { running = kept; } })).toBeUndefined();
       } finally { _setPreCardParseBudgetForTest(); }
-      await parserStarted(parsers);
-      const executing = executePowerShell({ ...ctx, runningPowerShellParse: running! });
-      parsers[0]!.write(ANSWER);
+      const parser = await parserStarted(parsers);
+      const executing = executePowerShell({ ...ctx, runningPowerShellParse: running });
+      parser.write(ANSWER);
       await new Promise((resolve) => { setTimeout(resolve, 100); });
       expect([homes(), holds.taken]).toEqual([1, 1]);
-      parsers[0]!.end(0);
+      parser.end(0);
       expect(await executing).toMatchObject({ isError: false });
       expect([launches(true), launches(false)]).toEqual([1, 1]);
     });
@@ -1381,11 +1388,11 @@ describe("builtin shell — Windows MXC containers", () => {
       const executing = runWithAgentObservationTurn(identity, () => runWithAgentObservationInvocation(
         { ...identity, commandRoute: { kind: "contained", backend: "process-container" } },
         () => executePowerShell({ ...context(identity.toolUseId), cwd }, "Get-Content $n")));
-      await parserStarted(parsers);
-      parsers[0]!.write(REFUSED);
+      const parser = await parserStarted(parsers);
+      parser.write(REFUSED);
       await new Promise((resolve) => { setTimeout(resolve, 100); });
       expect(finish).not.toHaveBeenCalled();
-      parsers[0]!.end(end);
+      parser.end(end);
       expect((await executing).isError).toBe(true);
       expect(finish).toHaveBeenCalledExactlyOnceWith({ kind: "not-run", reason });
       nothingStarted();
