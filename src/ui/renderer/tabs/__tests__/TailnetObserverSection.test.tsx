@@ -10,6 +10,9 @@ import type {
   TailnetServeResult,
   TailscaleEnvironmentView,
 } from "../../../../shared/tailnet-observer-config.js";
+import { createTailnetObserverConfigService } from "../../../../main/tailnet-observer-config-service.js";
+import { maybeStartTailnetObserverServer, resetTailnetObserverServerForTests, stopTailnetObserverServer, type TailnetObserverConfigFile } from "../../../../main/tailnet-surface-server.js";
+import { parseTailnetObserverSnapshot } from "../../../../shared/tailnet-observer-config.js";
 import type { AveApi } from "../../types.js";
 import { TailnetObserverSection, tailnetObserverErrorText } from "../TailnetObserverSection.js";
 
@@ -462,5 +465,75 @@ describe("TailnetObserverSection", () => {
       expect((await screen.findByTestId("tailnet-observer-feedback")).textContent)
         .toContain("did not complete the Serve command");
     });
+  });
+});
+
+describe("the switches on the real settings of the listener", () => {
+  afterEach(async () => {
+    await stopTailnetObserverServer();
+    resetTailnetObserverServerForTests();
+  });
+
+  /** As the setup guide leaves it. Only the listener itself and Tailscale are made up. */
+  async function guided({ startServer = async ({ port }: { port: number }) => ({ port, close: async () => undefined }), state = "ready" as TailscaleEnvironmentView["state"], enabled = true } = {}) {
+    let file: TailnetObserverConfigFile = {
+      enabled, authorization: { kind: "tailnet-identity" }, port: 47_800, controllerEnabled: true, pairedSharingEnabled: true, webEnabled: true, webOrigin: "https://" + DNS_NAME,
+    };
+    const readConfigFile = async () => file;
+    const probeEnvironment = async () => ({
+      ...READY_ENVIRONMENT, state, dnsName: state === "ready" ? DNS_NAME : null, cliPath: "tailscale", privateServePort: null,
+    });
+    await maybeStartTailnetObserverServer({
+      encryption: {} as never, conversationSurfaceRuntime: {} as never, conversationCommandPort: {} as never, tailnetControllerReceiptStore: {} as never,
+      getCurrentConversationId: () => "conversation", isConversationBusy: () => false, env: {},
+      connections: () => ({ tailnetPairedSharingRuntime: { authorizer: {}, store: {} } as never }),
+      dependencies: { readConfigFile, probeEnvironment, startServer: startServer as never },
+    });
+    const settings = createTailnetObserverConfigService({
+      env: {}, sharing: { start: async () => true, end: async () => undefined, failed: () => false },
+      readConfigFile, writeConfigFile: async (next) => { file = next; }, probeEnvironment, readOwnDeviceAdmission: async () => false,
+    });
+    const refusal = (err: unknown) => ({ ok: false as const, error: err instanceof Error ? err.message : "" });
+    const api = { tailnetObserver: {
+      snapshot: async () => ({ ok: true as const, snapshot: parseTailnetObserverSnapshot(await settings.snapshot()) }),
+      apply: (config: TailnetObserverConfigView) => settings.apply(config).then((status) => ({ ok: true as const, ...status }), refusal),
+    } } as unknown as AveApi;
+    render(<TailnetObserverSection api={api} />);
+    await screen.findByTestId("tailnet-observer-enabled");
+    return { settings, saved: () => file };
+  }
+  const isOn = (name: string) => screen.getByTestId(`tailnet-observer-${name}`).getAttribute("aria-checked");
+  const press = (name: string) => fireEvent.click(screen.getByTestId(`tailnet-observer-${name}`));
+
+  it("shows off and says why when the listener does not start", async () => {
+    await guided({ enabled: false, startServer: async () => { throw Object.assign(new Error("listen EADDRNOTAVAIL"), { code: "EADDRNOTAVAIL", syscall: "listen" }); } });
+    expect(isOn("enabled")).toBe("false");
+    press("enabled");
+    expect(isOn("enabled")).toBe("true");
+    press("apply");
+    const error = await screen.findByTestId("tailnet-observer-start-error");
+    expect(error.textContent).toBe("The device connection could not start. Try again in a moment.");
+    expect(screen.getByTestId("tailnet-observer-status").textContent).toContain("Not listening");
+    expect(isOn("enabled")).toBe("false");
+  });
+
+  it.each(["ready", "stopped", "logged-out", "cli-not-found", "cli-failed"] as const)("ends the connected devices, and then everything, while Tailscale is %s", async (state) => {
+    const { settings, saved } = await guided({ state });
+    expect((await settings.snapshot()).listeningPort).toBe(47_800);
+    press("paired-sharing");
+    press("apply");
+    await waitFor(() => expect(saved().pairedSharingEnabled).toBeUndefined());
+    await waitFor(() => expect(screen.getByTestId("tailnet-observer-feedback").textContent).toBe(t("tailnetObserver.saved")));
+    press("enabled");
+    press("apply");
+    await waitFor(async () => expect((await settings.snapshot()).listeningPort).toBeNull());
+    await waitFor(() => expect(isOn("enabled")).toBe("false"));
+  });
+
+  it("lets the page for phones be switched off without a name to derive its address from", async () => {
+    await guided({ state: "stopped" });
+    expect(screen.getByTestId("tailnet-observer-web").hasAttribute("disabled")).toBe(false);
+    press("web");
+    expect(screen.getByTestId("tailnet-observer-web").hasAttribute("disabled")).toBe(true);
   });
 });

@@ -1419,6 +1419,8 @@ describe.each(["win32", "darwin", "linux"] as const)("Tailnet observer Apply on 
       await expect(settings.snapshot()).resolves.toMatchObject({
         listeningPort: null, portBlock: blocked.portBlock, lastStartError: "tailnet-observer-start-failed",
       });
+      startServer.mockRejectedValueOnce(Object.assign(new Error("Listen failed"), { syscall: "listen" }));
+      await expect(restartTailnetObserverServer()).rejects.toThrow("tailnet-observer-start-failed");
 
       await expect.soft(settings.apply({ ...enabled, enabled: false })).resolves.toEqual({
         outcome: "observer-off", restartNeeded: false,

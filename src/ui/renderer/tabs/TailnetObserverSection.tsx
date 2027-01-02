@@ -80,6 +80,7 @@ export function tailnetObserverErrorText(code: string, t: (key: string) => strin
     case "tailnet-controller-command-port-unavailable":
       return t("tailnetObserver.errorControllerPort");
     case "tailnet-paired-sharing-runtime-unavailable":
+    case "tailnet-observer-start-failed":
       return t("tailnetObserver.errorPairedSharingRuntime");
     case "tailnet-observer-not-composed":
     case "tailnet-observer-stopped":
@@ -456,7 +457,11 @@ export function TailnetObserverSection({ api, onHostStateChanged }: TailnetObser
           </span>
           <Switch
             checked={draft.pairedSharingEnabled}
-            onCheckedChange={(next: boolean) => patch({ pairedSharingEnabled: next, controllerEnabled: next })}
+            onCheckedChange={(next: boolean) => patch({
+              pairedSharingEnabled: next, controllerEnabled: next,
+              // The page for phones needs the pairing; left on, switching off would be refused.
+              ...(next ? {} : { webEnabled: false }),
+            })}
             disabled={busy}
             aria-label={t("tailnetObserver.pairedSharingLabel")}
             data-testid="tailnet-observer-paired-sharing"
@@ -468,7 +473,7 @@ export function TailnetObserverSection({ api, onHostStateChanged }: TailnetObser
           <Switch
             checked={draft.webEnabled}
             onCheckedChange={(next: boolean) => patch({ webEnabled: next })}
-            disabled={busy || webOriginUnavailable}
+            disabled={busy || (webOriginUnavailable && !draft.webEnabled)}
             aria-label={t("tailnetObserver.webLabel")}
             data-testid="tailnet-observer-web"
           />

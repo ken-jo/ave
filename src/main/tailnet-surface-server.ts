@@ -756,7 +756,7 @@ async function startForBoot(
       const hint = await getWindowsTailnetPortHint(port);
       if (generation === lifecycleGeneration) portBlock = Object.freeze({ code, port, hint });
       failure = new Error(TAILNET_OBSERVER_PORT_BLOCKED, { cause: error });
-    } else if (mode === "apply" && isRecord(error) && error.syscall === "listen") {
+    } else if (isRecord(error) && error.syscall === "listen") {
       failure = new Error("tailnet-observer-start-failed", { cause: error });
     } else {
       throw error;

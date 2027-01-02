@@ -26,6 +26,8 @@ export function createTailnetSharing({ createRuntime, getCurrentConversationId, 
   readonly handOver: (authorizer: TailnetPairedSharingRuntime["authorizer"] | undefined) => Promise<void>;
 }): TailnetSharing {
   let running: { readonly runtime: TailnetPairedSharingRuntime; readonly owner: TailnetSharingOwnerService; readonly stop: () => void } | null = null;
+  /** One service for the whole run: what the person ended stays ended over off and on, also when it could not be saved. */
+  let kept: TailnetPairedSharingRuntime | null = null;
   let failed = false;
   let chain: Promise<unknown> = Promise.resolve();
   const listeners = new Set<() => void>();
@@ -46,7 +48,11 @@ export function createTailnetSharing({ createRuntime, getCurrentConversationId, 
     start: () => inTurn(async () => {
       if (running) return false;
       try {
-        const runtime = await createRuntime();
+        if (kept) {
+          await kept.authorizer.probeOwnerIdentity();
+          await kept.store.open();
+        }
+        const runtime = kept ??= await createRuntime();
         const owner = createTailnetSharingOwnerService({ runtime, getCurrentConversationId });
         const stops = [watchPairingEnds(runtime.store, pairingsEnded), owner.subscribe(changed)];
         running = { runtime, owner, stop: () => { for (const stop of stops) stop(); } };
