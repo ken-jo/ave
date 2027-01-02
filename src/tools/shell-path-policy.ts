@@ -2547,6 +2547,25 @@ function listedFolders(args: readonly string[]): string[] {
   return roots.length > 0 ? roots : ["."];
 }
 
+/** What `find` hands to its command, from the words before `-exec`: all that a start folder holds, or with a filter a name below it, the written one where there is one. */
+function foundNames(args: readonly string[]): string[] {
+  const firstTest = args.findIndex((word) => /^(?:-[a-z]{2,}|[!(])/u.test(word));
+  const folders = args.slice(0, firstTest < 0 ? undefined : firstTest).filter((word) => !word.startsWith("-"));
+  const roots = folders.length > 0 ? folders : ["."], tests = firstTest < 0 ? [] : args.slice(firstTest), kept: string[] = [], names: string[] = [], paths: string[] = [];
+  // What `-prune -o` leaves out is not handed on.
+  for (let at = tests.findLastIndex((word, index) => word === "-prune" && /^-or?$/u.test(tests[index + 1] ?? "")) + 1; at < tests.length; at += 1) {
+    const word = tests[at] ?? "", value = tests[at + 1] ?? "";
+    // A negated test, or a name that every file has, leaves nothing out that a deletion would have to spare.
+    if (word === "!" || word === "-not") at += /^(?:-|$)/u.test(tests[at + 2] ?? "") ? 1 : 2;
+    else if (/^-i?name$/u.test(word) && /^\*+$/u.test(value)) at += 1;
+    else if (!/^(?:[()]|-or?|-a|-and)$/u.test(word)) kept.push(word);
+    if (/^-i?name$/u.test(word) && !/[*?[]/u.test(value)) names.push(value);
+    if (/^-i?path$/u.test(word) && !/[*?[]/u.test(value)) paths.push(value);
+  }
+  const whole = listedFolders([...roots, ...kept]);
+  return whole.length > 0 ? whole : paths.length > 0 ? paths : roots.flatMap((root) => (names.length > 0 ? names : ["x"]).map((name) => `${root.replace(/\/$/u, "")}/${name}`));
+}
+
 /** The folders a command deletes with everything in them, as written: `rm -r`, an unfiltered `find` with `-delete` or `-exec rm -r`, `cmd /c rd /s`, `format D:` and `git clean -d`. */
 function deletedFolders(verb: string, argv: readonly string[]): string[] {
   const name = verb.toLowerCase().replace(/\.(?:exe|com)$/u, "");
@@ -2730,10 +2749,7 @@ function findShellPathPolicyViolationInDecision(
     const known = argv.map((value, index) => value ?? raw(index));
     // `find` puts what it finds in place of `{}`: with a filter a name below its start folders, without one all that they hold.
     // `xargs` adds the names at the end, unless an option gives them a place.
-    const searched = runner === "find" ? known.slice(1, known.findIndex((word) => /^-(?:exec|ok)(?:dir)?$/u.test(word))) : [];
-    const whole = listedFolders(searched), firstTest = searched.findIndex((word) => /^-[a-z]{2,}/u.test(word));
-    const roots = searched.slice(0, firstTest < 0 ? undefined : firstTest).filter((word) => !/^(?:-|[!()]$)/u.test(word));
-    const found = whole.length > 0 ? whole : (roots.length > 0 ? roots : ["."]).map((root) => `${root.replace(/\/$/u, "")}/x`);
+    const found = runner === "find" ? foundNames(known.slice(1, known.findIndex((word) => /^-(?:exec|ok)(?:dir)?$/u.test(word)))) : [];
     const texts = textsDirectly(argv.map((value, index) => value ?? raw(index).replace(/^"([\s\S]*)"$/u, "$1")));
     for (let started of startsDirectly(known)) {
       // The same runner again says nothing new, and a chain of them must not go one reading deeper for each.

@@ -745,6 +745,12 @@ describe("permission manager pipeline integration", () => {
     // With a filter these are names below the folder, not the folder.
     ["rm -rf ./x", ["find . -name '*.pyc' -exec rm {} +", "find . -name __pycache__ -type d -exec rm -rf {} +", "find . -name node_modules -prune -exec rm -rf {} +", "find . -type f -name '*.log' -exec rm -f {} ';'", "find . -maxdepth 1 -name '*.log' -exec rm {} +", "find . dist -name '*.log' -exec rm {} +", "find . '(' -name a -o -name b ')' -exec rm {} +"]],
     ["rm -rf build", ["find build -exec rm -rf {} +"]],
+    // A written name is judged as that name, and what `-prune -o` leaves out is not handed on.
+    ["rm .mcp.json", ["find . -name .mcp.json -exec rm {} +", "find . -path ./.mcp.json -exec rm {} +", "find . -type f -name .mcp.json -exec rm {} ';'"]],
+    ["rm -rf .git", ["find . -name .git -exec rm -rf {} +", "find . -name .git -prune -exec rm -rf {} +", "find . '(' -name a -o -name .git ')' -exec rm -rf {} +"]],
+    ["rm -rf ./x", ["find . -name .git -prune -o -name '*.pyc' -exec rm {} +", "find . -path ./.git -prune -o -type f -name '*.pyc' -exec rm {} +", "find . -not -path './.git/*' -name '*.pyc' -exec rm {} +"]],
+    // These filters leave nothing out.
+    ["rm -rf .", ["find . -name '*' -exec rm -rf {} +", "find . ! -name keep -exec rm -rf {} +", "find . -not -name keep -type d -exec rm -rf {} +"]],
   ])("answers %s like the line that a runner completes", (bare, lines) => {
     // Decided here only; no command runs.
     const answers = (command: string) => (["strict", "auto", "allow"] as const).flatMap((mode) => {
