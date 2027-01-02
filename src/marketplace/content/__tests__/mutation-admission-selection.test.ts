@@ -48,7 +48,7 @@ const SETTINGS_INTERNALS = ["options", "load", "readAgain", "readFailure", "star
   "secretStore", "settings", "saved", "unsaved", "saving", "withheldSecretKeys", "restoringSecretKeys", "invalidatingSecretKeys",
   "reenteredSecretKeys", "writtenReentries", "patchSettings", "replaceMarketplaceProviderPresets", "commitPresetKeyInvalidation",
   "deleteMarketplaceProviderPresetSecretsAtomically", "enteredForApplied", "deleteMarketplaceProviderPresetSecrets",
-  "isRetiredLlmCredential", "unusedProviderKeys", "providerContentCredentialKey", "pendingMarketplaceContent", "visibleMarketplace", "preservePendingMarketplaceContent", "isMarketplaceSelectionUnavailable", "assertSavedSettingsReadable", "assertMarketplaceContentRecovered", "secretReadable", "deleteWithheldSecrets", "loadSettings", "commit", "drain", "applyAdmittedWrites", "saveSettings", "mainLayoutAsLoaded", "loadedMarker", "marketplaceSelection", "contentRepair", "settingsRecovery", "settingsRecoverySourceMatches"];
+  "isRetiredLlmCredential", "unusedProviderKeys", "providerContentCredentialKey", "pendingMarketplaceContent", "visibleMarketplace", "preservePendingMarketplaceContent", "isMarketplaceSelectionUnavailable", "assertSavedSettingsReadable", "assertMarketplaceContentRecovered", "secretReadable", "deleteWithheldSecrets", "loadSettings", "commit", "drain", "applyAdmittedWrites", "saveSettings", "mainLayoutAsLoaded", "loadedMarker", "marketplaceSelection", "contentRepair", "settingsRecovery", "settingsRecoverySourceMatches", "refuseRecoverySource"];
 
 function settingsMutators(service: SettingsService): Record<string, () => Promise<unknown>> {
   const marketplace = { ...service.get("marketplace"), installedProviderPresets: [] };
@@ -837,7 +837,7 @@ describe("installed content mutation admission", () => {
       expect(existsSync(conflict)).toBe(action === "reinstall");
 
       const backups = (await readdir(dirname(seedableSettingsFile()))).filter((file) => file.endsWith(".bak"));
-      expect(backups.map((file) => readFileSync(join(mutationFixture.root, file)))).toEqual([original]);
+      expect(backups.map((file) => readFileSync(join(dirname(seedableSettingsFile()), file)))).toEqual([original]);
       const { settings, content } = await reopen();
       expect(settings.get("features")?.onboardingCompleted).toBe(true);
       expect(content.hasVerifiedInventory()).toBe(true);
