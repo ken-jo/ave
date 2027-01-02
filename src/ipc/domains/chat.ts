@@ -131,6 +131,7 @@ import {
 import { createDlpSafeUuid } from "../../shared/dlp-safe-id.js";
 import { createConversationSurfaceRuntime } from "../../engine/conversation-surface-runtime.js";
 import { createSessionGoalRevival } from "../../main/session-goal-revival.js";
+import { stopTurnAndGoal } from "../../main/session-goal-store.js";
 import { ensureSuggestionsSession } from "../../main/suggestions-session.js";
 import { isSuggestionsSession } from "../../shared/suggestions-session.js";
 import type { ConversationSurfaceRuntime } from "../../engine/conversation-surface-runtime.js";
@@ -1044,12 +1045,13 @@ export function registerChatHandlers(deps: IpcDeps): ChatRegistration {
         isBusy: () => surfaceRuntime.activity.isBusy(),
         hasActiveTurn: () => loop.hasActiveTurn(),
         tryTakeTurn: (body) => surfaceRuntime.activity.tryTrackTurn(body),
-        runTurn: async ({ input, displayText }) => {
+        runTurn: async ({ input, displayText }, signal) => {
           // A continuation is a message of this chat like any other (owner answer 2027-01-02). The revival holds the lease of the turn already.
-          const result = await sendInChat(context, { input }, { continuesGoal: { displayText }, trackStreamTurn: (factory) => factory() });
+          const result = await sendInChat(context, { input }, { continuesGoal: { displayText }, trackStreamTurn: (factory) => factory(signal) });
           if (result && "ok" in result) throw new Error(result.error);
         },
       });
+      detach.push(surfaceRuntime.timeline.subscribe(({ event }) => revival.observe(event)).unsubscribe);
       detach.push(surfaceRuntime.activity.onIdle(revival.reviveIfDue));
       // Idle goal resume must explicitly start a turn; there is no prior turn to trigger revival.
       detach.push(deps.sessionGoalStore.onChange((sessionId) => {
@@ -1726,18 +1728,12 @@ export function registerChatHandlers(deps: IpcDeps): ChatRegistration {
   const cancelTurn = desktopCalls.request("main", "turn/cancel", async ({ loop }) => {
     const group = groupAt(loop);
     group.inputQueue?.pauseForStop();
-    // Pause the goal on Stop so it cannot immediately revive; retain the goal for explicit resume.
-    const goalSessionId = group.loop.getSessionId();
-    const pausingGoal = deps.sessionGoalStore?.get(goalSessionId)?.status === "running";
-    const admission = pausingGoal ? group.surfaceRuntime.activity.beginSessionTransitionAdmission() : null;
-    // Latch Stop before asynchronous goal persistence; hold admission so goal revival cannot race the pause.
-    group.loop.cancelSuggestedReplies?.();
-    group.surfaceRuntime.activity.abortActiveTurn();
-    try {
-      if (pausingGoal) await deps.sessionGoalStore!.pause(goalSessionId);
-      await interruptActiveTurn(group);
-      return null;
-    } finally { admission?.release(); }
+    await stopTurnAndGoal(deps.sessionGoalStore, group.loop.getSessionId(), group.surfaceRuntime.activity, () => {
+      group.loop.cancelSuggestedReplies?.();
+      group.surfaceRuntime.activity.abortActiveTurn();
+      return true;
+    }, () => interruptActiveTurn(group));
+    return null;
   });
 
   const listShells = groupCommand("chat.listShellTasks", ({ loop }, { expected, output }: { expected: unknown; output: string | null }) => {

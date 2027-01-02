@@ -180,6 +180,20 @@ function wrappedStarts(argv: readonly string[], start: number, parameters: Set<n
   return found;
 }
 
+/** From `start` to where the command ends: `find` ends the one it runs with a `;` or `{} +`. */
+function commandFrom(words: readonly string[], start: number): string[] {
+  const find = words.findIndex((word) => /find/iu.test(word) && plainName(word) === "find");
+  const end = find < 0 || start <= find ? -1 : words.findIndex((word, at) => at > start && (word === ";" || word === "+" && words[at - 1] === "{}"));
+  return [plainName(words[start] ?? ""), ...words.slice(start + 1, end < 0 ? undefined : end)];
+}
+
+/** The commands that this one starts itself, without those that they start in turn. What PowerShell or cmd gets is no Bash command. */
+export function startsDirectly(argv: readonly string[]): string[][] {
+  const runner = plainName(argv[0] ?? "");
+  if (runner !== "busybox" && OTHER_SHELLS.has(runner)) return [];
+  return [...new Set([...startsOf(argv, 0), ...wrappedStarts(argv, 0, new Set())])].slice(0, MAX_STARTS).map((start) => commandFrom(argv, start));
+}
+
 /** The command and, behind each runner in it, the command that it starts, every one under its plain name. With `wrappers`, also the command behind a wrapper. */
 function startedCommands(argv: readonly string[], wrappers = false): string[][] {
   // `-mpipx` is `-m pipx`.
@@ -192,10 +206,7 @@ function startedCommands(argv: readonly string[], wrappers = false): string[][] 
       if (parameters.has(start)) parameters.add(next);
     }
   }
-  // `find` ends the command it runs with a `;` or `{} +`.
-  const find = words.findIndex((word) => /find/iu.test(word) && plainName(word) === "find");
-  const end = (start: number) => find < 0 || start <= find ? -1 : words.findIndex((word, at) => at > start && (word === ";" || word === "+" && words[at - 1] === "{}"));
-  return [...starts].map(start => [plainName(words[start] ?? ""), ...words.slice(start + 1, end(start) < 0 ? undefined : end(start))]);
+  return [...starts].map((start) => commandFrom(words, start));
 }
 
 /** Code in the arguments or on standard input counts like a script file (owner decision 2026-12-31). `at`: the words that hold it. */
@@ -672,6 +683,11 @@ function textWords(name: string, args: readonly string[]): string[] {
   const joins = name === "watch" || name === "script" && args.includes("--") || name === "su" || name === "runuser" && !args.some(word => /^(?:-[a-z]*u|--user)/u.test(word));
   const settled = found !== undefined && found.candidateRange === undefined && !joins && !mayBeText(words[found.index] ?? "");
   return !settled && TEXT_WRAPPERS.has(name) ? args.filter(mayBeText) : [];
+}
+
+/** The shell texts that this command hands on itself: `watch 'text'`, `flock f -c 'text'`, `env -S 'text' word`. */
+export function textsDirectly(argv: readonly string[]): string[] {
+  return wrappedTexts(plainName(argv[0] ?? ""), argv.slice(1));
 }
 
 /** The texts that the wrapper itself splits and runs: `flock f -c 'text'`, `env -S 'text' word`. */

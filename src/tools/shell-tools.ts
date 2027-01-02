@@ -56,9 +56,8 @@ import { win32SystemBinary, windowsSystemRoot } from "../shared/windows-system-p
 
 import { spawn, type ChildProcess, type ChildProcessByStdio, type SpawnOptions } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { existsSync, lstatSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { isAbsolute, join, resolve as pathResolve, win32 as win32Path } from "node:path";
+import { existsSync, lstatSync } from "node:fs";
+import { isAbsolute, resolve as pathResolve, win32 as win32Path } from "node:path";
 import type { Readable, Writable } from "node:stream";
 import { StringDecoder } from "node:string_decoder";
 import { z } from "zod";
@@ -130,6 +129,7 @@ import { closedFilesNamedByCommand, heldFolderNotices, mayTellTranslated, ruleCl
 import { absentGitMarkerNote, annotateWithSandboxViolations, getBuiltinShellReadPolicy, getDefaultSensitiveWriteDenyPaths, getUserReadDenies, runWithSandboxWritePreflight, userReadDenyCovering } from "../permissions/os-sandbox.js";
 import { canonicalizePathForMatch, createSensitivePathMatcher, protectedControlEntryFor } from "../permissions/sensitive-paths.js";
 import { createAveHomeBoundarySnapshot } from "../permissions/ave-home-boundary-snapshot.js";
+import { mayParseFromWorkingDirectory, parserContainerRules } from "./parser-container-rules.js";
 import { openEgressInvocation, type ShellEgressContext } from "../permissions/egress-invocations.js";
 import { isWindowsPathAtOrUnder, mayIndicateMxcShellStartupFailure, mxcLauncherBackendCause, MXC_BASH_UNAVAILABLE_MESSAGE, MxcProtectedReadCoverageError, type MxcProtectedReadScan, parseMxcLauncherBackendError, powerShellMxcCommandLine } from "../permissions/mxc-windows.js";
 import { recheckWindowsContainerBackendAfterShellFailure, type WindowsBackendObservation } from "../permissions/windows-confinement-evidence.js";
@@ -5727,18 +5727,19 @@ function startMxcPowerShellTiming(): MxcPowerShellTiming | undefined {
 
 /** The answer of a parser launched for `command`, whose text waits in its HOME before its container starts. */
 function parserResponseTo(command: string): PowerShellParserResponse {
-  return { ...createPowerShellParserResponse(), homeReady: (home) => writePowerShellParserText(home, command) };
+  return { ...createPowerShellParserResponse(), inHome: !mayParseFromWorkingDirectory(command), homeReady: (home) => writePowerShellParserText(home, command) };
 }
 
 async function parsePowerShellAstInMxc(command: string, cwd: string, identity: ShellWorkingDirectoryIdentity, ctx: ToolExecutionContext, timeoutSeconds: number, plan: HostShellExecutionPlan, markTiming?: MxcPowerShellTiming): Promise<PowerShellAstSummary | { failure: ToolExecutionResult }> {
   const sessionId = boundarySessionOf(ctx);
+  const response = parserResponseTo(command);
+  // Derived for every text, because it also refuses what may not run; a parser in its HOME is given none of them.
   const writePaths = withLocalityDecision(() => deriveSandboxWritePaths({
     ...(ctx.ownerPluginSandboxRoot !== undefined ? { ownerPluginSandboxRoot: ctx.ownerPluginSandboxRoot } : {}),
     allowedDirectories: containerShellAllowedDirectories(identity.realpath, ctx.extraAllowedDirectories),
   }, sessionId));
   markTiming?.("parser-write-roots-ready");
-  const response = parserResponseTo(command);
-  const result = await spawnPowerShellInMxc(containedPowerShellAstParser(), cwd, identity, writePaths, timeoutSeconds, plan, ctx.abortSignal, undefined, undefined,
+  const result = await spawnPowerShellInMxc(containedPowerShellAstParser(), cwd, identity, response.inHome === true ? [] : writePaths, timeoutSeconds, plan, ctx.abortSignal, undefined, undefined,
     typeof ctx.metadata.toolUseId === "string" ? ctx.metadata.toolUseId : undefined, response, [], undefined, sessionId,
     undefined, [], markTiming);
   if (result.isError) return { failure: result };
@@ -5952,9 +5953,8 @@ function isContainedVariableReadCandidate(command: string): boolean {
 }
 
 /**
- * Parses a host-plan PowerShell command in the contained parser before its card. The container gets a fresh empty
- * working directory and no write root, so nothing of the command's own directory is granted; for a shell held to its
- * folder that directory is the container's own HOME. Undefined
+ * Parses a host-plan PowerShell command in the contained parser before its card. The container works
+ * in its own fresh HOME and gets no write root, so nothing of the command's own directory is granted. Undefined
  * when no container is available or the parse fails; the caller keeps today's path then.
  */
 export async function parsePowerShellAstBeforeCard(
@@ -5973,13 +5973,13 @@ export async function parsePowerShellAstBeforeCard(
       : TOOL_TIMEOUT_POLICY.windowsPowerShellPreCardParseMs)
     : HOST_PRE_CARD_PARSE_BUDGET_MS;
   const parse = async (parseSignal: AbortSignal | undefined) => {
-    // The temporary folder is closed to a shell held to its folder, so its parser starts in the HOME its launch gets anyway.
-    const home = unattendedShellProfileOf(sessionId) === undefined ? undefined : createSandboxProcessHome();
-    const parseCwd = home?.path ?? realpathSync.native(mkdtempSync(join(tmpdir(), "ave-ps-parse-")));
+    // The parser starts in the HOME its launch gets anyway, so it needs no other folder.
+    const home = createSandboxProcessHome();
+    const parseCwd = home.path;
     try {
       const identity = await withWindowsShellDirectory(parseCwd, () => captureShellWorkingDirectoryIdentity(parseCwd), parseSignal);
       if (identity == null) return undefined;
-      const response = { ...parserResponseTo(command), ...(home === undefined ? {} : { home }) };
+      const response = { ...parserResponseTo(command), home };
       const result = await spawnPowerShellInMxc(containedPowerShellAstParser(), parseCwd, identity, [], budgetMs / 1000, plan, parseSignal,
         undefined, undefined, undefined, response, [], undefined, sessionId, undefined, [], startMxcPowerShellTiming());
       parseSignal?.throwIfAborted();
@@ -5989,8 +5989,7 @@ export async function parsePowerShellAstBeforeCard(
       }
       return normalizePowerShellAstSummary(JSON.parse(response.read()));
     } finally {
-      if (home === undefined) rmSync(parseCwd, { recursive: true, force: true });
-      else await home.cleanup();
+      await home.cleanup();
     }
   };
   try {
@@ -6454,7 +6453,7 @@ async function spawnPowerShellInMxc(
   let gitTrace: ReturnType<typeof gitChildTrace>;
   let launchPath: string | undefined;
   let withoutSh: ReturnType<typeof gitShNotStarted>;
-  const cwd = cwdIdentity.realpath;
+  let cwd = cwdIdentity.realpath;
   const commandClock = openCommandClock();
   const assertWorkingDirectory = (): void => {
     // Each synchronous check of this launch asks afresh, in the process's one path-facts session.
@@ -6467,6 +6466,8 @@ async function spawnPowerShellInMxc(
     const physicalProject = parserResponse === undefined && projectDirectory !== undefined
       ? withWindowsRuntimePathFacts(() => admitMxcGitDiscoveryProject(projectDirectory, cwd)) : undefined;
     parserResponse?.homeReady?.(sandboxHome.path);
+    // The admitted folder stays held and checked; its parser only does not work in it.
+    if (parserResponse?.inHome === true) cwd = sandboxHome.path;
     markParserTiming?.("home-ready");
     assertWorkingDirectory();
     const cwdHold = parserResponse !== undefined && signal !== undefined
@@ -6496,8 +6497,25 @@ async function spawnPowerShellInMxc(
     const runtimeRoots = runtimeFolders.map(({ folder }) => folder);
     // One Ave home boundary snapshot serves this command's read policy and its container grants.
     const boundarySnapshot = protectedRead?.boundary ?? createAveHomeBoundarySnapshot(sessionId);
-    const composedReads = withWindowsRuntimePathFacts(() =>
+    const composeReads = () => withWindowsRuntimePathFacts(() =>
       getBuiltinShellReadPolicy([cwd, ...sandboxWritePaths, ...runtimeReadPaths, ...runtimeRoots, ...(verified === undefined ? [] : [verified.executable])], hostHome, sandboxHome.path, boundarySnapshot, "mxc", runtimeRoots));
+    const composeWrites = async (reads: ReturnType<typeof getBuiltinShellReadPolicy>, floorReady?: () => void) => {
+      // MXC bypasses the sandbox wrap, so it takes the same mandatory write floor
+      // the per-command the sandbox runtime config restates: workspace control files (.git
+      // controls, .vscode, .husky, .envrc, …) and Ave's permission,
+      // approval and egress grant stores. Ranking keeps a deny inside a granted
+      // directory as read-only (existing) or denied (absent).
+      const sensitiveDenyWrite = await runWithSandboxWritePreflight(signal, () =>
+        withWindowsRuntimePathFacts(() => withLocalityDecision(getDefaultSensitiveWriteDenyPaths)));
+      floorReady?.();
+      return withWindowsRuntimePathFacts(() => powerShellMxcFilesystem(sandboxWritePaths, reads, sensitiveDenyWrite, projectDirectory));
+    };
+    const ownRules = parserResponse === undefined || cwd !== sandboxHome.path || writePaths.length > 0 || unattendedShellProfileOf(sessionId) !== undefined ? undefined
+      : await parserContainerRules(sandboxHome.path, async () => {
+        const reads = composeReads();
+        return { reads, writes: await composeWrites(reads) };
+      }, signal);
+    const composedReads = ownRules?.reads ?? composeReads();
     const runtimeDenies = runtimeFolders.flatMap(({ folder, denyRead }) => composedReads.allowRead.includes(folder) ? denyRead : []);
     const readPolicy = runtimeDenies.length === 0 ? composedReads : { ...composedReads, denyRead: [...composedReads.denyRead, ...runtimeDenies] };
     markParserTiming?.("read-policy-ready");
@@ -6509,17 +6527,9 @@ async function spawnPowerShellInMxc(
     );
     lifecycle.onRevoke(() => egress.release());
     token = egress.token;
-    // MXC bypasses the sandbox wrap, so it takes the same mandatory write floor
-    // the per-command the sandbox runtime config restates: workspace control files (.git
-    // controls, .vscode, .husky, .envrc, …) and Ave's permission,
-    // approval and egress grant stores. Ranking keeps a deny inside a granted
-    // directory as read-only (existing) or denied (absent).
-    const sensitiveDenyWrite = await runWithSandboxWritePreflight(signal, () =>
-      withWindowsRuntimePathFacts(() => withLocalityDecision(getDefaultSensitiveWriteDenyPaths)));
-    markParserTiming?.("sensitive-write-floor-ready");
-    const { filesystem, vacantWriteDenies, narrowedWriteRoots } =
-      withWindowsRuntimePathFacts(() => powerShellMxcFilesystem(sandboxWritePaths,
-        readPolicy, sensitiveDenyWrite, projectDirectory));
+    const floorReady = () => markParserTiming?.("sensitive-write-floor-ready");
+    if (ownRules !== undefined) floorReady();
+    const { filesystem, vacantWriteDenies, narrowedWriteRoots } = ownRules?.writes ?? await composeWrites(readPolicy, floorReady);
     policyNotices = [...policyNotices, ...withheldWriteNotices(narrowedWriteRoots)];
     if (protectedRead && JSON.stringify(filesystem) !== JSON.stringify(protectedRead.filesystem)) {
       throw new MxcProtectedReadCoverageError(new Error("Container read scope changed"));
@@ -6556,8 +6566,8 @@ async function spawnPowerShellInMxc(
       ...(parserResponse === undefined && markTiming !== undefined ? { markTiming } : {}),
       ...(markParserTiming !== undefined ? { markParserTiming } : {}),
       ...(protectedRead === undefined ? {} : { protectedReadScan: protectedRead.scan, preparedReadPolicy: protectedRead.policy }),
-      // A parser launch runs no command code, so its rows are scoped to its working directory and HOME: an empty folder
-      // before the card, the project after consent (write roots outside the project are left out of that scope).
+      // A parser launch runs no command code, so its rows are scoped to its working directory and HOME. They are
+      // one folder, unless the text may load from the project while it is parsed (write roots outside the project are left out of that scope).
       ...(parserResponse !== undefined ? { rowScope: [cwd, sandboxHome.path] } : {}),
       matchedFolders: runtimeFolders.flatMap(({ matched }) => matched ?? []),
       ...(physicalProject === undefined ? {} : { gitDiscovery: { project: physicalProject, vacantWriteDenies } }),

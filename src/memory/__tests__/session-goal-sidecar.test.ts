@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { MemoryManager } from "../memory-manager.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
-import type { SessionGoal } from "../../shared/session-goal.js";
+import { isSessionGoal, type SessionGoal } from "../../shared/session-goal.js";
 
 const SESSION = "bbbbbbbb-1111-2222-3333-444444444444";
 
@@ -36,6 +36,13 @@ describe("session goal sidecar", () => {
     await mm.sessions.saveSessionGoal(SESSION, GOAL);
     const restarted = new MemoryManager({ aveDir: dir });
     expect(restarted.sessions.loadSessionMetadata(SESSION)?.goal).toEqual(GOAL);
+  });
+
+  it("brings back why Ave paused it, and refuses a reason it does not know", async () => {
+    const paused: SessionGoal = { ...GOAL, status: "paused", pausedBecause: "usage-limit" };
+    await mm.sessions.saveSessionGoal(SESSION, paused);
+    expect(new MemoryManager({ aveDir: dir }).sessions.loadSessionMetadata(SESSION)?.goal).toEqual(paused);
+    expect(isSessionGoal({ ...paused, pausedBecause: "bored" })).toBe(false);
   });
 
   it("keeps the rest of the metadata when the goal is written", async () => {

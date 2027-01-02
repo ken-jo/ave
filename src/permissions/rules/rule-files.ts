@@ -1,4 +1,7 @@
 // Corrupt rule files throw and writers refuse to overwrite them; nothing is silently dropped. Stored broad wildcards remain visible/removable but inert, survive unrelated writes unchanged, and cannot be newly saved.
+import { t } from "../../i18n/index.js";
+import { isEntryMissing } from "../../lib/entry-state.js";
+import { isAveHomeInputRecorded, readAveHomeInput, type AveHomeInput, type AveHomeTrustReason } from "../../shared/ave-home-trust.js";
 import type { PermissionRule } from "../permission-manager.js";
 import { isShellExecutableIdentity } from "./git-bash-executable.js";
 import {
@@ -42,9 +45,72 @@ export function inertRulePatterns(rules: readonly PermissionRule[] | undefined):
 
 export class PermissionRulesFileCorruptError extends Error {
   constructor(readonly filePath: string, detail: string) {
-    super(`Permission rules file ${filePath} is corrupt: ${detail}. Fix or remove the file; its rules are not in force.`);
+    super(`Permission rules file ${filePath} is corrupt: ${detail}. Fix or remove the file; its rules are not in force. ${t("be_permissionRules.wayOut")}`);
     this.name = "PermissionRulesFileCorruptError";
   }
+}
+
+/** The file is there but cannot be read now. Its rules are as unknown as a corrupt file's; the next good read ends it. */
+class PermissionRulesFileUnreadableError extends PermissionRulesFileCorruptError {
+  constructor(filePath: string, code: string) {
+    super(filePath, code);
+    this.message = `Permission rules file ${filePath} cannot be read now (${code}). It is read again with the next call. ${t("be_permissionRules.wayOut")}`;
+    this.name = "PermissionRulesFileUnreadableError";
+  }
+}
+
+const UNREADABLE_RETRY_MS = [50, 100, 200];
+
+// Here Ave has no rules to lose, unless it recorded some: it reads none through a link, and a refused home can neither store nor review a file.
+const NEVER_HELD_RULES: ReadonlySet<AveHomeTrustReason> = new Set(["link", "unreadable", "home-refused", "home-recovery"]);
+
+/** Read a rules file a few times while it cannot be read, so that a short lock decides nothing. */
+export async function readRulesInput(filePath: string): Promise<AveHomeInput> {
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      const input = await readAveHomeInput(filePath);
+      // A link or a folder where vouched rules were, or a closed folder above them, is no missing file.
+      if ((input.status === "untrusted" && input.reason === "link" || input.status === "absent" && !isEntryMissing(filePath)) && isAveHomeInputRecorded(filePath)) {
+        throw new PermissionRulesFileUnreadableError(filePath, "it is not a regular file");
+      }
+      return input.status === "untrusted" && NEVER_HELD_RULES.has(input.reason) && hidesRules(filePath, input.bytes) ? { status: "absent" } : input;
+    } catch (error) {
+      // Whatever went wrong, the rules are unknown: that refuses calls by name and never keeps the app from starting.
+      if (error instanceof PermissionRulesFileCorruptError) throw error;
+      const code = (error as NodeJS.ErrnoException).code ?? (error as Error).message;
+      if (attempt === UNREADABLE_RETRY_MS.length) throw new PermissionRulesFileUnreadableError(filePath, code);
+      await new Promise((resolve) => setTimeout(resolve, UNREADABLE_RETRY_MS[attempt]));
+    }
+  }
+}
+
+/** The document of a rules file Ave cannot vouch for. Only its deny rules count, so bytes that hide them are corrupt, not absent. */
+export function parseUnverifiedRules(filePath: string, bytes: Buffer): Record<string, unknown> & { rules: unknown[] } {
+  const raw = bytes.toString("utf8");
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch (error) {
+    throw new PermissionRulesFileCorruptError(filePath, raw.trim() ? invalidJsonDetail(error, raw) : "the file is empty");
+  }
+  if (!parsed || typeof parsed !== "object" || !Array.isArray((parsed as { rules?: unknown }).rules)) {
+    throw new PermissionRulesFileCorruptError(filePath, "it holds no list of rules");
+  }
+  return parsed as Record<string, unknown> & { rules: unknown[] };
+}
+
+function hidesRules(filePath: string, bytes: Buffer): boolean {
+  try {
+    parseUnverifiedRules(filePath, bytes);
+    return false;
+  } catch {
+    return true;
+  }
+}
+
+/** For the home content review: a rules file whose approval could not bring its rules back. */
+export function isDamagedRulesFile(key: string, bytes: Buffer): boolean {
+  return (key === "permissions.json" || key.startsWith("permissions/project-rules/")) && hidesRules(key, bytes);
 }
 
 type PermissionRuleAction = PermissionRule["action"];

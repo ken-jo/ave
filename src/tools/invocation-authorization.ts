@@ -263,6 +263,7 @@ export async function authorizeToolInvocation(
     sessionId,
     startTime,
   } = context;
+  let loadedRulesCwd: string | undefined;
   async function finishAuthorizationRefusal(
     message: string,
     permission: PermissionCheckResult,
@@ -281,7 +282,8 @@ export async function authorizeToolInvocation(
       : unanswered ? unansweredNotice(toolUse.name, source, permission, hostShellExecutionPlanAudit) : message;
     if (endMeta.hostDenial === "no-approver") message = `${unansweredRefusal(message, permission)}${savingHelps ? ` ${SAVE_SCHEDULE_HINT}` : ""}`;
     const completionMeta: typeof meta = explicitAsk ? { ...endMeta, hostDenialReason: RULE_ASK_NO_APPROVER_CODE }
-      : unanswered ? { ...endMeta, hostDenialReason: "no-approver" } : endMeta;
+      : unanswered ? { ...endMeta, hostDenialReason: "no-approver" }
+        : permission.reasonCode === "policy-unreadable" ? { ...endMeta, refusalNotice: services.permissionManager?.unreadableRulesNotice(loadedRulesCwd) ?? permission.reason } : endMeta;
     callbacks?.onToolEnd?.(toolUse.name, notice, true, completionMeta, undefined, durationMs);
     await auditCurrentToolCall(
       sessionId, toolUse.name, source, trust, finalInput, message, true, startTime,
@@ -389,6 +391,7 @@ export async function authorizeToolInvocation(
       ? undefined : scopedSubjectCandidate;
     const projectRulesCwd = hostShellExecutionPermitBinding?.cwdIdentity?.realpath ?? shellRuleSubject?.cwd ?? executionCwd;
     if (services.permissionManager && projectRulesCwd !== undefined) {
+      loadedRulesCwd = projectRulesCwd;
       if (hostTerminalScope || (!invocationPermissionContext.disposableShellRoute && hostShellExecutionPlan?.mode === "plain")) {
         await services.permissionManager.ensurePermissionRulesLoaded(projectRulesCwd);
       } else await services.permissionManager.ensureProjectRulesLoaded(projectRulesCwd);
