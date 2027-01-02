@@ -14,7 +14,7 @@ import { parseStrictJsonText } from "../shared/strict-json.js";
 import { encodeAppendRows, type AppendOptions, type AppendedTranscriptState, turnInflightPath, writeTurnInflightRecord, type TurnInflightRecord, type TurnInflightPartial } from "./session-turn-journal.js";
 import {
   SessionRepository, liveTurnJournals, versionOf,
-  normalizeSessionMetadata, parseCheckedSessionMetadata,
+  parseCheckedSessionMetadata,
   type SessionSearchEntry, type ListSessionsOptions, type SessionMetadata, type TranscriptReplacement,
 } from "./session-repository.js";
 
