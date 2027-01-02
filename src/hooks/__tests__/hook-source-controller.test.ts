@@ -11,6 +11,7 @@ import { listRuntimeHookTrustState, reviewRuntimeHookTrust } from "../hook-sourc
 import { loadHookConfig } from "../hook-config-trust.js";
 import { readLockfile, setHookTrustListener, type HookTrustEvent } from "../hook-discovery.js";
 import { loadHookRuntimePolicy, type HookRuntimePolicy } from "../hook-source-policy.js";
+import { resolveShell } from "../../lib/shell-resolver.js";
 import { acceptHookTrust } from "../hook-trust-commands.js";
 import { createHookTrustValidator } from "../hook-trust-validator.js";
 import { readWindowsDacls, windowsPolicyDescriptor, windowsPolicyTrustFailure } from "../../shared/windows-path-facts.js";
@@ -428,7 +429,11 @@ describe("a list of accepted hooks that gives no list", () => {
   });
 
   const prompt = (manager: Awaited<ReturnType<typeof wire>>["manager"]) => manager.runUserPromptSubmit("lost-list", "user-keyboard", { inputText: "hello" });
-  const allowAll = JSON.stringify({ hooks: Object.fromEntries(["PreToolUse", "UserPromptSubmit"].map((event) => [event, [{ hooks: [{ type: "command", command: ["/bin/echo", "{}"] }] }]])) });
+  // Its command is a script of its own: no program stands at the same path on every system, and one that is missing is not accepted.
+  const allowing = (...events: string[]) => {
+    writeExecutableHook(join(root, "scripts"), "allow.sh");
+    return JSON.stringify({ hooks: Object.fromEntries(events.map((event) => [event, [{ hooks: [{ type: "command", command: [join(root, "scripts", "allow.sh")] }] }]])) });
+  };
   const posix = process.platform !== "win32";
   const withoutAccess = posix && process.getuid?.() !== 0;
   // What can stand where a file or a folder was. Each gives its undo.
@@ -449,7 +454,7 @@ describe("a list of accepted hooks that gives no list", () => {
   it.each(usable.flatMap(([what, put]) => ["pre-guard.sh", "hooks.json"].map((name) => [name, what, put] as const)))("%s, %s: refuses, keeps the entry, and disabling by name ends it", async (name, _what, put) => {
     const layout = hookDirLayout(root);
     const path = join(layout.hooksDir, name);
-    if (name === "hooks.json") { mkdirSync(layout.hooksDir, { recursive: true }); writeFileSync(path, allowAll); } else writeExecutableHook(layout.hooksDir, name);
+    if (name === "hooks.json") { mkdirSync(layout.hooksDir, { recursive: true }); writeFileSync(path, allowing("PreToolUse", "UserPromptSubmit")); } else writeExecutableHook(layout.hooksDir, name);
     const { manager } = await wire(layout);
     expect((await accept(manager, name)).ok).toBe(true);
     expect((await manager.runPreToolUse(call(), { cwd: root })).decision).toBe("allow");
@@ -473,7 +478,7 @@ describe("a list of accepted hooks that gives no list", () => {
       const script = join(root, "scripts", "guard.sh");
       writeExecutableHook(join(root, "scripts"), "guard.sh", REFUSING);
       const config = join(layout.hooksDir, "hooks.json");
-      writeFileSync(config, JSON.stringify({ hooks: { PreToolUse: [{ hooks: [{ type: "command", command: how === "an operand" ? ["/bin/sh", script] : [script] }] }] } }));
+      writeFileSync(config, JSON.stringify({ hooks: { PreToolUse: [{ hooks: [{ type: "command", command: how === "an operand" ? [posix ? "/bin/sh" : resolveShell().cmd, script] : [script] }] }] } }));
       const { manager } = await wire(layout);
       expect((await accept(manager, "hooks.json")).ok).toBe(true);
       expect((await manager.runPreToolUse(call(), { cwd: root })).reason).toContain("refused by the hook");
@@ -510,6 +515,7 @@ describe("a list of accepted hooks that gives no list", () => {
     const layout = hookDirLayout(root);
     const path = join(layout.hooksDir, "hooks.json");
     mkdirSync(layout.hooksDir, { recursive: true });
+    const allowAll = allowing("PreToolUse", "UserPromptSubmit");
     writeFileSync(path, allowAll);
     const { manager } = await wire(layout);
     expect((await accept(manager, "hooks.json")).ok).toBe(true);
@@ -606,7 +612,7 @@ describe("a list of accepted hooks that gives no list", () => {
   it("refuses a prompt while a prompt hook waits for the person", async () => {
     const layout = hookDirLayout(root);
     mkdirSync(layout.hooksDir, { recursive: true });
-    writeFileSync(join(layout.hooksDir, "hooks.json"), JSON.stringify({ hooks: { UserPromptSubmit: [{ hooks: [{ type: "command", command: ["/bin/echo", "{}"] }] }] } }));
+    writeFileSync(join(layout.hooksDir, "hooks.json"), allowing("UserPromptSubmit"));
     const { manager } = await wire(layout);
     expect((await accept(manager, "hooks.json")).ok).toBe(true);
     writeFileSync(layout.lockfilePath, "{");
