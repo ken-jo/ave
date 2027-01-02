@@ -18,7 +18,7 @@ import type { VerifiedReadPath } from "../permissions/rules/verified-read-inputs
 import { observeWindowsShellDirectories } from "../permissions/admitted-obligation.js";
 import { admitLocalRoute, type LocalEntry, localFs, withLocalityDecision } from "../shared/local-path-io.js";
 import { canonicalizePathForMatch, caseFoldForMatch, foldCanonicalPathSeparators, isConfiguredSessionReadPath, isAdmissionDeniedPath, isDriveRoot, keepProjectEscapes, keepSecretNames, namesSecret, renamedByBackup, createProtectedNameTest, createPermissionPathEvidence, criticalDeleteTargetFor, GIT_CONTROL_ENTRIES, PROTECTED_ROOT_ENTRIES, SANDBOX_BARE_REPOSITORY_ENTRIES, type PermissionPathEvidence } from "../permissions/sensitive-paths.js";
-import { readFindReach } from "./find-reach.js";
+import { readFindReach, type FindReach } from "./find-reach.js";
 import { fileCompilesMagic, isReadOnlyShellLeaf, longOptionAbbreviates, shortClusterHas } from "../permissions/reviewer/host-risk-inspector.js";
 import { localFilesystemRootKey, pathEffectIsConfined, type PathEffect } from "../permissions/allowed-directories.js";
 import { parseTarListing } from "../shared/shell-tar-listing.js";
@@ -2652,23 +2652,20 @@ function listedFolders(args: readonly string[]): string[] {
   return roots.length > 0 ? roots : ["."];
 }
 
-/** What `find` hands to its command, from the words before `-exec`: all that a start folder holds, or with a filter a name below it, the written one where there is one. */
-function foundNames(args: readonly string[]): string[] {
-  const firstTest = args.findIndex((word) => /^(?:-[a-z]{2,}|[!(])/u.test(word));
-  const folders = args.slice(0, firstTest < 0 ? undefined : firstTest).filter((word) => !word.startsWith("-"));
-  const roots = folders.length > 0 ? folders : ["."], tests = firstTest < 0 ? [] : args.slice(firstTest), kept: string[] = [], names: string[] = [], paths: string[] = [];
-  // What `-prune -o` leaves out is not handed on.
-  for (let at = tests.findLastIndex((word, index) => word === "-prune" && /^-or?$/u.test(tests[index + 1] ?? "")) + 1; at < tests.length; at += 1) {
-    const word = tests[at] ?? "", value = tests[at + 1] ?? "";
-    // A negated test, or a name that every file has, leaves nothing out that a deletion would have to spare.
-    if (word === "!" || word === "-not") at += /^(?:-|$)/u.test(tests[at + 2] ?? "") ? 1 : 2;
-    else if (/^-i?name$/u.test(word) && /^\*+$/u.test(value)) at += 1;
-    else if (!/^(?:[()]|-or?|-a|-and)$/u.test(word)) kept.push(word);
-    if (/^-i?name$/u.test(word) && !/[*?[]/u.test(value)) names.push(value);
-    if (/^-i?path$/u.test(word) && !/[*?[]/u.test(value)) paths.push(value);
+/** What `find` hands to the command of an action: all that a start folder holds, or with a filter a name below it, the written one where there is one.
+ * `args` are the words before `-exec`, for a `find` whose tests cannot be read. */
+function foundNames(args: readonly string[], reach: FindReach | undefined, action: number | undefined): string[] {
+  if (reach === undefined || action === undefined) {
+    const whole = listedFolders(args), firstTest = args.findIndex((word) => /^(?:-[a-z]{2,}|[!(])/u.test(word));
+    const folders = args.slice(0, firstTest < 0 ? undefined : firstTest).filter((word) => !word.startsWith("-"));
+    return whole.length > 0 ? whole : (folders.length > 0 ? folders : ["."]).map((root) => `${root.replace(/\/$/u, "")}/x`);
   }
-  const whole = listedFolders([...roots, ...kept]);
-  return whole.length > 0 ? whole : paths.length > 0 ? paths : roots.flatMap((root) => (names.length > 0 ? names : ["x"]).map((name) => `${root.replace(/\/$/u, "")}/${name}`));
+  return reach.roots.flatMap((root) => {
+    const base = root.replace(/\/$/u, "");
+    if (["yes", "kind"].includes(reach.answer(action, `${base}/${ANY_NAME}`))) return [root];
+    const written = reach.names.filter((name) => !/[*?[]/u.test(name)).map((name) => name.includes("/") ? name : `${base}/${name}`).filter((name) => reach.answer(action, name) !== "no");
+    return written.length > 0 ? written : [`${base}/x`];
+  });
 }
 
 /** The folders a command deletes with everything in them, as written: `rm -r`, an unfiltered `find` with `-delete` or `-exec rm -r`, `cmd /c rd /s`, `format D:` and `git clean -d`. */
@@ -2884,9 +2881,12 @@ function findShellPathPolicyViolationInDecision(
     const known = argv.map((value, index) => value ?? raw(index));
     // `find` puts what it finds in place of `{}`: with a filter a name below its start folders, without one all that they hold.
     // `xargs` adds the names at the end, unless an option gives them a place.
-    const found = runner === "find" ? foundNames(known.slice(1, known.findIndex((word) => /^-(?:exec|ok)(?:dir)?$/u.test(word)))) : [];
+    const deletes = runner === "find" ? findDeletes(known.slice(1), folder) : undefined;
+    const reachedTexts: string[] = [];
+    let place = 0;
     const texts = textsDirectly(argv.map((value, index) => value ?? raw(index).replace(/^"([\s\S]*)"$/u, "$1")));
     for (let started of startsDirectly(known)) {
+      const action = deletes?.reach.starts[place++];
       // The same runner again says nothing new, and a chain of them must not go one reading deeper for each.
       while (commandName(started[0] ?? "") === runner) {
         const [next, ...others] = startsDirectly(started);
@@ -2895,6 +2895,13 @@ function findShellPathPolicyViolationInDecision(
       }
       // A runner starts programs: behind `corepack`, `enable` is its own word and no command of the shell.
       if (SHELL_STATE_COMMANDS.has(started[0] ?? "") && runner !== "command" && runner !== "builtin") continue;
+      const found = runner === "find" ? foundNames(known.slice(1, known.findIndex((word) => /^-(?:exec|ok)(?:dir)?$/u.test(word))), deletes?.reach, action) : [];
+      // A pattern that can match a protected file deletes that one too. Only for a deletion: a command that changes the files is judged by what is written.
+      if (deletes && action !== undefined && deletes.reach.names.length > 0) {
+        const reached = deletes.reach.roots.flatMap((root) => deletes.reached(root, [action]) ?? []);
+        if (reached.length > 0) reachedTexts.push(started.flatMap((word) => word.includes("{}") ? reached.map((name) => word.replaceAll("{}", name)) : [word])
+          .map((word) => [...shown].some((part) => word.startsWith(part)) ? word : shellQuote(word)).join(" "));
+      }
       if (runner === "find") started = started.flatMap((word) => word.includes("{}") ? found.map((name) => word.replaceAll("{}", name)) : [word]);
       // What `xargs` reads goes into the words that the transfer sends.
       if (targetProof && runner === "xargs" && ["curl", "wget"].includes(commandName(started[0] ?? ""))) targetProof.unreadTransfer = true;
@@ -2902,6 +2909,10 @@ function findShellPathPolicyViolationInDecision(
       texts.push([...started.map((word) => shown.has(word) || runner === "find" && [...shown].some((part) => word.startsWith(part)) ? word : shellQuote(word)), ...adds ? ["{}"] : []].join(" "));
     }
     // Each has the budget that it would have alone, so a long line behind a runner is read as far as without it.
+    for (const text of reachedTexts) {
+      const nested = inspectPosixShellPermissionPaths(text, folder, facts, undefined, { tokens: { count: 0 }, depth: literalBudget.depth + 1 }, inspectPowerShellBody, undefined, observeDirectory);
+      evidence.push(...nested.paths.filter((path) => path.deleteIntent));
+    }
     for (const text of texts) {
       const nested = inspectPosixShellPermissionPaths(text, folder, facts, undefined, { tokens: { count: 0 }, depth: literalBudget.depth + 1 }, inspectPowerShellBody, undefined, observeDirectory);
       if (nested.unproven?.kind === "analysis-limit") throw new ShellExecutionError("Shell analysis total token limit exceeded");

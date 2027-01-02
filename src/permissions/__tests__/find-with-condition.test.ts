@@ -127,6 +127,8 @@ describe("what a find deletes", () => {
     // Other start folders, links, and words that only the run fills in.
     "find .. -name '*.pyc' -delete", "cd .. && find . -name '*.pyc' -delete", "find / -name '*.pyc' -delete", "find -L . -name '*.pyc' -delete",
     `find . -name "$P" -delete`,
+    "find . -name .mcp.json -exec rm {} +", "find . -path './.git/*' -exec rm {} +", "find . -name '*' -exec rm {} +", "find . ! -name '*.pyc' -exec rm {} +", "find . -name '*.json' -exec rm {} +",
+    "find .. -name '*' -exec rm {} +", "find .. -name .mcp.json -exec rm {} +", "find src -name .mcp.json -exec rm {} +",
   ])("asks for %s", (command) => { expect(asks(command)).toMatch(/^(?:critical-delete|protected-path)$/u); });
 
   it("answers a start folder outside the project like the bare rm there", () => {
