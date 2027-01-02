@@ -1687,6 +1687,25 @@ export function filterSensitiveReadPaths(root: string, paths: readonly string[],
 /** The bytes read from the start of the file being judged, and its full size. */
 interface JudgedContent { bytes: Buffer; size: number }
 
+const hostScriptDenies = {};
+
+/**
+ * The names of the app's own script runtime, resolved once per decision for all matchers that canonicalize alike. Not in a
+ * matcher's own memo: off Windows that one outlives the decision, and a link changed since would go unseen.
+ */
+function hostScriptDenyBases(canonicalize: (path: string) => string): readonly (readonly string[])[] {
+  const resolved = decisionMemo<readonly (readonly string[])[]>(canonicalize);
+  let bases = resolved.get("host-script-bases");
+  if (bases === undefined) {
+    const shared = decisionMemo<readonly string[]>(hostScriptDenies);
+    const paths = shared.get("paths") ?? hostScriptWriteDenyPaths();
+    shared.set("paths", paths);
+    bases = paths.map((path) => [canonicalize(path), pathResolve(path)].map((value) => caseFoldForMatch(value).replace(/\/+$/u, "")));
+    resolved.set("host-script-bases", bases);
+  }
+  return bases;
+}
+
 function createPathSensitivityMatcher(
   effect: PathEffect,
   spend: (() => void) | undefined,
@@ -1793,8 +1812,7 @@ function createPathSensitivityMatcher(
     const normalizedPath = candidates[0]!;
     const eligible = candidatesFor(normalizedPath);
     if (!nameOnly && effect === "write") {
-      for (const path of hostScriptWriteDenyPaths()) {
-        const bases = [canonicalize(path), pathResolve(path)].map((value) => caseFoldForMatch(value).replace(/\/+$/u, ""));
+      for (const bases of hostScriptDenyBases(canonicalize)) {
         if (candidates.some((candidate) => bases.some((base) => {
           const folded = caseFoldForMatch(candidate);
           return folded === base || folded.startsWith(`${base}/`);
