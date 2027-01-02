@@ -1,7 +1,9 @@
 
 
-import { join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
+import { sha256Hex } from "../lib/hex-digest-equal.js";
 import { createLogger } from "../lib/logger.js";
+import { bindAveHomeFilesSync } from "../shared/ave-home-authority.js";
 import { isPlainRecord } from "../shared/is-record.js";
 import { aveHome, aveHomeConfigurationDirectory, AveHomeConfigurationUntrustedError } from "../shared/ave-home.js";
 import { parsePolicyDocument } from "../shared/configuration-document.js";
@@ -46,7 +48,7 @@ export interface PolicyFile {
 export type PolicyPatch = Partial<Pick<PolicyFile, "requireExplicitApproval">>;
 
 export class PolicyWriteError extends Error {
-  constructor(readonly code: "managed" | "invalid-patch", message: string) {
+  constructor(readonly code: "managed" | "invalid-patch" | "unreadable", message: string) {
     super(message);
     this.name = "PolicyWriteError";
   }
@@ -92,7 +94,8 @@ interface StatedPolicy {
 
 type PolicyFileRead =
   | { status: "absent" }
-  | { status: "invalid"; reason: string }
+  // `damaged`: the file was read, and these bytes are no policy. Without it the file could not be read.
+  | { status: "invalid"; reason: string; damaged?: Buffer }
   | { status: "valid"; fields: StatedPolicy };
 
 // The safe value of each boolean safety field: explicit approval on, edits locked.
@@ -121,19 +124,18 @@ function completePolicy(stated: StatedPolicy): PolicyFile {
 
 async function readPolicyFile(filePath: string, source: "admin" | "user" | "locked-user"): Promise<PolicyFileRead> {
   const administrative = source === "admin";
-  const invalid = (cause: string, audit = true): PolicyFileRead => {
+  const invalid = (cause: string, audit = true) => {
     const reason = `invalid policy file at ${filePath}: ${cause}`;
     log.error(reason);
     if (administrative && audit) auditAdminPolicyFailure(reason);
-    return { status: "invalid", reason };
+    return { status: "invalid" as const, reason };
   };
-  let raw: string;
+  let bytes: Buffer | undefined;
   try {
-    const bytes = administrative ? await readAdminPolicyFile(filePath)
+    bytes = administrative ? await readAdminPolicyFile(filePath)
       : source === "user" && process.platform === "win32" ? await inspectAveHomeConfigurationFile(filePath)
       : readAveHomeConfigurationFile(filePath);
     if (bytes === undefined) return { status: "absent" };
-    raw = bytes.toString("utf8");
   } catch (err: unknown) {
     if (err instanceof AveHomeConfigurationUntrustedError) throw err;
     const code = (err as NodeJS.ErrnoException | null | undefined)?.code;
@@ -144,9 +146,9 @@ async function readPolicyFile(filePath: string, source: "admin" | "user" | "lock
 
   let parsed: Record<string, unknown>;
   try {
-    parsed = parsePolicyDocument(raw);
+    parsed = parsePolicyDocument(bytes.toString("utf8"));
   } catch (error) {
-    return invalid((error as Error).message);
+    return { ...invalid((error as Error).message), damaged: bytes };
   }
   return { status: "valid", fields: statedPolicy(filePath, parsed) };
 }
@@ -251,6 +253,16 @@ async function loadPolicySources(userPath: string, adminPath: string, onStep?: P
   };
 }
 
+// A copy beside the file, named after its content: what a damaged policy said stays with the user when a save replaces it.
+function keepDamagedPolicy(userPath: string, bytes: Buffer): void {
+  const copy = join(dirname(userPath), `.${basename(userPath)}.damaged-${sha256Hex(bytes).slice(0, 12)}.bak`);
+  try {
+    bindAveHomeFilesSync(copy).write(copy, bytes, { flag: "wx", mode: 0o600 });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+  }
+}
+
 // User writes accept only policy preferences. Administrative files, including unreadable files,
 // and managed user policies keep editing locked.
 export async function savePolicy(
@@ -267,6 +279,10 @@ export async function savePolicy(
     }
 
     const userRead = await readPolicyFile(userPath, "locked-user");
+    if (userRead.status === "invalid") {
+      if (userRead.damaged === undefined) throw new PolicyWriteError("unreadable", "The policy file cannot be read now, so nothing was saved. Try again.");
+      keepDamagedPolicy(userPath, userRead.damaged);
+    }
     const existing = userRead.status === "valid" ? userRead.fields : null;
 
     // A user policy marked managed remains read-only.
