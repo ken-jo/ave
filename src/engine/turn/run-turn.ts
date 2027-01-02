@@ -663,12 +663,14 @@ async function runTurnInSpan(
         : {}),
     };
 
-    const fromOwnComputer = isRemoteUserOrigin(inputOrigin) && (isRemoteConnection(options.remoteControllerAuthority) || isOwnComputerJob(options.remoteControllerAuthority));
-    // The composer or the command line says what was typed there. A job comes from neither; a message sent again keeps what it had.
-    if ((isUserKeyboardOrigin(inputOrigin) || inputOrigin === "queue-auto" || fromOwnComputer) && options.resumesInterruptedTurn !== true) {
+    const fromOwner = isRemoteUserOrigin(inputOrigin) && (isOwnersConnection(options.remoteControllerAuthority) || isOwnComputerJob(options.remoteControllerAuthority));
+    // The composer or the command line says what was typed there. A job and the phone page report nothing, and their text counts as typed
+    // (owner decision 2026-11-02); a message sent again keeps what it had.
+    const reportsTyping = !fromOwner || isRemoteConnection(options.remoteControllerAuthority);
+    if ((isUserKeyboardOrigin(inputOrigin) || inputOrigin === "queue-auto" || fromOwner) && options.resumesInterruptedTurn !== true) {
       const kept = replaced?.typedOwnAddresses?.sessionId === effectiveSessionId ? replaced.typedOwnAddresses.addresses : [];
       Object.assign(userMeta, typedOwnAddressMeta(effectiveSessionId, input,
-        isOwnComputerJob(options.remoteControllerAuthority) ? "all" : [...options.typedAddresses ?? [], ...kept]));
+        reportsTyping ? [...options.typedAddresses ?? [], ...kept] : "all"));
     }
 
     // Stamp exactly the row holding a child report, whether turn input or guidance.

@@ -138,6 +138,7 @@ describe("web_fetch to an address of this computer", () => {
     ["typed here", () => typedHere()],
     ["queued here", () => ({ inputOrigin: "queue-auto" as const, typedAddresses: [ADDRESS] })],
     ["sent over the user's remote connection", (id: string) => ({ inputOrigin: "tailnet-surface" as const, typedAddresses: [ADDRESS], remoteControllerAuthority: remoteConnectionFixture().in(id) })],
+    ["sent from the user's paired phone", (id: string) => ({ inputOrigin: "tailnet-surface" as const, remoteControllerAuthority: remoteConnectionFixture({ phone: true }).in(id) })],
     ["sent as a job of the user's own computer", (id: string) => ({ inputOrigin: "own-computer" as const, remoteControllerAuthority: bindRemoteControllerToSession(
       { kind: "own-computer", actorId: "own-computer:pairing", computer: "laptop", isCurrent: () => true }, id) })],
   ])("passes without a card when the message was %s", async (_name, options) => {
@@ -151,7 +152,8 @@ describe("web_fetch to an address of this computer", () => {
     ["the composer reported nothing typed", () => userKeyboardTurn()],
     ["a command-line run read it from its input", () => ({ inputOrigin: "user-keyboard" as const, unattendedAuthority: issueUnattendedTurnAuthority(), typedAddresses: [] })],
     ["another agent sent it", () => ({ inputOrigin: "agent-message" as const, typedAddresses: [ADDRESS] })],
-    ["a phone sent it", (id: string) => ({ inputOrigin: "tailnet-surface" as const, remoteControllerAuthority: remoteConnectionFixture({ phone: true }).in(id) })],
+    ["a messenger sent it", (id: string) => ({ inputOrigin: "platform-bridge" as const, remoteControllerAuthority: bindRemoteControllerToSession({ kind: "platform-bridge", actorId: "a", bridgeBinding: { bridgeId: "b", bridgeEpoch: 1, routeId: "r", routeEpoch: 1, scope: "s" }, bridgeGuard: { isCurrent: () => true } }, id) })],
+    ["a page without the owner's pairing sent it", (id: string) => ({ inputOrigin: "tailnet-surface" as const, remoteControllerAuthority: bindRemoteControllerToSession({ kind: "tailnet-controller", actorId: "tailnet:digest" }, id) })],
   ])("stays closed when %s", async (_name, options) => {
     permissionManager.setMode("allow");
     const loop = makeLoop();
