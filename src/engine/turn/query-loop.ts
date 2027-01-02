@@ -63,7 +63,7 @@ import { forwardCalls, handleToolSearch, looksUpExtension, type OfferedTools } f
 import { admitApprovalAnswer, approvalFailureKind, type ApprovalFailureKind, type ApprovalRequestInput } from "../../permissions/approval-gate.js";
 import { approvalFailureOutcome } from "../../tools/pipeline/approval-outcome.js";
 import { raceWithAbort } from "../../shared/abortable-deadline.js";
-import { collectActiveRuntimeRoundStream, type ActiveRuntimeStreamGuard } from "./stream-collector.js";
+import { collectActiveRuntimeRoundStream, type ActiveRuntimeStreamGuard, type StreamCollectResult } from "./stream-collector.js";
 import { FallbackProvider } from "../llm/vercel/fallback-chain.js";
 import { withoutRepeatedTail } from "./repeated-tail.js";
 import { vendorSupportsLengthContinuation } from "../llm/vendor-capabilities.js";
@@ -1229,7 +1229,7 @@ export async function queryLoop(
       }
       // A provider may still be waiting for its next event after cancellation.
       // Stop waiting once per round; the collector suppresses all late events.
-      let stream = await raceWithAbort(collectActiveRuntimeRoundStream(
+      let stream: StreamCollectResult = await raceWithAbort(collectActiveRuntimeRoundStream(
         {
           provider: turnProvider,
           model,
