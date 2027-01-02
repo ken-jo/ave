@@ -180,6 +180,13 @@ export class CoreProcess {
     return this.#active.transport.sendUploadPart(transaction, index, part, signal, scratch);
   }
 
+  async windowsTurn(epoch: number, sessionId: string, ticket: number): Promise<number> {
+    if (!this.#profileBound || this.#state !== "ready" || epoch !== this.#epoch || !this.#active) {
+      throw new CoreProtocolError("channel-closed", "Turn owner unavailable");
+    }
+    return this.#active.session.windowsTurn(sessionId, ticket, this.deadlineMs);
+  }
+
   windowsSessionSearch(epoch: number, request: string): Promise<string> {
     return this.#sessionIndex("windowsSessionSearch", epoch, request);
   }

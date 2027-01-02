@@ -2925,6 +2925,44 @@
             "type": "object"
           }
         },
+        "core/windowsTurn": {
+          "description": "Ticket zero claims the session. A nonzero ticket releases that exact turn.",
+          "params": {
+            "additionalProperties": false,
+            "properties": {
+              "deadlineMs": {
+                "type": "number"
+              },
+              "sessionId": {
+                "type": "string"
+              },
+              "ticket": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "deadlineMs",
+              "sessionId",
+              "ticket"
+            ],
+            "type": "object"
+          },
+          "result": {
+            "additionalProperties": false,
+            "properties": {
+              "ticket": {
+                "type": [
+                  "number",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "ticket"
+            ],
+            "type": "object"
+          }
+        },
         "effect/check": {
           "description": "Rechecks the core authority of a pending private presentation.",
           "params": {

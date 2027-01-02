@@ -96,6 +96,7 @@ export class CoreSession {
   #windowsQuery = false;
   #windowsConfiguration = false;
   #windowsProfile = false;
+  #windowsTurn = false;
 
   constructor(transport: CoreTransport, onClosed?: (reason: CoreCloseReason) => void) {
     this.#channel = new CoreFrameChannel(transport, "main");
@@ -183,6 +184,7 @@ export class CoreSession {
         this.#windowsQuery = result.capabilities.windowsQuery === true;
         this.#windowsConfiguration = configuration === true;
         this.#windowsProfile = this.#windowsConfiguration && result.capabilities.windowsProfile === true;
+        this.#windowsTurn = this.#windowsProfile && result.capabilities.windowsTurn === true;
         return result.coreVersion;
       });
       const lifecycleOnly = !this.#windowsQuery && !this.#windowsConfiguration;
@@ -238,6 +240,26 @@ export class CoreSession {
       throw new CoreProtocolError("frame-malformed", "Invalid profile lock reply");
     });
     if (status === "refused") throw new CoreProtocolError("core-internal", "Profile lock refused");
+  }
+
+  async windowsTurn(sessionId: string, ticket: number, deadlineMs: number): Promise<number> {
+    if (!this.#windowsTurn || this.#state !== "ready") throw new CoreProtocolError("channel-closed", "Turn owner unavailable");
+    if (typeof sessionId !== "string" || !sessionId || sessionId.length > 249 ||
+        !Number.isInteger(ticket) || ticket < 0 || ticket > 0xffff_ffff) {
+      throw new CoreProtocolError("frame-malformed", "Invalid turn request");
+    }
+    const id = this.#nextId++;
+    const issued = await this.#exchange(id, coreRequest("main", id, "core/windowsTurn", { sessionId, ticket, deadlineMs }), deadlineMs, reply => {
+      const result = reply.kind === "result" ? reply.frame.result : undefined;
+      if (record(result) && Object.keys(result).length === 1) {
+        const value = result.ticket;
+        if (value === null || (typeof value === "number" && Number.isInteger(value) && value > 0 &&
+            value <= 0xffff_ffff && (!ticket || value === ticket))) return value;
+      }
+      throw new CoreProtocolError("frame-malformed", "Invalid turn receipt");
+    });
+    if (issued === null) throw new CoreProtocolError("core-internal", "Turn ownership refused");
+    return issued;
   }
 
   windowsSessionSearch(request: string, deadlineMs: number): Promise<string> {

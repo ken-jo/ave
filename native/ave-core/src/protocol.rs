@@ -246,6 +246,7 @@ fn initialize(frame: Frame<'_>, key: [u8; 32], out: &mut impl Write) -> io::Resu
     if params.windows_configuration_root.is_some() {
         capabilities["windowsConfiguration"] = json!(true);
         capabilities["windowsProfile"] = json!(true);
+        capabilities["windowsTurn"] = json!(true);
     }
     send(
         out,
@@ -258,6 +259,16 @@ fn initialize(frame: Frame<'_>, key: [u8; 32], out: &mut impl Write) -> io::Resu
         }),
     )?;
     Ok(params)
+}
+
+#[cfg(windows)]
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct TurnRequest {
+    session_id: String,
+    // Zero asks for admission. Only the returned ticket can settle it.
+    ticket: u32,
+    deadline_ms: u64,
 }
 
 #[cfg(windows)]
@@ -474,6 +485,22 @@ pub(crate) fn dispatch<R: BufRead>(
             send(
                 &mut out,
                 json!({"jsonrpc":"2.0","id":frame.id,"result":result}),
+            )?;
+            continue;
+        }
+        #[cfg(windows)]
+        if frame.method == "core/windowsTurn" {
+            let request: TurnRequest = object(frame.params.get())?;
+            if !(1..=0x7fff_ffff).contains(&request.deadline_ms) {
+                return Err(InvalidData.into());
+            }
+            let ticket = profile
+                .as_mut()
+                .filter(|_| attached)
+                .and_then(|owner| owner.turn(request.session_id, request.ticket));
+            send(
+                &mut out,
+                json!({"jsonrpc":"2.0","id":frame.id,"result":{"ticket":ticket}}),
             )?;
             continue;
         }

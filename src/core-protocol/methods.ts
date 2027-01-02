@@ -16,6 +16,8 @@ export interface MainToCoreRequests {
   "core/windowsQuery": { params: M.CoreWindowsQueryParams; result: M.CoreWindowsQueryResult };
   /** Reserves the profile writer and confirms the host's lifetime read guard. The same host resumes after a lost core. */
   "core/windowsProfile": { params: M.CoreRequestParams & { readonly operation: "reserve" | "resume" | "confirm" }; result: { readonly status: "reserved" | "held" | "refused" } };
+  /** Ticket zero claims the session. A nonzero ticket releases that exact turn. */
+  "core/windowsTurn": { params: M.CoreRequestParams & { readonly sessionId: string; readonly ticket: number }; result: { readonly ticket: number | null } };
   /** Searches the reserved profile index without accepting a database path or SQL. */
   "core/windowsSessionSearch": { params: M.CoreRequestParams & { readonly request: string }; result: { readonly response: string } };
   /** Stages and commits bounded index work for the reserved profile. */
@@ -230,6 +232,7 @@ const MAIN_TO_CORE_REQUESTS = {
   "core/ping": true,
   "core/windowsQuery": true,
   "core/windowsProfile": true,
+  "core/windowsTurn": true,
   "core/windowsSessionSearch": true,
   "core/windowsSessionIndex": true,
   "core/windowsPolicy": true,

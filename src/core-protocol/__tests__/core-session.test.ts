@@ -17,13 +17,14 @@ const launch = {
   },
 } as const;
 
-function pair(options: { profile?: boolean; windowsConfiguration?: boolean; windowsQuery?: boolean; badReceipt?: boolean; wrongId?: boolean; badReady?: boolean } = {}) {
+function pair(options: { turn?: boolean; profile?: boolean; windowsConfiguration?: boolean; windowsQuery?: boolean; badReceipt?: boolean; wrongId?: boolean; badReady?: boolean } = {}) {
   const [a, b] = LoopbackTransport.pair();
   const session = new CoreSession(a);
   const peer = new CoreFrameChannel(b, "core");
   const requests: CoreRequestId[] = [];
   const queries: unknown[] = [];
   const capabilities: Record<string, boolean> = { lifecycle: true };
+  if (options.turn) capabilities.windowsTurn = true;
   if (options.profile) capabilities.windowsProfile = true;
   if (options.windowsQuery) capabilities.windowsQuery = true;
   if (options.windowsConfiguration) capabilities.windowsConfiguration = true;
@@ -44,6 +45,7 @@ function pair(options: { profile?: boolean; windowsConfiguration?: boolean; wind
         break;
       case "core/windowsSessionIndex":
       case "core/windowsSessionSearch":
+      case "core/windowsTurn":
       case "core/windowsProfile":
       case "core/windowsPolicy":
       case "core/windowsConfiguration":
@@ -122,6 +124,33 @@ describe("Windows configuration ownership", () => {
     await Promise.resolve();
     peer.send({ jsonrpc: "2.0", id: requests[1], result: { response: "[]", extra: true } });
     await expect(next).rejects.toMatchObject({ code: "frame-malformed" });
+    session.close();
+  });
+
+  it("admits turns only with a negotiated owner and rejects mismatched settlements", async () => {
+    const sessionId = "00000000-0000-0000-0000-000000000001";
+    const legacy = pair({ windowsConfiguration: true, profile: true });
+    await legacy.session.start(configured);
+    await expect(legacy.session.windowsTurn(sessionId, 0, 500)).rejects.toMatchObject({ code: "channel-closed" });
+    expect(legacy.requests).toEqual([]);
+    await legacy.session.shutdown(500);
+    const { session, peer, requests, queries } = pair({ windowsConfiguration: true, profile: true, turn: true });
+    await session.start(configured);
+    await expect(session.windowsTurn(sessionId, -1, 500)).rejects.toMatchObject({ code: "frame-malformed" });
+    expect(requests).toEqual([]);
+    const claim = session.windowsTurn(sessionId, 0, 1000);
+    await Promise.resolve();
+    expect(queries[0]).toEqual({ sessionId, ticket: 0, deadlineMs: 1000 });
+    peer.send({ jsonrpc: "2.0", id: requests[0], result: { ticket: 1 } });
+    expect(await claim).toBe(1);
+    const duplicate = session.windowsTurn(sessionId, 0, 1000);
+    await Promise.resolve();
+    peer.send({ jsonrpc: "2.0", id: requests[1], result: { ticket: null } });
+    await expect(duplicate).rejects.toThrow("Turn ownership refused");
+    const release = session.windowsTurn(sessionId, 1, 1000);
+    await Promise.resolve();
+    peer.send({ jsonrpc: "2.0", id: requests[2], result: { ticket: 2 } });
+    await expect(release).rejects.toMatchObject({ code: "frame-malformed" });
     session.close();
   });
 

@@ -350,12 +350,20 @@ async function runTurnInSpan(
       await self.dropPendingGuidance(stepLimitReached && !turnSignal.aborted ? "step-limit" : "turn-ended", callbacks);
     };
 
+    let releaseTurn: (() => Promise<void>) | undefined;
     try {
     const settingsPath = unreadSettingsPath();
     if (settingsPath !== undefined) {
       const err = t("be_conversationLoop.settingsNotRead", { path: settingsPath });
       callbacks?.onError?.(err);
       throw new Error(err);
+    }
+    if (!turnSignal.aborted) {
+      const admission = self.deps.memoryManager.sessions?.beginOwnedTurn?.(effectiveSessionId);
+      if (admission) {
+        releaseTurn = await admission;
+        turnSignal.throwIfAborted();
+      }
     }
     let routeResult = routeInput(turnInput);
     // The row this turn will add, which a move away from an easy model that lost its provider names before the row exists.
@@ -1292,11 +1300,15 @@ async function runTurnInSpan(
     }
     await notifyUnsaved(self, effectiveSessionId);
     await finalizeTurnState();
-    // Notify settlement last, after persistence and guidance dispositions, before observers can start work.
-    self.emitTurnSettled(effectiveSessionId);
     } finally {
-      runningTurn.settle();
+      try {
+        if (releaseTurn) await releaseTurn();
+      } finally {
+        runningTurn.settle();
+      }
     }
+    // Observers can start another turn only after persistence and release.
+    self.emitTurnSettled(effectiveSessionId);
   }
 }
 

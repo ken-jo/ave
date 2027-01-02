@@ -154,8 +154,17 @@ probe. The service then holds the sole writer reservation. The host opens
 a read-only transaction in rollback mode before confirming the reservation
 in the same epoch. A host reader alone cannot approve a write. It prevents
 both older and newer clients from starting after a service crash until the
-old host exits. Losing a reserved owner is terminal for that connection.
-The host must be restarted to elect another writer.
+old host exits. If the initial reservation or reader attachment fails,
+the host closes the writer. Once confirmed, the same host can keep its
+reader and resume in a new epoch. It must confirm the replacement before
+sending protected work. It never resends a turn to that replacement.
+
+The Windows profile writer admits one turn per conversation through the
+negotiated `core/windowsTurn` capability. It returns a ticket local to that
+connection. Only that session and ticket can release the slot after
+persistence. Loss discards all tickets and cancels the affected turns.
+The host still runs the conversation loop and provider calls. Admission
+does not authorize a tool, grant permission or change the model request.
 
 ### Configuration and permission files
 

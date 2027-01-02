@@ -36,6 +36,7 @@ impl Drop for Connection {
 }
 
 pub(crate) struct Owner<'a> {
+    turns: Turns,
     connection: Connection,
     pin: ProfilePin<'a>,
 }
@@ -49,13 +50,71 @@ impl<'a> Owner<'a> {
         ))
         .ok()?;
         let connection = Connection::transaction(&name, if resume { RESUME } else { RESERVE })?;
-        let owner = Self { connection, pin };
+        let owner = Self {
+            connection,
+            pin,
+            turns: Turns::default(),
+        };
         owner.valid().then_some(owner)
+    }
+
+    pub(crate) fn turn(&mut self, session: String, ticket: u32) -> Option<u32> {
+        if !self.valid() {
+            return None;
+        }
+        self.turns.change(session, ticket)
     }
 
     pub(crate) fn valid(&self) -> bool {
         self.pin.valid() && unsafe { sqlite3_get_autocommit(self.connection.0) } == 0
     }
+}
+
+// Only the confirmed profile writer admits a turn. Its table dies with
+// the connection. A delayed release must never evict a newer turn.
+#[derive(Default)]
+struct Turns {
+    active: std::collections::HashMap<String, u32>,
+    last: u32,
+}
+
+impl Turns {
+    fn change(&mut self, session: String, ticket: u32) -> Option<u32> {
+        if !ave_windows_effects::valid_session_id(&session) {
+            return None;
+        }
+        if ticket != 0 {
+            if self.active.get(&session) != Some(&ticket) {
+                return None;
+            }
+            return self.active.remove(&session);
+        }
+        if self.active.len() >= 1024 || self.active.contains_key(&session) {
+            return None;
+        }
+        self.last = self.last.checked_add(1)?;
+        self.active.insert(session, self.last);
+        Some(self.last)
+    }
+}
+
+#[test]
+fn a_turn_has_one_owner_until_the_exact_ticket_retires() {
+    let mut turns = Turns::default();
+    let a = "00000000-0000-0000-0000-000000000001";
+    let b = "00000000-0000-0000-0000-000000000002";
+    assert_eq!(turns.change("../x".into(), 0), None);
+    let first = turns.change(a.into(), 0).unwrap();
+    assert_eq!(turns.change(a.into(), 0), None);
+    let other = turns.change(b.into(), 0).unwrap();
+    assert_eq!(turns.change(b.into(), first), None);
+    assert_eq!(turns.change(a.into(), first), Some(first));
+    let next = turns.change(a.into(), 0).unwrap();
+    assert_eq!(turns.change(a.into(), first), None);
+    assert_eq!(turns.change(a.into(), 0), None);
+    assert_eq!(turns.change(a.into(), next), Some(next));
+    assert_eq!(turns.change(b.into(), other), Some(other));
+    assert!(turns.active.is_empty());
 }
 
 // Reject any live legacy writer or survivor read guard. Then reserve

@@ -282,6 +282,13 @@ export function hasWindowsSessionOwner(home: string): boolean {
   return windowsQueryCore() !== undefined && home === aveHome();
 }
 
+export function beginWindowsSessionTurn(home: string, sessionId: string) {
+  const scope = bindSessionAuthority(home);
+  if (!scope) return;
+  if (!isValidSessionId(sessionId)) throw new Error("Invalid session destination");
+  return scope.core.beginTurn(sessionId);
+}
+
 export function bindWindowsSessionSearch(home: string) {
   const scope = bindSessionAuthority(home);
   if (!scope) return;

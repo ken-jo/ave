@@ -1120,6 +1120,9 @@ export interface TranscriptReplacement {
 }
 
 export class SessionRepository {
+  /** A separate profile writer must own this session until the turn settles. */
+  beginOwnedTurn(_sessionId: string): Promise<() => Promise<void>> | undefined { return undefined; }
+
   private readonly sessionNamespace: ReturnType<typeof openFeatureNamespace>;
   private readonly writer = Symbol();
   private spawnVersions = new Map<string, { origin: string | undefined; version: string }>();

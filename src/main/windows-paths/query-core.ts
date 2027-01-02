@@ -105,6 +105,20 @@ export class WindowsQueryCore {
     return true;
   }
 
+  async beginTurn(sessionId: string): Promise<() => Promise<void>> {
+    const core = this.#core;
+    const epoch = this.#profileEpoch;
+    if (!core || epoch === undefined || !this.ownsProfile) throw new Error("Turn owner unavailable");
+    const ticket = await core.windowsTurn(epoch, sessionId, 0);
+    const current = () => core === this.#core && epoch === this.#profileEpoch && this.ownsProfile;
+    if (!current()) throw new Error("Turn owner changed");
+    return async () => {
+      // Losing the writer already discarded its turns. Never send an old
+      // ticket to its replacement, even if that process issued the same number.
+      if (current()) await core.windowsTurn(epoch, sessionId, ticket);
+    };
+  }
+
   searchSessions(request: string): Promise<string> {
     return this.#indexRequest("windowsSessionSearch", request);
   }

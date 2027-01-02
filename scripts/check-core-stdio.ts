@@ -260,6 +260,16 @@ async function checkWindowsSharing(recovery = false) {
       reader.exec("BEGIN; SELECT count(*) FROM sqlite_schema");
       await core.windowsProfile(1, "confirm");
     }));
+    const sessionId = "00000000-0000-0000-0000-000000000001";
+    const ticket = await first.core.windowsTurn(1, sessionId, 0);
+    await assert.rejects(first.core.windowsTurn(1, sessionId, 0));
+    const separate = await survivor.core.windowsTurn(1, sessionId, 0);
+    await survivor.core.windowsTurn(1, sessionId, separate);
+    await first.core.windowsTurn(1, sessionId, ticket);
+    const next = await first.core.windowsTurn(1, sessionId, 0);
+    await assert.rejects(first.core.windowsTurn(1, sessionId, ticket));
+    await assert.rejects(first.core.windowsTurn(1, sessionId, 0));
+    await first.core.windowsTurn(1, sessionId, next);
     const { checkWindowsPolicies } = await import("./lib/windows-policy-check.js");
     const policies = await checkWindowsPolicies(first.core, first.home);
     const elected = await pids();
