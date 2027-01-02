@@ -1,4 +1,5 @@
 import { resolve } from "node:path";
+import { type FolderListings, isProjectGitRead, protectedFilesFound, wildcardFilePattern } from "../../tools/shell-path-policy.js";
 import { isReadOnlyGitLeaf } from "../reviewer/host-risk-inspector.js";
 import { createPermissionPathEvidence } from "../sensitive-paths.js";
 import { stripGlobalOptions } from "./shell-prefix-policy.js";
@@ -18,12 +19,16 @@ function filesNamedForGit(word: string): string[] {
 /** Whether a command prints a secret file that it names in git's own way, also one of an earlier state of the repository. */
 export function readsSecretOfHistory(commands: readonly (readonly string[])[], cwd: string): boolean {
   const evidenceFor = createPermissionPathEvidence(cwd);
+  const listings: FolderListings = new Map();
   return commands.some((argv) => {
     const [program = "", verb = "", ...rest] = stripGlobalOptions(argv) as readonly string[];
     // With an operand the commands that only list (`branch`, `config`) are no reads.
     if (!/^(?:.*[\\/])?git(?:\.exe)?$/iu.test(program) || ![["x"], ["list", "x"]].some((operands) => isReadOnlyGitLeaf(["git", verb, ...operands]))) return false;
     const files = rest.flatMap(filesNamedForGit);
-    if (files.length === 0) return false;
+    // git expands a pattern itself, also a quoted one.
+    const patterns = isProjectGitRead(["git", ...argv.slice(1)])
+      ? [...files, ...rest.filter((word) => !/^[-:]/u.test(word))].flatMap((word) => wildcardFilePattern(word) ?? []) : [];
+    if (files.length + patterns.length === 0) return false;
     const folders = new Set([cwd]);
     let entered = cwd;
     for (const [index, word] of argv.slice(0, argv.length - rest.length - 1).entries()) {
@@ -35,7 +40,7 @@ export function readsSecretOfHistory(commands: readonly (readonly string[])[], c
       const [, tree = ["--work-tree", "--git-dir"].includes(option) ? word : undefined] = /^--(?:work-tree|git-dir)=(.+)$/su.exec(word) ?? [];
       if (tree !== undefined) folders.add(resolve(entered, tree.replace(/[\\/]?\.git[\\/]*$/u, "") || "."));
     }
-    return [...folders].some((folder) => files.some((file) => {
+    return [...folders].some((folder) => [...files, ...patterns.flatMap((pattern) => protectedFilesFound(pattern, folder, listings, false))].some((file) => {
       const path = resolve(folder, file);
       return evidenceFor({ lexical: path, canonical: path, effect: "read" }).secret !== null;
     }));

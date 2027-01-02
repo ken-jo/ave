@@ -3106,10 +3106,12 @@ export class PermissionManager {
     const inApprovedStage = stageWorktreeRead && conversationEligible && ownStagePath(conversationCwd)
       && insideApprovedRoot(conversationCwd, context.approvedRoots ?? [], true);
     const verifiedHostRead = hostReadProven && (stageWorktreeRead ? inApprovedStage : hostPlan?.platform !== "win32" || inApprovedProject);
-    const gitProject = context.invocationCwd ?? projectRulesCwd ?? ruleSubject?.cwd;
-    const inGitProject = gitProject === undefined ? () => false : createProjectMembership(gitProject);
+    // Not the folder of the call itself: that one is judged here.
+    const inGitProject = context.invocationCwd === undefined ? () => false : createProjectMembership(context.invocationCwd);
     const gitReadsElsewhere = headless && (shellPaths?.projectGitRead || powerShellPaths?.projectGitRead)
-      && [...(shellPaths?.paths ?? []), ...(powerShellPaths?.paths ?? [])].some((path) => !inGitProject(path.lexical) || !inGitProject(path.canonical));
+      // The folder the command starts in is a place like any it names.
+      && (analysisCwd === undefined || !inGitProject(cwdIdentity?.realpath ?? analysisCwd)
+        || [...(shellPaths?.paths ?? []), ...(powerShellPaths?.paths ?? [])].some((path) => !inGitProject(path.lexical) || !inGitProject(path.canonical)));
     // Only on a computer whose isolation is off. A PowerShell profile could give `git` another meaning, as for a saved rule without a person.
     const gitWorkOnly = everydayGit.allowed && hostPlan?.requestedSandbox === false && !gitReadsElsewhere && (shellPaths?.gitWorkOnly === true || powerShellPaths?.gitWorkOnly === true
       && isPowerShellStartupPinned(hostPlan?.platform ?? process.platform, hostPlan));

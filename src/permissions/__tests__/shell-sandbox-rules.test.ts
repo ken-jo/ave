@@ -749,9 +749,9 @@ describe("contained project work", () => {
         manager.setMode(mode);
         return projectCommand(command, place, dialect).decision;
       });
-      beforeEach(() => manager.ensureProjectRulesLoaded(dir));
+      beforeEach(async () => { writeFileSync(join(dir, ".env"), "fixture"); await manager.ensureProjectRulesLoaded(dir); });
       it.each(["show HEAD:.env", "show :.env", "grep '' HEAD:.env", "grep foo HEAD:id_rsa", "grep foo :0:.env", "grep foo HEAD~1:.env", "-C sub grep foo HEAD:.env", "log -p -- ':(glob).env'", "grep foo -- ':(top).env'",
-        "grep foo -- ':(icase).ENV'", "grep foo -- ':(glob)**/.env'", "diff ':/.env'", "show 'HEAD^{/a:b}:.env'", "log -L1,5:.env", "stash list -p HEAD:.env", "stash list -p -- ':(top).env'"])("does not run git %s, which names a secret file, by itself", read => {
+        "grep foo -- ':(icase).ENV'", "grep foo -- ':(glob)**/.env'", "diff ':/.env'", "show 'HEAD^{/a:b}:.env'", "log -L1,5:.env", "stash list -p HEAD:.env", "stash list -p -- ':(top).env'", "grep foo '.e*'", "grep foo -- ':(top).e*'", "-C sub grep foo ':(top).e*'", "stash list -p -- '.[e]nv'"])("does not run git %s, which names a secret file, by itself", read => {
         for (const [index, place] of places.entries()) expect(answersOf(`git ${read}`, place).slice(0, index % 2 === 0 ? 2 : 3), String(index)).not.toContain("allow");
       });
       it.each([
@@ -770,6 +770,17 @@ describe("contained project work", () => {
         : ["$env:GIT_PAGER='cat'; git log; make", "$env:XDG_CONFIG_HOME='sub'; cd sub; git log | Select-Object -First 3"])("asks for %s", command => {
         expect(answersOf(command, nobodyOff)).toEqual(["deny", "deny", "deny"]);
         expect(answersOf(command, {}).slice(0, 2)).toEqual(["ask", "ask"]);
+      });
+      it.each(["git --no-pager status", "git worktree list", "git rev-list HEAD", "git grep foo", "git stash list", "git --version"])("runs %s without isolation and a person only when it starts in the project", async command => {
+        const started = async (cwd: string, extra: PermissionCheckContext = {}) => { await manager.ensureProjectRulesLoaded(cwd); manager.setMode("allow"); return projectCommand(command, { ...nobodyOff, projectRulesCwd: cwd, ...extra, ruleSubject: { kind: "shell", dialect, command, cwd } }, dialect).decision; };
+        expect(await started(dir)).toBe(dialect === "bash" ? "allow" : "deny");
+        expect(await started(join(dir, "sub"))).toBe(dialect === "bash" ? "allow" : "deny");
+        const outside = join(root, "outside");
+        for (const part of ["objects", "refs"]) mkdirSync(join(outside, ".git", part), { recursive: true });
+        writeFileSync(join(outside, ".git", "HEAD"), "ref: refs/heads/main\n");
+        writeFileSync(join(outside, ".git", "config"), "");
+        expect(await started(outside)).toBe("deny");
+        expect(await started(outside, { invocationCwd: undefined })).toBe("deny");
       });
       if (dialect === "bash") it.each([["X=$Y", "allow"], ["X=~/a", "allow"], ["GIT_EDITOR=$Y", "deny"], ["LC_ALL=$Y", "deny"], ["HOME=~/a", "deny"], ["XDG_CONFIG_HOME=$Y", "deny"]])("looks at the name of %s, whose value is not known, before git commit", (variable, decision) => {
         expect(answersOf(`${variable} git commit -m x`, nobodyOff)[2]).toBe(decision);
