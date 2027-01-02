@@ -1110,6 +1110,63 @@ describe("work after reading a file", () => {
         });
       });
 
+      // `&` behind an assignment or a return calls a program; only behind a command it starts something in the background.
+      describe.runIf(shell === "powershell" && process.platform === "win32")("where a called program gives a value", () => {
+        const PLACES = { git: "Git\\cmd\\git.exe", gh: "GitHub CLI\\gh.exe", node: "nodejs\\node.exe" };
+        const nobody = { overrides: { approvalSurface: "unavailable" } }, push = "PowerShell(git push *)";
+        const answers = async (line: string) => {
+          const got: string[] = [];
+          for (const [mode, at] of [["strict", {}], ["allow", {}], ["allow", nobody], ["allow", { rule: "deny", pattern: push }], ["allow", { rule: "ask", pattern: push }]] as const) got.push(await cards(mode, [], line, at));
+          return got.join(" ");
+        };
+        it.each([
+          ["git push", "card runs runs refused card"], ["gh pr merge 1", "card runs runs runs runs"], ["gh pr create --fill", "card runs runs runs runs"],
+          ["git status", "runs runs runs runs runs"], ["node build.js", "runs runs runs runs runs"],
+        ])("answers every form like %s", async (plain, expected) => {
+          const [name = "", ...rest] = plain.split(" "), args = rest.join(" "), place = PLACES[name as keyof typeof PLACES];
+          const full = `'C:\\Program Files\\${place}'`, open = `"$env:ProgramFiles\\${place}"`;
+          expect(await answers(plain)).toBe(expected);
+          const forms = [`& ${full} ${args}`, `$r = & ${full} ${args}`, `$r = & ${open} ${args}`, `$p = ${full}; $r = & $p ${args}`, `$p = ${open}; $r += & $p ${args}`, `$r=& ${name} ${args}`, `$r=& ${full} ${args}`,
+            `return & ${name} ${args}`, `return & ${full} ${args}`, `[void](& ${name} ${args})`, `$null = & ${name} ${args}`, `if (& ${name} ${args}) {}`, `$a = $b = & ${full} ${args}`,
+            `$h = @{ 'k' = & ${full} ${args} }`, `param($x) $r = & ${full} ${args}`, `foreach ($l in & ${full} ${args}) {}`];
+          const got: [string, string][] = [];
+          for (const form of forms) got.push([form, await answers(form)]);
+          expect(got).toEqual(forms.map((form) => [form, expected]));
+        }, 240_000);
+
+        it("counts the file of a program as its own, and a file it is given as read", async () => {
+          const node = "'C:\\Program Files\\nodejs\\node.exe'", gh = "'C:\\Program Files\\GitHub CLI\\gh.exe'";
+          const got: Record<string, string> = {}, expected: Record<string, string> = {
+            [`& ${node} build.js`]: "runs runs runs runs runs", [`$p = ${node}; & $p build.js`]: "runs runs runs runs runs", [`powershell -Command "& ${node} build.js"`]: "runs runs runs runs runs",
+            [`& ${node} C:/other/x.js`]: await answers("node C:/other/x.js"), [`$p = ${node}; & $p C:/other/x.js`]: await answers("node C:/other/x.js"),
+            "& 'C:\\other\\helm.bat' uninstall web": "card runs runs runs runs", "$p = 'C:\\other\\helm.bat'; & $p uninstall web": "card runs runs runs runs", "& 'C:\\other\\helm.exe' uninstall web": "card runs runs runs runs",
+            "& 'C:\\other\\.env' x": "card runs refused runs runs", "& .git\\hooks\\pre-commit": "card runs runs runs runs",
+            [`$p = ${gh}; & $p pr merge 1`]: "card runs runs runs runs", [`$p = ${gh}; & $p pr create --body-file $p`]: "card runs refused runs runs",
+            "foreach ($l in git push) {}": "card runs runs refused card", "$a, $b = & git push": "card card refused refused card", "$o.x = & git push": "card card refused refused card",
+          };
+          for (const line of Object.keys(expected)) got[line] = await answers(line);
+          expect(got).toEqual(expected);
+        }, 240_000);
+
+        it("keeps the known program when a text it gets speaks of variables", async () => {
+          const title = (word: string) => `pr create --title "Fix ${word} handling"`, program = "$gh = \"$env:ProgramFiles\\GitHub CLI\\gh.exe\"; & $gh ";
+          const expected = await answers(`gh ${title("x")}`);
+          const got: [string, string][] = [], words = ["function", "class", "filter", "using", "variable", "-ov"];
+          for (const word of words) got.push([word, await answers(program + title(word))]);
+          const unknown = await answers("& $x push"), changes = [
+            "Set-Variable git $y", "& 'Set-Variable' git $y", "Set-Item 'variable:git' $y", "$s = 'Set-Variable'; & $s git $y", "iex 'Set-Variable git $y'", "& ([scriptblock]::Create('Set-Variable git $y'))",
+            "$h = @{ 'OutVariable' = 'git' }; Get-Item x @h", "$c = 'iex'; & $c 'Set-Variable git 1'", "echo \"$(Set-Variable git $y)\""];
+          for (const change of changes) got.push([change, (await answers(`$git = 'git'; ${change}; & $git push`)).split(" ").slice(3).join(" ")]);
+          expect(got).toEqual([...words.map((word) => [word, expected]), ...changes.map((change) => [change, unknown.split(" ").slice(3).join(" ")])]);
+        }, 240_000);
+
+        it("keeps what a background sign starts a command of its own", async () => {
+          const got: [string, string][] = [], lines = ["npm test & git push", "git push & echo x", "git config x = & git push", "echo = & git push", "echo return & git push", "$r = git push --x= & echo x", "$r = git push = & echo x", "$r = npm test & git push", "$r = & npm test & git push"];
+          for (const line of lines) got.push([line, await answers(line)]);
+          expect(got).toEqual(lines.map((line) => [line, /^(?:git config|echo) .*= &|--x=/u.test(line) ? "card card refused refused card" : "card runs runs refused card"]));
+        }, 240_000);
+      });
+
       // One proof of reading: the spelling of the reader and a pipe that only cuts or drops change no answer, in either shell.
       it.runIf(shell === "bash" || process.platform === "win32")("answers the same reading the same in every spelling and every place", async () => {
         const nobody = (commandLineAllow: boolean) => (): RunTurnOptions => ({ inputOrigin: "user-keyboard", unattendedAuthority: issueUnattendedTurnAuthority({ commandLineAllow }) });

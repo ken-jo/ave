@@ -704,7 +704,7 @@ describe("contained project work", () => {
         "tool /p:OutDir=..\\z", "make > ../log.txt", "cd ..; make", "cd sub; tool ../../z", "cd missing; tool ../z", "cd sub && tool --out=../z", "cd sub; tool -vo../z", "mkdir out; Copy-Item a.txt ../z",
         "$env:OUT='../z'; make", "$env:PATH='../bin'; make", "$env:PATH='sub'; make", "$env:NODE_OPTIONS='--require=./build.js'; npm test",
         "Remove-Item -Recurse sub; make", "make; git clean -fd", "make; curl https://example.invalid", "$env:PATH='sub'; python -c run",
-        "../outside/check.ps1", ".\\.git\\check.ps1", "spps x; make", "C:/tools/tool.exe $X", "tool ../z $X", "cd sub; cd..; cd..; cp a.txt b.txt", "cd..", "cd..; cp a.txt b.txt", "cd..; tool --out=z", "C:; cp a.txt b.txt", "C:; make", "$env:LESSOPEN='./a.txt'; less a.txt", "mount x",
+        "../outside/check.ps1", ".\\.git\\check.ps1", "spps x; make", "C:/tools/tool.exe ../z $X", "C:/tools/tool.bat $X", "tool ../z $X", "cd sub; cd..; cd..; cp a.txt b.txt", "cd..", "cd..; cp a.txt b.txt", "cd..; tool --out=z", "C:; cp a.txt b.txt", "C:; make", "$env:LESSOPEN='./a.txt'; less a.txt", "mount x",
         "cd sub; Copy-Item ../a.txt ../../z; make", "cd sub; Get-Content ../../z | make", "cd leads-out; make", "cd .git; tool config", "make > .git/config", "make; ssh host", "New-Item -ItemType SymbolicLink -Path l -Target ../outside; tool l/z",
         "Copy-Item a.txt b.txt; git clean -fd", "Copy-Item a.txt b.txt; Copy-Item .env c.txt",
       ].map(command => ["powershell", command] as const),

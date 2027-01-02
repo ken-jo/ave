@@ -69,7 +69,7 @@ import { getActiveWorkloadBrokerProjection, isWorkloadBrokerActive } from "../wo
 import { analyzeShellForRules } from "./rules/shell-rule-matcher.js";
 import { isPlainProjectPath, isPlainTouch, judgeTouches, liesIn, namesProtected, type TouchFindings } from "./touches.js";
 import { readsSecretOfHistory } from "./rules/git-history-secrets.js";
-import { discardsFiles, fileAmong, hasTransfer, isLocalGit, isPlainTransfer, namesKeptFile, onlyRunsAndTransfers, planAnswers, planBashWork, planWorkCommand, plansConnection, readCommandLineText, readsOnlyNamedFiles, searchesUnnamedText, startedCommands, workStaysInProject } from "./rules/project-work.js";
+import { discardsFiles, fileAmong, hasTransfer, isLocalGit, isPlainTransfer, isProgramFile, namesKeptFile, onlyRunsAndTransfers, planAnswers, planBashWork, planWorkCommand, plansConnection, readCommandLineText, readsOnlyNamedFiles, searchesUnnamedText, startedCommands, workStaysInProject } from "./rules/project-work.js";
 import { isDestructiveShellArgv, noReusableRuleReason, MAX_LITERAL_COMMAND_LENGTH } from "./rules/shell-prefix-values.js";
 import { isStagedTurnSource } from "../shared/staged-origins.js";
 import { PERMISSION_REVIEWER_FRAMEWORK_VERSION } from "../shared/permission-reviewer-framework.js";
@@ -3224,7 +3224,7 @@ export class PermissionManager {
     // With a person there, before content from outside, code may read outside the project, as a command that only reads does.
     const codeStays = !attendedCommand || context.trustOrigin !== undefined && !isUntaintedToolTrustOrigin(context.trustOrigin);
     const staysInProject = (plan = workPlan) => context.invocationCwd !== undefined && conversationCwd !== undefined && plan !== undefined && inProject !== undefined &&
-      (codeStays ? (shellPaths ?? powerShellPaths)?.paths : shellPaths?.paths ?? powerShellPaths?.commandPaths)?.every(path => isPlainProjectPath(path, inProject)) === true &&
+      (codeStays ? (shellPaths ?? powerShellPaths)?.paths : shellPaths?.paths ?? powerShellPaths?.commandPaths)?.every(path => isPlainProjectPath(path, path.startsProgram && isProgramFile(path.lexical) ? () => true : inProject)) === true &&
       workStaysInProject(plan, conversationCwd, context.invocationCwd, workDialect, codeStays);
     const confinedCall = nativeShell && context.nativeToolLaunch && isConfinedHostShellExecution(hostPlan, context.disposableSubstrate) &&
       shellExecution.runsSandboxed && !context.shellEscalated && !context.outsideDirectory && command !== undefined && subject?.command === command && floor === undefined;

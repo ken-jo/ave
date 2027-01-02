@@ -64,6 +64,9 @@ function plainName(word: string): string {
   return /(?:^|[\\/])bunx(?:\.exe)?$/iu.test(program) ? "bunx" : programName(program);
 }
 
+/** An installed program, known by its name wherever it lies. A script is not: its path keeps the question when it lies outside the project. */
+export function isProgramFile(path: string): boolean { return /\.exe$/iu.test(path); }
+
 const RUNS_NEXT_WORD = new Set(["npx", "pnpx", "bunx", "uvx", "corepack"]);
 // They start an installed program by its bare name, but one of the project's scripts comes first.
 const RUNS_BARE_NAME = new Set(["yarn", "pnpm", "bun"]);
@@ -1078,19 +1081,19 @@ export function namesKeptFile(commands: readonly (readonly string[])[], folder: 
 }
 
 /**
- * Whether no operand of the plan can lead outside the project or to a protected or secret file. A `cd` that may have failed
+ * Whether nothing a program of the plan is given can lead outside the project or to a protected or secret file. A `cd` that may have failed
  * leaves two folders to judge the later operands from. With `codeStays`, no file that code names may lie outside either.
  */
 export function workStaysInProject(plan: WorkPlan, start: string, project: string, dialect: WorkDialect, codeStays = false): boolean {
   const contains = createProjectMembership(project);
   const evidenceFor = createPermissionPathEvidence(project);
-  const locate = (word: string, folder: string, effect: "read" | "write" = "read"): string | undefined => {
+  const locate = (word: string, folder: string, effect: "read" | "write" = "read", within = contains): string | undefined => {
     // `C:name` is relative to a folder of that drive nobody knows here.
     if (word.startsWith("~") || sep === "\\" && /^[a-z]:[^\\/]/iu.test(word)) return undefined;
     let canonical: string;
     try { canonical = resolveShellFilesystemPath(word, folder, { dialect }); } catch { return undefined; }
     const lexical = isAbsolute(word) ? word : `${folder}/${word}`;
-    return isPlainProjectPath(evidenceFor({ lexical, canonical, runtimePath: canonical, effect }), contains) ? canonical : undefined;
+    return isPlainProjectPath(evidenceFor({ lexical, canonical, runtimePath: canonical, effect }), within) ? canonical : undefined;
   };
   interface After { done: readonly string[]; any: readonly string[] }
   const union = (left: readonly string[], right: readonly string[]) => [...new Set([...left, ...right])];
@@ -1099,9 +1102,11 @@ export function workStaysInProject(plan: WorkPlan, start: string, project: strin
   const command = ({ argv, unknown, operands = argv.slice(1), code = [], shell = [], enters, prints, targets, values }: WorkCommand, folders: readonly string[], text: boolean): After | undefined => {
     const [head = ""] = argv;
     // The command's own path reading judged a known command from one folder; judge it again where there may be another.
-    const own = unknown ? [...(/[\\/]/u.test(head) ? [head] : []), ...operands] : prints || enters !== undefined || folders.length === 1 && !text ? [] : operands;
+    const own = unknown ? operands : prints || enters !== undefined || folders.length === 1 && !text ? [] : operands;
     const words = text ? [...own, ...own.flatMap(joined)] : own;
-    const stays = folders.every(folder => [...words, ...values].every(word => possiblePaths(word).every(path => locate(path, folder) !== undefined))
+    // The file of the program itself is given to nobody, so it may lie anywhere; a protected or secret file it may not be.
+    const startsFile = unknown && /[\\/]/u.test(head);
+    const stays = folders.every(folder => (!startsFile || locate(head, folder, "read", isProgramFile(head) ? () => true : contains) !== undefined) && [...words, ...values].every(word => possiblePaths(word).every(path => locate(path, folder) !== undefined))
       && targets.every(target => target === "/dev/null" || locate(target, folder, "write") !== undefined));
     if (!stays || code.some(text => filesNamedIn(text).some(word => folders.some(folder => isKept(evidenceFor, word, folder)
       || codeStays && argv.length === 0 && locate(word, folder) === undefined)))) return undefined;
