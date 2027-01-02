@@ -1,7 +1,7 @@
 /** Resolve the test home seam here so every test process refuses paths outside its isolated home. */
 import { createRequire } from "node:module";
 import { homedir, userInfo } from "node:os";
-import { inject } from "vitest";
+import { inject, vi } from "vitest";
 import { canonicalPath } from "./test-tmp-root.js";
 
 export { canonicalPath };
@@ -93,15 +93,21 @@ export function testSandboxPrivateBase(): string | undefined {
   return base;
 }
 
-// Every resolution of the home asks for the account home, which costs a system call. Only Node's own answer is kept: a test that
-// replaces `userInfo` may change it later.
+// Every resolution of the home asks for the account home, which costs a system call. Only the answer of Node's own
+// `userInfo` is kept, and used only while that one is in place: a test may replace it before this file loads or at any time after.
+const nodeUserInfo = userInfo === process.getBuiltinModule("node:os").userInfo && !vi.isMockFunction(userInfo) ? userInfo : undefined;
 let accountFolder: string | undefined;
+
+function accountFolderNow(): string {
+  if (userInfo !== nodeUserInfo) return userInfo().homedir;
+  accountFolder ??= userInfo().homedir;
+  return accountFolder;
+}
 
 function accountAveHome(): string {
   let accountHome: string;
   try {
-    accountHome = accountFolder ?? userInfo().homedir;
-    if (userInfo === process.getBuiltinModule("node:os").userInfo) accountFolder = accountHome;
+    accountHome = accountFolderNow();
   } catch (error) {
     // Without an account-database entry, HOME is the only available home.
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
