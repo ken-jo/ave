@@ -1005,6 +1005,13 @@ describe("work after reading a file", () => {
         });
       });
 
+      it.runIf(shell === "powershell" && process.platform === "win32").each(["strict", "allow"] as const)("answers a line like the line with a merged or dropped output in %s", async (mode) => {
+        for (const line of ["rg -n foo src", "rg -n foo C:/other/x.txt", "Get-Content C:/other/x.txt", "npm test", "git push", "Get-Content .env", "& $x a"]) {
+          const plain = await cards(mode, [], line);
+          for (const end of ["2>&1", "| Out-Null"]) expect(await cards(mode, [], `${line} ${end}`), `${line} ${end}`).toBe(plain);
+        }
+      });
+
       it.runIf(shell === "powershell" && process.platform === "win32")("takes an escape in piped code for no other computer", async () => {
         for (const line of ["'print(\"\\\\n\")' | python -", "$code = 'x.split(/\\s/)'; $code | node -"]) expect(await cards("allow", [], line), line).toBe("runs");
         expect(await cards("allow", [], "'open(r\"\\\\host\\share\\a.txt\")' | python -")).toBe("card");

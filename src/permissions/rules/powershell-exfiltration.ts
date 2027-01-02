@@ -1528,8 +1528,9 @@ function asPowerShellCommand(input: PowerShellCommandInput): ParsedPowerShellCom
 function staticProgramFor(parsed: ParsedPowerShellCommand): StaticProgram {
   const cached = parsed.facts.get("static-program") as StaticProgram | undefined;
   if (cached !== undefined) return cached;
-  if (parsed.syntax.pipelines === null) throw new Error("PowerShell static program requires readable syntax");
-  const program = staticProgram(parsed.syntax.pipelines, parsed.context);
+  const line = linePipelines(parsed.syntax);
+  if (line === undefined) throw new Error("PowerShell static program requires readable syntax");
+  const program = staticProgram(line, parsed.context);
   parsed.facts.set("static-program", program);
   return program;
 }
@@ -1556,8 +1557,7 @@ export function powerShellRuleShape(input: PowerShellCommandInput, options?: { r
   if (cached !== undefined) return cached;
   if (parsed.syntax.pipelines === null) {
     const visible = (parsed.syntax.readable ?? []).map(commandArgv).filter((argv): argv is (string | null)[] => argv !== null);
-    const line = linePipelines(parsed.syntax);
-    const program = line && staticProgram([...line], parsed.context);
+    const program = linePipelines(parsed.syntax) && staticProgramFor(parsed);
     const named = program !== undefined && !program.dynamic && program.encodedReason === null;
     const shape = { ok: false as const, reason: parsed.syntax.reason ?? "unreadable", visible, ...(named ? { named } : {}) };
     parsed.facts.set(cacheKey, shape);
@@ -2067,8 +2067,11 @@ function inspectPowerShellPermissionPathsInDecision(input: PowerShellCommandInpu
       ...(fallback.createsRepository ? { createsRepository: true as const } : {}), ...(fallback.deletesDriveRoot ? { deletesDriveRoot: true as const } : {}) };
   }
   if (fallback) paths.push(...fallback.paths);
-  // Evidence-only redirection lexing never creates a reusable argv or read-only proof.
-  const program: StaticProgram = parsed.syntax.pipelines === null
+  const isolated = options.isolated === true && inspectHostFiles;
+  // In the isolation a redirected line is read like the line without it, and its targets are judged below. Elsewhere evidence-only redirection lexing
+  // never creates a reusable argv or read-only proof.
+  const readable = isolated ? linePipelines(parsed.syntax) !== undefined : parsed.syntax.pipelines !== null;
+  const program: StaticProgram = !readable
     ? { stages: (parsed.syntax.readable ?? []).map((command, pipelineId) => {
       const argv = command.tokens.map(literalWordValue);
       return { command, argv, visible: command.tokens.map((token) => token.kind === "word" ? token.text : undefined),
@@ -2077,11 +2080,10 @@ function inspectPowerShellPermissionPathsInDecision(input: PowerShellCommandInpu
     }), nestedUpload: null, dynamic: true, literalEvaluation: null, encodedReason: null }
     : staticProgramFor(parsed);
   // Track path uncertainty independently. The public unproven verdict still includes the missing program grammar.
-  let unproven = parsed.analysisLimited || parsed.syntax.pipelines === null ||
+  let unproven = parsed.analysisLimited || !readable ||
     program.dynamic && !program.permissionPatternData || program.encodedReason !== null;
   // What a native program does with its words; it says nothing about how the text was read.
   let nativeUnproven = false, bodyUnproven = false;
-  const isolated = options.isolated === true && inspectHostFiles;
   const reading = native === undefined ? powerShellReading(parsed) : undefined;
   // A path of a named command that cannot be placed: the text has no complete plan then.
   let unplaced = false;
@@ -2099,7 +2101,7 @@ function inspectPowerShellPermissionPathsInDecision(input: PowerShellCommandInpu
   const stageEnvironment: Readonly<Record<string, string | undefined>> = stages.length === 1 ? environment : Object.fromEntries(unknown.map((name) => [name, undefined]));
   // Names this command defines as an alias or function can run a cmdlet, so their arguments may be provider paths.
   const inlineCommandNames = inlineDefinedCommandNames(stages.map(({ stage }) => stage));
-  let gitWorkOnly = fallback === undefined && parsed.syntax.pipelines !== null && stages.length > 0 && assigned.length === 0 && (redirectFacts ?? []).length === 0;
+  let gitWorkOnly = fallback === undefined && readable && stages.length > 0 && assigned.length === 0 && (redirectFacts ?? []).length === 0;
   let currentDirectory: string | null = initialDirectory;
   const listings: FolderListings = new Map();
   const add = (binding: FilesystemArgumentBinding, effect: "read" | "write", deleting = false, literalPath = false, directory = currentDirectory) => {
@@ -2434,7 +2436,10 @@ function inspectPowerShellPermissionPathsInDecision(input: PowerShellCommandInpu
 }
 
 export function inspectPowerShellCommand(input: PowerShellCommandInput, cwd?: string, budget: LiteralBodyBudget = { tokens: { count: 0 }, depth: 0 }, executionPlan?: HostShellExecutionPlan, context?: ShellFloorContext): ShellFloorSignals {
-  return withLocalityDecision(() => applyStartupPolicy(inspectParsed(asPowerShellCommand(input), cwd, budget, context), executionPlan));
+  const parsed = asPowerShellCommand(input);
+  // `2>&1` writes no file: in the isolation the line has the facts of the line without it.
+  const merged = parsed.syntax.pipelines === null && powerShellReadFromText(executionPlan) && !parsed.facts.has("filesystem-redirections") ? linePipelines(parsed.syntax) : undefined;
+  return withLocalityDecision(() => applyStartupPolicy(inspectParsed(merged ? { ...parsed, syntax: { pipelines: [...merged] } } : parsed, cwd, budget, context), executionPlan));
 }
 export function inspectPowerShellVisibleText(command: string, cwd?: string): ShellFloorSignals { return inspectPowerShellCommand(command, cwd); }
 export function powerShellSensitivePathSignal(input: ShellCommandInput, cwd?: string): string | null { return inspectPowerShellCommand(input, cwd).sensitive; }
