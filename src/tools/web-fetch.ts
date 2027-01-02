@@ -1,6 +1,6 @@
 import { createDynamicTool, type Tool } from "./base.js";
 import { classifyAddress, fetchPublicHttpResponse, NetworkGuardError } from "../core/network-guard.js";
-import { LOCAL_FETCH_REFUSAL } from "./host-refusal.js";
+import { isOwnAddressInSchedule, LOCAL_FETCH_REFUSAL, LOCAL_FETCH_REFUSAL_IN_SCHEDULE } from "./host-refusal.js";
 import { t } from "../i18n/index.js";
 import { MAX_TOOL_RESULT_ARTIFACT_BYTES } from "../shared/tool-output-artifact.js";
 import { errorMessage } from "../shared/error-message.js";
@@ -147,16 +147,6 @@ function webFetchRequiresPrivateNetwork(input: unknown): boolean {
   return args.allowPrivateNetwork === true;
 }
 
-function webFetchPrivateNetworkPolicy(
-  input: unknown,
-): boolean | ((url: URL) => boolean) {
-  const args = input && typeof input === "object"
-    ? input as Record<string, unknown>
-    : {};
-  if (args.allowPrivateNetwork === true) return true;
-  return false;
-}
-
 /** Remember destinations rather than whole public URLs or the tool alone; keep private-network identity distinct so consent cannot cross that boundary. */
 function webFetchApprovalCacheKey(input: unknown): string | undefined {
   const args = input && typeof input === "object"
@@ -231,7 +221,7 @@ export function createWebFetchTool(singleHopFetch: typeof fetch): Tool {
     execute: async (rawInput, context) => {
       const args = (rawInput ?? {}) as Record<string, unknown>;
       const url = args.url as string;
-      const allowPrivateNetwork = webFetchPrivateNetworkPolicy(rawInput);
+      const allowPrivateNetwork = webFetchRequiresPrivateNetwork(rawInput);
       let firstHop = true;
       let localRefusal: NetworkGuardError | undefined;
       try {
@@ -250,7 +240,8 @@ export function createWebFetchTool(singleHopFetch: typeof fetch): Tool {
             }
             firstHop = false;
           },
-          allowPrivateNetworks: allowPrivateNetwork,
+          // An address of the home network that the user wrote needs no opt-in.
+          allowPrivateNetworks: allowPrivateNetwork || ((target) => context.isTypedOwnAddress?.(target) === true),
           allowLoopback: (target) => context.isTypedOwnAddress?.(target) === true,
           fetchImpl: singleHopFetch,
           signal: context.abortSignal,
@@ -304,7 +295,7 @@ export function createWebFetchTool(singleHopFetch: typeof fetch): Tool {
           isError: false,
         };
       } catch (error) {
-        if (localRefusal !== undefined && error === localRefusal) return LOCAL_FETCH_REFUSAL;
+        if (localRefusal !== undefined && error === localRefusal) return isOwnAddressInSchedule(url) ? LOCAL_FETCH_REFUSAL_IN_SCHEDULE : LOCAL_FETCH_REFUSAL;
         return {
           output: JSON.stringify({
             url,

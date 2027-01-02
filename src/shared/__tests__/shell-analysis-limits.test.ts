@@ -36,13 +36,13 @@ describe("whole-input grammar token admission", () => {
 
   it("counts nested command and containing argument records together", () => {
     expect(analyzeShell("echo $(:)", "bash", LIMITS)).toMatchObject({ ok: true, totalTokens: 3 });
-    expect(analyzeShell("echo $(printf x); ".repeat(257), "bash", LIMITS)).toEqual({
+    expect(analyzeShell("echo $(printf x); ".repeat(MAX_SHELL_ANALYSIS_TOKENS / 4 + 1), "bash", LIMITS)).toEqual({
       ok: false, reason: "Shell analysis total token limit exceeded",
     });
   });
 
   it("retains assignment values without a per-command word refusal", () => {
-    expect(analyzeShell("A=1;".repeat(400), "bash", LIMITS)).toMatchObject({ ok: true, totalTokens: 400 });
+    expect(analyzeShell("A=1;".repeat(MAX_SHELL_ANALYSIS_TOKENS), "bash", LIMITS)).toMatchObject({ ok: true, totalTokens: MAX_SHELL_ANALYSIS_TOKENS });
     expect(analyzeShell(`printf ${"x ".repeat(100)}`, "bash", LIMITS)).toMatchObject({ ok: true, totalTokens: 101 });
   });
 

@@ -151,7 +151,7 @@ describe.runIf(NATIVE)("native Linux shell container boundary", () => {
     const invocation = openEgressInvocation({ kind: "shell", toolName: "bash", toolUseId: undefined, requiresListener: true,
       context: { approvalSurface: "unavailable", sessionId: undefined, workspaceRoot: work } });
     lease.onRevoke(invocation.release);
-    const launch = await prepareMxcPosixShellLaunch({
+    const launch = await prepareMxcPosixShellLaunch({ savedFileDenies: undefined, secretsClosedIn: undefined,
       commandLine, egressToken: invocation.token, cwd: options.cwd ?? work,
       allowRead: options.allowRead ?? [], allowWrite: options.allowWrite ?? [work, home],
       denyRead: options.denyRead ?? [], floorPierces: [], timeoutMs: options.timeoutMs ?? 12_000,

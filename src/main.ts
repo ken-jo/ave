@@ -310,7 +310,7 @@ async function main() {
     deleteConversations, isConversationHeldByTurn, setPluginEnabledState, uninstallPluginAndBroadcast,
     previewWorkspaceRootRemoval, removeWorkspaceRoot, startCore,
     maybeStartRemoteA2AReceiverServer, stopRemoteA2AReceiverServer, loadTailnetObserverConfig, createTailnetObserverConfigService,
-    createOwnComputers, createRemoteEnvironments, createRemoteEnvironmentViews, ngrokComputerHost, createTailnetPairedSharingRuntime, createTailnetSharingOwnerService, nudgeTelegramBridgeServer,
+    createOwnComputers, createRemoteEnvironments, createRemoteEnvironmentViews, ngrokComputerHost, createTailnetPairedSharingRuntime, watchPairingEnds, createTailnetSharingOwnerService, nudgeTelegramBridgeServer,
     stopTelegramBridgeServer, createTelegramConnectionStore, createNetworkOnlineSource, createTelegramConnectionService,
     reconcileTelegramActorKey, startTelegramConnectionActivation, telegramConversationDigest, telegramConversationDigestFor,
   } = await desktop.connections().catch((cause: unknown) => {
@@ -357,6 +357,7 @@ async function main() {
         getCurrentConversationId,
       });
       if (isAppQuitRequested()) return;
+      watchPairingEnds(tailnetPairedSharingRuntime.store, () => services.conversationLoop.permissionManager?.announceEndedConnections());
       tailnetSharingOwnerService = createTailnetSharingOwnerService({
         runtime: tailnetPairedSharingRuntime,
         getCurrentConversationId,

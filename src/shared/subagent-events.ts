@@ -2,7 +2,8 @@ import type { ChatRouteRef } from "./chat-route.js";
 import type { ModelPick } from "./orchestrator.js";
 import type { A2AProjectedTaskState } from "./a2a.js";
 
-export type SubAgentSuspensionReason = "budget" | "question";
+/** `provider`: the model service failed in passing. The run failed, and the child can go on from its saved history. */
+export type SubAgentSuspensionReason = "budget" | "question" | "provider";
 
 export interface SubAgentSuspension {
   reason: SubAgentSuspensionReason;

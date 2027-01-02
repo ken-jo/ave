@@ -1,5 +1,8 @@
+import { remoteConnectionFixture } from "../../../__tests__/support/remote-connection.js";
+import { attachApprovalSurface } from "../../../main/approval-surfaces.js";
+import { notePressFromAfar } from "../../../main/remote-press.js";
 import { testSurface } from "../../../__tests__/support/approval-surface.js";
-import { updateApprovalSurface } from "../../../permissions/approval-surface-registry.js";
+import { updateApprovalSurface, type SurfaceRef } from "../../../permissions/approval-surface-registry.js";
 import { watchPermissionEvents } from "../../../__tests__/support/permission-events.js";
 import { requiredFixture } from "../../../__tests__/support/required-fixture.js";
 import { EventEmitter } from 'node:events';
@@ -14,7 +17,7 @@ const handlers = vi.hoisted(() => new Map<string, (...args: unknown[]) => unknow
 vi.mock('electron', () => ({ ipcMain: { handle: (channel: string, handler: (...args: unknown[]) => unknown) => handlers.set(channel, handler) }, session: {} }));
 vi.mock('../settings.js', () => ({ broadcastSettingsSnapshot: vi.fn(async () => {}), rendererSettingsSnapshot: vi.fn(async (_service: unknown, value: unknown) => value) }));
 
-function setup() {
+function setup(attach: (contents: object) => SurfaceRef = testSurface) {
   const frame = { url: 'file:///Applications/Ave.app/dist/index.html' };
   const contents = Object.assign(new EventEmitter(), { mainFrame: frame, isDestroyed: () => false });
   const window = { webContents: contents, isDestroyed: () => false };
@@ -23,7 +26,7 @@ function setup() {
   const events = vi.fn();
   watchPermissionEvents(events);
   registerPermissionsHandlers({ conversationLoop: {}, settingsService, getMainWindow: () => window, getAppWindows: () => [window] } as never);
-  const surface = testSurface(contents);
+  const surface = attach(contents);
   securitySettingsGestures.observe(contents as never);
   const event = { sender: contents, senderFrame: frame };
   const call = (patch: unknown, intent = { inputOrigin: 'user-keyboard', userActivation: true }, senderEvent = event) =>
@@ -62,6 +65,22 @@ describe('security settings user consent boundary', () => {
       event: "security_settings_changed", phase: "committed", osToolSandbox: false,
     });
     expect(await f.call({ features: { osToolSandbox: false } })).toMatchObject({ ok: false });
+  });
+  it("takes a press that a paired computer vouched for, once and for this call only", async () => {
+    const f = setup();
+    const patch = { features: { osToolSandbox: false } };
+    notePressFromAfar(f.contents as never, PERMISSIONS.setConversationShellRoute);
+    expect(await f.call(patch)).toMatchObject({ ok: false, error: "user-keyboard-required" });
+    notePressFromAfar(f.contents as never, PERMISSIONS.updateSecuritySettings);
+    await f.call(patch);
+    expect(await f.call(patch)).toMatchObject({ ok: false, error: "user-keyboard-required" });
+    expect(f.settingsService.patch).toHaveBeenCalledExactlyOnceWith(patch);
+  });
+  it("names in the log that a change came from another own computer", async () => {
+    const f = setup((contents) => attachApprovalSurface(contents as never, 900, { connection: remoteConnectionFixture().authority }).surface);
+    notePressFromAfar(f.contents as never, PERMISSIONS.updateSecuritySettings);
+    await f.call({ features: { osToolSandbox: false } });
+    expect(f.events).toHaveBeenLastCalledWith({ event: "security_settings_changed", phase: "committed", osToolSandbox: false, from: "own-computer" });
   });
   it("requires a native gesture and audits the enclosing repository setting", async () => {
     const f = setup();

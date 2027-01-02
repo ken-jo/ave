@@ -252,12 +252,16 @@ describe("database CLI argument roles", () => {
     'sqlite3 -nullvalue [ab] :memory: "SELECT 1;"',
     'sqlite3 -nullvalue "$DATA"* :memory: "SELECT 1;"',
     'sqlite3 -nullvalue $(printf x) :memory: "SELECT 1;"',
-    `DATA=${shellQuote("x -cmd SELECT(readfile('../outside/input.txt'));")}; sqlite3 -nullvalue $DATA :memory: 'SELECT 1;'`,
     `DATA=(${shellQuote("x -cmd SELECT(readfile('../outside/input.txt'));")}); sqlite3 -nullvalue \${DATA[@]} :memory: 'SELECT 1;'`,
     'DATA=("$UNKNOWN"); sqlite3 -nullvalue "${DATA[@]}" :memory: "SELECT 1;"',
   ])("refuses unresolved splitting, globbing and erasure before consuming option values: %s", (command) => {
     for (const fence of [false, true]) expect(policy(command, fence)?.kind).toBe("dynamic-path");
     expect(new BashAstValidator({ mode: "deny" }).validate("bash", { command }).decision).toBe("deny");
+  });
+
+  it("reads the file that the words of a known value name", () => {
+    const command = `DATA=${shellQuote("x -cmd SELECT(readfile('../outside/input.txt'));")}; sqlite3 -nullvalue $DATA :memory: 'SELECT 1;'`;
+    for (const fence of [false, true]) expect(policy(command, fence)?.kind).toBe("sandbox-boundary");
   });
 
   it.each([

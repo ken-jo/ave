@@ -76,4 +76,47 @@ describe("delegated session controller boundary", () => {
       await cleanupTmpDir(root);
     }
   });
+
+  it.each(["spawn", "resume"] as const)("a helper (%s) has someone to ask exactly while its caller has", async (entry) => {
+    const root = mkdtempSync(join(tmpdir(), "subagent-controller-boundary-"));
+    const memory = new MemoryManager({ aveDir: root });
+    const registry = new ToolRegistry();
+    registry.register(createDynamicTool({
+      name: "read_item", description: "Read an item", source: "builtin", category: "read",
+      jsonSchema: { type: "object", properties: {} }, execute: async () => ({ output: "value", isError: false }),
+    }));
+    const runner = new SubAgentRunner({
+      parentDeps: { ...makeSubagentLoopDeps(registry), approvalSurface: "unavailable" }, toolRegistry: registry, subAgentMemoryManager: memory,
+    });
+    vi.spyOn(ConversationLoop.prototype, "hasProvider").mockReturnValue(true);
+    vi.spyOn(ConversationLoop.prototype, "refreshProvider").mockImplementation(async () => {});
+    vi.spyOn(ConversationLoop.prototype, "loadSession").mockResolvedValue(true);
+    vi.spyOn(ConversationLoop.prototype, "fireLifecycleEvent").mockImplementation(async () => {});
+    const runTurn = vi.spyOn(ConversationLoop.prototype, "runTurn");
+    const input = { title: "delegated work", instructions: "read the task", toolScope: exactToolScope(["read_item"]) };
+    try {
+      let resumeId = "";
+      if (entry === "resume") {
+        runTurn.mockResolvedValueOnce({ text: "paused", toolCalls: [], route: "default", stopReason: "round-cap" });
+        resumeId = (await runner.spawn(input)).childSessionId;
+      }
+      let surface: "interactive" | "unavailable" = "unavailable";
+      const seen: unknown[] = [];
+      runTurn.mockImplementation(async function (this: ConversationLoop) {
+        const look = () => seen.push([this.deps.approvalSurface, turnExtensionPolicyContext.getStore()?.approvalSurface, this.deps.headless === true]);
+        look();
+        surface = "interactive";
+        look();
+        surface = "unavailable";
+        look();
+        return { text: "paused", toolCalls: [], route: "default", stopReason: "round-cap" };
+      });
+      await turnExtensionPolicyContext.run({ allowExternalHooks: true, start: { startedBy: "message", answers: "person" }, get approvalSurface() { return surface; } },
+        () => entry === "spawn" ? runner.spawn(input) : runner.resume(resumeId, "continue", input.title));
+      expect(seen).toEqual([["unavailable", "unavailable", false], ["interactive", "interactive", false], ["unavailable", "unavailable", false]]);
+    } finally {
+      memory.sessions.closeSearchIndex();
+      await cleanupTmpDir(root);
+    }
+  });
 });

@@ -6,6 +6,7 @@ import { closeInlineSettings } from "./inline-settings.js";
 
 import type { Page } from "@playwright/test";
 import type { OnboardingDecision, TourState } from "../../../src/shared/tour-contract.js";
+import { DEFAULT_LLM_VENDOR } from "../../../src/shared/llm-vendor-defaults.js";
 import { FIRST_BOOT_SCENARIO_ID } from "../../../src/shared/first-boot-tour.js";
 
 function getTourStatePath(aveHome: string): string {
@@ -141,7 +142,8 @@ test.describe("fresh workspace", () => {
 
 test.describe("configured workspace", () => {
   // A configured provider means the host does not start Welcome by itself; the window asks for it, as Help does.
-  test.use({ onboardingCompleted: false, seedApiKey: true });
+  // Welcome goes on to step 2 once the chat has a model, and a key alone chooses none.
+  test.use({ onboardingCompleted: false, seedApiKey: true, seedLlmVendors: { [DEFAULT_LLM_VENDOR]: { model: "gpt-5.4" } } });
 
   test("finishing Welcome at step 2 is stored as a completion and read back after a reload", async ({ app, mainWindow, aveHome }) => {
     await setWindowSize(app, 1280, 800);

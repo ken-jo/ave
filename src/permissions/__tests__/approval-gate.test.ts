@@ -7,6 +7,10 @@ import { collectPermissionEvents } from "../../__tests__/support/permission-even
 import { bindRemoteControllerToSession, type RemoteControllerAuthority } from "../../shared/chat-origin.js";
 import "../../__tests__/support/trusted-powershell.js";
 import { describe, it, expect, vi, beforeEach, afterEach, onTestFinished } from "vitest";
+import { applyUnansweredCardCloseMinutes, DEFAULT_UNANSWERED_CARD_CLOSE_MINUTES } from "../../shared/unanswered-card-close.js";
+import { settledProbe } from "../../__tests__/test-helpers.js";
+import { commandQuestionWaitMs } from "../../shared/tool-timeout-policy.js";
+import { openCommandClock } from "../../tools/executor-ceiling.js";
 import {
   admitApprovalAnswer,
   ApprovalFreshIdentityRequiredError,
@@ -1077,11 +1081,11 @@ describe("ApprovalGate", () => {
     await expect(pending).resolves.toMatchObject({ choice: "deny-once" });
   });
 
-  it("waits without a timer for an owner-away card by default", async () => {
+  it("waits without a timer for a command-line run's card by default, like every other card", async () => {
     vi.useFakeTimers();
     try {
       const wc = makeMockWebContents();
-      const gate = new ApprovalGate(testSurface(wc), undefined, 100);
+      const gate = new ApprovalGate(testSurface(wc));
       const req = makeRequest({ ownerUnattended: true });
       const pending = gate.requestAndWait(req);
       await vi.advanceTimersByTimeAsync(24 * 60 * 60_000);
@@ -1093,23 +1097,22 @@ describe("ApprovalGate", () => {
     } finally { vi.useRealTimers(); }
   });
 
-  it("auto-skips an owner-away card only after the configured interval with no-retry feedback", async () => {
+  it.each([1, 5, 10] as const)("closes a command-line run's card after the person's %s minutes, with the no-retry message to the model", async (minutes) => {
     vi.useFakeTimers();
+    applyUnansweredCardCloseMinutes(minutes);
     try {
       const wc = makeMockWebContents();
-      const gate = new ApprovalGate(testSurface(wc), undefined, 100);
-      gate.setOwnerAwayAutoSkipMinutes(2);
+      const gate = new ApprovalGate(testSurface(wc));
       const pending = gate.requestAndWait(makeRequest({ ownerUnattended: true }));
-      await vi.advanceTimersByTimeAsync(119_999);
+      await vi.advanceTimersByTimeAsync(minutes * 60_000 - 1);
       expect(gate.pendingCount).toBe(1);
       await vi.advanceTimersByTimeAsync(1);
       await expect(pending).resolves.toMatchObject({ choice: "deny-once", rememberPattern: "Nobody can approve this request; do not retry." });
       expect(gate.pendingCount).toBe(0);
-    } finally { vi.useRealTimers(); }
-  });
-
-  it.each([-1, 0.5, Infinity, NaN])("rejects invalid owner-away skip interval %s", (minutes) => {
-    expect(() => new ApprovalGate(null).setOwnerAwayAutoSkipMinutes(minutes)).toThrow("nonnegative integer");
+    } finally {
+      applyUnansweredCardCloseMinutes(DEFAULT_UNANSWERED_CARD_CLOSE_MINUTES);
+      vi.useRealTimers();
+    }
   });
 
   // D1: args DLP masking for UI payload
@@ -2135,6 +2138,103 @@ describe("same-card policy mutation evidence", () => {
   });
 });
 
+// The person's setting for unanswered cards (owner decision 2027-01-02): the card closes after 1, 5 or 10 minutes, or never,
+// which is the default. The gate reads the one value when a card opens.
+describe("when an unanswered approval card closes", () => {
+  beforeEach(() => { vi.useFakeTimers(); });
+  afterEach(() => { applyUnansweredCardCloseMinutes(DEFAULT_UNANSWERED_CARD_CLOSE_MINUTES); vi.useRealTimers(); });
+  const settled = settledProbe;
+
+  it.each([1, 5, 10] as const)("closes it after %s minutes and not a moment before, as a refusal for that one call", async (minutes) => {
+    applyUnansweredCardCloseMinutes(minutes);
+    const gate = new ApprovalGate(testSurface(makeMockWebContents()));
+    const request = makeRequest({ id: `close-${minutes}` });
+    const pending = gate.requestAndWait(request);
+    const done = settled(pending);
+    await vi.advanceTimersByTimeAsync(minutes * 60_000 - 1);
+    expect(done()).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await pending).toMatchObject({ requestId: request.id, choice: "deny-once" });
+    expect(eventFor("approval_timeout", request.id)).toBeDefined();
+  });
+
+  it("never closes it by default: no timer is set, and it still stands after a month", async () => {
+    const gate = new ApprovalGate(testSurface(makeMockWebContents()));
+    const timers = vi.getTimerCount();
+    const pending = gate.requestAndWait(makeRequest({ id: "never" }));
+    const done = settled(pending);
+    await vi.advanceTimersByTimeAsync(0);
+    // "Never" is the absence of a timer, not a very long one.
+    expect(vi.getTimerCount()).toBe(timers);
+    await vi.advanceTimersByTimeAsync(31 * 24 * 60 * 60_000);
+    expect(done()).toBe(false);
+    expect(gate.pendingCount).toBe(1);
+    gate.disposeAll();
+    await pending;
+  });
+
+  it("leaves an open card with the time it opened with when the setting changes", async () => {
+    applyUnansweredCardCloseMinutes(5);
+    const gate = new ApprovalGate(testSurface(makeMockWebContents()));
+    const opened = gate.requestAndWait(makeRequest({ id: "opened-at-five" }));
+    const openedDone = settled(opened);
+    applyUnansweredCardCloseMinutes(0);
+    const later = gate.requestAndWait(makeRequest({ id: "opened-at-never" }));
+    const laterDone = settled(later);
+    await vi.advanceTimersByTimeAsync(5 * 60_000);
+    // The first card closes by the five minutes it opened with; the one opened after the change waits on.
+    expect(openedDone()).toBe(true);
+    expect(laterDone()).toBe(false);
+    applyUnansweredCardCloseMinutes(1);
+    await vi.advanceTimersByTimeAsync(60 * 60_000);
+    expect(laterDone()).toBe(false);
+    gate.disposeAll();
+    await later;
+  });
+
+  it.each([0, 1, 10] as const)("refuses at once with nobody there, whatever the setting says (%s)", async (minutes) => {
+    applyUnansweredCardCloseMinutes(minutes);
+    const onDenied = vi.fn();
+    const gate = new ApprovalGate(null, undefined, undefined, undefined, { onDenied });
+    const timers = vi.getTimerCount();
+    expect(await gate.requestAndWait(makeRequest({ id: `nobody-${minutes}` }))).toMatchObject({ choice: "deny-once" });
+    expect(onDenied).toHaveBeenCalledTimes(1);
+    expect(vi.getTimerCount()).toBe(timers);
+  });
+
+  // A command's question (the card about a new host) also ends with the time that command may wait for answers: 15 minutes
+  // in all where cards close, no end where they never close. The command's clock takes that when the command starts.
+  it.each([[0, null], [5, 5], [10, 10]] as const)("a command's question under the %s-minute setting closes after %s minutes", async (setting, closesAfter) => {
+    applyUnansweredCardCloseMinutes(setting);
+    const { clock, approvalWait } = openCommandClock();
+    const limit = clock.limit(60_000, () => {}, commandQuestionWaitMs());
+    const gate = new ApprovalGate(testSurface(makeMockWebContents()));
+    const pending = approvalWait(() => gate.requestAndWait(makeRequest({ id: `command-${setting}`, toolApprovalWait: approvalWait })));
+    const done = settled(pending);
+    if (closesAfter === null) {
+      // Past the fifteen minutes and far beyond: the card still waits for the person.
+      await vi.advanceTimersByTimeAsync(24 * 60 * 60_000);
+      expect(done()).toBe(false);
+      gate.disposeAll();
+    } else {
+      await vi.advanceTimersByTimeAsync(closesAfter * 60_000 - 1);
+      expect(done()).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(done()).toBe(true);
+    }
+    await pending;
+    limit.stop();
+  });
+
+  it("keeps a fixed wait that a caller gave the gate, apart from the setting", async () => {
+    applyUnansweredCardCloseMinutes(10);
+    const gate = new ApprovalGate(testSurface(makeMockWebContents()), undefined, 1_000);
+    const pending = gate.requestAndWait(makeRequest({ id: "fixed" }));
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(await pending).toMatchObject({ choice: "deny-once" });
+  });
+});
+
 describe("display facts of an outside-folder card", () => {
   // The runner lists every path of a file tool's call that lies outside and remembers a transfer's source and destination;
   // the card's sentence needs both as the runner made them. The gate masks the arguments and the purpose only.
@@ -2314,25 +2414,19 @@ describe("a conversation shown on a paired computer", () => {
     await expect(waiting).resolves.toMatchObject({ choice: "allow-once" });
   });
 
-  it("keeps the start of an extension without isolation at the desk, and says there that it waits", async () => {
-    const { desk, laptop, gate, answer, office, away } = setup();
-    const waits = () => gate.waitsAtThisComputer((id) => id === sessionId);
+  it("asks for the start of an extension without isolation where the conversation is open", async () => {
+    const { desk, laptop, gate, answer, away } = setup();
     const start = { id: "row", label: "Extension", kind: "mcp-stdio", cause: "no-backend" };
     const waiting = gate.requestAndWait(makeRequest({
       id: "extension", sessionId, kind: "extension-start", toolName: "extension_start", source: undefined, args: { isolation: "none", starts: [start] },
       allowedChoices: ["allow-once", "deny-once"], durableApprovalRecordAllowed: false, forceExplicit: true,
     }));
-    const [card] = sentApprovalCards<ApprovalRequest>(desk);
+    const [card] = sentApprovalCards<ApprovalRequest>(laptop);
     expect(card?.id).toBe("extension");
-    expect(sentApprovalCards(laptop)).toEqual([]);
-    expect(waits()).toBe(true);
-    await expect(answer(away, card)).resolves.toBeFalsy();
-    updateApprovalSurface({ kind: "attach", sessionId, surface: office });
-    gate.refreshRecipients();
-    expect(waits()).toBe(false);
-    expect(settled(desk)).toBe(0);
-    gate.disposeAll();
-    await waiting;
+    expect(sentApprovalCards(desk)).toEqual([]);
+    expect(gate.waitsAtThisComputer((id) => id === sessionId)).toBe(false);
+    await expect(answer(away, card)).resolves.toBeTruthy();
+    await expect(waiting).resolves.toMatchObject({ choice: "allow-once" });
   });
 
   it("offers there every allow for an extension tool that declares itself a shell", async () => {

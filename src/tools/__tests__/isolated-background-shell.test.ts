@@ -3,7 +3,8 @@ import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { applyUnansweredCardCloseMinutes, DEFAULT_UNANSWERED_CARD_CLOSE_MINUTES } from "../../shared/unanswered-card-close.js";
 import { deferred } from "../../__tests__/support/deferred.js";
 import { createEgressAskCallback } from "../../__tests__/support/egress-permission.js";
 import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
@@ -116,7 +117,7 @@ function fixture(
     const releaseBoundary = changedAtRelease ?? availabilityReleaseBoundary;
     return {
       fromWaiting: false, waits: undefined,
-      proxyPort: 43115, narrowedWriteRoots: [], carvedReadLimitedAt: undefined, holdsHostGit: false,
+      proxyPort: 43115, unheldRules: [], narrowedWriteRoots: [], carvedReadLimitedAt: undefined, heldFolders: [], holdsHostGit: false,
       retryStop: async () => false,
       spendsPermitAtGrant: releaseBoundary === "grant", checkBackend: () => {},
       start: (_label, authorize, authorizeEnvironmentRelease) => {
@@ -151,7 +152,7 @@ function fixture(
       ...(seconds === undefined ? {} : { timeoutSeconds: seconds }) });
     const running = runAdmittedAgentWork({ ...owner, commandRoute: route }, () =>
       runWithEffectGateContext({ headless, sessionId: owner.sessionId, toolName: "bash" }, () =>
-        spawnWithSandbox(parsed.command, cwd, [cwd], parsed.timeoutSeconds, prepared, controller.signal, undefined,
+        spawnWithSandbox(parsed.command, cwd, [cwd], parsed.timeoutSeconds, prepared, undefined, undefined, controller.signal, undefined,
           undefined, owner.sessionId, undefined, plan, { start: startInBackground, headless })));
     if (availabilityFlipAt === "directory-hold") preparedAvailability.current = false;
     return running;
@@ -243,6 +244,9 @@ describe.skipIf(process.platform === "win32")("isolated background Bash", () => 
   ] as const)(
     "keeps the foreground or headless deadline without re-launching",
     async (headless, seconds, deadline) => {
+      // The room for a card's waiting is 15 minutes where the person's setting closes an unanswered card.
+      applyUnansweredCardCloseMinutes(5);
+      onTestFinished(() => applyUnansweredCardCloseMinutes(DEFAULT_UNANSWERED_CARD_CLOSE_MINUTES));
       const run = fixture();
       const start = run.start(headless, headless, seconds);
       await run.started.promise;

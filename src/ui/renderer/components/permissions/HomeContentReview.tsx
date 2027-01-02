@@ -31,7 +31,7 @@ const isAccessReason = (reason: AveHomeTrustReason) => reason === "foreign-acces
 
 /**
  * The home content review (slice 3): items in the Ave folder that Ave did not write or the user has not approved stay unloaded,
- * and extensions run confined when a confinement backend is available, until each is approved or removed here. Approval records the hash this card showed; the item
+ * and extensions run confined when a confinement backend is available, until each is approved or removed here. Pressing Use records the content this card showed (by its hash, which stays inside Ave); the item
  * loads after a restart. "Approve all" appears only when the host offers it (a clean folder from an earlier Ave version).
  */
 export function HomeContentReview() {
@@ -79,7 +79,7 @@ export function HomeContentReview() {
   }
   const snapshotId = review.snapshotId;
   return (
-    <section data-testid="home-trust-review" className="space-y-2 rounded-lg border border-warning-fill bg-warning-wash p-3 text-body-sm">
+    <section data-testid="home-trust-review" className="space-y-2 rounded-lg border p-3 text-body-sm">
       <h3 className="font-semibold">{t("permissionsTab.homeTrustTitle")}</h3>
       {review.unavailable !== undefined ? (
         <p data-testid="home-trust-unavailable" className="break-all">{review.unavailable === "recovery"
@@ -105,7 +105,6 @@ export function HomeContentReview() {
                 <p className="break-all font-mono text-micro">{row.scope === "home" ? t("permissionsTab.homeTrustWholeFolder") : shownKey(row.key)}</p>
                 <p className="text-micro text-muted-foreground">{t(row.damaged ? damagedKey(row.key) : REASON_KEYS[row.reason])}</p>
                 {row.summary !== undefined && <p data-testid="home-trust-summary" className="break-all text-micro">{row.summary}</p>}
-                {row.hash !== undefined && <p className="font-mono text-dense text-muted-foreground">sha256 {row.hash.slice(0, 16)}</p>}
                 <div className="flex gap-2">
                   {row.approvable && (
                     <Button size="sm" variant="outline" data-testid="home-trust-approve" disabled={busy}

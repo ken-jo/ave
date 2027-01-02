@@ -22,3 +22,11 @@ export function expandShellTildePaths(path: string): string[] {
   const homes = policyHomeAnchors();
   return homes.map((home) => path === "~" ? home : pathResolve(home, path.slice(2)));
 }
+
+/** A path under the person's home as they write it, `~/…`; any other text as it is. For what a screen shows, never for a check. */
+export function homeAsTilde(path: string): string {
+  const home = homedir();
+  if (!home) return path;
+  if (path === home) return "~";
+  return path.startsWith(`${home}/`) || process.platform === "win32" && path.startsWith(`${home}\\`) ? `~${path.slice(home.length)}` : path;
+}

@@ -107,7 +107,7 @@ it.each([
     const context = {
       host: createBootHostFixture(), toolRegistry: { setDenyRules: vi.fn() },
       permissionManager: new PermissionManager(join(dir, "permissions.json")),
-      approvalGate: { setOwnerAwayAutoSkipMinutes: vi.fn() },
+      approvalGate: {},
       settingsService, providerFetch: () => unusedNetworkFetch, singleHopNetworkFetch: unusedNetworkFetch,
       getMainWindow: () => null, subscriptionProviderFactory: () => null,
     };

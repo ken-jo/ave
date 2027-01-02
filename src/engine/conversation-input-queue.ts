@@ -24,6 +24,8 @@ export interface ConversationInputRow {
   readonly id: string;
   readonly text: string;
   readonly appSource?: string;
+  /** Sent from a paired page: it goes out alone, as a turn of its own, with the authority of that page. */
+  readonly fromPage?: true;
   /** A person is known to have typed or pasted the whole text. It decides only what a summary keeps word for word. */
   readonly typed?: true;
   /** The addresses of this computer in the text that were typed in the composer. */
@@ -68,7 +70,7 @@ export class ConversationInputQueue {
     return this.rows.length >= CONVERSATION_INPUT_MAX_ROWS || this.exceedsTotal(this.rows, text);
   }
 
-  add(text: string, mode: ConversationInputMode, appSource?: string, terminalWaiting = false, typed = false, typedAddresses: readonly string[] = []): string | undefined {
+  add(text: string, mode: ConversationInputMode, appSource?: string, terminalWaiting = false, typed = false, typedAddresses: readonly string[] = [], fromPage = false): string | undefined {
     if (this.retired) return;
     const value = text.trim();
     if (!value || value.length > CONVERSATION_INPUT_MAX_CHARS || this.isFull(value)) return;
@@ -78,6 +80,7 @@ export class ConversationInputQueue {
     this.rows = [...this.rows, {
       id, text: value, mode, ...(appSource === undefined ? {} : { appSource }), selected: false,
       ...(terminalWaiting ? { terminalWaiting: true as const } : {}),
+      ...(fromPage ? { fromPage: true as const } : {}),
       ...(typed && appSource === undefined ? { typed: true as const, ...(typedAddresses.length > 0 ? { typedAddresses } : {}) } : {}),
       createdAt: now, ...(appSource === undefined ? {} : { expiresAt: now + APP_ROW_TTL_MS }), delivery: PENDING,
     }];

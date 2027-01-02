@@ -108,6 +108,10 @@ export interface ToolExecutionContext {
   /** `permissions.blockReadsOutsideWorkingDirectories`; re-fence READ-tier path operands to the same allow-list writes are confined to. Threaded here because a shell tool re-runs the path policy on its own execution surface, and
    * running it with a different answer than the permission layer used would refuse at execute time exactly what the executor had just admitted. Absent is the shipped policy; reads are not confined; the setting ships off and has no UI. */
   blockReadsOutsideWorkingDirectories?: boolean;
+  /** The saved rules that close files for reading or changing, for this call. */
+  savedFileDenies?: import("../permissions/rules/scoped-rule-matcher.js").SavedFileDenies;
+  /** The project of a call that nobody is there to answer for: the isolation closes its secret files. */
+  secretsClosedIn?: string;
   /** A person approved this call after shell analysis exhausted its budget. The shell tool accepts that approval for the analysis limit only. */
   shellAnalysisLimitAdmitted?: true;
   /**
