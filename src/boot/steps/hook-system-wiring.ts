@@ -57,6 +57,8 @@ export async function wireHookSystem(
     kind: "system", sticky: true, bypassFocusGate: true,
     ...(event.kind === "unconfirmed"
       ? { title: t("be_hooks.unconfirmedTitle"), body: t("be_hooks.unconfirmedBody") }
+      : event.kind === "extension-switched-off"
+      ? { title: t("be_hooks.extensionSwitchedOffTitle", { name: event.extension }), body: t("be_hooks.extensionSwitchedOffBody") }
       : { title: t("be_hooks.switchedOffTitle", { name: shortHookName(event.fileName) }), body: t("be_hooks.switchedOffBody") }),
   })));
   if (notificationService && policy.unreadable) void postNotice(notificationService, {

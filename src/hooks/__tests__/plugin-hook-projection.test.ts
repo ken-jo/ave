@@ -6,6 +6,7 @@ import { beforeAll, afterAll, describe, expect, it, vi } from "vitest";
 import { configureHostResources } from "../../main/host-resources.js";
 import type { ActivePluginGeneration } from "../../plugins/plugin-generation-coordinator.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
+import { setHookTrustListener, type HookTrustEvent } from "../hook-discovery.js";
 import { ScriptHookManager } from "../script-hook-manager.js";
 import { filterRegistryByEventAndTool } from "../hook-registry.js";
 import { PluginHookTrustStore, preparePluginHookGeneration as prepareWithDigests } from "../plugin-hook-projection.js";
@@ -183,6 +184,39 @@ describe("plugin-owned Hook projections", () => {
     expect(trust.isApproved(newVersion)).toBe(false);
     expect(trust.isApproved(changed)).toBe(false);
     expect(trust.isApproved(restored)).toBe(true);
+  });
+
+  it("tells the person once when an update brings changed hooks, and not after they turned the hook off", async () => {
+    const told: HookTrustEvent[] = [];
+    setHookTrustListener((event) => told.push(event));
+    try {
+      const trust = new PluginHookTrustStore();
+      const manager = new ScriptHookManager();
+      const prepare = (version: string, activation: string, digest: string) => {
+        const generationOf = { ...generation(version, activation), pluginId: "agent-plugin/told-hooks" };
+        const data = join(payloadRoot, "data");
+        return prepareWithDigests(generationOf, payloadRoot, data, new Map([["policy", digest.repeat(64)]]));
+      };
+      const publish = (projections: ReturnType<typeof prepare>) => manager.preparePluginGeneration(projections, trust).publish();
+      const first = prepare("1.0.0", "t1", "c");
+      publish(first);
+      expect(told).toEqual([]);
+      await trust.approve(first[0]);
+      publish(first);
+      publish(prepare("2.0.0", "t2", "c"));
+      expect(told).toEqual([]);
+      const changed = prepare("2.0.0", "t3", "d");
+      publish(changed);
+      publish(changed);
+      expect(told).toEqual([{ kind: "extension-switched-off", extension: "told-hooks" }]);
+      manager.removePluginGeneration("agent-plugin/told-hooks", "t1");
+      expect(manager.hooksOfType("pre")).toEqual([]);
+      await trust.approve(changed[0]);
+      await trust.revoke(changed[0], true);
+      expect(trust.changedSinceApproval(changed[0])).toBe(false);
+    } finally {
+      setHookTrustListener(undefined);
+    }
   });
 
   it("removes only the retired owner generation", () => {

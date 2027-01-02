@@ -39,6 +39,10 @@ export class PluginHookTrustStore implements ProjectionTrust<PreparedPluginHookP
     return this.store.approve(projection.owner, projection.approvalDigest, carriedFrom, valid);
   }
 
+  changedSinceApproval(projection: PreparedPluginHookProjection): boolean {
+    return !projection.owner.localExecution && this.store.changedSinceApproval(projection.owner, projection.approvalDigest);
+  }
+
   isApproved(projection: PreparedPluginHookProjection): boolean {
     return this.record(projection) !== undefined;
   }
@@ -66,9 +70,9 @@ export class PluginHookTrustStore implements ProjectionTrust<PreparedPluginHookP
     return this.store.reconcileLocalReceipts(keep);
   }
 
-  async revoke(projection: PreparedPluginHookProjection): Promise<void> {
+  async revoke(projection: PreparedPluginHookProjection, everyVersion = false): Promise<void> {
     if (projection.owner.localExecution) await this.store.revokeLocal(projection.owner);
-    else await this.store.revoke(projection.owner);
+    else await this.store.revoke(projection.owner, everyVersion);
   }
 
   async rollbackApproval(projection: PreparedPluginHookProjection): Promise<void> {

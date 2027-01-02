@@ -1169,6 +1169,8 @@ export const ko: Record<MessageCatalogKey, string> = {
   "be_hooks.administratorUnreadableTitle": "관리자 훅을 읽을 수 없어 도구 호출을 거절합니다",
   "be_hooks.unconfirmedTitle": "확인 안 된 훅: 도구 호출을 거부하고 있습니다",
   "be_hooks.unconfirmedBody": "설정 > 권한에서 훅을 확인하거나 끄세요.",
+  "be_hooks.extensionSwitchedOffTitle": "{name}의 훅 꺼짐",
+  "be_hooks.extensionSwitchedOffBody": "확장이 바뀐 훅을 가져왔습니다. 확장 페이지에서 확인하기 전까지 호출을 검사하지 않습니다.",
   "be_hooks.switchedOffTitle": "훅 꺼짐: {name}",
   "be_hooks.switchedOffBody": "설정 > 권한에서 확인하기 전까지 호출을 검사하지 않습니다.",
   "be_permissionRules.wayOut": "설정 > 권한에서 이 파일을 검토하세요.",

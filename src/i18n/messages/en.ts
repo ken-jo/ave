@@ -1167,6 +1167,8 @@ export const en = {
   "be_hooks.administratorUnreadableTitle": "Administrator hooks unreadable: tool calls are refused",
   "be_hooks.unconfirmedTitle": "Hooks not confirmed: tool calls are refused",
   "be_hooks.unconfirmedBody": "Confirm or disable them in Settings > Permissions.",
+  "be_hooks.extensionSwitchedOffTitle": "Hooks of {name} switched off",
+  "be_hooks.extensionSwitchedOffBody": "The extension came with changed hooks. They check no calls until you confirm them on its page.",
   "be_hooks.switchedOffTitle": "Hook switched off: {name}",
   "be_hooks.switchedOffBody": "It checks no calls until you confirm it in Settings > Permissions.",
   "be_permissionRules.wayOut": "Review the file in Settings > Permissions.",

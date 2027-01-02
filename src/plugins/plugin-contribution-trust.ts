@@ -248,6 +248,12 @@ export class PluginContributionTrustStore {
     return this.revoking.has(id) ? undefined : this.approvals.get(id);
   }
 
+  /** The person approved this component with another content, and no approval covers it as it is now. */
+  changedSinceApproval(identity: PluginContributionTrustIdentity, approvalDigest: string | null): boolean {
+    const earlier = [...this.approvals.values()].filter((record) => record.pluginId === identity.pluginId && record.localId === identity.localId);
+    return earlier.length > 0 && !earlier.some((record) => record.approvalDigest === approvalDigest);
+  }
+
   /** Backfill a missing digest only from its exact running generation; never replace a recorded digest. */
   async recordDigest(identity: PluginContributionTrustIdentity, approvalDigest: string | null): Promise<void> {
     const current = this.approvals.get(key(identity));
@@ -257,14 +263,15 @@ export class PluginContributionTrustStore {
     await this.publish(next);
   }
 
-  revoke(identity: PluginContributionTrustIdentity): Promise<void> {
+  /** `everyVersion`: the person turned the component off, so what they approved of its earlier versions does not count either. */
+  revoke(identity: PluginContributionTrustIdentity, everyVersion = false): Promise<void> {
     const id = key(identity);
     const pending = this.revoking.get(id);
     if (pending) return pending;
     this.revision++;
-    if (!this.approvals.has(id)) return Promise.resolve();
-    const next = new Map(this.approvals);
-    next.delete(id);
+    const next = new Map([...this.approvals].filter(([other, record]) =>
+      other !== id && !(everyVersion && record.pluginId === identity.pluginId && record.localId === identity.localId)));
+    if (next.size === this.approvals.size) return Promise.resolve();
     // Deny dispatch while a locked file is being retried. If persistence
     // fails, the previous approval remains the committed state.
     const write = this.publish(next).finally(() => this.revoking.delete(id));

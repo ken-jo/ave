@@ -461,7 +461,7 @@ export class PluginBundleLifecycle implements PluginBundleLifecycleHandler {
       if (approve) assertReviewedBinding(pluginId, localId, projection, binding);
       const wasApproved = this.hookTrust.isApproved(projection);
       if (approve) await this.hookTrust.approve(projection);
-      else await this.hookTrust.revoke(projection);
+      else await this.hookTrust.revoke(projection, true);
       try {
         const preparedHooks = this.deps.hookManager.preparePluginGeneration(
           generation.state.hooks,

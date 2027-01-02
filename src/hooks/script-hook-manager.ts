@@ -1,6 +1,6 @@
 // Only reviewed or managed entries enter the registry. Hook allows never override upstream denies; input replacement restarts permission classification (docs/architecture/permission-policy-design.md; docs/architecture/hook-runtime-expansion-design.md).
 import { bindAveHomeAuthority, publishAveHomeAuthority } from "../shared/ave-home-authority.js";
-import { HookMatcherError, type DiscoveredHook } from "./hook-discovery.js";
+import { HookMatcherError, reportExtensionHooksOff, type DiscoveredHook } from "./hook-discovery.js";
 import { lifecycleMatcherSubject } from "./hook-contract.js";
 import {
   buildHookRegistry,
@@ -186,8 +186,12 @@ export class ScriptHookManager {
     generations.add(`${pluginId}\0${generationId}`);
     // Only this generation's registries: publish applies them to the live map so another plugin published in between is kept.
     const replacements = new Map<string, readonly HookRegistryEntry[]>();
+    let changed: PreparedPluginHookProjection["owner"] | undefined;
     for (const projection of projections) {
-      if (!trust.isApproved(projection)) continue;
+      if (!trust.isApproved(projection)) {
+        if (trust.changedSinceApproval(projection)) changed = projection.owner;
+        continue;
+      }
       const entries = buildHookRegistry([], projection.entries).map((entry) => ({
         ...entry,
         id: `plugin:${projection.owner.pluginId}:${projection.owner.localId}:${entry.id.slice("config:".length)}`,
@@ -225,6 +229,7 @@ export class ScriptHookManager {
           this.generation += 1;
           published = true;
         });
+        if (changed) reportExtensionHooksOff(changed.pluginId.slice(changed.pluginId.lastIndexOf("/") + 1), changed.generationId);
       },
     });
   }
