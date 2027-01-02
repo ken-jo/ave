@@ -3385,6 +3385,58 @@ describe("SubAgentRunner.resume — re-hydration (PR-C)", () => {
     providerError: { origin: "provider", statusCode: 503, isRetryable: true, messagePreview: "Service Unavailable" },
   } as const;
 
+  it.each(["sent", "not sent"])("keeps each pending directive and peer message once across two provider 503s (%s)", async mode => {
+    const origin = "24f8c103-919c-4485-8be0-0fbf1e123dcf";
+    const { subStore, toolRegistry, runner } = makeNoopRunner();
+    const spawn = patchProvider(waitingSpawnProvider());
+    const { childSessionId: id } = await runner.spawn({
+      title: "waiting", instructions: "wait", toolScope: exactToolScope(["noop"]),
+      maxRounds: 1, originSessionId: origin,
+    }).finally(spawn);
+    const namespace = openFeatureNamespace("subagent-messaging", undefined, { role: "ordinary" });
+    const directives = new ParentDirectiveMailbox(namespace);
+    const append = (text: string) => directives.append({ originSessionId: origin, childSessionId: id, text });
+    await append("first parent instruction");
+    const peer = makeAgentMailboxEntry(id);
+    const acknowledge = vi.fn(async () => 1);
+    const create = (store: MemoryManager) => new SubAgentRunner({
+      parentDeps: buildLoopDeps(toolRegistry), toolRegistry, subAgentMemoryManager: store, parentDirectiveMailbox: directives,
+      agentMessageBus: { peekRecipientMailbox: async () => [peer], acknowledgeRecipientMailbox: acknowledge } as never,
+    });
+    const turns = vi.spyOn(ConversationLoop.prototype, "runTurn");
+    if (mode === "not sent") {
+      // No host row survived: queued mail must be injected on the next attempt.
+      turns.mockResolvedValueOnce({
+        text: "unavailable", toolCalls: [], route: "fixture", stopReason: "stream-error", initialProviderUnavailable: true,
+      });
+    }
+    const initial = create(subStore);
+    for (let index = 0; index < 2; index++) {
+      const provider = new ScriptedProvider([[unavailable]]);
+      const reset = patchProvider(provider);
+      const failed = await initial.resume(id, "continue", "waiting", undefined, origin).finally(reset);
+      expect(failed).toMatchObject({ ok: false, stopReason: "stream-error", toolCallCount: 0 });
+      expect(acknowledge).not.toHaveBeenCalled();
+      if (index === 0) await append("later instruction");
+    }
+    const store = makeSubStore();
+    const finished = cleanSpawnProvider();
+    const reset = patchProvider(finished);
+    const result = await create(store).resume(id, "finish", "waiting", undefined, origin).finally(reset);
+    expect(result).toMatchObject({ ok: true, toolCallCount: 0 });
+    expect(acknowledge).toHaveBeenCalledExactlyOnceWith(id, [peer]);
+    expect(await directives.peek(id, origin)).toHaveLength(0);
+    expect(turns.mock.calls.at(-1)?.[3]).toMatchObject({
+      inputOrigin: "agent-message", approvalReasonPrefix: peer.approvalLabel, a2aCausalContext: expect.any(Object),
+    });
+    for (const rows of [finished.observedMessages, store.sessions.loadSession(id)]) {
+      const text = JSON.stringify(rows);
+      expect(text.match(/idle sibling guidance/g)).toHaveLength(1);
+      expect(text.match(/first parent instruction/g)).toHaveLength(1);
+      expect(text.match(/later instruction/g)).toHaveLength(1);
+    }
+  });
+
   it.each(["live", "restart"])("preserves a waiting helper on an initial provider 503 until explicit retry (%s)", async mode => {
     const { subStore, runner, toolRegistry } = makeNoopRunner();
     const origin = "5ac841fb-8d77-4d14-8003-94d151fa5346";
@@ -3439,7 +3491,7 @@ describe("SubAgentRunner.resume — re-hydration (PR-C)", () => {
 
   it.each(["unverified", "non-retryable", "partial", "reasoning", "tool", "completed", "after execution", "storage failure"])(
     "does not reopen a helper on an unsafe provider 503 (%s)", async mode => {
-      const { subStore, runner } = makeNoopRunner();
+      const { subStore, runner, toolRegistry } = makeNoopRunner();
       const origin = "5ac841fb-8d77-4d14-8003-94d151fa5346";
       const spawn = patchProvider(waitingSpawnProvider());
       const { childSessionId: id } = await runner.spawn({
@@ -3472,6 +3524,13 @@ describe("SubAgentRunner.resume — re-hydration (PR-C)", () => {
         ? { ok: false, error: "cannot restore suspension" } : { ok: false, stopReason: "stream-error" });
       if (mode === "after execution") expect(result.toolCallCount).toBe(1);
       expect(subStore.sessions.loadSessionMetadata(id)?.subAgentTaskState).toBe("TASK_STATE_FAILED");
+      if (mode === "after execution" || mode === "partial") {
+        const blocked = cleanSpawnProvider();
+        const restore = patchProvider(blocked);
+        const retry = await makeRunner(toolRegistry, makeSubStore()).resume(id, "retry", "waiting", undefined, origin).finally(restore);
+        expect(retry).toMatchObject({ ok: false, resumeRefusal: "invalid" });
+        expect(blocked.turnsServed).toBe(0);
+      }
     },
   );
 

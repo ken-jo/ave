@@ -17,7 +17,7 @@ import { createLogger } from "../../../lib/logger.js";
 import { sleep } from "../../../shared/abortable-deadline.js";
 import { errorMessage } from "../../../shared/error-message.js";
 import { createRequestInputProjector } from "../../request-input-projection.js";
-import { RetryableStreamEventError } from "../provider-error-diagnostics.js";
+import { confirmedUnavailable, RetryableStreamEventError } from "../provider-error-diagnostics.js";
 import { isPermanentProxyFailure } from "../error-classifier.js";
 import { noRetirementEvidence } from "../model-wire-gate.js";
 import { RetiredModelError } from "../retired-model-error.js";
@@ -133,9 +133,13 @@ function isNonRetryableStreamEvent(event: ErrorStreamEvent): boolean {
 async function* attemptStream(
   provider: LLMProvider,
   params: StreamTurnParams,
+  uncertainPriorAttempt: boolean,
 ): AsyncIterable<StreamEvent> {
   let firstEvent = true;
-  for await (const ev of provider.streamTurn(params)) {
+  for await (const event of provider.streamTurn(params)) {
+    // Preserve provider diagnostics and retry behavior. Only the suspended-child decision needs this bit.
+    const ev = uncertainPriorAttempt && event.type === "error" && event.providerError?.statusCode === 503
+      ? { ...event, uncertainPriorAttempt: true as const } : event;
     if (firstEvent && ev.type === "error") {
       if (isNonRetryableStreamEvent(ev)) {
         yield ev;
@@ -154,6 +158,7 @@ async function* attemptStreamWithRetries(
   params: StreamTurnParams,
   label: string,
   identity: { provider: LLMVendor; model: string },
+  history: { uncertain: boolean },
   callbacks?: FallbackCallbacks,
   getRetiredModelId?: () => string | undefined,
 ): AsyncIterable<StreamEvent> {
@@ -173,10 +178,11 @@ async function* attemptStreamWithRetries(
     });
     try {
       callbacks?.onAttempt?.(provider, params);
-      yield* attemptStream(provider, attempt === 1 && callbacks?.givesUpOn ? { ...params, singleTry: true } : params);
+      yield* attemptStream(provider, attempt === 1 && callbacks?.givesUpOn ? { ...params, singleTry: true } : params, history.uncertain);
       return;
     } catch (err) {
       throwIfAborted(params.abortSignal);
+      if (!(err instanceof RetryableStreamEventError && confirmedUnavailable(err.event))) history.uncertain = true;
       // The wire refused a retired model: another attempt on this route can only be refused again.
       if (err instanceof RetiredModelError || isNonRetryable(err) || callbacks?.givesUpOn?.(err)) throw err;
       lastErr = err;
@@ -384,6 +390,7 @@ export async function* streamWithFallback(
     };
   };
 
+  const history = { uncertain: false };
   let previousFailure: { label: string; error: unknown } | undefined;
   const primaryRoute = {
     provider: primary.vendor,
@@ -427,7 +434,7 @@ export async function* streamWithFallback(
       callbacks?.onStatus?.({ phase: "fallback", from, to: label, reason });
     }
     try {
-      yield* attemptStreamWithRetries(provider, attemptParams, label, identity, callbacks, getRetiredModelId);
+      yield* attemptStreamWithRetries(provider, attemptParams, label, identity, history, callbacks, getRetiredModelId);
       return;
     } catch (err) {
       throwIfAborted(params.abortSignal);

@@ -3125,7 +3125,7 @@ export class SubAgentRunner {
     callbacks: SubAgentSpawnCallbacks | undefined;
     unregister: () => void;
     options: Pick<RunTurnOptions,
-      "maxRounds" | "claimRound" | "delegatedTask" | "initialGuidance"
+      "maxRounds" | "claimRound" | "delegatedTask" | "initialGuidance" | "resumeGuidanceReceipts"
       | "a2aCausalContext" | "approvalReasonPrefix" | "inputOrigin">;
     spawn?: {
       input: SubAgentSpawnInput;
@@ -4375,7 +4375,6 @@ export class SubAgentRunner {
       background,
     });
     let agentMailboxEntries: A2AAgentMailboxEntry[] = [];
-    let agentMailboxGuidance: string | undefined;
     let agentMailboxApprovalPrefix = persistedResumeReason === "question"
       ? "[Sub-Agent: parent]"
       : undefined;
@@ -4417,7 +4416,6 @@ export class SubAgentRunner {
           ...agentMailboxEntries.map((entry) => entry.approvalLabel),
         ],
         );
-        agentMailboxGuidance = joined;
         agentMailboxApprovalPrefix = approvalLabels.size === 1
           ? approvalLabels.values().next().value
           : "[Sub-Agent: multiple sources]";
@@ -4441,16 +4439,28 @@ export class SubAgentRunner {
         return finishReadFailure("sub-agent resume: parent directive read failed");
       }
     }
-    const initialGuidance = [
-      agentMailboxGuidance,
-      ...parentDirectiveEntries.map((entry) => entry.text),
-    ].filter((part): part is string => part !== undefined && part.length > 0)
-      .join("\n\n");
-    if (initialGuidance.length > GUIDE_JOINED_MAX_CHARS) {
+    // Already-sent text stays in the prefix. Retain pending sibling envelopes
+    // for approval labels and causal checks until the segment actually succeeds.
+    const delivered = new Set<string>();
+    if (!executionPolicy && (agentMailboxEntries.length || parentDirectiveEntries.length)) {
+      for (const { role, meta: row } of child.getHistory().getMessages()) {
+        if (role === "user" && row?.failedTurn && row.hostInputKind === "guidance" && Array.isArray(row.resumeGuidanceReceipts)) {
+          for (const receipt of row.resumeGuidanceReceipts) delivered.add(receipt);
+        }
+      }
+    }
+    const queued = [
+      ...agentMailboxEntries.map(entry => ({ source: "peer", id: entry.id, text: entry.formattedText })),
+      ...parentDirectiveEntries.map(entry => ({ source: "parent", id: entry.id, text: entry.text })),
+    ];
+    if (queued.map(entry => entry.text).join("\n\n").length > GUIDE_JOINED_MAX_CHARS) {
       return await finishAuthorizedFailure(
         "sub-agent resume: injected guidance exceeds host limit",
       );
     }
+    const pending = queued.map(({ source, id, text }) => ({ receipt: sha256Hex(JSON.stringify([source, id, text])), text }))
+      .filter(entry => entry.text && !delivered.has(entry.receipt));
+    const initialGuidance = pending.map(entry => entry.text).join("\n\n");
     if (cancellation.signal.aborted) {
       return await finishAuthorizedFailure("sub-agent run interrupted");
     }
@@ -4513,6 +4523,7 @@ export class SubAgentRunner {
         maxRounds: cappedRounds,
         claimRound,
         ...(initialGuidance.length > 0 ? { initialGuidance } : {}),
+        ...(!executionPolicy && pending.length ? { resumeGuidanceReceipts: pending.map(entry => entry.receipt) } : {}),
         ...(agentMailboxCausalContext
           ? { a2aCausalContext: agentMailboxCausalContext }
           : {}),

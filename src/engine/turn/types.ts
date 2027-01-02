@@ -216,6 +216,8 @@ export interface RunTurnOptions {
   // Join DLP-masked child messages only after the prompt gate.
   initialGuidance?: string;
   initialGuidanceDisplayText?: string;
+  /** Bound to entries from the two host mailboxes, never supplied by the model. */
+  resumeGuidanceReceipts?: readonly string[];
   // Stamp the row actually holding child reports so reload cannot misattribute them to the user.
   subAgentReport?: { title?: string };
   /** The host knows that every child report in this turn's input comes from helpers of this conversation that took in nothing but files. */
