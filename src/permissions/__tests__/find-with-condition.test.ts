@@ -2,7 +2,7 @@ import { testSurface } from "../../__tests__/support/approval-surface.js";
 import { randomUUID } from "node:crypto";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, parse } from "node:path";
+import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { buildIssuedHostShellExecutionPlan } from "../../__tests__/support/issued-host-shell-plan.js";
 import { makeRecentlyDeniedStore } from "../../__tests__/support/recently-denied.js";
@@ -102,7 +102,11 @@ describe.skipIf(process.platform === "win32")("through the executor, in each mod
 
 describe("what a find deletes", () => {
   /** What asks once in every mode, whatever the mode. */
-  const asks = (command: string) => judgeTouches(inspectShellPermissionPaths(command, project).paths, { escapeReason: "outside", deleteRoots: [project] }).floor?.code;
+  const asks = (command: string) => {
+    const { paths, unknownProtectedWrite } = inspectShellPermissionPaths(command, project);
+    // A target whose place only the shell knows asks in every mode: on Windows that is what `/` is to Git Bash.
+    return judgeTouches(paths, { escapeReason: "outside", deleteRoots: [project] }).floor?.code ?? (unknownProtectedWrite && "protected-path");
+  };
 
   it.each([
     "find . -name '*.pyc' -delete", "find -name '*.pyc' -delete", "find . -name .DS_Store -type f -print -delete", "find . -name '*.log' -mtime +7 -delete",
@@ -130,7 +134,7 @@ describe("what a find deletes", () => {
     "find . -name .mcp.json -delete", "find . -name '*.json' -delete", "find . -name config -delete", "find . -name '*.cfg' -delete", "find . -path '*/.git/*' -delete",
     "find src -name .mcp.json -delete",
     // Other start folders, links, and words that only the run fills in.
-    "find .. -name '*.pyc' -delete", "cd .. && find . -name '*.pyc' -delete", `find ${parse(tmpdir()).root.replaceAll("\\", "/")} -name '*.pyc' -delete`, "find -L . -name '*.pyc' -delete",
+    "find .. -name '*.pyc' -delete", "cd .. && find . -name '*.pyc' -delete", "find / -name '*.pyc' -delete", "find -L . -name '*.pyc' -delete",
     `find . -name "$P" -delete`,
     "find . -name .mcp.json -exec rm {} +", "find . -path './.git/*' -exec rm {} +", "find . -name '*' -exec rm {} +", "find . ! -name '*.pyc' -exec rm {} +", "find . -name '*.json' -exec rm {} +",
     "find .. -name '*' -exec rm {} +", "find .. -name .mcp.json -exec rm {} +", "find src -name .mcp.json -exec rm {} +",
@@ -176,6 +180,24 @@ describe("what a find deletes", () => {
     for (const line of lines) expect(asks(line), line).toBeUndefined();
     fill(".git/refs/tags");
     for (const line of lines) expect(asks(line), line).toMatch(/^(?:critical-delete|protected-path)$/u);
+  });
+
+  it.each(["/", "C:/", "/c/"].filter((root) => root === "/" || process.platform === "win32"))("asks for -delete from the root %s, answers what it hands to rm like rm there, and never lets a whole root go", (root) => {
+    for (const command of [`find ${root} -name '*.pyc' -delete`, `find ${root} -mtime +7 -delete`]) expect(asks(command), command).toBeDefined();
+    expect(asks(`find ${root} -name '*.pyc' -exec rm {} +`)).toBe(asks(`rm ${root}a.pyc`));
+    for (const command of [`rm -rf ${root}`, `find ${root} -delete`]) expect(inspectShellPermissionPaths(command, project).deletesDriveRoot, command).toBe(true);
+  });
+
+  it("counts a folder below a removed one as gone with it", () => {
+    const holdsNone = (command: string) => {
+      const asked: string[] = [];
+      inspectShellPermissionPaths(command, project, { dialect: "bash", environment: {}, holdsNoRepository: (folder) => { asked.push(folder); return false; } });
+      return asked;
+    };
+    expect(holdsNone("git init gone/app")).not.toEqual([]);
+    expect(holdsNone("rm -rf gone && git init gone")).toEqual([]);
+    expect(holdsNone("rm -rf gone && git init gone/app")).toEqual([]);
+    expect(holdsNone("rm -rf gone && git init gone-too")).not.toEqual([]);
   });
 
   it("answers a start folder outside the project like the bare rm there", () => {

@@ -2919,6 +2919,7 @@ function findShellPathPolicyViolationInDecision(
         const reaches = (path: string): boolean => actions.some((action) => reach.answer(action, path) !== "no");
         const protectedFiles = named.map(below);
         let whole = false;
+        // Both are canonical, with forward slashes on every system.
         if (project === at || project.startsWith(at.endsWith("/") ? at : `${at}/`)) {
           whole = reaches(`${base}/${ANY_NAME}`);
           for (const place of new Set([at, project])) {
