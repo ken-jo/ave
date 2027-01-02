@@ -460,6 +460,96 @@ it.each([
   }
 });
 
+it("reuses a successful start only for interactive reads of a current index", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "ave-interactive-search-"));
+  const id = "aaaaaaaa-1111-2222-3333-444444444444";
+  const source = sessionSearchIndexPolicySource(() => true);
+  const repository = new WindowsSessionRepository({ aveDir: dir, ...source });
+  let verifyReply: (() => void) | undefined;
+  const search = () => repository.searchSessionsWithCurrentPolicy("needle", {}, check => { verifyReply = check; },
+    new AbortController().signal, undefined, () => true);
+  try {
+    setAveHomePrivacyAtBoot({ enforcement: "win32-dacl", home: tmpdir(), sid: "S-1-5-21-1000" });
+    h.detectMxc.mockResolvedValue(MXC_OK);
+    await initSandboxGate(harness.context(true, false));
+    await vi.waitFor(() => expect(getWindowsSandboxSubstrate()?.shells).toBe("mxc"));
+    await repository.saveSession(id, [{ role: "user", content: "needle" }]);
+    await repository.searchIndexIdle();
+    invalidateWindowsBackendEvidence();
+    h.startProbe.mockClear();
+    expect(await search()).toHaveLength(1);
+    expect(await search()).toHaveLength(1);
+    expect(h.startProbe).toHaveBeenCalledOnce();
+    expect(verifyReply).not.toThrow();
+
+    setShellSandboxRequestedAtBoot(false);
+    setShellSandboxRequestedAtBoot(true);
+    expect(verifyReply).toThrow("Session search authorization changed");
+    h.startProbe.mockRejectedValueOnce(new Error("start refused"));
+    expect(await search()).toEqual({ unanswered: "unavailable" });
+    expect(await search()).toHaveLength(1);
+    expect(h.startProbe).toHaveBeenCalledTimes(3);
+    // Reject the same untrusted launcher on reuse and during fresh admission.
+    const previous = verifyReply;
+    const refused = new Error("launcher no longer trusted");
+    h.verifyLauncher.mockRejectedValueOnce(refused).mockRejectedValueOnce(refused);
+    expect(await search()).toEqual({ unanswered: "unavailable" });
+    expect(previous).toThrow("Session search authorization changed");
+    expect(await search()).toHaveLength(1);
+    expect(h.startProbe).toHaveBeenCalledTimes(4);
+
+    await repository.searchSessionsWithCurrentPolicy("needle");
+    expect(h.startProbe).toHaveBeenCalledTimes(5);
+    await repository.saveSession(id, [{ role: "user", content: "replaced" }], "before-journal");
+    expect(await search()).toEqual([]);
+    expect(h.startProbe).toHaveBeenCalledTimes(6);
+    h.homesParentError = new Error("HOME parent changed identity");
+    expect(await search()).toEqual({ unanswered: "unavailable" });
+  } finally {
+    repository.closeSearchIndex();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+it("does not transfer an interactive proof across a replacement, a revoked check or a reopened repository", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "ave-search-lifetime-"));
+  const open = () => new WindowsSessionRepository({ aveDir: dir, ...sessionSearchIndexPolicySource(() => true) });
+  let repository = open();
+  const search = () => repository.searchSessionsWithCurrentPolicy("needle", {}, undefined, new AbortController().signal, undefined, () => true);
+  try {
+    setAveHomePrivacyAtBoot({ enforcement: "win32-dacl", home: tmpdir(), sid: "S-1-5-21-1000" });
+    h.detectMxc.mockResolvedValue(MXC_OK);
+    await initSandboxGate(harness.context(true, false));
+    await vi.waitFor(() => expect(getWindowsSandboxSubstrate()?.shells).toBe("mxc"));
+    await repository.saveSession("aaaaaaaa-1111-2222-3333-444444444444", [{ role: "user", content: "needle" }]);
+    await repository.searchIndexIdle();
+    expect(await search()).toHaveLength(1);
+    h.startProbe.mockClear();
+    const checking = deferred<string>();
+    h.verifyLauncher.mockReturnValueOnce(checking.promise);
+    const pending = search();
+    invalidateWindowsBackendEvidence();
+    checking.resolve("C:/example/resources/wxc-exec.exe");
+    expect(await pending).toHaveLength(1);
+    expect(h.startProbe).toHaveBeenCalledOnce();
+    expect(await search()).toHaveLength(1);
+    h.requireLauncher.mockReturnValue("new launcher identity");
+    expect(await search()).toHaveLength(1);
+    expect(h.startProbe).toHaveBeenCalledTimes(2);
+
+    repository.closeSearchIndex();
+    repository = open();
+    h.startProbe.mockResolvedValueOnce({ state: "unavailable", reason: "powershell-start-failed" });
+    expect(await search()).toEqual({ unanswered: "unavailable" });
+    expect(await search()).toHaveLength(1);
+    expect(await search()).toHaveLength(1);
+    expect(h.startProbe).toHaveBeenCalledTimes(4);
+  } finally {
+    repository.closeSearchIndex();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 it.each(["pending", "settled", "revoked", "failed", "settled failure"] as const)(
   "two real admissions share only an unfinished start from the same route (%s)", async phase => {
     setAveHomePrivacyAtBoot({ enforcement: "win32-dacl", home: tmpdir(), sid: "S-1-5-21-1000" });
@@ -1565,7 +1655,7 @@ describe("initSandboxGate — Windows MXC substrate", () => {
     },
   );
 
-  it.each(["cancelled", "timed out"])("joins the live boot check after a %s search without admitting a later edit", async outcome => {
+  it.each(["cancelled", "timed out"])("joins the live boot check after a %s search and reuses only the settled receipt", async outcome => {
     const dir = mkdtempSync(join(tmpdir(), "ave-boot-edit-"));
     const sessions = new WindowsSessionRepository({ aveDir: dir, ...sessionSearchIndexPolicySource(() => false) });
     const launch = deferred<typeof MXC_OK>();
@@ -1602,6 +1692,10 @@ describe("initSandboxGate — Windows MXC substrate", () => {
       expect(h.startProbe).toHaveBeenCalledOnce();
       const later = await read(request);
       expect(typeof later === "function" ? later() : later).toEqual([]);
+      expect(h.startProbe).toHaveBeenCalledOnce();
+      invalidateWindowsBackendEvidence();
+      const rechecked = await read(request);
+      expect(typeof rechecked === "function" ? rechecked() : rechecked).toEqual([]);
       expect(h.startProbe).toHaveBeenCalledTimes(2);
     } finally {
       launch.resolve(MXC_OK);

@@ -35,6 +35,16 @@ directories against their NTFS identities and change times. Cancellation stops p
 scan can prepare pending revocation IDs while the OS probe runs. A changed settings file, changed
 ancestry or failed inspection requires another read. Only the live grant store can authorize work.
 
+An interactive session search may reuse the running app's current successful
+container check for a read of an already verified index. It rechecks the
+launcher, profile health, settings, request scope and source revision.
+A new process starts without this evidence. Invalidation or an unsuccessful
+check requires fresh admission. A failure outside the app that has not
+invalidated the receipt may remain undetected until the next live check.
+Background callers, index updates and recovery still need fresh admission.
+A search overlapping a save may wait up to 200 ms and retry admission
+once. A wake-up carries no authorization or result from the earlier read.
+
 Search projection is derived data. A resume, checkpoint and accepted input each commit their source
 and retain durable repair intent. While a turn is live, a search can drain pending changes immediately
 under a fresh admission. Journal closure schedules the final projection. A failed or interrupted journal

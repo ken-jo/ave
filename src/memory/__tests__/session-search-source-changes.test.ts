@@ -375,19 +375,91 @@ describe("conversation search while conversations change", () => {
     vi.restoreAllMocks();
   });
 
-  async function indexed(refresh: () => Promise<Policy> = async () => live, prepare?: Change["prepare"]) {
+  async function indexed(refresh: (bootQuery?: symbol) => Promise<Policy> = async () => live, prepare?: Change["prepare"]) {
     const aveDir = makeDir();
-    const checks = { refresh: async () => live };
-    const repository = new WindowsSessionRepository({ aveDir, refreshSearchIndexPolicy: () => checks.refresh() });
+    let check: typeof refresh = async () => live;
+    const repository = new WindowsSessionRepository({ aveDir, refreshSearchIndexPolicy: query => check(query) });
     open.push(repository);
     await repository.saveSession(ID, [ROW]);
     await repository.saveSessionMetadata(ID, { projectRoot: PROJECT });
     await prepare?.(repository);
     await repository.searchIndexIdle();
     expect(await repository.searchSessionsWithCurrentPolicy("needle", { projectRoot: PROJECT })).toHaveLength(1);
-    checks.refresh = refresh;
+    check = refresh;
     return { repository, aveDir, marker: join(aveDir, "sessions", ".search-repair.json") };
   }
+
+  it("only retries excluded rows under fresh admission and resumes interactive reuse after repair", async () => {
+    const aveDir = makeDir();
+    const fresh = vi.fn(async () => live);
+    const reuse = vi.fn(async () => live);
+    const store = new WindowsSessionRepository({ aveDir, refreshSearchIndexPolicy: fresh, currentInteractiveSearchPolicy: reuse });
+    open.push(store);
+    const read = () => store.searchSessionsWithCurrentPolicy("needle", {}, undefined, new AbortController().signal, undefined, () => true);
+    await store.saveSession(ID, [ROW]);
+    await store.saveSession(OTHER, [ROW]);
+    await store.searchIndexIdle();
+    await store.verifyOrRebuildSearchIndex();
+    expect(await read()).toHaveLength(2);
+    expect(reuse).toHaveBeenCalledOnce();
+    const path = join(aveDir, "sessions", `${ID}.meta.json`);
+    writeFileSync(path, "{");
+    await store.saveSession(ID, [ROW]);
+    await store.searchIndexIdle();
+    fresh.mockClear();
+    expect(await read()).toMatchObject([{ sessionId: OTHER }]);
+    writeFileSync(path, JSON.stringify({ projectRoot: PROJECT }));
+    expect(await read()).toHaveLength(2);
+    expect(fresh).toHaveBeenCalledTimes(2);
+    expect(reuse).toHaveBeenCalledOnce();
+    expect(await read()).toHaveLength(2);
+    expect(reuse).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps an excluded project private after its sidecar disappears across an index discard", async () => {
+    const { repository, aveDir, marker } = await indexed();
+    const sidecar = join(aveDir, "sessions", `${ID}.meta.json`);
+    writeFileSync(sidecar, "{");
+    await repository.saveSession(ID, [NEXT]);
+    await repository.saveSession(OTHER, [ROW]);
+    await repository.searchIndexIdle();
+    expect(await repository.searchSessionsWithCurrentPolicy("needle")).toMatchObject([{ sessionId: OTHER }]);
+    expect(await repository.searchSessionsWithCurrentPolicy("written", { kind: "all" })).toEqual([]);
+    expect(existsSync(marker)).toBe(true);
+    policy = "paused";
+    expect(await repository.searchSessionsWithCurrentPolicy("written")).toEqual({ unanswered: "off" });
+    expect(existsSync(marker)).toBe(false);
+    unlinkSync(sidecar);
+    policy = "enabled-with-recovery";
+    expect(await repository.searchSessionsWithCurrentPolicy("written", { projectRoot: "C:/other", includeUnscoped: true })).toEqual([]);
+    expect(await repository.searchSessionsWithCurrentPolicy("needle")).toMatchObject([{ sessionId: OTHER }]);
+    expect(existsSync(marker)).toBe(true);
+    writeFileSync(sidecar, JSON.stringify({ projectRoot: PROJECT }));
+    expect(await repository.searchSessionsWithCurrentPolicy("written", { projectRoot: "C:/other", includeUnscoped: true })).toEqual([]);
+    expect(await repository.searchSessionsWithCurrentPolicy("written", { projectRoot: PROJECT })).toMatchObject([{ sessionId: ID }]);
+    expect(existsSync(marker)).toBe(false);
+  });
+
+  it("rechecks the whole index if another marker replaces the excluded row's intent", async () => {
+    const { repository, aveDir, marker } = await indexed();
+    await repository.saveSession(OTHER, [ROW]);
+    await repository.searchIndexIdle();
+    const sidecar = join(aveDir, "sessions", `${ID}.meta.json`);
+    writeFileSync(sidecar, "{");
+    await repository.saveSession(ID, [NEXT]);
+    await repository.searchIndexIdle();
+    expect(existsSync(marker)).toBe(true);
+    const rebuild = vi.spyOn(SessionSearchIndex.prototype, "writeRebuiltSessions");
+    expect(await repository.searchSessionsWithCurrentPolicy("needle")).toMatchObject([{ sessionId: OTHER }]);
+    expect(rebuild).not.toHaveBeenCalled();
+    writeFileSync(join(aveDir, "sessions", `${OTHER}.meta.json`), JSON.stringify({ projectRoot: PROJECT }));
+    writeFileSync(sidecar, JSON.stringify({ projectRoot: PROJECT }));
+    unlinkSync(marker);
+    writeFileSync(marker, "true");
+    expect(await repository.searchSessionsWithCurrentPolicy("needle", { projectRoot: PROJECT })).toMatchObject([{ sessionId: OTHER }]);
+    expect(rebuild).toHaveBeenCalledOnce();
+    expect(existsSync(marker)).toBe(false);
+  });
 
   function holdRename(marker = false) {
     const entered = deferred<string>();
@@ -404,6 +476,87 @@ describe("conversation search while conversations change", () => {
     });
     return { entered: entered.promise, release: () => release.resolve() };
   }
+
+  it.each(["ready", "abort", "timeout", "close", "scope"] as const)("wakes an interactive search after a write only while authorized: %s", async reason => {
+    const { repository } = await indexed();
+    const lock = holdRename(true);
+    const write = repository.saveSession(ID, [NEXT]);
+    await lock.entered;
+    const abort = new AbortController();
+    const resume = vi.fn(() => reason !== "scope");
+    const admitted = vi.fn();
+    const search = repository.searchSessionsWithCurrentPolicy("written meanwhile", {}, admitted, abort.signal, undefined, resume);
+    try {
+      if (reason === "abort") abort.abort();
+      if (reason === "close") repository.closeSearchIndex();
+      if (reason === "ready" || reason === "scope") lock.release();
+      if (reason === "ready") expect(await search).toHaveLength(1);
+      else expect(await search).toEqual(BUSY);
+      expect(resume).toHaveBeenCalledTimes(reason === "ready" || reason === "scope" ? 1 : 0);
+      expect(admitted).toHaveBeenCalledTimes(reason === "ready" ? 1 : 0);
+    } finally {
+      lock.release();
+      await write;
+    }
+  });
+
+  it("waiting for a writer does not consume the single retry for a superseded admission", async () => {
+    const first = deferred<Policy>();
+    const started = deferred<void>();
+    const refresh = vi.fn(async () => live).mockImplementationOnce(() => {
+      started.resolve();
+      return first.promise;
+    });
+    const { repository } = await indexed(refresh);
+    const lock = holdRename(true);
+    const write = repository.saveSession(ID, [NEXT]);
+    await lock.entered;
+    const result = repository.searchSessionsWithCurrentPolicy("needle", {}, undefined, new AbortController().signal, undefined, () => true);
+    lock.release();
+    await write;
+    await started.promise;
+    await repository.saveSession(ID, [ROW]);
+    first.resolve(live);
+    expect(await result).toHaveLength(1);
+    expect(refresh).toHaveBeenCalledTimes(2);
+  });
+
+  it("rechecks a revision that changed during admission once and never returns the old hit", async () => {
+    const first = deferred<Policy>();
+    const refresh = vi.fn(async () => live).mockReturnValueOnce(first.promise);
+    const { repository } = await indexed(refresh);
+    const resume = vi.fn(() => true);
+    const result = repository.searchSessionsWithCurrentPolicy("needle", { projectRoot: PROJECT }, undefined,
+      new AbortController().signal, undefined, resume);
+    await repository.saveSession(ID, [NEXT]);
+    first.resolve(live);
+    expect(await result).toEqual([]);
+    expect(resume).toHaveBeenCalledOnce();
+    expect(refresh).toHaveBeenCalledTimes(2);
+  });
+
+  it("drops the boot claim on retry and stays busy when the second check also loses its revision", async () => {
+    const first = deferred<Policy>();
+    const second = deferred<Policy>();
+    const started = deferred<void>();
+    const refresh = vi.fn(async () => live).mockReturnValueOnce(first.promise).mockImplementationOnce(() => {
+      started.resolve();
+      return second.promise;
+    });
+    const { repository } = await indexed(refresh);
+    const claimed = Symbol();
+    const admitted = vi.fn();
+    const result = repository.searchSessionsWithCurrentPolicy("needle", {}, admitted, new AbortController().signal, claimed, () => true);
+    // Defer background projections so only this reader can request another check.
+    await repository.saveSession(ID, [NEXT], "before-journal");
+    first.resolve(live);
+    await started.promise;
+    await repository.saveSession(ID, [ROW], "before-journal");
+    second.resolve(live);
+    expect(await result).toEqual(BUSY);
+    expect(admitted).not.toHaveBeenCalled();
+    expect(refresh.mock.calls).toEqual([[claimed], [undefined]]);
+  });
 
   it("shares a pending repair marker and keeps source writes and search behind it", async () => {
     const refresh = vi.fn(async () => live);

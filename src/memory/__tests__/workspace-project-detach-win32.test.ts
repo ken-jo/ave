@@ -411,7 +411,37 @@ describe("MemoryManager workspace project detachment", () => {
     expect(restarted.searchSessions(content)).toHaveLength(1);
   });
 
-  it.each(["EIO", "ENOENT"])("rolls back a rebuild when scoped metadata is temporarily unreadable (%s) and repairs it on retry", async (code) => {
+  it.each(["EACCES", "replacement"])("keeps the whole repair pending on an untrusted metadata source (%s)", async fault => {
+    await seedSession(memory, dir, SESSION_A, ROOT, "original");
+    await seedSession(memory, dir, SESSION_OTHER, ROOT, "changed");
+    const marker = join(dir, "sessions", ".search-repair.json");
+    const metadata = join(dir, "sessions", `${SESSION_OTHER}.meta.json`);
+    writeFileSync(marker, "true");
+    writeFileSync(join(dir, "sessions", `${SESSION_A}.meta.json`), "{}");
+    const { readFileSync: original } = await vi.importActual<typeof import("node:fs")>("node:fs");
+    const read = vi.mocked(readFileSync).mockImplementation((file, options) => {
+      if (file !== metadata) return original(file, options);
+      if (fault === "replacement") writeFileSync(metadata, "{}");
+      throw Object.assign(new Error("metadata read failed"), { code: fault === "replacement" ? "EBUSY" : fault });
+    });
+    const store = new WindowsSessionRepository({ aveDir: dir });
+    try {
+      await store.verifyOrRebuildSearchIndex();
+      expect(read).toHaveBeenCalledWith(metadata, "utf-8");
+      expect(existsSync(marker)).toBe(true);
+      const prior = new SessionSearchIndex(dir);
+      expect(prior.open()).toBe(true);
+      try {
+        expect(prior.query(`message-${SESSION_A}`, { projectRoot: ROOT })).toHaveLength(1);
+        expect(prior.query(`message-${SESSION_OTHER}`, { projectRoot: ROOT })).toHaveLength(1);
+      } finally { prior.close(); }
+    } finally {
+      read.mockRestore();
+      store.closeSearchIndex();
+    }
+  });
+
+  it.each(["EBUSY", "EIO", "ENOENT"])("omits an unreadable scoped row (%s) without delaying detach and restores it on restart", async (code) => {
     const otherRoot = "C:\\Work\\Beta";
     await seedSession(memory, dir, SESSION_A, ROOT, "detached session");
     await seedSession(memory, dir, SESSION_OTHER, otherRoot, "scoped session");
@@ -428,8 +458,12 @@ describe("MemoryManager workspace project detachment", () => {
       return originalReadFile(file, options);
     });
     try {
-      await new WindowsSessionRepository({ aveDir: dir }).verifyOrRebuildSearchIndex();
+      const partial = new WindowsSessionRepository({ aveDir: dir });
+      await partial.verifyOrRebuildSearchIndex();
       expect(read).toHaveBeenCalledWith(metadata, "utf-8");
+      expect(partial.searchSessions("session without metadata")).toHaveLength(1);
+      expect(partial.searchSessions(`message-${SESSION_OTHER}`, { kind: "all" })).toEqual([]);
+      partial.closeSearchIndex();
     } finally {
       read.mockRestore();
     }
@@ -438,8 +472,10 @@ describe("MemoryManager workspace project detachment", () => {
     const previousIndex = new SessionSearchIndex(dir);
     expect(previousIndex.open()).toBe(true);
     try {
-      expect.soft(previousIndex.query(`message-${SESSION_A}`, { projectRoot: ROOT })).toHaveLength(1);
-      expect.soft(previousIndex.query(`message-${SESSION_OTHER}`, { projectRoot: otherRoot })).toHaveLength(1);
+      expect.soft(previousIndex.query(`message-${SESSION_A}`, { projectRoot: ROOT })).toEqual([]);
+      expect.soft(previousIndex.query(`message-${SESSION_A}`)).toHaveLength(1);
+      expect.soft(previousIndex.query(`message-${SESSION_OTHER}`, { projectRoot: otherRoot })).toEqual([]);
+      expect.soft(previousIndex.query(`message-${SESSION_OTHER}`, { projectRoot: ROOT, includeUnscoped: true })).toEqual([]);
     } finally {
       previousIndex.close();
     }
@@ -458,7 +494,7 @@ describe("MemoryManager workspace project detachment", () => {
     { projectRoot: "  " },
     { sessionKind: "unknown" },
     { routineId: null },
-  ])("rolls back a rebuild when supplied search metadata is invalid (%j)", async (invalidMetadata) => {
+  ])("excludes an invalid scope while rebuilding other sessions (%j)", async (invalidMetadata) => {
     const otherRoot = "C:\\Work\\Beta";
     await seedSession(memory, dir, SESSION_A, ROOT, "detached session");
     await seedSession(memory, dir, SESSION_OTHER, otherRoot, "scoped session");
@@ -475,8 +511,10 @@ describe("MemoryManager workspace project detachment", () => {
     const previousIndex = new SessionSearchIndex(dir);
     expect(previousIndex.open()).toBe(true);
     try {
-      expect.soft(previousIndex.query(`message-${SESSION_A}`, { projectRoot: ROOT })).toHaveLength(1);
-      expect.soft(previousIndex.query(`message-${SESSION_OTHER}`, { projectRoot: otherRoot })).toHaveLength(1);
+      expect.soft(previousIndex.query(`message-${SESSION_A}`, { projectRoot: ROOT })).toEqual([]);
+      expect.soft(previousIndex.query(`message-${SESSION_A}`)).toHaveLength(1);
+      expect.soft(previousIndex.query(`message-${SESSION_OTHER}`, { projectRoot: otherRoot })).toEqual([]);
+      expect.soft(previousIndex.query(`message-${SESSION_OTHER}`, { projectRoot: ROOT, includeUnscoped: true })).toEqual([]);
     } finally {
       previousIndex.close();
     }
@@ -513,8 +551,10 @@ describe("MemoryManager workspace project detachment", () => {
     const previousIndex = new SessionSearchIndex(dir);
     expect(previousIndex.open()).toBe(true);
     try {
-      expect.soft(previousIndex.query(`message-${SESSION_A}`, { projectRoot: ROOT })).toHaveLength(1);
-      expect.soft(previousIndex.query(`message-${SESSION_OTHER}`, { projectRoot: otherRoot })).toHaveLength(1);
+      expect.soft(previousIndex.query(`message-${SESSION_A}`, { projectRoot: ROOT })).toEqual([]);
+      expect.soft(previousIndex.query(`message-${SESSION_A}`)).toHaveLength(1);
+      expect.soft(previousIndex.query(`message-${SESSION_OTHER}`, { projectRoot: otherRoot })).toEqual([]);
+      expect.soft(previousIndex.query(`message-${SESSION_OTHER}`, { projectRoot: ROOT, includeUnscoped: true })).toEqual([]);
       expect.soft(previousIndex.query(`message-${SESSION_OTHER}`, { projectRoot: replacementRoot })).toEqual([]);
     } finally {
       previousIndex.close();
@@ -531,17 +571,19 @@ describe("MemoryManager workspace project detachment", () => {
     expect(restarted.searchSessions(`message-${SESSION_OTHER}`, { projectRoot: otherRoot })).toHaveLength(1);
   });
 
-  it("preserves incremental index rows when session metadata has duplicate decoded scope", async () => {
+  it("removes a stale incremental row with duplicate decoded scope and retries it on read", async () => {
     await seedSession(memory, dir, SESSION_A, ROOT, "original content");
     const metadata = join(dir, "sessions", `${SESSION_A}.meta.json`);
     const marker = join(dir, "sessions", ".search-repair.json");
-    const indexPath = join(dir, "search", "index.db");
-    const previous = readFileSync(indexPath);
+    await seedSession(memory, dir, SESSION_OTHER, ROOT, "healthy session");
     writeFileSync(metadata, '{"projectRoot":false,"project\\u0052oot":"C:/Work/Other"}');
 
     await memory.sessions.saveSession(SESSION_A, [{ role: "user", content: "replacement content" }]);
     expect.soft(existsSync(marker)).toBe(true);
-    expect.soft(readFileSync(indexPath).equals(previous)).toBe(true);
+    expect(memory.sessions.searchSessions(`message-${SESSION_A}`, { projectRoot: ROOT })).toEqual([]);
+    expect(memory.sessions.searchSessions("replacement content", { kind: "all" })).toEqual([]);
+    expect(memory.sessions.searchSessions(`message-${SESSION_OTHER}`, { projectRoot: ROOT })).toHaveLength(1);
+    expect(memory.sessions.searchSessions("replacement content", { projectRoot: "C:/Work/Other", includeUnscoped: true })).toEqual([]);
 
     writeFileSync(metadata, JSON.stringify({ projectRoot: ROOT }));
     expect(memory.sessions.searchSessions("replacement content", { projectRoot: ROOT })).toHaveLength(1);
