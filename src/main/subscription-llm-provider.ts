@@ -309,7 +309,8 @@ function serializedUserContent(
 ): string | ReadonlyArray<Record<string, unknown>> {
   if (typeof content === "string") return content;
   // Native images belong only to the newest user message, including tool continuations; older images use non-raw history markers to bound prompts.
-  if (!includesCurrentTurnAttachments) return userContentText(content);
+  // Text alone keeps its parts, so a row that was sent stays byte for byte as it was and the service can reuse the chat up to and behind it.
+  if (!includesCurrentTurnAttachments && content.some((part) => part.type !== "text")) return userContentText(content);
   return content.map((part) => {
     if (part.type === "text") return { type: "text", text: part.text };
     // The ordinary renderer never produces a raw file part: FileAttachment is represented in the text as a path marker and read through Ave's normal

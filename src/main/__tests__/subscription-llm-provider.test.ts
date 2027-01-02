@@ -1147,6 +1147,16 @@ describe("the chat cut into reusable blocks", () => {
     expect(first.slice(0, -1).join("")).not.toContain("enableThinking");
   });
 
+  it("leaves a user row with host text as it was sent when the next message comes", () => {
+    const talk: StreamTurnParams["messages"] = [
+      { role: "user", content: [{ type: "text", text: "Look at the page" }, { type: "text", text: "<turn-context>tools</turn-context>" }] },
+      { role: "assistant", content: "Done." },
+      { role: "user", content: "Thanks, next?" },
+    ];
+    const at = (count: number) => serializeSubscriptionConversationPayload({ ...params, messages: talk.slice(0, count) }).blocks;
+    expect(at(3).slice(0, 2)).toEqual(at(1).slice(0, -1));
+  });
+
   it("hands the blocks to the Claude sign-in alone", async () => {
     for (const provider of ["claude-code", "codex", "kimi-code"] as const) {
       const streamTurn = vi.fn(async function* (): AsyncIterable<StreamEvent> { yield { type: "message_complete", stopReason: "end_turn" }; });
