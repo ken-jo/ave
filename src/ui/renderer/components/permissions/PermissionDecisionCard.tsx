@@ -51,16 +51,16 @@ export function riskLevelKoLabel(level: RiskLevel): string {
 }
 
 export function levelBadgeClass(level: RiskLevel) {
-  if (level === "high") return "border-destructive text-destructive";
-  if (level === "medium") return "border-warning text-warning";
+  if (level === "high") return "border-destructive-fill bg-destructive-wash text-foreground [&>svg]:text-destructive-fill";
+  if (level === "medium") return "border-warning-fill bg-warning-wash text-foreground [&>svg]:text-warning-fill";
   return "border-primary text-primary";
 }
 
 /** The reviewer's box: a tint in the risk's colour and no drawn edge, like every banner (docs/DESIGN.md, exaggerated-edge
  * sweep). Danger and approval keep their colours; only the border goes. */
 export function reviewBoxClass(level: RiskLevel) {
-  if (level === "high") return "bg-destructive/(--opacity-subtle)";
-  if (level === "medium") return "bg-warning/(--opacity-subtle)";
+  if (level === "high") return "bg-destructive-wash";
+  if (level === "medium") return "bg-warning-wash";
   return "bg-primary/(--opacity-faint)";
 }
 

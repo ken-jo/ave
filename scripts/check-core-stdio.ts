@@ -3,7 +3,7 @@ import { strict as assert } from "node:assert";
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
 import { createHash, randomBytes } from "node:crypto";
-import { copyFile, mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, readFile, rename, rm } from "node:fs/promises";
 import { isAbsolute, join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { windowsHandleMetadata } from "../src/shared/verified-file-identity.js";
@@ -164,6 +164,8 @@ async function checkWindowsSharing(recovery = false) {
   const guards: InstanceType<typeof DatabaseSync>[] = [];
   const systemRoot = process.env.SystemRoot;
   assert(systemRoot && isAbsolute(systemRoot), "Expected an absolute Windows installation path");
+  // Both checks can run first in a fresh CI home, before Vitest creates this root.
+  await mkdir(root, { recursive: true });
   const scratch = await mkdtemp(join(root, "ave-logon-"));
   const image = join(scratch, "ave-core.exe");
   const clients: CoreProcess[] = [];
@@ -206,19 +208,29 @@ async function checkWindowsSharing(recovery = false) {
   }
   try {
     await copyFile(resolve(executable), image);
+    const { checkSessionRecovery, configureTrialResources } = await import("./lib/windows-session-recovery.js");
     if (recovery) {
-      const { checkSessionRecovery } = await import("./lib/windows-session-recovery.js");
       return await checkSessionRecovery(image, pids, drained);
     }
     const sid = await powershell("[Security.Principal.WindowsIdentity]::GetCurrent().User.Value");
     assert.match(sid, /^S-1-[0-9-]+$/u);
+    // A runner can create directories owned by Administrators. Changing a
+    // DACL alone does not set their owner. Use the same creation and
+    // read-back as the application, for these fresh fixture names only.
+    await configureTrialResources(image);
+    const { createWindowsPrivateDirectory } = await import("../src/shared/ave-home.js");
+    const { readWindowsDacls, admitWindowsReparse } = await import("../src/shared/windows-path-facts.js");
     async function profile(name: string) {
       const home = join(scratch, name);
-      await mkdir(home);
-      await promisify(execFile)(join(system, "icacls.exe"), [
-        home, "/inheritance:r", "/grant:r", `*${sid}:(OI)(CI)F`, "*S-1-5-18:(OI)(CI)F",
-      ], { windowsHide: true });
-      await mkdir(join(home, "sessions"));
+      const folders = [home, join(home, "sessions")];
+      for (const dir of folders) assert.equal(createWindowsPrivateDirectory(dir), "verified");
+      const facts = readWindowsDacls(folders);
+      assert.equal(facts.length, folders.length);
+      for (const row of facts) {
+        assert(row.directory && admitWindowsReparse(row, "evidence") === true, "Invalid fixture directory or link");
+        assert(row.currentUserSid === sid && row.dacl?.owner === sid, "Fixture owner mismatch");
+        assert(row.dacl.protected, "Unprotected fixture DACL");
+      }
       return client(home);
     }
     function identity(dir: string) {
@@ -226,9 +238,9 @@ async function checkWindowsSharing(recovery = false) {
       assert(info);
       return `${info.volumeSerial}:${info.fileId}`;
     }
-    async function prepare({ core, home }: ReturnType<typeof client>, body: string, expected: "ready" | "refused" = "ready") {
+    async function prepare({ core, home }: ReturnType<typeof client>, body: string, expected: "ready" | "refused" = "ready", kind: "active-v1" | "search-repair-v1" = "active-v1") {
       const transaction = randomBytes(16).toString("hex");
-      const message = ["active-v1", sid, identity(home), identity(join(home, "sessions")), "",
+      const message = [kind, sid, identity(home), identity(join(home, "sessions")), "",
         Buffer.byteLength(body), createHash("sha256").update(body).digest("base64"), body].join("\n");
       const reply = await core.windowsConfiguration(core.epoch, { operation: "prepare", transaction, message, deadlineMs });
       assert.equal(reply.status, expected);
@@ -248,6 +260,8 @@ async function checkWindowsSharing(recovery = false) {
       reader.exec("BEGIN; SELECT count(*) FROM sqlite_schema");
       await core.windowsProfile(1, "confirm");
     }));
+    const { checkWindowsPolicies } = await import("./lib/windows-policy-check.js");
+    const policies = await checkWindowsPolicies(first.core, first.home);
     const elected = await pids();
     const relays = [first.children[0].pid, survivor.children[0].pid];
     assert.equal(elected.length, 3);
@@ -257,6 +271,66 @@ async function checkWindowsSharing(recovery = false) {
     const invalid = client(first.home, true);
     await assert.rejects(invalid.core.start(), { code: "peer-lost" });
     const document = (updatedAt: string) => JSON.stringify({ mainActiveMode: "fresh", mainActiveSessionId: null, updatedAt });
+    // Compare a real committed generation on the same connection as a
+    // liveness request. A comparison has one final reply and no poll token.
+    const core = first.core;
+    const token = randomBytes(16).toString("hex");
+    const index = (request: object) => core.windowsSessionIndex(core.epoch, JSON.stringify(request));
+    const update = async (request: object) => {
+      const deadline = performance.now() + deadlineMs;
+      let result = await index({ ...request, token });
+      while (result === "pending") {
+        assert(performance.now() < deadline, "Index setup timed out");
+        await delay(10);
+        result = await index({ op: "wait", token });
+      }
+      assert.equal(result, "ok");
+    };
+    const row = { sessionId: "00000000-0000-0000-0000-000000009999", content: "", sessionKind: "main",
+      timestamp: "2027-01-01T00:00:00Z", unavailable: true };
+    const publish = async () => {
+      await update({ op: "begin", rebuild: true });
+      await update({ op: "rows", sequence: 0, rows: [row] });
+      await update({ op: "seal", sequence: 1, count: 1 });
+      await update({ op: "commit" });
+    };
+    await publish();
+    for (const changed of [false, true, false]) {
+      const [response] = await Promise.all([
+        index({ op: "matches", row: changed ? { ...row, unavailable: false } : row }),
+        core.ping(),
+      ]);
+      assert.equal(response, changed ? "changed" : "same");
+    }
+    // Every path that can clear a marker must prove the observed state
+    // still exists. A byte-identical replacement is a different generation.
+    const marker = join(first.home, "sessions", ".search-repair.json");
+    const db = join(first.home, "search", "index.db");
+    const previous = join(first.home, "search", "previous.db");
+    for (const operation of ["matches", "commit", "discard"]) {
+      const repair = await prepare(first, "true\n", "ready", "search-repair-v1");
+      assert.equal((await grant(core, core.epoch, repair)).status, "C");
+      const info = windowsHandleMetadata(marker, true);
+      assert(info?.changeTime);
+      const clear = { op: "clear", stamp: `${info.volumeSerial}:${info.fileId}:${info.changeTime}` };
+      const observe = async () => {
+        if (operation === "commit") await publish();
+        else if (operation === "discard") assert.equal(await index({ op: "discard" }), "ok");
+        else assert.equal(await index({ op: "matches", row }), "same");
+      };
+      if (operation === "discard") await copyFile(db, previous);
+      await observe();
+      if (operation !== "discard") await rename(db, previous);
+      await copyFile(previous, db);
+      assert.equal(await index(clear), "refused", operation);
+      assert.equal(await readFile(marker, "utf8"), "true\n");
+      await rm(db);
+      if (operation === "discard") await rm(previous);
+      else await rename(previous, db);
+      await observe();
+      assert.equal(await index(clear), "ok", operation);
+      await assert.rejects(readFile(marker), { code: "ENOENT" });
+    }
     const pending = await prepare(first, document("interrupted"));
     const independent = document("survivor");
     const commit = await prepare(survivor, independent);
@@ -264,8 +338,9 @@ async function checkWindowsSharing(recovery = false) {
     assert(child.stdin);
     child.stdin.cork();
     const rejected = assert.rejects(first.core.ping(), { code: "peer-lost" });
+    const lostComparison = assert.rejects(index({ op: "matches", row }), { code: "peer-lost" });
     assert(child.kill());
-    await rejected;
+    await Promise.all([rejected, lostComparison]);
     await waitUntil(() => first.core.state === "ready" && first.core.epoch === 2);
     await assert.rejects(grant(first.core, 1, pending), { code: "channel-closed" });
     const intruder = client(first.home);
@@ -293,7 +368,7 @@ async function checkWindowsSharing(recovery = false) {
     assert.deepEqual((await pids()).sort(), [service, survivor.children[0].pid].sort());
     await survivor.core.shutdown();
     await drained();
-    return { profiles: 2, services: 1, refusedKey: true, refusedWriters: 2, refusedWrite: true, refusedGrants: 2, restoredEpoch: 2, survivors: 1, residual: 0 };
+    return { profiles: 2, services: 1, policies, refusedKey: true, refusedWriters: 2, refusedWrite: true, refusedGrants: 2, restoredEpoch: 2, survivors: 1, residual: 0 };
   } finally {
     await Promise.allSettled(clients.map(core => core.shutdown()));
     for (const reader of guards) reader.close();

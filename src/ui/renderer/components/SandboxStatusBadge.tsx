@@ -89,11 +89,11 @@ export function SandboxStatusBadge({
               role="status"
               tabIndex={0}
               data-testid={testId}
-              className={warning ? "ave-warning-outline border-warning text-warning" : "text-muted-foreground"}
+              className={warning ? "border-warning-fill text-foreground [&>svg]:text-warning-fill" : "text-muted-foreground"}
               aria-description={details}
             >
               {warning && labelKey !== "sandboxStatus.checking" && (
-                <TriangleAlert aria-hidden="true" className="ave-shell-warning-icon hidden size-3.5 shrink-0" />
+                <TriangleAlert aria-hidden="true" className="mr-1 size-3.5 shrink-0 text-warning-fill" />
               )}
               <span className="truncate">{t(labelKey)}</span>
             </Badge>
@@ -104,7 +104,7 @@ export function SandboxStatusBadge({
         </Tooltip>
       </TooltipProvider>
       {statusQueryFailed && onRetry ? (
-        <Button type="button" size="sm" variant="ghost" onClick={onRetry} className="h-6 min-w-0 px-1 text-caption" title={retryLabel}>
+        <Button type="button" size="sm" variant="ghost" onClick={onRetry} className="min-w-0" title={retryLabel}>
           <span className="truncate">{retryLabel}</span>
         </Button>
       ) : null}

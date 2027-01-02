@@ -52,7 +52,7 @@ export function PlannedScheduleCardView({ card, onOpen }: { card: PlannedSchedul
     >
       <div className="flex items-center gap-1.5">
         <ScheduleBadge />
-        {card.routine.targetSessionId && <AlarmClock className="h-3.5 w-3.5 shrink-0 text-info" aria-hidden="true" />}
+        {card.routine.targetSessionId && <AlarmClock className="h-3.5 w-3.5 shrink-0 text-info-fill" aria-hidden="true" />}
         <span className="min-w-0 truncate text-body-sm font-semibold">{routineTitle(card.routine)}</span>
       </div>
       <p className="mt-1 truncate text-micro text-foreground">{t("workBoard.scheduleNextRun", { when: formatMediumDateTime(card.nextAt, locale) })}</p>
@@ -97,7 +97,7 @@ export function RunningScheduleCardView({ card, onOpenSession }: { card: Running
       </p>
       <p className="truncate text-micro text-muted-foreground">{ruleLine(card.routine)}</p>
       {sessionId && onOpenSession && (
-        <Button type="button" size="sm" variant="outline" className="mt-2 h-7" onClick={() => onOpenSession(sessionId)}>
+        <Button type="button" size="sm" variant="outline" className="mt-2" onClick={() => onOpenSession(sessionId)}>
           {t("schedulePanel.openChat")}
         </Button>
       )}
@@ -129,7 +129,7 @@ export function ScheduleWeekBundle({ week, onOpen }: { week: BoardScheduleCards[
         <ScheduleBadge />
         <span className="min-w-0 truncate text-body-sm font-semibold">{t("workBoard.scheduleWeekRuns", { count: String(week.total) })}</span>
         {needsYou > 0 && <SignalDot label={t("workBoard.scheduleNeedsYouCount", { count: String(needsYou) })} testId="board-schedule-week-needs-you" />}
-        {failed > 0 && <AlertCircle className="h-3.5 w-3.5 shrink-0 text-destructive" aria-label={t("workBoard.scheduleFailedCount", { count: String(failed) })} />}
+        {failed > 0 && <AlertCircle className="h-3.5 w-3.5 shrink-0 text-destructive-fill" aria-label={t("workBoard.scheduleFailedCount", { count: String(failed) })} />}
       </button>
       {open && (
         <ul className="mt-2 space-y-1 text-micro">
@@ -151,7 +151,7 @@ export function ScheduleWeekBundle({ week, onOpen }: { week: BoardScheduleCards[
                 </span>
               )}
               {row.failed > 0 && (
-                <span className="shrink-0 text-destructive">{t("workBoard.scheduleFailedCount", { count: String(row.failed) })}</span>
+                <span className="shrink-0 ave-mark-destructive">{t("workBoard.scheduleFailedCount", { count: String(row.failed) })}</span>
               )}
             </li>
           ))}
@@ -161,7 +161,7 @@ export function ScheduleWeekBundle({ week, onOpen }: { week: BoardScheduleCards[
                 <button type="button" className="min-w-0 flex-1 truncate text-left hover:underline" onClick={() => onOpen?.(routine.id)}>
                   {routineTitle(routine)}
                 </button>
-                <span className="shrink-0 text-warning">{t("workBoard.scheduleSkipped")}</span>
+                <span className="shrink-0 ave-mark-warning">{t("workBoard.scheduleSkipped")}</span>
               </span>
               <span className="truncate text-muted-foreground">
                 {t("routinePanel.pluginsMissing", { plugins: routine.needsAttention?.missingPluginIds.join(", ") ?? "" })}

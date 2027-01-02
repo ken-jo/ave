@@ -90,7 +90,7 @@ export function OfferedModels({ api, job, models, open = false, onOpen, classNam
         <>
           <div role="status">
             {offers.state === "loading" ? <p className={note}>{t("localModels.loading")}</p> : null}
-            {offers.state === "failed" ? <p className="text-body-sm text-destructive">{t(ERROR_KEYS[offers.error])}</p> : null}
+            {offers.state === "failed" ? <p className="text-body-sm ave-mark-destructive">{t(ERROR_KEYS[offers.error])}</p> : null}
             {offers.state === "ready" && shown.length === 0 ? <p className={note}>{t("localModels.nothing")}</p> : null}
           </div>
           {shown.length > 0 ? (
@@ -185,7 +185,7 @@ export function LocalModelPanel({ api, model, job, models, onBack, onReady, clas
         {facts.map(({ term, text, warn }) => (
           <div key={term} className="contents">
             <dt className="text-muted-foreground">{term}</dt>
-            <dd className={cn("wrap-anywhere", warn && "text-warning")}>{text}</dd>
+            <dd className={cn("wrap-anywhere", warn && "ave-mark-warning")}>{text}</dd>
           </div>
         ))}
       </dl>
@@ -199,7 +199,7 @@ export function LocalModelPanel({ api, model, job, models, onBack, onReady, clas
             <p className={note}>{t("localModels.goesOn")}</p>
           </div>
         ) : null}
-        <p role="status" className={cn("text-body-sm empty:hidden wrap-anywhere", (cannot || download?.state === "failed" || error) && "text-destructive")}>
+        <p role="status" className={cn("text-body-sm empty:hidden wrap-anywhere", (cannot || download?.state === "failed" || error) && "ave-mark-destructive")}>
           {error ? t(ERROR_KEYS[error])
             : cannot ? t("localModels.cannot")
               : done ? t(ready ? "localModels.done" : "localModels.doneUnchecked")

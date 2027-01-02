@@ -144,7 +144,10 @@ describe("sidebar projects", () => {
   it("opens the project home with Cmd+0, and only then marks the home row current", async () => {
     const { container } = await renderInProject({ kind: "root", root: "/ws/shop" });
     await waitFor(() => expect(byTestId("sidebar-project-home")).not.toBeNull());
-    expect(byTestId("sidebar-project-home")?.textContent).toContain("shop 홈");
+    // The project's name stands right above the row, so the row shows "홈" alone; its spoken name keeps the project.
+    expect(byTestId("sidebar-project-home")?.getAttribute("aria-label")).toBe("shop 홈");
+    expect(byTestId("sidebar-project-home")?.textContent).toContain("홈");
+    expect(byTestId("sidebar-project-home")?.textContent).not.toContain("shop");
     expect(byTestId("sidebar-project-home")?.getAttribute("aria-current")).toBeNull();
     const darwin = isDarwin();
     await act(async () => { fireEvent.keyDown(window, { key: "0", metaKey: darwin, ctrlKey: !darwin }); });

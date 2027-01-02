@@ -66,7 +66,7 @@ export function WorkflowStageGraph({ graph, selection, stageStatus }: {
               const status = stageStatus?.(stage.id);
               return <li key={stage.id} className="min-w-0 space-y-1 rounded-md border bg-background p-2 text-body-sm">
                 {selection ? (
-                  <Button type="button" size="sm" variant={selection.id === stage.id ? "secondary" : "ghost"}
+                  <Button type="button" size="sm" variant={selection.id === stage.id ? "outline" : "ghost"}
                     className="h-auto whitespace-normal text-left" aria-pressed={selection.id === stage.id}
                     onClick={() => selection.onSelect(stage.id)}>{names.get(stage.id)}</Button>
                 ) : <p className="break-words font-medium">{names.get(stage.id)}</p>}

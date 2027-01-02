@@ -337,7 +337,7 @@ describe("Work Board — depth", () => {
       if (!card) throw new Error(`no card ${title}`);
       return card.querySelector("span.rounded") as HTMLElement;
     };
-    expect(classes(await chipOf("High"))).toEqual(expect.arrayContaining(["border-destructive", "text-destructive"]));
+    expect(classes(await chipOf("High"))).toEqual(expect.arrayContaining(["border-destructive-fill", "text-foreground"]));
     expect(classes(await chipOf("Medium"))).toEqual(expect.arrayContaining(["border-transparent", "bg-muted", "text-foreground"]));
     expect(classes(await chipOf("Low"))).toEqual(expect.arrayContaining(["border-transparent", "text-muted-foreground"]));
     for (const title of ["High", "Medium", "Low"]) expect((await chipOf(title)).className, title).not.toMatch(/primary|shadow/);
@@ -409,7 +409,7 @@ describe("Work Board — depth", () => {
     const { api } = stubApi([item({ status: "planned", status_resolved: "overdue", runStatus: undefined, runId: undefined, runHistory: undefined })]);
     render(withApprovalSurface(<WorkBoardPanel api={api} />));
     const card = await screen.findByTestId("work-board-card");
-    expect(classes(card)).toEqual(expect.arrayContaining(["outline", "outline-destructive", "bg-card"]));
+    expect(classes(card)).toEqual(expect.arrayContaining(["outline", "outline-destructive-fill", "bg-card"]));
     expect(card.className).not.toMatch(/bg-destructive/);
   });
 });
