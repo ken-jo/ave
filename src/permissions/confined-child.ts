@@ -50,7 +50,7 @@ import {
   MxcExtensionReadinessRefusedError,
   MxcNativeEntryRequiredError,
   MxcProcessCleanupError,
-  MxcProcessContractError,
+  MxcProcessContractError, MxcSharedNameError,
   MxcWritableDenyAncestorError,
   ManagedPythonUnverifiedError,
   WorkerTransportUnsupportedError,
@@ -316,6 +316,7 @@ export function liveMxcHolderWritableRoots(): readonly string[] {
  * holder's paths inside the new holder's writable root. Equal pinned roots are allowed, except for HOME/temp, with
  * the paths inside that both containers keep in place: a writer that holds the same path itself cannot swap it. Every
  * executable must lie outside every live writable root, this holder's own included. */
+const SHARED_PATH_REFUSAL = "Container path lies inside another live holder's writable root";
 function writableContains(writer: LiveHolderFootprint, target: LiveHolderFootprint): string | undefined {
   for (const root of writer.writable) {
     const paths = holderPaths();
@@ -326,7 +327,7 @@ function writableContains(writer: LiveHolderFootprint, target: LiveHolderFootpri
     const shared = target.writable.some(same(root));
     if (target.paths.some((form) => paths.strictlyUnder(form, root)
       && !(shared && writer.fixed.some(same(form)) && target.fixed.some(same(form))
-        && writer.fixedObjects?.get(form.toLowerCase()) === target.fixedObjects?.get(form.toLowerCase())))) return "Container path lies inside another live holder's writable root";
+        && writer.fixedObjects?.get(form.toLowerCase()) === target.fixedObjects?.get(form.toLowerCase())))) return SHARED_PATH_REFUSAL;
   }
   return undefined;
 }
@@ -334,8 +335,19 @@ function writableContains(writer: LiveHolderFootprint, target: LiveHolderFootpri
 function assertNoCoHolderNesting(self: LiveHolderFootprint): void {
   for (const holder of new Set([...liveHolderFootprints, self])) {
     const refusal = writableContains(holder, self) ?? (holder === self ? undefined : writableContains(self, holder));
-    if (refusal !== undefined) throw new MxcProcessContractError(refusal);
+    if (refusal === undefined) continue;
+    const name = refusal === SHARED_PATH_REFUSAL ? unequalSharedName(holder, self) ?? unequalSharedName(self, holder) : undefined;
+    throw name === undefined ? new MxcProcessContractError(refusal) : new MxcSharedNameError(refusal, name, winPath.dirname(name));
   }
+}
+
+/** The protected name in a shared root that `left` holds read-only and `right` does not hold as the same object. */
+function unequalSharedName(left: LiveHolderFootprint, right: LiveHolderFootprint): string | undefined {
+  return left.paths.find(path => {
+    const key = path.toLowerCase(), object = left.fixedObjects?.get(key);
+    return object !== undefined && right.fixedObjects?.get(key) !== object
+      && [left, right].every(holder => holder.writable.some(root => winPath.relative(winPath.dirname(path), root) === ""));
+  });
 }
 
 function assertWritesInsideEnvelope(grants: Pick<MxcFilesystemGrants, "readwrite">, ownership: MxcExtensionFilesystemOwnership): void {
@@ -607,7 +619,8 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
       }, spec.filesystemOwnership, spec.stagingRoot, dependency,
         spec.egressOwner.role === "hook" || spec.egressOwner.role === "mcp-server");
       let rows: readonly MxcRankedPath[] = [];
-      const { readwrite, readonly } = grants = rankMxcFilesystem(windows.model, paths => { rows = paths; });
+      grants = rankMxcFilesystem(windows.model, paths => { rows = paths; });
+      const { readwrite, readonly } = grants;
       if (spec.allowProtectedNameLimitation && spec.parent === undefined && process.env.AVE_PLUGIN_WORKER_CONFINEMENT !== "1") {
         rankedPolicy = { paths: rows, configuredWriteDenies: windows.configuredWriteDenies };
       }
