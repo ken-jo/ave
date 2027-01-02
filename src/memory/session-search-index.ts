@@ -103,6 +103,8 @@ export type SessionSearchIndexPolicy = "enabled" | "enabled-with-recovery" | "in
 export interface SessionSearchIndexPolicySource {
   readonly getSearchIndexPolicy?: () => SessionSearchIndexPolicy;
   readonly refreshSearchIndexPolicy?: (bootQuery?: symbol) => Promise<() => SessionSearchIndexPolicy>;
+  /** Only an interactive read of an already current index may use this proof. */
+  readonly currentInteractiveSearchPolicy?: () => Promise<(() => SessionSearchIndexPolicy) | undefined>;
 }
 
 const INSERT_SESSION_ROW = `INSERT INTO sessions_fts

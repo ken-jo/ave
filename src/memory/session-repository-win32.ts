@@ -20,6 +20,7 @@ import {
 } from "./session-repository.js";
 
 const log = createLogger("memory");
+type SearchAnswer = SessionSearchEntry[] | SessionSearchUnanswered;
 
 function readSessionMetadataObject(path: string): Record<string, unknown> | null {
   let raw: string;
@@ -42,6 +43,7 @@ function waitForPublication(): Promise<void> | undefined {
 export class WindowsSessionRepository extends SessionRepository {
   protected override readonly reuseIndex = false;
   private readonly getSearchIndexPolicy: () => SessionSearchIndexPolicy;
+  private readonly currentInteractiveSearchPolicy: SessionSearchIndexPolicySource["currentInteractiveSearchPolicy"];
   private readonly admission?: WindowsSearchAdmission;
   /** Rows the index still owes. Full saves request projection when the journal closes. Reads always drain all rows. */
   private readonly pendingSearchWrites = new Map<string, boolean>();
@@ -65,6 +67,7 @@ export class WindowsSessionRepository extends SessionRepository {
     super(options);
     this.getSearchIndexPolicy = options?.getSearchIndexPolicy ?? (() => "enabled");
     if (options?.refreshSearchIndexPolicy) {
+      this.currentInteractiveSearchPolicy = options.currentInteractiveSearchPolicy;
       this.admission = new WindowsSearchAdmission(options.refreshSearchIndexPolicy,
         () => this.searchSourceWrites ? undefined : this.searchSourceRevision,
         waitForPublication);
@@ -131,13 +134,13 @@ export class WindowsSessionRepository extends SessionRepository {
   }
 
   /** Says why the index could not be read, so that a refused search is never shown as one without matches. */
-  searchSessionsWithCurrentPolicy(query: string, options: Pick<ListSessionsOptions, "kind" | "routineId" | "projectRoot" | "includeUnscoped"> = {},
+  async searchSessionsWithCurrentPolicy(query: string, options: Pick<ListSessionsOptions, "kind" | "routineId" | "projectRoot" | "includeUnscoped"> = {},
     onAdmission?: (assertLive: () => void) => void, signal?: AbortSignal, bootQuery?: symbol,
     canResume?: () => boolean): Promise<SessionSearchEntry[] | SessionSearchUnanswered> {
     // A write gives the admission batch no stable revision. A native start
     // cannot make that batch readable, even if the write finishes meanwhile.
-    if ([...query.trim()].length < 2) return Promise.resolve([]);
-    if (signal?.aborted) return Promise.resolve({ unanswered: "busy" });
+    if ([...query.trim()].length < 2) return [];
+    if (signal?.aborted) return { unanswered: "busy" };
     // Waiting for an active writer does not start a probe. A source change
     // during the first probe allows one fresh admission with no boot proof.
     const resume = async (checked: boolean): Promise<SessionSearchEntry[] | SessionSearchUnanswered> => {
@@ -149,7 +152,23 @@ export class WindowsSessionRepository extends SessionRepository {
     };
     if (this.searchSourceWrites) return resume(false);
     const requested = this.searchSourceRevision;
-    return this.answerFromSearchIndex<SessionSearchEntry[] | SessionSearchUnanswered>((admit, readPolicy) => {
+    // Never put a reused proof into the admission queue: a write, repair or
+    // noninteractive reader could otherwise join this query's batch.
+    let current: (() => SessionSearchIndexPolicy) | undefined;
+    if (canResume && signal && !bootQuery && !this.searchClosed && this.currentInteractiveSearchPolicy
+      && this.searchIndexChecked && this.searchIndexState === "current" && !this.pendingSearchWrites.size) {
+      try {
+        current = await this.currentInteractiveSearchPolicy();
+        if (signal.aborted || this.searchClosed || !canResume()) return { unanswered: "busy" };
+        if (current && current() !== "enabled-with-recovery") return { unanswered: "unavailable" };
+        if (requested !== this.searchSourceRevision) return resume(true);
+        if (current && (this.hasSearchRepairIntent() ||
+          (this.localIndexIdentity && this.indexIdentity() !== this.localIndexIdentity))) current = undefined;
+      } catch {
+        return { unanswered: "unavailable" };
+      }
+    }
+    const answer = (admit: () => SessionSearchIndexPolicy, readPolicy: () => SessionSearchIndexPolicy): SearchAnswer | Promise<SearchAnswer> => {
       if (signal?.aborted) return { unanswered: "busy" };
       const revision = this.searchSourceRevision;
       const policy = admit();
@@ -158,8 +177,8 @@ export class WindowsSessionRepository extends SessionRepository {
       if (policy !== "inactive") {
         try { scope = bindWindowsSessionSearch(this.aveDir); } catch { return { unanswered: "unavailable" }; }
       }
-      if (!scope && policy !== "inactive") this.flushSearchWrites(admit, readPolicy);
-      if (!scope && !this.canUseSearchIndex("read", admit)) {
+      if (!scope && !current && policy !== "inactive") this.flushSearchWrites(admit, readPolicy);
+      if (!scope && (current ? !this.localIndexIdentity || policy === "inactive" : !this.canUseSearchIndex("read", admit))) {
         if (this.searchSourceWrites > 0) return { unanswered: "busy" };
         if (policy === "paused") return { unanswered: "off" };
         return { unanswered: policy === "inactive" && readPolicy() !== "inactive" ? "busy" : "unavailable" };
@@ -181,11 +200,15 @@ export class WindowsSessionRepository extends SessionRepository {
       const filter = owner ? { ...options } : options;
       return this.searchAdmittedHistory(query, filter, assertLive, signal, owner ? () => runIndexTransaction(async () => {
         assertLive();
-        if (this.needsNativeSync(policy)) await this.syncNativeIndex(owner, policy, assertLive, readPolicy);
+        if (this.needsNativeSync(policy)) {
+          if (current) throw new Error("Session index needs fresh admission");
+          await this.syncNativeIndex(owner, policy, assertLive, readPolicy);
+        }
         assertLive();
         return readWindowsSearchIndex(owner.read, query, filter);
       }) : undefined);
-    }, { bootQuery, signal });
+    };
+    return current ? answer(current, current) : this.answerFromSearchIndex(answer, { bootQuery, signal });
   }
 
   override searchSessionsIncludingHistory(query: string, options: Pick<ListSessionsOptions, "kind" | "routineId" | "projectRoot" | "includeUnscoped"> = {},
