@@ -3,7 +3,6 @@ import { randomUUID } from "node:crypto";
 import { copyFileSync, existsSync, linkSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { withSourceHostResources } from "../../../__tests__/support/source-host-resources.js";
 import { deferred } from "../../../__tests__/support/deferred.js";
 import { within } from "../../../__tests__/support/signal-wait.js";
 import * as atomicFile from "../../../lib/atomic-file.js";
@@ -22,7 +21,6 @@ import { autoStageOf, stageOf, writeUnder } from "./stage-fixtures.js";
 import { type GitFixture, sealed, seedGitFixtures, stageRoot } from "./stage-git-fixture.js";
 import { stageRunHarness } from "./stage-run-harness.js";
 
-withSourceHostResources();
 const createFixture = seedGitFixtures();
 let fx: GitFixture;
 

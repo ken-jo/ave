@@ -13,15 +13,12 @@ import { ToolExecutor } from "../executor.js";
 import { ToolRegistry } from "../registry.js";
 import { shellQuote } from "../../lib/shell-resolver.js";
 import { backgroundShellManager, createBashKillTool } from "../shell-tools.js";
-import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { deferred } from "../../__tests__/support/deferred.js";
 import { withoutRealSignals } from "../../__tests__/support/made-up-child.js";
 
 withoutRealSignals();
 
 vi.mock("../../main/managed-child-processes.js", async original => (await import("../../__tests__/support/made-up-child.js")).withDirectTreeKill(await original()));
-
-withSourceHostResources();
 
 /** The answer before the note that the commands in these calls are not a field of bash_kill. */
 const statusOf = (result: { content: unknown }): unknown => JSON.parse(String(result.content).split("\n\n[Input Note]\n")[0] ?? "");

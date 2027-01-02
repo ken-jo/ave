@@ -1,10 +1,10 @@
-import { afterEach, describe, it, expect, vi } from "vitest";
+import { afterEach, beforeEach, describe, it, expect, vi } from "vitest";
 import { chmodSync, closeSync, fstatSync, mkdirSync, mkdtempSync, openSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { execFileSync } from "node:child_process";
 import { dirname, isAbsolute, join } from "node:path";
 import { protectedReadDenyMatcher } from "../os-sandbox.js";
-import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
+import { setProcessPlatform } from "../../__tests__/support/process-platform.js";
 import {
   SENSITIVE_PATH_PATTERNS,
   SENSITIVE_PATH_ENTRIES,
@@ -14,6 +14,10 @@ import {
   isAdmissionDeniedPath,
   createConfiguredSessionReadPathMatcher,
   createSensitiveLocationMatcher,
+  createPermissionPathEvidence,
+  createProtectedNameTest,
+  createProjectMembership,
+  openHookFolderRead,
   createAdmissionDeniedPathMatcher,
   createSensitivePathMatcher,
   policyMatchPaths,
@@ -220,7 +224,6 @@ describe("SENSITIVE_PATH_PATTERNS", () => {
     expect(SENSITIVE_PATH_PATTERNS).toContain("**/.ave/audit/**");
     expect(SENSITIVE_PATH_PATTERNS).toContain("**/.ave/audit.log");
     expect(SENSITIVE_PATH_PATTERNS).toContain("**/.ave/sessions/**");
-    expect(SENSITIVE_PATH_PATTERNS).toContain("**/.config/ave/hooks/**");
   });
 });
 
@@ -440,8 +443,6 @@ describe("isSensitivePath — Permission policy P2.5 OS sensitive paths", () => 
   afterEach(() => { for (const restore of restoreInspectionRoots.splice(0)) restore(); });
 
   describe("key inspection through an open descriptor", () => {
-    withSourceHostResources();
-
     it("requires the granted name to still identify the caller's file", () => {
       const dir = keyFixtures();
       const certificate = join(dir, "certs", "chain.pem");
@@ -662,10 +663,95 @@ describe("isSensitivePath — Permission policy P2.5 Ave-internal", () => {
     );
   });
 
-  it("matches ~/.config/ave/hooks/* (post-relocation)", () => {
-    expect(
-      isSensitivePath("/Users/example/.config/ave/hooks/pre-bash.sh"),
-    ).toBe("**/.config/ave/hooks/**");
+});
+
+describe("default data folder of the desktop runtime", () => {
+  const platform = process.platform;
+  afterEach(() => setProcessPlatform(platform));
+  const folders = { darwin: "Library/Application Support/Ave", win32: "AppData/Roaming/Ave", linux: ".config/Ave" } as const;
+  const platforms = ["darwin", "win32", "linux"] as const;
+  const evidence = (path: string, effect: "read" | "write") =>
+    createPermissionPathEvidence("/work/project", undefined, { inspectHostFiles: false })({ lexical: path, canonical: path, effect });
+
+  it.each(platforms)("closes the data folders on %s, the Linux one on Linux only", (here) => {
+    setProcessPlatform(here);
+    for (const owner of platforms) for (const file of ["", "/ave-settings.json", "/Local Storage/leveldb/000003.log"]) for (const effect of ["read", "write"] as const) {
+      const found = evidence(`/home/example/${folders[owner]}${file}`, effect);
+      const pattern = owner !== "linux" || here === "linux" ? `**/${folders[owner]}/**` : null;
+      expect([owner, file, effect, found.admissionDenial, found.secret]).toEqual([owner, file, effect, pattern, pattern]);
+    }
+  });
+
+  it.each(platforms)("keeps the secrets file closed in every one of the folders on %s", (here) => {
+    setProcessPlatform(here);
+    for (const owner of platforms) expect(evidence(`/home/example/${folders[owner]}/ave-secrets.json`, "read").admissionDenial, owner).toBe("**/ave-secrets.json");
+  });
+});
+
+describe("the folder of the person's hooks", () => {
+  let root: string;
+  const platform = process.platform;
+  beforeEach(() => {
+    root = realpathSync(mkdtempSync(join(tmpdir(), "ave-hook-folder-")));
+    vi.stubEnv("AVE_HOME", join(root, ".ave"));
+  });
+  afterEach(() => {
+    setProcessPlatform(platform);
+    vi.unstubAllEnvs();
+    rmSync(root, { recursive: true, force: true });
+  });
+  const touch = (path: string, effect: "read" | "write") =>
+    createPermissionPathEvidence(join(root, "project"))({ lexical: path, canonical: canonicalizePathForMatch(path), effect });
+
+  // The disk below is this computer's, so a Windows host keeps its own rules and a POSIX host plays both POSIX systems.
+  it.each(platform === "win32" ? ["win32"] as const : ["darwin", "linux"] as const)("closes the folder, what is in it and the home that holds it on %s", (here) => {
+    setProcessPlatform(here);
+    const hooks = join(root, ".ave", "hooks");
+    for (const exists of [false, true]) {
+      if (exists) mkdirSync(hooks, { recursive: true });
+      for (const path of [hooks, join(hooks, "hooks.json"), join(hooks, "check.sh"), join(hooks, ".lockfile.json"), join(hooks, ".disabled", "x.sh")]) {
+        for (const effect of ["read", "write"] as const) expect(touch(path, effect).admissionDenial, `${path} ${effect}`).toBe("ave-home:hooks");
+      }
+      expect(touch(join(root, ".ave"), "write").admissionDenial).toBe("ave-home:hooks");
+      expect(touch(join(root, ".ave"), "read").admissionDenial).toBeNull();
+      expect(touch(join(root, ".ave", "other.txt"), "write").admissionDenial).toBeNull();
+    }
+  });
+
+  it("closes the folder also where it is a link, by its name and by its target", () => {
+    mkdirSync(join(root, "dotfiles"));
+    mkdirSync(join(root, ".ave"));
+    symlinkSync(join(root, "dotfiles"), join(root, ".ave", "hooks"), "junction");
+    for (const path of [join(root, ".ave", "hooks"), join(root, ".ave", "hooks", "hooks.json"), join(root, "dotfiles", "hooks.json")]) {
+      expect(touch(path, "write").admissionDenial, path).toBe("ave-home:hooks");
+    }
+    // A caller that keeps the link itself as the target of the call names the same entry.
+    const link = join(root, ".ave", "hooks");
+    expect(createPermissionPathEvidence(join(root, "project"))({ lexical: link, canonical: link, effect: "write" }).admissionDenial).toBe("ave-home:hooks");
+  });
+
+  it("is among the names that a file pattern such as `~/.ave/h*` is checked for", () => {
+    expect(createProtectedNameTest()("hooks")).toBe(true);
+    expect(createProtectedNameTest()("holiday")).toBe(false);
+  });
+
+  it("leaves a project's own .ave/hooks to its own answers", () => {
+    const project = touch(join(root, "project", ".ave", "hooks", "hooks.json"), "write");
+    expect(project).toMatchObject({ admissionDenial: null, secret: null, protectedControl: "application-home" });
+  });
+
+  it("opens only reads in that folder for the start of a hook", () => {
+    const hooks = join(root, ".ave", "hooks");
+    mkdirSync(hooks, { recursive: true });
+    const inFolder = createProjectMembership(hooks);
+    const opened = (path: string, effect: "read" | "write") => openHookFolderRead(touch(path, effect), inFolder);
+    expect(opened(join(hooks, "check.sh"), "read")).toMatchObject({ admissionDenial: null, secret: null });
+    expect(opened(hooks, "read")).toMatchObject({ admissionDenial: null, secret: null });
+    expect(opened(join(hooks, "check.sh"), "write").admissionDenial).toBe("ave-home:hooks");
+    expect(opened(join(root, ".ave", "secrets", "k"), "read").admissionDenial).not.toBeNull();
+    expect(opened(join(root, ".ave", "settings.json"), "read").secret).not.toBeNull();
+    writeFileSync(join(hooks, ".env"), "A=1");
+    expect(opened(join(hooks, ".env"), "read").secret).toBe("**/.env");
   });
 });
 

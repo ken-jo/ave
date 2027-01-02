@@ -3,7 +3,6 @@ import { mkdtempSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
-import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { makePlatformBridgeAuthority } from "../../permissions/__tests__/test-helpers.js";
 import { PermissionManager } from "../../permissions/permission-manager.js";
 import { __resetSandboxRequestedAtBootForTest, setShellSandboxRequestedAtBoot } from "../../permissions/sandbox-capability.js";
@@ -38,8 +37,6 @@ import {
 } from "../../permissions/extension-start-consent.js";
 import { deferred } from "../../__tests__/support/deferred.js";
 import { extensionStartApprovalRows, type ExtensionStartChoice } from "../../shared/permissions-events.js";
-
-withSourceHostResources();
 
 const OWNER_ID = "123456789";
 const STRANGER_ID = "987654321";

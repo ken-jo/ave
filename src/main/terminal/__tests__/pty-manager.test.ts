@@ -1,7 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { withSourceHostResources } from "../../../__tests__/support/source-host-resources.js";
 import { TOOL_TIMEOUT_POLICY } from "../../../shared/tool-timeout-policy.js";
 import { TERMINAL_INPUT_MAX_BYTES, type TerminalSessionRef } from "../../../shared/terminal-session.js";
 import { getWindowTerminalBlockTracker } from "../terminal-blocks.js";
@@ -11,8 +10,6 @@ import {
   spawnTerminal as spawnLane, terminalOwnedBy, terminalTabOwnerWindow, writeTerminal as writeLane,
   type SpawnTerminalOptions,
 } from "../pty-manager.js";
-
-withSourceHostResources();
 
 vi.mock("../../../shared/windows-path-facts.js", async original => (await import("../../../__tests__/support/simulated-win32-drive.js")).simulatedWindowsPathFacts(await original()));
 vi.mock("node-pty", () => ({ spawn: (cmd: string, args: string[], opts: unknown) => ptySpawnMock(cmd, args, opts) }));

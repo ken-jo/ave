@@ -1,11 +1,10 @@
 import { lstatSync, readdirSync } from "node:fs";
 import { posix } from "node:path";
 import { t } from "../i18n/index.js";
-import { foldersAbove, withoutSharedTemporaryFolders, type LockedFolders } from "./closed-file-folders.js";
-import { lookThrough, newLookUpRound } from "./kept-pattern-look-up.js";
+import { atOrUnder, foldersAbove, withoutSharedTemporaryFolders, type LockedFolders } from "./closed-file-folders.js";
+import { lookThrough, newLookUpRound, withSlashes, type LookUpRound } from "./kept-pattern-look-up.js";
 import { withLocalityDecision } from "../shared/local-path-io.js";
 import { TEST_FOLDER_NAMES } from "../shared/test-folder-names.js";
-import { atOrUnder } from "./mxc-posix.js";
 import { policyFloorRow, type PolicyFloorRow } from "./policy-model.js";
 import { refusedPaths } from "./rules/scoped-rule-matcher.js";
 import { createProtectedNameTest, createSensitivePathMatcher, isSensitivePath } from "./sensitive-paths.js";
@@ -28,7 +27,7 @@ export interface ClosedSecretFiles {
 }
 
 function inTestFolder(path: string, project: string): boolean {
-  const names = posix.relative(project, path).split("/").slice(0, -1);
+  const names = posix.relative(withSlashes(project), withSlashes(path)).split("/").slice(0, -1);
   return names[0] !== ".." && names.some(name => TEST_FOLDER_NAMES.some(test => test === name.toLowerCase()));
 }
 
@@ -54,8 +53,8 @@ function* secretNamesIn(folders: Iterable<readonly [folder: string, names: reado
 }
 
 /** Refuses the start when the files are too many or cannot all be looked at: a guess by name would close certificates too. */
-export async function closedSecretFiles(project: string, writes: readonly string[], signal: AbortSignal): Promise<ClosedSecretFiles> {
-  const roots = new Set([project, ...withoutSharedTemporaryFolders(writes)]), round = newLookUpRound();
+export async function closedSecretFiles(project: string, writes: readonly string[], signal: AbortSignal, round: LookUpRound = newLookUpRound()): Promise<ClosedSecretFiles> {
+  const roots = new Set([withSlashes(project), ...withoutSharedTemporaryFolders(writes)]);
   try {
     const found: [string, string][] = [];
     for (const root of roots) for (const path of await lookThrough(root, "secret names", signal, round, secretNamesIn)) found.push([root, path]);
@@ -76,7 +75,7 @@ export async function closedSecretFiles(project: string, writes: readonly string
 export function linuxSecretFileRows({ project, files }: ClosedSecretFiles, writes: readonly string[], left: number): { readonly rows: readonly PolicyFloorRow[]; readonly mounts: number } {
   const mounts = new Set(files);
   for (const path of files) {
-    const root = [project, ...writes].find(each => atOrUnder(path, each, false));
+    const root = [project, ...writes].find(each => atOrUnder(path, each));
     for (let above = posix.dirname(path); root !== undefined && above !== root && above !== "/"; above = posix.dirname(above)) mounts.add(above);
   }
   if (mounts.size > left) throw new Error(t("sandboxPolicy.tooManySecretFiles"));
@@ -92,7 +91,7 @@ function isEnvName(path: string): boolean {
  * answers of the owner (2027-01-02). Package managers read `.npmrc`, and the keys in a folder named for tests stay open.
  */
 export function isClosedSecretFile(path: string, project: string): boolean {
-  const name = posix.basename(path).toLowerCase();
+  const name = posix.basename(withSlashes(path)).toLowerCase();
   if (name === ".npmrc" || isSensitivePath(path, "read") === null) return false;
   const key = KEY_FILE_NAMES.some(each => each === name) || /\.(?:pem|key)$/u.test(name);
   return !key || !inTestFolder(path, project);
@@ -110,7 +109,7 @@ export function closedSecretNotices(output: string, cwd: string, project: string
 }
 
 function shownPath(path: string, cwd: string): string {
-  const relative = posix.relative(cwd, path);
+  const relative = posix.relative(withSlashes(cwd), withSlashes(path));
   return relative.startsWith("../") ? path : relative;
 }
 

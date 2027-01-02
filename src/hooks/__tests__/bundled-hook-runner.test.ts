@@ -14,7 +14,6 @@ import { egressInvocationOwner, openEgressInvocation } from "../../permissions/e
 import { basename, dirname, join } from "node:path";
 import { PassThrough } from "node:stream";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
-import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { setProvenLinuxHolderRoute } from "../../permissions/linux-holder-route.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { MAX_HOOK_STDOUT_BYTES, type ScriptHookStdin } from "../script-hook-types.js";
@@ -102,8 +101,6 @@ import {
 } from "../../permissions/sandbox-capability.js";
 import { _forgetMxcRuntimeRootForTest, currentMxcRuntimeHost, establishMxcRuntimeRoot } from "../../permissions/mxc-runtime-root.js";
 import { startEgressRelayService, stopEgressRelayService } from "../../permissions/egress-relay/relay.js";
-
-withSourceHostResources();
 
 const root = mkdtempSync(join(tmpdir(), "ave-bundled-hook-runner-"));
 const generationRoot = join(root, "generation");

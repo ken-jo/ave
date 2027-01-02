@@ -1,6 +1,5 @@
 import "../../__tests__/support/trusted-powershell.js";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 
 import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -10,8 +9,6 @@ import { NO_APPROVER_MESSAGE } from "../decision-pipeline.js";
 import { withCurrentShellRuleVersion } from "../../shared/shell-rule-version.js";
 import { parsePowerShellCommand, powerShellRuleShape } from "../rules/powershell-exfiltration.js";
 import { MAX_LITERAL_COMMAND_LENGTH } from "../rules/shell-prefix-values.js";
-
-withSourceHostResources();
 
 let root: string;
 beforeEach(() => { root = realpathSync(mkdtempSync(join(tmpdir(), "long-shell-restrictions-"))); });

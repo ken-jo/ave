@@ -2,7 +2,6 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
-import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { STAGE_REPORT_FAILURE_TOOL } from "../../shared/workflow-template-types.js";
 import { createDynamicTool } from "../../tools/base.js";
 import { ToolRegistry } from "../../tools/registry.js";
@@ -13,8 +12,6 @@ import { PermissionManager } from "../permission-manager.js";
 import { createToolEffectResolver } from "../tool-effect-evidence.js";
 import { endUnattendedStage, registerUnattendedStage, type UnattendedStageEntry } from "../unattended-lane-registry.js";
 import { decideUnattended } from "../unattended-lane.js";
-
-withSourceHostResources();
 
 const root = realpathSync.native(mkdtempSync(resolve(tmpdir(), "ave-report-tool-")));
 const workspaceRoot = resolve(root, "stage-workspace");

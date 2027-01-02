@@ -1,6 +1,5 @@
 import { testSurface } from "../../../__tests__/support/approval-surface.js";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { withSourceHostResources } from "../../../__tests__/support/source-host-resources.js";
 import { EventEmitter } from "node:events";
 import type { IpcMainInvokeEvent } from "electron";
 import type { ChatStreamEvent } from "../../../lib/chat-stream-state.js";
@@ -209,7 +208,6 @@ function register(
   return { sideChatMemoryManager };
 }
 
-withSourceHostResources();
 beforeEach(() => {
   handlers.clear();
   sent.length = 0;

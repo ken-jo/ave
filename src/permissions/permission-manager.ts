@@ -135,6 +135,7 @@ import { isSensitivePath,
   caseFoldForMatch,
   keepSecretNames,
   protectedControlEntryFor,
+  openHookFolderRead,
 } from "./sensitive-paths.js";
 import { validateSandboxPath } from "../sandbox/path-validator.js";
 import { boundStageWorkspace, isOwnStageWorkspacePath, isStageWorkspacesPath } from "./stage-workspace-binding.js";
@@ -317,6 +318,8 @@ export interface PermissionCheckContext {
   guestHoldsNoRepository?: (folder: string, bare: boolean) => boolean;
   /** Whether the guest showed that nothing lies at a path the command checks out. */
   guestPathIsAbsent?: (path: string) => boolean;
+  /** The folder of the person's own hooks, where the host itself starts a reviewed hook from there; never from a tool call. */
+  hookStartFolder?: string;
   /** Filled by the check: the control folders of new repositories that this one isolated command may create. */
   newRepositories?: { controls: readonly string[] };
   /** Filled by the check: how Ave runs this one line of everyday git work that nobody watches, its remote parts outside the isolation. */
@@ -2976,7 +2979,9 @@ export class PermissionManager {
     const hostBoundWriteTargets = shellExecution.environmentSnapshot !== undefined && shellPaths?.resolvedWriteTargetsOnly === true;
     const headlessGitBashFloor = gitBashHost && headless && sandboxUnavailableAsk;
     const shellAllowedDirectories = headlessGitBashFloor ? [...(shellExecution.allowedDirectories ?? [])] : [];
-    const shellTouches = [...(shellPaths?.paths ?? []), ...(powerShellPaths?.paths ?? [])].map((path) => withoutOwnStageFloor(path));
+    const inHookFolder = context.hookStartFolder === undefined || brokerGuestRoute ? undefined : createProjectMembership(context.hookStartFolder);
+    const shellTouches = [...(shellPaths?.paths ?? []), ...(powerShellPaths?.paths ?? [])].map((path) => withoutOwnStageFloor(path))
+      .map((path) => inHookFolder ? openHookFolderRead(path, inHookFolder) : path);
     // The isolation holds the saved file rules itself. Without it, and on Windows, a command that names a closed file is refused.
     const ruleNamedBy = projectRuleState?.ok && !brokerGuestRoute && !(shellExecution.runsSandboxed && process.platform !== "win32")
       ? savedRuleOfCommand(savedFileDenies(projectRuleState.projectRoot, this.rules, projectRules)) : undefined;

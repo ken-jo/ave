@@ -1,5 +1,4 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { posix } from "node:path";
 import { runWithAgentObservationInvocation, runWithAgentObservationTurn } from "../agent-observation-context.js";
 import { setAgentTerminalObservationSink } from "../agent-terminal-observation.js";
@@ -214,9 +213,6 @@ afterEach(() => {
 const itPosixGuest = it.skipIf(process.platform === "win32");
 // Broker grants bind the guest path independently of the host's filesystem.
 const guestResolvedCwd = (guestPath: string) => posix.resolve(guestPath);
-
-// Windows path admission pins through the shipped path-kind helper; boot configures its resources first.
-withSourceHostResources();
 
 describe("brokered workload shell execution", () => {
   it("observes foreground output on completion without introducing a second transport request", async () => {

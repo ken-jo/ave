@@ -3,10 +3,8 @@ vi.mock("../../shared/windows-configuration-handles.js", async original => (awai
 vi.mock("node:fs", async original => (await import("../../__tests__/support/simulated-win32-drive.js")).simulatedConfigurationFs(await original()));
 
 import { useConfigurationOwner } from "../../__tests__/support/configuration-owner.js";
-import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 
 useConfigurationOwner();
-withSourceHostResources();
 
 import { beforeAll, afterAll, beforeEach, afterEach, describe, expect, it, vi } from "vitest";
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync, statSync } from "node:fs";

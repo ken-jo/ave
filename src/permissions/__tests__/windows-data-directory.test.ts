@@ -2,13 +2,10 @@ import { mkdtempSync, mkdirSync, realpathSync, renameSync, rmSync } from "node:f
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { deferred } from "../../__tests__/support/deferred.js";
 import * as pathFacts from "../../shared/windows-path-facts.js";
 import type { WindowsPathFacts } from "../../shared/windows-path-facts.js";
 import { admitWindowsDataDirectory, windowsDataDirectoryIdentity } from "../windows-data-directory.js";
-
-withSourceHostResources();
 
 const LEAF = "C:\\profile\\mcp-data\\own";
 function component(canonical: string, fileId: string): Omit<WindowsPathFacts, "ancestors"> {

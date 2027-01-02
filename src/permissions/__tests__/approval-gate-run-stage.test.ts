@@ -10,11 +10,8 @@ import { buildHostShellExecutionPlan } from "../host-shell-execution-plan.js";
 import { endRun, registerRunSession, setRunSessionParentResolver, __resetRunGrantsForTest } from "../run-grants.js";
 import { makeMockWebContents, sentApprovalCards } from "../../__tests__/test-helpers.js";
 import { requestBoundShellCard } from "../../__tests__/support/host-shell-approval.js";
-import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { toolUseAnswer } from "../../__tests__/support/standing-answer.js";
 import { runRootOf } from "../../work-board/workflow/workspace-layout.js";
-
-withSourceHostResources();
 
 const RUN = "work-board:7#run-a";
 const PROJECT = process.platform === "win32" ? "C:\\workspace\\project" : "/workspace/project";

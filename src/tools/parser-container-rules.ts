@@ -7,14 +7,6 @@ import { getConfiguredSessionReadPolicy } from "../permissions/sensitive-paths.j
 import { policyHomeAnchors } from "../shared/policy-home.js";
 import { windowsSystemRoot } from "../shared/windows-system-path.js";
 
-/**
- * Whether PowerShell may load something from the working directory while it parses this text: a `using` statement, or a
- * `Configuration` block with its modules. Either word anywhere is enough, so a wrong answer only costs time.
- */
-export function mayParseFromWorkingDirectory(command: string): boolean {
-  return /using|configuration/iu.test(command);
-}
-
 /** What the rules are made from. `settings` is compared by identity: a policy change installs a new object. */
 interface ParserRuleInputs { readonly settings: object | undefined; readonly facts: string }
 

@@ -5,11 +5,9 @@ import { ToolExecutor } from "../../tools/executor.js";
 import { ToolRegistry } from "../../tools/registry.js";
 import { createRoutineScheduleTool } from "../../tools/routine-schedule.js";
 import { PermissionManager } from "../permission-manager.js";
-import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { makeMockWebContents, sentApprovalCards } from "../../__tests__/test-helpers.js";
 import { ApprovalGate, type ApprovalDecision, type ApprovalRequest } from "../approval-gate.js";
 
-withSourceHostResources();
 const gates: ApprovalGate[] = [];
 afterEach(() => { for (const gate of gates.splice(0)) gate.disposeAll(); });
 function subject(offered = true) {

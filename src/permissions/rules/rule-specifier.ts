@@ -170,6 +170,11 @@ function parsePowerShell(text: string, body: string): RuleSpecifier {
   return { kind: "powershell", tokens: Object.freeze([...tokens]), wildcard };
 }
 
+const SHARE_ROOT = /^\/\/(?=[^/*?]+\/[^/*?]+(?:\/|$))/u;
+
+/** Whether a file rule names a place on a share by its server. */
+export const namesShare = (spec: RuleSpecifier): boolean => (spec.kind === "edit" || spec.kind === "read") && SHARE_ROOT.test(spec.path);
+
 function parseFilePath(text: string, body: string, kind: "edit" | "read"): RuleSpecifier {
   let path = body.replace(/\\/g, "/").normalize("NFC");
   if (path.split("/").some((segment) => segment.includes("**") && segment !== "**")) {
@@ -184,7 +189,8 @@ function parseFilePath(text: string, body: string, kind: "edit" | "read"): RuleS
   const windowsDrive = /^[A-Za-z]:[\\/]/.test(path);
   if (!path || path.startsWith("~") || (!windowsDrive && path.includes(":"))) throw new RuleSpecifierError(text, "invalid path");
   if (/[\[\]{}\r\n\0]/.test(path)) throw new RuleSpecifierError(text, "unsupported path syntax");
-  if (path.includes("//")) throw new RuleSpecifierError(text, "path must be normalized");
+  // `//server/share` begins the place of a file on a share. Which rules may name one is said where a rule is validated.
+  if (path.replace(SHARE_ROOT, "/").includes("//")) throw new RuleSpecifierError(text, "path must be normalized");
   const segments = path.split(/[\\/]/);
   if (segments.some((segment) => segment === "." || segment === "..")) {
     throw new RuleSpecifierError(text, "path must be normalized (no . or .. segments)");

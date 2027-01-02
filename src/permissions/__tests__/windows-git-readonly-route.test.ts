@@ -8,7 +8,6 @@ import { tmpdir } from "node:os";
 import { dirname, join, sep } from "node:path";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { hostFilesystemPath } from "../../__tests__/support/host-filesystem-path.js";
-import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { configureHostResources } from "../../main/host-resources.js";
 import { resolveWindowsPathKindHelper } from "../../main/windows-paths/path-kind-launcher.js";
 import { WINDOWS_VERIFIED_BASH_INSTALLATIONS, WINDOWS_VERIFIED_GIT_INSTALLATIONS } from "../../shared/host-git-executable.js";
@@ -33,7 +32,6 @@ vi.mock("node:fs", { spy: true });
 vi.mock("../rules/verified-read-inputs.js", { spy: true });
 vi.mock("../admitted-obligation.js", { spy: true });
 vi.mock("../rules/git-repository-inspection-client.js", () => import("../../__tests__/support/in-process-repository-inspection.js").then((support) => support.inProcessRepositoryInspectionModule()));
-withSourceHostResources();
 
 const GIT = WINDOWS_VERIFIED_GIT_INSTALLATIONS[0]?.executable ?? "";
 const BASH = WINDOWS_VERIFIED_BASH_INSTALLATIONS[0]?.executable ?? "";

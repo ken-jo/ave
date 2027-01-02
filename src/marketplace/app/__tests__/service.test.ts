@@ -53,7 +53,6 @@ import { UNREACHABLE_OFFICIAL } from "../../__tests__/fixtures/official.js";
 import mixedHostProtocols from "../../__tests__/fixtures/mixed-host-protocols.json" with { type: "json" };
 import { setProcessPlatform } from "../../../__tests__/support/process-platform.js";
 import { aveHome, AveHomeConfigurationRefusedWriteError, setAveHomeConfigurationRefusedAtBoot, setAveHomePrivacyAtBoot, _resetAveHomePrivacyForTest } from "../../../shared/ave-home.js";
-import { withSourceHostResources } from "../../../__tests__/support/source-host-resources.js";
 import { setPluginWorkerConfinementRequestedAtBoot, __resetSandboxRequestedAtBootForTest } from "../../../permissions/sandbox-capability.js";
 
 vi.mock("../../../lib/admin-policy-file.js", async (importOriginal) => ({
@@ -146,8 +145,6 @@ describe("MarketplaceService", () => {
   /** Runs between the first revocation check and the content-store write. */
   let duringContentInstall: (() => Promise<void>) | null;
   let deactivateHold: (() => Promise<void>) | null;
-
-  withSourceHostResources();
 
   beforeAll(async () => {
     serverRoot = mkdtempSync(join(tmpdir(), "ave-service-served-"));

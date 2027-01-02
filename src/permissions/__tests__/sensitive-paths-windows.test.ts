@@ -42,16 +42,12 @@ import { SENSITIVE_PATH_ENTRIES, isSensitivePath, SensitiveReadEvidenceChangedEr
 import { getDefaultSensitiveReadDenyPaths } from "../os-sandbox.js";
 import { inspectPowerShellCommand, powerShellSensitivePathSignal } from "../rules/powershell-exfiltration.js";
 import { setProcessPlatform } from "../../__tests__/support/process-platform.js";
-import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { withTemporaryPolicyHome } from "../../__tests__/support/temporary-policy-home.js";
 import { setWindowsDriveQueryForTest } from "../../shared/windows-drive-locality.js";
 import { gitFixture, stageRoot } from "../../work-board/workflow/__tests__/stage-git-fixture.js";
 import { writeUnder } from "../../work-board/workflow/__tests__/stage-fixtures.js";
 import * as worktreeSeal from "../../work-board/workflow/worktree-seal.js";
 import { sensitiveStagePaths } from "../../work-board/workflow/worktree-seal.js";
-
-// The Windows Ave home read boundary pins its entries through the native helper.
-withSourceHostResources();
 
 const PROFILE = "C:/Users/owner";
 const driveSimulation = vi.hoisted(() => ({ enabled: false, readCommands: undefined as (() => void) | undefined }));

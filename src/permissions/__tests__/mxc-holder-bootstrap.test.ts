@@ -4,7 +4,6 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { configureHostResources, getConfiguredHostResources } from "../../main/host-resources.js";
-import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import {
   assertMxcBootstrapDigest, mxcProbeHelperPath, mxcProbeHelperWarning, mxcStartProbeHelper, resolveMxcHolderBootstrap, resolveOptionalMxcProbeBootstrap, verifyMxcProbeBootstrap,
 } from "../mxc-holder-bootstrap.js";
@@ -14,7 +13,6 @@ import { MxcImagePathUnverifiedError } from "../mxc-extension-errors.js";
 
 let root: string;
 let helper: string;
-withSourceHostResources();
 
 const bytes = "built helper bytes";
 const digest = createHash("sha256").update(bytes).digest("hex");

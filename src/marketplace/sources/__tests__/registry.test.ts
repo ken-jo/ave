@@ -1,4 +1,3 @@
-import { withSourceHostResources } from "../../../__tests__/support/source-host-resources.js";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -12,8 +11,6 @@ import { OFFICIAL_MARKETPLACE } from "../official.js";
 import { policyLoad as policy, policySource } from "../../__tests__/fixtures/policy.js";
 import type { PolicyLoad } from "../policy.js";
 import { confirmationsFor, SourceRegistry, type GitSource, type NewFolderSource, type NewSource, type ResolvedSource } from "../registry.js";
-
-withSourceHostResources();
 
 let root: string;
 const NOW = new Date("2026-09-23T08:00:00.000Z");

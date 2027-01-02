@@ -52,6 +52,9 @@ const egressRuntimeMock = vi.hoisted(() => ({
 const { checkProxyMock } = vi.hoisted(() => ({ checkProxyMock: vi.fn<typeof import("../../../main/proxy-check.js").checkProxy>(async () => "ok") }));
 vi.mock("../../../main/proxy-check.js", async (importOriginal) => ({ ...await importOriginal<typeof import("../../../main/proxy-check.js")>(), checkProxy: checkProxyMock }));
 vi.mock("../../../permissions/egress-runtime.js", () => egressRuntimeMock);
+// It lists real folders under Windows names, which no other host has; its own test covers it.
+vi.mock("../../../permissions/windows-closed-files.js", async (importOriginal) => ({ ...await importOriginal<typeof import("../../../permissions/windows-closed-files.js")>(),
+  placesBeyondWindowsLimit: async () => undefined }));
 
 vi.mock("../../../permissions/policy-store.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../../permissions/policy-store.js")>();

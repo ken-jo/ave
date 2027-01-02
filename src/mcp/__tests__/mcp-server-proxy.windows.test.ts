@@ -6,7 +6,6 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { useVerifiedAveHomePrivacy as installVerifiedAveHomePrivacy } from "../../__tests__/support/ave-home-privacy.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { unusedNetworkFetch } from "../../__tests__/support/network-fetch-stubs.js";
-import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { closeProxyDoor, configureProxyDoor, proxyDoorUrl } from "../../main/proxy-door.js";
 import { ToolRegistry } from "../../tools/registry.js";
 import { McpClient } from "../mcp-client.js";
@@ -33,7 +32,6 @@ const LOCAL = "localhost,127.0.0.1,::1";
 const OWN = "http://own.test:1";
 
 describe.runIf(process.platform === "win32")("an unconfined server while a proxy is entered", () => {
-  withSourceHostResources();
   installVerifiedAveHomePrivacy();
   let root: string;
   let door: string;

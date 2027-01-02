@@ -32,6 +32,7 @@ import {
   resolveHostWxcExecPath,
   selectMxcEnclosingRequest,
 } from "../permissions/mxc-windows.js";
+import { withPlacesTaken } from "../permissions/extension-closed-files.js";
 import { matchesAdmittedPath, MxcPolicyRecord, policyPathFacts } from "../permissions/mxc-policy-record.js";
 import { buildPolicyModel, isPolicyFloorRow, isPolicyGrantRow, policyFloorRow, policyGrantRow, requiredWriteDenyRow, type PolicyFloorRow, type PolicyModel } from "../permissions/policy-model.js";
 import { requireMxcContainerStartRoot } from "../permissions/mxc-runtime-root.js";
@@ -41,6 +42,10 @@ import { holdGitFolders } from "../permissions/windows-directory-hold.js";
 import { claimMxcWatchedRows, hasWatchedWork, sweepWatchedRows, WatchedQuarantineError } from "../permissions/windows-watched-rows.js";
 import type { ContainedShellLifecycle } from "./contained-shell-lifecycle.js";
 import { openShellEgressAdmission } from "./shell-egress-admission.js";
+import { isolatedFileDenies, type SavedFileDenies } from "../permissions/rules/scoped-rule-matcher.js";
+import { MAX_WINDOWS_CLOSED_FILES } from "../shared/windows-closed-files-limit.js";
+import { newLookUpRound, type LookUpRound } from "../permissions/kept-pattern-look-up.js";
+import { closeWindowsFiles, type ClosedPlace, type WindowsClosedFiles } from "../permissions/windows-closed-files.js";
 import { currentAveHomeBoundarySnapshot } from "../permissions/ave-home-boundary-snapshot.js";
 import { unattendedShellProfileOf } from "../permissions/unattended-lane-registry.js";
 
@@ -49,6 +54,8 @@ const log = createLogger("mxc-shell-launch");
 export interface MxcShellLaunch extends Pick<MxcRequestTransport, "bindChild" | "bindHeldPolicy"> {
   /** `wxc-exec.exe` followed by its arguments; spawn with `shell: false`. */
   readonly argv: readonly string[];
+  /** The files and folders closed for this command, to say so in its result. */
+  readonly closedFiles: readonly ClosedPlace[];
   /** 0 for a parser whose container starts without a proxy entry. */
   readonly proxyPort: number;
   readonly watchedNotice?: string | undefined;
@@ -124,6 +131,10 @@ export interface PrepareMxcShellLaunchInput {
   readonly cwd: string;
   /** What the shell computed for this command. The protected read floor is added here. */
   readonly filesystem: Omit<MxcShellPolicyLists, "protectedFloor" | "userDenyRead">;
+  /** What the person closed. Every start must say it, `undefined` for no rule, and for a parser, which runs no command code. */
+  readonly savedFileDenies: SavedFileDenies | undefined;
+  /** The project of a command that runs with nobody there: no program reads a secret file. */
+  readonly secretsClosedIn: string | undefined;
   /** The HOME the host created for this invocation: the one directory under the container runtime root it is granted. */
   readonly sandboxHome?: string;
   /** The one private folder of Ave this one command may read, never write. A launch that cannot grant it is refused. */
@@ -165,6 +176,8 @@ function grantsWithinLaunchScope(grants: readonly string[], roots: readonly stri
 type MxcShellFilesystemInput = Pick<PrepareMxcShellLaunchInput,
   "cwd" | "filesystem" | "sandboxHome" | "rowScope" | "gitDiscovery" | "matchedFolders" | "assertWorkingDirectory" | "privateRead"> & {
   readonly enclosingRepository?: EnclosingRepositoryGrant;
+  /** What is closed for this launch, looked up once: the check before the release ranks the same rows. */
+  readonly closedFiles: WindowsClosedFiles | undefined;
 };
 
 /** How often the check before a release held, built the policy again, or refused, since start. */
@@ -263,7 +276,8 @@ export function observeMxcShellFilesystem(input: MxcShellFilesystemInput, assert
         ...(ownConfigs.includes(path) ? { ownWorktreeConfig: true as const } : {}) })),
       ...writeDenies.map(entry => policyFloorRow(typeof entry === "string" ? entry : entry.path, "ro", "protected-name", true)),
     ];
-    const model = shellPolicyModel({ ...scopedFilesystem, allowWrite, allowRead, denyRead, protectedFloor, userDenyRead }, enclosingControls);
+    const model = shellPolicyModel({ ...scopedFilesystem, allowWrite, allowRead, denyRead, protectedFloor, userDenyRead },
+      [...enclosingControls, ...input.closedFiles?.rows ?? []]);
     const overlayModel = enclosing === undefined && privateFolder === undefined ? model : buildPolicyModel({
       floors: model.rows.filter(isPolicyFloorRow), userGrants: [], extensionManifests: [],
       launchGrants: [...model.rows.filter(isPolicyGrantRow), ...[...extraRead, ...privateRows].map(path => policyGrantRow(path, "ro", "launch-grant", true)),
@@ -374,7 +388,38 @@ export function observeMxcShellFilesystem(input: MxcShellFilesystemInput, assert
       log.info({ check, reason, ...releaseChecks }, "container policy check");
     }),
   };
-  return { observation, seal, assertGitPathsCurrent };
+  return { observation, seal, assertGitPathsCurrent, closedFiles: input.closedFiles };
+}
+
+/**
+ * As `observeMxcShellFilesystem`, but a failure names the saved rules whose files cannot be closed, if it is theirs.
+ * One that lies in none of the command's folders needs no row and is left out.
+ */
+function observeWithClosedFiles(...[input, ...rest]: Parameters<typeof observeMxcShellFilesystem>): ReturnType<typeof observeMxcShellFilesystem> {
+  const { closedFiles } = input;
+  return withWindowsRuntimePathFacts(() => closedFiles === undefined ? observeMxcShellFilesystem(input, ...rest)
+    : withPlacesTaken(closedFiles, taken => observeMxcShellFilesystem({ ...input, closedFiles: taken }, ...rest)));
+}
+
+/**
+ * What the person closed, and the secret files of a project with nobody there, looked up for one launch and taken out of its folders.
+ * A parser launch runs no command code and gets nothing.
+ */
+async function withClosedFiles<T extends Omit<MxcShellFilesystemInput, "closedFiles">>(
+  asked: T, { savedFileDenies, secretsClosedIn }: Pick<PrepareMxcShellLaunchInput, "savedFileDenies" | "secretsClosedIn">, signal: AbortSignal, round?: LookUpRound,
+): Promise<T & Pick<MxcShellFilesystemInput, "closedFiles">> {
+  const denies = isolatedFileDenies(savedFileDenies), { filesystem, sandboxHome, enclosingRepository } = asked;
+  if (asked.rowScope !== undefined || denies.length === 0 && secretsClosedIn === undefined) return { ...asked, closedFiles: undefined };
+  const closedFiles = await closeWindowsFiles({
+    denies, secretsClosedIn, own: sandboxHome === undefined ? [] : [sandboxHome],
+    allowRead: filesystem.allowRead, allowWrite: filesystem.allowWrite, floorPierces: filesystem.floorPierces ?? [],
+    // The repository around the project is granted apart from the lists.
+    ...(enclosingRepository === undefined ? {} : { around: { reads: [enclosingRepository.root], writes: enclosingRepository.rows.writableRoots } }), signal,
+    ...(round === undefined ? {} : { round }),
+  });
+  const { allowRead, allowWrite, floorPierces, foundBeyondLimit } = closedFiles;
+  if (foundBeyondLimit !== undefined) log.warn({ found: foundBeyondLimit, limit: MAX_WINDOWS_CLOSED_FILES }, "saved patterns are held in part");
+  return { ...asked, closedFiles, filesystem: { ...filesystem, allowRead, allowWrite, floorPierces } };
 }
 
 /** Margin MXC's own timeout keeps behind the host's lifetime watch. */
@@ -424,7 +469,9 @@ export async function prepareMxcShellLaunch(input: PrepareMxcShellLaunchInput, l
   const { enclosingRepository: handedOver, ...withoutRepository } = input;
   const overlapped = handedOver !== undefined && input.gitDiscovery !== undefined
     && !enclosingRepositoryFitsWrites(handedOver, input.gitDiscovery.project, input.filesystem.allowWrite);
-  const baseline = withWindowsRuntimePathFacts(() => observeMxcShellFilesystem(overlapped ? withoutRepository : input, assertRuntimeRoot, issuedHome));
+  // One look at each folder for this start, with the repository around the project or without.
+  const looked = newLookUpRound();
+  const baseline = observeWithClosedFiles(await withClosedFiles(overlapped ? withoutRepository : input, input, lifecycle.signal, looked), assertRuntimeRoot, issuedHome);
   const accepted = input.gitDiscovery === undefined || input.rowScope !== undefined || held ? undefined
     : input.enclosingRepository ?? await discoverEnclosingRepository(input.gitDiscovery.project, input.cwd, lifecycle.signal);
   assertAdmission();
@@ -456,8 +503,8 @@ export async function prepareMxcShellLaunch(input: PrepareMxcShellLaunchInput, l
     && enclosingRepositoryFitsWrites(accepted, input.gitDiscovery.project, input.filesystem.allowWrite)) {
     try {
       // A repository that was handed over is in the first policy already: that policy is checked below, not built again.
-      const candidate = handedOver !== undefined && !overlapped ? baseline : withWindowsRuntimePathFacts(() =>
-        observeMxcShellFilesystem({ ...input, enclosingRepository: accepted }, assertRuntimeRoot, issuedHome));
+      const candidate = handedOver !== undefined && !overlapped ? baseline
+        : observeWithClosedFiles(await withClosedFiles({ ...input, enclosingRepository: accepted }, input, lifecycle.signal, looked), assertRuntimeRoot, issuedHome);
       const candidateRequest = requestFor(candidate, accepted);
       if (selectMxcEnclosingRequest(request, candidateRequest) === candidateRequest) {
         // Each hold pins every named ancestor, including the linked carrier and common directory.
@@ -539,6 +586,7 @@ export async function prepareMxcShellLaunch(input: PrepareMxcShellLaunchInput, l
   const bindHeldPolicy = transport.bindHeldPolicy;
   return {
     argv: [wxcExec, ...transport.args],
+    closedFiles: selected.closedFiles?.closed ?? [],
     proxyPort: listener?.port ?? 0,
     get watchedNotice() { return watchedNotice; },
     activate: (assertSpawnDirectory) => {

@@ -507,7 +507,15 @@ fn pin_components(
     capture: bool,
     open: impl Fn(&[u16], u32, u32) -> Result<Handle, u32>,
 ) -> Option<PinnedPath> {
-    walk_components(components, 0, None, content, hold, capture, open).filter(|pinned| verify_with(pinned, capture))
+    walk_components(components, 0, None, content, hold, capture, open)
+        .filter(|pinned| !goes_below_a_file(pinned) && verify_with(pinned, capture))
+}
+
+/// Descriptor, hold and capture requests refuse such a path; only a `--pin` row reports it as missing.
+fn goes_below_a_file(pinned: &PinnedPath) -> bool {
+    let opened = pinned.handles.len();
+    pinned.facts.get(opened).is_some_and(|next| next.exists == Some(false))
+        && pinned.facts[..opened].last().is_some_and(|facts| facts.tag.attributes & DIRECTORY == 0)
 }
 
 /// Opens the components from `start` on, the first of them below `above`. The caller verifies the result.
@@ -580,9 +588,8 @@ fn walk_components(
             facts.target = reparse_target(handle.raw(), facts.tag.reparse)?;
             blocked = redirects(facts.tag);
         }
-        if !blocked && !last && facts.tag.attributes & DIRECTORY == 0 {
-            return None;
-        }
+        // Nothing can lie below a file.
+        missing = !blocked && !last && facts.tag.attributes & DIRECTORY == 0;
         pinned.handles.push(handle);
         pinned.facts.push(facts);
     }
@@ -789,6 +796,25 @@ mod tests {
         std::fs::create_dir_all(link.join("child")).unwrap();
         assert_eq!(leaf(&mut parents, &link.join("child")), Some(true));
         assert!(parents.verify());
+    }
+
+    #[test]
+    fn a_name_below_a_file_is_missing_in_a_batch_and_refused_elsewhere() {
+        let tree = Tree::new("below");
+        let file = tree.0.join("file");
+        std::fs::write(&file, "x").unwrap();
+        let below = wide(&file.join("name").join("deeper"));
+        let mut parents = SharedParents::default();
+        let facts = parents.pin(&below).unwrap();
+        let exists: Vec<_> = facts[facts.len() - 3..].iter().map(|part| part.exists).collect();
+        assert_eq!(exists, [Some(true), Some(false), Some(false)]);
+        assert!(parents.verify());
+        assert!(pin(&below, false).is_none());
+        assert!(pin_local(&below, false).is_none());
+        assert!(hold(&below).is_none());
+        // The file itself and a missing name in a folder stay readable for all.
+        assert!(pin(&wide(&file), false).is_some());
+        assert!(pin(&wide(&tree.0.join("missing").join("name")), false).is_some());
     }
 
     #[test]

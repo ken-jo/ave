@@ -56,7 +56,7 @@ describe.runIf(process.platform === "win32")("MXC PowerShell output encoding", (
       const result = await run(`Write-Output '${TEXT}'; New-Item -ItemType File -Name '${NAME}' | Out-Null; Get-ChildItem -Name`);
       expect(result.metadata?.sandboxed, result.output).toBe(true);
       expect(result.isError, result.output).toBe(false);
-      // The parser and the command both saw the name as written, and the container wrote its output as UTF-8.
+      // The command saw the name as written, and the container wrote its output as UTF-8.
       expect(readdirSync(project)).toEqual([NAME]);
       expect(result.output.split(/\r?\n/u).filter(Boolean)).toEqual([TEXT, NAME]);
     });

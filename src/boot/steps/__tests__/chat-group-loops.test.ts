@@ -1,9 +1,6 @@
-import { withSourceHostResources } from "../../../__tests__/support/source-host-resources.js";
 import { describe, expect, it } from "vitest";
 import type { ConversationLoop } from "../../../engine/conversation-loop.js";
 import { sessionHeldByOtherLoop } from "../conversation-wiring.js";
-
-withSourceHostResources();
 
 function loopOn(sessionId: string): ConversationLoop {
   return { getSessionId: () => sessionId } as unknown as ConversationLoop;

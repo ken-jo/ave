@@ -4,7 +4,6 @@ import { delimiter, join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { shellPolicyModel } from "../../tools/mxc-shell-launch.js";
 import { setupCommittedAveHome } from "../../__tests__/support/committed-ave-home.js";
-import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { createAveHomeBoundarySnapshot } from "../ave-home-boundary-snapshot.js";
 import { rankMxcFilesystem } from "../mxc-windows.js";
 import { getBuiltinShellReadPolicy, protectedReadDenyMatcher } from "../os-sandbox.js";
@@ -13,7 +12,6 @@ import { writePermissionSettings } from "../permission-settings-store.js";
 import { isGrantPathWithin } from "../sandbox-write-policy.js";
 import { unattendedShellProfileOf } from "../unattended-lane-registry.js";
 
-withSourceHostResources();
 setupCommittedAveHome("ave-job-shell-home-");
 
 let root: string;

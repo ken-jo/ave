@@ -42,7 +42,6 @@ it("applies the same deny fence to held and directly resolved shell answers", ()
   expect(source.match(/grantAnswer\([^\n]+checkDeny\)/g)).toHaveLength(2);
   expect(source).toMatch(/isCurrent: \(\) => .*checkDeny\(\) === undefined/);
 });
-import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { setAveHomeConfigurationOwner } from "../../shared/ave-home-configuration-access.js";
 import { setFixtureOwner } from "../../__tests__/support/fixture-owner.js";
 import { requireSymlinkCapability } from "../../__tests__/support/symlink-capability.js";
@@ -141,8 +140,6 @@ function rawCallback(identityStrength: EgressAskDeps["identityStrength"] = () =>
 function callback() {
   return bothPhases(rawCallback());
 }
-
-withSourceHostResources();
 
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), "ave-egress-ask-"));

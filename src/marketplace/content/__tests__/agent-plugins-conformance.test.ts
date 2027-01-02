@@ -2,7 +2,6 @@ import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/promis
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { withSourceHostResources } from "../../../__tests__/support/source-host-resources.js";
 import { discoverPortableMcp } from "../../../mcp/portable-mcp.js";
 import { parseAgentPluginManifest } from "../../../plugins/agent-plugin-manifest.js";
 import type { AgentPluginComponents } from "../../catalog/types.js";
@@ -15,8 +14,6 @@ const ROOT = { $schema: MANIFEST_SCHEMA, name: "sample-plugin" };
 const SKILL = "---\nname: draft\ndescription: Write a draft\n---\nWrite a draft.\n";
 const SERVER = { type: "stdio", command: "./server/run" };
 const mcpDocument = (mcpServers: Record<string, unknown>) => JSON.stringify({ $schema: MCP_SCHEMA, mcpServers });
-
-withSourceHostResources();
 
 let root: string;
 beforeEach(async () => { root = await realpath(await mkdtemp(join(tmpdir(), "agent-plugins-conformance-"))); });

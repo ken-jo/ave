@@ -11,7 +11,6 @@ import { boundBundledCredential, bundledCredentialDeclaration, readBoundBundledC
 import type { InstalledAgentPluginRuntime } from "../service.js";
 import { AgentPluginMcpRuntime } from "../agent-plugin-mcp-runtime.js";
 import { deriveAgentPluginComponents } from "../agent-plugin-components.js";
-import { withSourceHostResources } from "../../../__tests__/support/source-host-resources.js";
 import { simulateWindowsRoutes } from "../../../__tests__/support/simulated-mcp-routes.js";
 import { setProcessPlatform } from "../../../__tests__/support/process-platform.js";
 import { localFs } from "../../../shared/local-path-io.js";
@@ -20,7 +19,6 @@ vi.mock("../../../shared/windows-path-facts.js", async original =>
   (await import("../../../__tests__/support/simulated-win32-drive.js")).simulatedWindowsPathFacts(await original()));
 
 const roots: string[] = [];
-withSourceHostResources();
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
 
 function packageFixture(): { item: InstalledAgentPluginRuntime; dataDir: string } {
