@@ -327,6 +327,7 @@ export const POWERSHELL_COMMAND_POLICIES: Readonly<Record<string, PowerShellComm
   "push-location": { aliases: ["pushd"], effects: ["cwd-write"], parameters: ["path", "literalpath", "passthru?", "stackname"] },
   "pop-location": { aliases: ["popd"], effects: ["cwd-write"], parameters: ["passthru?", "stackname"] },
   "out-string": { aliases: [], effects: ["local"], parameters: ["inputobject", "width", "stream?"] },
+  "out-null": { aliases: [], effects: ["local"], parameters: ["inputobject"] },
   "get-date": { aliases: [], effects: ["local"], parameters: ["date", "format", "uformat"] },
   "join-path": { aliases: [], effects: ["local"], parameters: ["path", "childpath", "additionalchildpath*", "resolve?"] },
   "expand-archive": { aliases: [], effects: ["local"], sourceEffect: "read", destination: { parameters: ["destinationpath"], position: 1 }, parameters: ["path", "literalpath", "destinationpath", "force?", "passthru?"] },

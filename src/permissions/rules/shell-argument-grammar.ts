@@ -52,6 +52,7 @@ const POWERSHELL_GRAMMARS: Readonly<Record<string, CmdletGrammar>> = Object.free
   "write-host": { flags: ["nonewline"], values: ["separator", "foregroundcolor", "backgroundcolor", "object"] },
   "select-object": { flags: ["unique", "wait"], values: ["property", "expandproperty", "first", "last", "skip", "skiplast"], numeric: ["first", "last", "skip", "skiplast"] },
   "out-string": { flags: ["stream"], values: ["width", "inputobject"], numeric: ["width"], maximum: 0 },
+  "out-null": { values: ["inputobject"], maximum: 0 },
   "get-date": { values: ["format", "uformat", "date"], maximum: 1 },
   "get-location": { maximum: 0 },
   "get-content": { flags: ["raw", "force", "wait"], values: ["path", "literalpath", "encoding", "tail", "totalcount"], numeric: ["tail", "totalcount"], required: [["path", "literalpath", "#0"]] },
