@@ -422,7 +422,7 @@ async function runTurnInSpan(
         // Skills run as model turns with visible loading; builtins and user command files win name collisions.
         routeResult = { route: "llm", input: turnInput };
       } else {
-        if (options.replay && turnSignal.aborted) return { text: "", toolCalls: [], route: "general", stopReason: "interrupted" };
+        if (turnSignal.aborted) return { text: "", toolCalls: [], route: "general", stopReason: "interrupted" };
         // Session commands must release the turn controller before entering a session transition.
         if (routeResult.command !== "compact") self.currentAbortController = null;
         const replay = options.replay && { ...options.replay, signal: turnSignal };

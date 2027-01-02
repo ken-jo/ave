@@ -33,11 +33,11 @@ async function matchesCopy(path: string, expected: Stats, bytes: Uint8Array): Pr
       const length = Math.min(window.length, bytes.byteLength - offset);
       const { bytesRead } = await input.read(window, 0, length, offset);
       if (!bytesRead) throw new Error("Recovery slot truncated");
-      if (!window.subarray(0, bytesRead).equals(bytes.subarray(offset, offset + bytesRead))) return false;
+      if (!window.subarray(0, bytesRead).equals(bytes.subarray(offset, offset + bytesRead))) break;
       offset += bytesRead;
     }
     if (!same(regular(path))) throw new Error("Recovery slot changed");
-    return true;
+    return offset === bytes.byteLength;
   } finally {
     await input.close();
   }
