@@ -37,6 +37,7 @@ import {
   parseUpdateRecordKey,
   updateRecordKey,
   updateRecordSource,
+  type LoadedUpdateHistory,
   type PackageUpdateRecord,
   type SyncDiscovery,
   type UpdateFailureRecord,
@@ -222,6 +223,8 @@ export function startMarketplaceBackground(input: MarketplaceBackgroundInput): M
 
   let history: UpdateHistory = emptyUpdateHistory();
   let historyReset = false;
+  /** The stored history cannot be read now: nothing is written over it, and nothing is applied without its failed attempts. */
+  let unread = false;
   let offered: PackageUpdateOffer[] = [];
   let candidates = new Map<string, UpdateCandidate>();
   /** Null until classification has read the policy and sources. */
@@ -441,11 +444,40 @@ export function startMarketplaceBackground(input: MarketplaceBackgroundInput): M
     if (updates.length > 0) log.info(`marketplace updates available: ${updates.length}`);
   };
 
+  const adopt = (read: LoadedUpdateHistory): void => {
+    if (read.history === null) {
+      if (!unread) log.warn(`marketplace updates.json ${read.reason}; it stays as it is and is read again with the next check`);
+      unread = true;
+      return;
+    }
+    unread = false;
+    const stored = read.history.discovery;
+    // A discovery of this run is newer than the stored one.
+    const discovery = history.discovery
+      ? { ...history.discovery, lastSuccessAt: history.discovery.lastSuccessAt ?? stored?.lastSuccessAt ?? null }
+      : stored;
+    history = { ...read.history, discovery };
+    historyReset = read.reset;
+    if (read.reset) log.warn(`marketplace updates.json ${read.reason}; starting a new update history`);
+  };
+
+  let reading: Promise<void> | null = null;
+  const readAgain = (): Promise<void> => {
+    reading ??= input.history.load().then(
+      (read) => { if (!gate.closed) adopt(read); },
+      (error: unknown) => { log.warn(`marketplace updates.json could not be read again: ${errorMessage(error)}`); },
+    ).finally(() => { reading = null; });
+    return reading;
+  };
+
   /** Gate history changes and writes; a write already in flight finishes after stop. */
   const commit = async (change: () => void) => {
     try {
       await gate.work(async () => {
+        if (unread) await readAgain();
+        if (gate.closed) return;
         change();
+        if (unread) return;
         try {
           await input.history.save(history);
         } catch (error) {
@@ -600,6 +632,7 @@ export function startMarketplaceBackground(input: MarketplaceBackgroundInput): M
 
   const runApplyCheck = async (): Promise<void> => {
     const outcome = await discover();
+    if (unread) return;
     if (outcome.result !== "ok" && outcome.result !== "partial") return;
     if (!context) return;
     const policy = context.policy;
@@ -774,7 +807,7 @@ export function startMarketplaceBackground(input: MarketplaceBackgroundInput): M
     if (timer) clearTimeout(timer);
     const at = now();
     let next = at + HOUR_MS;
-    if (!applying) next = Math.min(next, applyCheckDueAt(history));
+    if (!applying && !unread) next = Math.min(next, applyCheckDueAt(history));
     if (!applying && !discovering) next = Math.min(next, discoveryDueAt(history.discovery, intervalMs()));
     timer = setTimeout(
       detached.bind(() => {
@@ -789,8 +822,14 @@ export function startMarketplaceBackground(input: MarketplaceBackgroundInput): M
 
   function dueCheck(): void {
     if (gate.closed || bootPass) return;
+    if (unread) void readAgain().then(startDue);
+    else startDue();
+  }
+
+  function startDue(): void {
+    if (gate.closed || bootPass) return;
     const at = now();
-    if (!applying && at >= applyCheckDueAt(history)) void applyCheck();
+    if (!applying && !unread && at >= applyCheckDueAt(history)) void applyCheck();
     else if (!applying && !discovering && at >= discoveryDueAt(history.discovery, intervalMs())) void discover();
     arm();
   }
@@ -850,13 +889,8 @@ export function startMarketplaceBackground(input: MarketplaceBackgroundInput): M
   // A stop during the read leaves the empty history in memory and the file as it is.
   const loaded = gate.work(() => input.history.load()).then(
     async (read) => {
-      history = read.history;
-      historyReset = read.reset;
-      if (read.reset) {
-        const { reason } = read;
-        gate.emit(() => log.warn(`marketplace updates.json ${reason}; starting a new update history`));
-        await commit(() => {});
-      }
+      if (!gate.closed) adopt(read);
+      if (read.reset) await commit(() => {});
       publish();
     },
     (error: unknown) => {

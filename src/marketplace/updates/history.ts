@@ -1,4 +1,4 @@
-/** History controls timing and attempts, never install authority; unreadable history may reset safely.
+/** History controls timing and attempts, never install authority; damaged history may reset safely, with a copy kept.
  * Failed discovery retries hourly; successful apply checks are due daily. */
 import { createMarketplaceLogger } from "../log.js";
 import { readFile } from "node:fs/promises";
@@ -183,8 +183,9 @@ export function parseUpdateHistory(text: string): UpdateHistory {
   return parseHistory(text, false).history;
 }
 
-/** Loading reports unreadable history without writing; the running scheduler owns reset and notification. */
-type LoadedUpdateHistory = { history: UpdateHistory; reset: false } | { history: UpdateHistory; reset: true; reason: string };
+/** Null: the file cannot be read now, which says nothing about what it holds. Loading copies a damaged file aside but never
+ * replaces it; the running scheduler owns reset and notification. */
+export type LoadedUpdateHistory = { history: null; reset: false; reason: string } | { history: UpdateHistory; reset: false } | { history: UpdateHistory; reset: true; reason: string };
 
 export interface UpdateHistoryStore {
   load(): Promise<LoadedUpdateHistory>;
@@ -209,15 +210,15 @@ export function updateHistoryStore(path: string, aveVersion = getAveAppVersion()
   return {
     save,
     load: async () => {
-      let text: string;
+      let bytes: Buffer;
       try {
-        text = await readFile(path, "utf8");
+        bytes = await readFile(path);
       } catch (error) {
         if (isMissingPathError(error)) return { history: emptyUpdateHistory(), reset: false };
-        return { history: emptyUpdateHistory(), reset: true, reason: `cannot be read (${fsErrorCode(error)})` };
+        return { history: null, reset: false, reason: `cannot be read (${fsErrorCode(error)})` };
       }
       try {
-        const { history, retiredCount, aveVersion: writtenBy } = parseHistory(text, true);
+        const { history, retiredCount, aveVersion: writtenBy } = parseHistory(bytes.toString("utf8"), true);
         if (writtenBy !== aveVersion) forgetFailedAttempts(history);
         if (retiredCount > 0) {
           await save(history);
@@ -226,6 +227,11 @@ export function updateHistoryStore(path: string, aveVersion = getAveAppVersion()
         return { history, reset: false };
       } catch (error) {
         if (!(error instanceof InvalidHistory)) throw error;
+        try {
+          await writeAuthorityFileAtomicAtPath(`${path}.damaged.bak`, bytes);
+        } catch (copyError) {
+          return { history: null, reset: false, reason: `is damaged and could not be copied (${errorMessage(copyError)})` };
+        }
         return { history: emptyUpdateHistory(), reset: true, reason: `is not in the format Ave writes (${error.message})` };
       }
     },

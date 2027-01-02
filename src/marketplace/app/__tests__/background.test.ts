@@ -1,5 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -920,7 +920,35 @@ describe("updates.json", () => {
     expect(h.input.log.warn).not.toHaveBeenCalled();
   });
 
-  it("an unreadable file sets historyReset, is replaced by an empty history, and runs a discovery", async () => {
+  it("starts no new history while the file cannot be read, applies nothing, and goes on with the stored one once it can", async () => {
+    const path = join(dir, "updates.json");
+    const stored: UpdateHistory = {
+      ...emptyUpdateHistory(),
+      packages: { "ave:plugin:calendar": { to: "2.0.0", state: "failed", attempts: 3, lastError: { code: "unavailable", message: "no", at: new Date(T0 - HOUR).toISOString() } } },
+    };
+    mkdirSync(path);
+    const h = harness({ history: updateHistoryStore(path), settings: { updateNotices: true, autoUpdate: true } });
+    h.published.offers = [offer("calendar", "2.0.0")];
+    const background = startMarketplaceBackground(h.input);
+    await background.started;
+    expect((await background.status()).historyReset).toBe(false);
+    expect(h.service.applyBootInstalls).toHaveBeenCalledTimes(1);
+    expect(h.discoverCount()).toBe(1);
+    expect(h.service.applyUpdate).not.toHaveBeenCalled();
+    expect(readdirSync(dir)).toEqual(["updates.json"]);
+    expect(h.input.log.warn).toHaveBeenCalledWith(expect.stringContaining("marketplace updates.json cannot be read"));
+
+    rmSync(path, { recursive: true });
+    await updateHistoryStore(path).save(stored);
+    await background.checkNow();
+    expect(h.service.applyUpdate).not.toHaveBeenCalled();
+    const after = JSON.parse(readFileSync(path, "utf8"));
+    expect(after).toMatchObject({ discovery: { result: "ok" }, applyCheckAt: new Date(T0).toISOString(), packages: { "ave:plugin:calendar": { attempts: 3 } } });
+    expect((await background.status()).historyReset).toBe(false);
+    background.stop();
+  });
+
+  it("a damaged file sets historyReset, is copied and replaced by an empty history, and runs a discovery", async () => {
     const path = join(dir, "updates.json");
     writeFileSync(path, "{ not json");
     const h = harness({ history: updateHistoryStore(path) });
@@ -933,6 +961,7 @@ describe("updates.json", () => {
     expect(replaced).toEqual({ version: 1, aveVersion: expect.any(String), discovery: null, applyCheckAt: null, packages: {} });
     expect(h.input.log.warn).toHaveBeenCalledWith(expect.stringMatching(/^marketplace updates\.json is not in the format Ave writes \(.+\); starting a new update history$/u));
 
+    expect(readFileSync(`${path}.damaged.bak`, "utf8")).toBe("{ not json");
     expect(h.discoverCount()).toBe(1);
     const status = await background.status();
     expect(status.historyReset).toBe(true);

@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -90,13 +90,20 @@ describe("updateHistoryStore", () => {
     await expect(store.load()).resolves.toEqual({ history: emptyUpdateHistory(), reset: false });
   });
 
-  it("reads an unreadable file as an empty history with the reason, writing and logging nothing: the scheduler does both", async () => {
+  it("tells a file that cannot be read now from a damaged one, and writes nothing", async () => {
+    mkdirSync(join(dir, "updates.json"));
+    await expect(updateHistoryStore(join(dir, "updates.json")).load()).resolves.toEqual({ history: null, reset: false, reason: expect.stringContaining("cannot be read") });
+    expect(readdirSync(dir)).toEqual(["updates.json"]);
+  });
+
+  it("reads a damaged file as an empty history with the reason, and keeps a copy beside it", async () => {
     const path = join(dir, "updates.json");
     const unreadable = file({ version: 7 });
     writeFileSync(path, unreadable);
     const loaded = await updateHistoryStore(path).load();
     expect(loaded).toEqual({ history: emptyUpdateHistory(), reset: true, reason: expect.stringContaining("version must be 1") });
     expect(readFileSync(path, "utf8")).toBe(unreadable);
+    expect(readFileSync(`${path}.damaged.bak`, "utf8")).toBe(unreadable);
   });
 
   it("writes what it reads back", async () => {
