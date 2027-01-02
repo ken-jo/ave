@@ -68,6 +68,7 @@ import type { MemoryCaptureTaintReason } from "../../memory/memory-capture-servi
 import { hookInfluenceContext } from "../../hooks/hook-influence.js";
 import { runWithWindowsExtensionDesktopOwner } from "../../permissions/windows-extension-launch.js";
 import { settlePendingExtensionStarts } from "../../permissions/extension-start-consent.js";
+import { metadataIfReadable } from "../../memory/session-metadata-read.js";
 
 const log = createLogger("ave");
 
@@ -674,7 +675,9 @@ async function runTurnInSpan(
     if (self.sessionToolHelp && !self.deps.disableSessionPersistence && self.history.length === 0
       && self.sessionKind === "main" && effectiveSessionId === self.sessionId) {
       const { sessions } = self.deps.memoryManager;
-      if (!sessions.loadSessionMetadata(effectiveSessionId)?.toolHelp) {
+      // The update below looks again under the lock, and refuses a record it cannot read.
+      const stored = metadataIfReadable(sessions.readSessionMetadataStrict(effectiveSessionId));
+      if (!stored?.toolHelp) {
         const toolHelp = self.sessionToolHelp;
         const project = self.sessionProjectIsDefault ? undefined : self.getSessionProjectContext();
         await sessions.updateSessionMetadata(effectiveSessionId, (current) => {

@@ -3125,6 +3125,7 @@ export const en = {
   "formatIpcError.queueNotEmpty": "This conversation still has queued messages.",
   "formatIpcError.streamingActive": "A response is still being generated. Stop it or wait for it to finish, then send again.",
   "formatIpcError.queueBlocked": "The queue is busy. Wait a moment and try again.",
+  "formatIpcError.sessionUnreadable": "This chat's saved details could not be read, so nothing was changed. Try again. If it keeps failing, the file is damaged.",
   "formatIpcError.sessionOpenInPane": "This chat is open in a terminal or page pane. Continue it there.",
   "formatIpcError.paneChatEnded": "This pane's chat ended before the message was sent. Nothing was sent.",
   "formatIpcError.preferenceRefreshServiceUnavailable": "The settings refresh service is unavailable.",

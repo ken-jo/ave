@@ -3127,6 +3127,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "formatIpcError.queueNotEmpty": "이 대화에 대기 중인 메시지가 있습니다.",
   "formatIpcError.streamingActive": "아직 응답을 생성하는 중입니다. 중지하거나 끝날 때까지 기다린 뒤 다시 보내 주세요.",
   "formatIpcError.queueBlocked": "대기열이 처리 중입니다. 잠시 후 다시 시도해 주세요.",
+  "formatIpcError.sessionUnreadable": "이 대화의 저장된 정보를 읽지 못해 아무것도 바꾸지 않았습니다. 다시 시도하세요. 계속 실패하면 파일이 손상된 것입니다.",
   "formatIpcError.sessionOpenInPane": "이 채팅은 터미널 또는 페이지 창에서 열려 있습니다. 그 창에서 이어서 진행하세요.",
   "formatIpcError.paneChatEnded": "메시지를 보내기 전에 이 창의 채팅이 끝났습니다. 아무것도 보내지 않았습니다.",
   "formatIpcError.preferenceRefreshServiceUnavailable": "설정 새로고침 서비스를 사용할 수 없습니다.",

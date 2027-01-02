@@ -12,6 +12,7 @@ import { SessionSearchIndex } from "../session-search-index.js";
 import { openFeatureNamespace } from "../../main/storage/feature-namespace.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { seedSession } from "./workspace-project-detach-fixtures.js";
+import { metadataIfReadable } from "../session-metadata-read.js";
 
 vi.mock("node:fs", { spy: true });
 
@@ -65,10 +66,10 @@ describe("MemoryManager workspace project detachment", () => {
     expect(memory.sessions.searchSessions(`message-${SESSION_A}`)).toHaveLength(1);
     expect(readFileSync(join(dir, "sessions", `${SESSION_A}.jsonl`), "utf-8")).toBe(originalA);
     expect(readFileSync(join(dir, "sessions", `${SESSION_B}.jsonl`), "utf-8")).toBe(originalB);
-    expect(memory.sessions.loadSessionMetadata(SESSION_A)).toMatchObject({ title: "alpha-a" });
-    expect(memory.sessions.loadSessionMetadata(SESSION_A)?.projectRoot).toBeUndefined();
-    expect(memory.sessions.loadSessionMetadata(SESSION_A)?.projectName).toBeUndefined();
-    expect(memory.sessions.loadSessionMetadata(SESSION_OTHER)?.projectRoot).toBe("C:\\Work\\Beta");
+    expect(metadataIfReadable(memory.sessions.readSessionMetadataStrict(SESSION_A))).toMatchObject({ title: "alpha-a" });
+    expect(metadataIfReadable(memory.sessions.readSessionMetadataStrict(SESSION_A))?.projectRoot).toBeUndefined();
+    expect(metadataIfReadable(memory.sessions.readSessionMetadataStrict(SESSION_A))?.projectName).toBeUndefined();
+    expect(metadataIfReadable(memory.sessions.readSessionMetadataStrict(SESSION_OTHER))?.projectRoot).toBe("C:\\Work\\Beta");
     expect(memory.sessions.searchSessions(`message-${SESSION_OTHER}`, {
       projectRoot: "C:\\Work\\Beta",
     })).toHaveLength(1);
@@ -81,16 +82,16 @@ describe("MemoryManager workspace project detachment", () => {
 
   it("keeps old sessions detached after re-add while allowing new sessions to use the root", async () => {
     await seedSession(memory, dir, SESSION_A, ROOT, "alpha");
-    const stale = memory.sessions.loadSessionMetadata(SESSION_A);
+    const stale = metadataIfReadable(memory.sessions.readSessionMetadataStrict(SESSION_A));
     expect.assert(stale);
 
     await memory.sessions.detachSessionsFromProject(ROOT);
     await memory.sessions.saveSessionMetadata(SESSION_A, { ...stale, title: "late" });
-    expect(memory.sessions.loadSessionMetadata(SESSION_A)?.projectRoot).toBeUndefined();
+    expect(metadataIfReadable(memory.sessions.readSessionMetadataStrict(SESSION_A))?.projectRoot).toBeUndefined();
 
     memory.sessions.allowProjectRoot(ROOT);
     await memory.sessions.saveSessionMetadata(SESSION_A, stale);
-    expect(memory.sessions.loadSessionMetadata(SESSION_A)?.projectRoot).toBeUndefined();
+    expect(metadataIfReadable(memory.sessions.readSessionMetadataStrict(SESSION_A))?.projectRoot).toBeUndefined();
 
     await memory.sessions.saveSession(SESSION_B, [{ role: "user", content: "new-after-readd" }]);
     await memory.sessions.saveSessionMetadata(SESSION_B, {
@@ -98,7 +99,7 @@ describe("MemoryManager workspace project detachment", () => {
       projectRoot: ROOT,
       projectName: "Alpha",
     });
-    expect(memory.sessions.loadSessionMetadata(SESSION_B)?.projectRoot).toBe(ROOT);
+    expect(metadataIfReadable(memory.sessions.readSessionMetadataStrict(SESSION_B))?.projectRoot).toBe(ROOT);
   });
 
   it("tombstones a session whose first stale metadata write arrives while the root is absent", async () => {
@@ -112,11 +113,11 @@ describe("MemoryManager workspace project detachment", () => {
       title: "late",
     };
     await memory.sessions.saveSessionMetadata(SESSION_A, stale);
-    expect(memory.sessions.loadSessionMetadata(SESSION_A)?.projectRoot).toBeUndefined();
+    expect(metadataIfReadable(memory.sessions.readSessionMetadataStrict(SESSION_A))?.projectRoot).toBeUndefined();
 
     memory.sessions.allowProjectRoot(ROOT);
     await memory.sessions.saveSessionMetadata(SESSION_A, stale);
-    expect(memory.sessions.loadSessionMetadata(SESSION_A)?.projectRoot).toBeUndefined();
+    expect(metadataIfReadable(memory.sessions.readSessionMetadataStrict(SESSION_A))?.projectRoot).toBeUndefined();
   });
 
   it("cancels a detached wire task while preserving its host-visible identity", async () => {
@@ -144,7 +145,7 @@ describe("MemoryManager workspace project detachment", () => {
     await expect(memory.sessions.detachSessionsFromProject(ROOT)).resolves.toBe(1);
 
     const assertDetachedWireTask = (): void => {
-      const metadata = memory.sessions.loadSessionMetadata(SESSION_A);
+      const metadata = metadataIfReadable(memory.sessions.readSessionMetadataStrict(SESSION_A));
       expect(metadata).toMatchObject({
         sessionKind: "subagent",
         originSessionId,
@@ -195,7 +196,7 @@ describe("MemoryManager workspace project detachment", () => {
     await memory.sessions.saveSessionMetadata(SESSION_A, terminalMetadata);
 
     await expect(memory.sessions.detachSessionsFromProject(ROOT)).resolves.toBe(1);
-    expect(memory.sessions.loadSessionMetadata(SESSION_A)).toMatchObject({
+    expect(metadataIfReadable(memory.sessions.readSessionMetadataStrict(SESSION_A))).toMatchObject({
       projectRoot: undefined,
       a2aWireHandlerId: "wire-terminal-handler",
       subAgentTaskState: terminalState,
@@ -208,7 +209,7 @@ describe("MemoryManager workspace project detachment", () => {
       subAgentSuspensionReason: "question",
       subAgentSuspensionPrompt: "stale writer",
     });
-    const afterStaleWrite = memory.sessions.loadSessionMetadata(SESSION_A);
+    const afterStaleWrite = metadataIfReadable(memory.sessions.readSessionMetadataStrict(SESSION_A));
     expect(afterStaleWrite).toMatchObject({
       projectRoot: undefined,
       a2aWireHandlerId: "wire-terminal-handler",
@@ -235,7 +236,7 @@ describe("MemoryManager workspace project detachment", () => {
       subAgentTaskState: terminalState,
     });
 
-    expect(memory.sessions.loadSessionMetadata(SESSION_A)).toMatchObject({
+    expect(metadataIfReadable(memory.sessions.readSessionMetadataStrict(SESSION_A))).toMatchObject({
       projectRoot: undefined,
       sourceTools: [],
       a2aWireHandlerId: "rootless-wire-handler",
@@ -259,7 +260,7 @@ describe("MemoryManager workspace project detachment", () => {
     });
 
     await expect(memory.sessions.detachSessionsFromProject(ROOT)).resolves.toBe(1);
-    expect(memory.sessions.loadSessionMetadata(SESSION_A)).toMatchObject({
+    expect(metadataIfReadable(memory.sessions.readSessionMetadataStrict(SESSION_A))).toMatchObject({
       projectRoot: undefined,
       a2aWireHandlerId: undefined,
       a2aWireInternalOrigin: undefined,
@@ -287,9 +288,9 @@ describe("MemoryManager workspace project detachment", () => {
 
     const replacement = { sessionKind: "main" as const, projectRoot: ROOT, title: "replacement" };
     await expect(memory.sessions.saveSessionMetadata(SESSION_A, replacement)).rejects.toThrow("Conversation was deleted");
-    expect(memory.sessions.loadSessionMetadata(SESSION_A)).toBeNull();
+    expect(metadataIfReadable(memory.sessions.readSessionMetadataStrict(SESSION_A))).toBeNull();
     await memory.sessions.saveSessionMetadata(SESSION_B, replacement);
-    expect(memory.sessions.loadSessionMetadata(SESSION_B)).toMatchObject(replacement);
+    expect(metadataIfReadable(memory.sessions.readSessionMetadataStrict(SESSION_B))).toMatchObject(replacement);
   });
 
   it("fails closed when matching metadata has a partial wire identity", async () => {
@@ -327,7 +328,7 @@ describe("MemoryManager workspace project detachment", () => {
       code: "SESSION_METADATA_INVALID",
     });
 
-    expect(memory.sessions.loadSessionMetadata(SESSION_A)?.projectRoot).toBe(ROOT);
+    expect(metadataIfReadable(memory.sessions.readSessionMetadataStrict(SESSION_A))?.projectRoot).toBe(ROOT);
     expect(memory.sessions.searchSessions(`message-${SESSION_A}`, { projectRoot: ROOT }))
       .toHaveLength(1);
   });
@@ -379,7 +380,7 @@ describe("MemoryManager workspace project detachment", () => {
     await expect(memory.sessions.detachSessionsFromProject(ROOT)).rejects.toMatchObject({
       code: "SESSION_SEARCH_INDEX_REPAIR_FAILED",
     });
-    expect(memory.sessions.loadSessionMetadata(SESSION_A)?.projectRoot).toBeUndefined();
+    expect(metadataIfReadable(memory.sessions.readSessionMetadataStrict(SESSION_A))?.projectRoot).toBeUndefined();
 
     openSpy.mockRestore();
     await expect(memory.sessions.detachSessionsFromProject(ROOT)).resolves.toBe(0);
@@ -397,7 +398,7 @@ describe("MemoryManager workspace project detachment", () => {
     } finally {
       countRows.mockRestore();
     }
-    expect(memory.sessions.loadSessionMetadata(SESSION_A)?.projectRoot).toBeUndefined();
+    expect(metadataIfReadable(memory.sessions.readSessionMetadataStrict(SESSION_A))?.projectRoot).toBeUndefined();
     const previousIndex = new SessionSearchIndex(dir);
     expect(previousIndex.open()).toBe(true);
     try {
@@ -507,7 +508,7 @@ describe("MemoryManager workspace project detachment", () => {
     writeFileSync(metadata, raw);
 
     const restarted = new WindowsSessionRepository({ aveDir: dir });
-    expect.soft(restarted.loadSessionMetadata(SESSION_OTHER)).toBeNull();
+    expect.soft(metadataIfReadable(restarted.readSessionMetadataStrict(SESSION_OTHER))).toBeNull();
     await restarted.verifyOrRebuildSearchIndex();
     expect.soft(existsSync(marker)).toBe(true);
     const previousIndex = new SessionSearchIndex(dir);
@@ -574,7 +575,7 @@ describe("MemoryManager workspace project detachment", () => {
 
     await expect(memory.sessions.detachSessionsFromProject(ROOT)).resolves.toBe(1);
 
-    expect(memory.sessions.loadSessionMetadata(SESSION_A)?.projectRoot).toBeUndefined();
+    expect(metadataIfReadable(memory.sessions.readSessionMetadataStrict(SESSION_A))?.projectRoot).toBeUndefined();
     expect(memory.sessions.searchSessions(`message-${SESSION_A}`)).toEqual([]);
   });
 
@@ -585,7 +586,7 @@ describe("MemoryManager workspace project detachment", () => {
       memory.sessions.detachSessionsFromProject(ROOT),
     ]);
     expect(counts.reduce((sum, count) => sum + count, 0)).toBe(1);
-    expect(memory.sessions.loadSessionMetadata(SESSION_A)?.projectRoot).toBeUndefined();
+    expect(metadataIfReadable(memory.sessions.readSessionMetadataStrict(SESSION_A))?.projectRoot).toBeUndefined();
   });
 
   it.each(["", "not JSON", '{"sessionKind":'])("reindexes a restored child without trusting its other project binding (%j)", async damage => {
@@ -613,9 +614,9 @@ describe("MemoryManager workspace project detachment", () => {
       expect(sessions.countSessionsInProject(ROOT)).toBe(1);
       expect(await sessions.detachSessionsFromProject(ROOT)).toBe(1);
       expect(readFileSync(path)).toEqual(Buffer.from(damage));
-      expect(sessions.loadSessionMetadata(healthy)?.title).toBe(healthy);
-      expect(sessions.loadSessionMetadata(healthy)?.projectRoot).toBeUndefined();
-      expect(sessions.loadSessionMetadata(other)?.projectRoot).toBe(beta);
+      expect(metadataIfReadable(sessions.readSessionMetadataStrict(healthy))?.title).toBe(healthy);
+      expect(metadataIfReadable(sessions.readSessionMetadataStrict(healthy))?.projectRoot).toBeUndefined();
+      expect(metadataIfReadable(sessions.readSessionMetadataStrict(other))?.projectRoot).toBe(beta);
       expect(sessions.searchSessions("child transcript", { kind: "all" }).map(hit => hit.sessionId).sort())
         .toEqual([healthy, other].sort());
 
@@ -625,7 +626,7 @@ describe("MemoryManager workspace project detachment", () => {
       writeFileSync(repair, "true\n");
       sessions = new WindowsSessionRepository({ aveDir });
       sessions.allowProjectRoot(ROOT);
-      expect(sessions.loadSessionMetadata(broken)).toBeNull();
+      expect(metadataIfReadable(sessions.readSessionMetadataStrict(broken))).toBeNull();
       expect(sessions.loadSession(broken)).toBeNull();
       await expect(sessions.updateSessionRowFields(broken, { title: "Retry" })).rejects.toThrow();
       expect(readFileSync(path)).toEqual(backup);
@@ -642,12 +643,12 @@ describe("MemoryManager workspace project detachment", () => {
       expect(existsSync(marker)).toBe(false);
       expect(JSON.parse(readFileSync(path, "utf8"))).toEqual({ sessionKind: "subagent", title: broken, sourceTools: ["read"] });
       expect(sessions.loadSession(broken)).toMatchObject([{ role: "user", content: "child transcript" }]);
-      expect(sessions.loadSessionMetadata(other)?.projectRoot).toBe(beta);
+      expect(metadataIfReadable(sessions.readSessionMetadataStrict(other))?.projectRoot).toBe(beta);
       expect(sessions.searchSessions("child transcript", { kind: "subagent", projectRoot: beta }).map(hit => hit.sessionId))
         .toEqual([other]);
       expect(sessions.searchSessions("child transcript", { kind: "subagent" })).toHaveLength(3);
       await sessions.updateSessionRowFields(broken, { title: "Recovered" });
-      expect(sessions.loadSessionMetadata(broken)).toMatchObject({ title: "Recovered", projectRoot: undefined });
+      expect(metadataIfReadable(sessions.readSessionMetadataStrict(broken))).toMatchObject({ title: "Recovered", projectRoot: undefined });
     } finally {
       index.close();
       sessions.closeSearchIndex();
@@ -698,7 +699,7 @@ describe("MemoryManager workspace project detachment", () => {
       expect(read(path, "utf8")).toBe(raw);
       denied = false;
       writeFileSync(path, valid);
-      expect(sessions.loadSessionMetadata(id)?.projectRoot).toBe(ROOT);
+      expect(metadataIfReadable(sessions.readSessionMetadataStrict(id))?.projectRoot).toBe(ROOT);
     } finally {
       access.mockRestore();
       sessions.closeSearchIndex();

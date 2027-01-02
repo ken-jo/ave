@@ -71,6 +71,8 @@ import { userContentText } from "../../../engine/llm/types.js";
 import { runWithToolExecutionCwd } from "../../../tools/execution-context.js";
 import { __resetTerminalBlocksForTest } from "../../../main/terminal/terminal-blocks.js";
 import { USER_KEYBOARD_REQUIRED } from "../../../shared/chat-origin.js";
+import { metadataIfReadable, type SessionMetadataRead } from "../../../memory/session-metadata-read.js";
+import { storedMetadata } from "../../../__tests__/support/stored-metadata.js";
 
 function rendererContents(senderId = 1) {
   const contents = Object.assign(new EventEmitter(), {
@@ -132,20 +134,20 @@ function makeMainLoop() {
 
 async function updateSessionMetadata(
   this: {
-    loadSessionMetadata(id: string): Record<string, unknown> | null;
+    readSessionMetadataStrict(id: string): SessionMetadataRead<Record<string, unknown>>;
     saveSessionMetadata(id: string, metadata: Record<string, unknown>): Promise<void>;
   },
   id: string,
   update: (current: Record<string, unknown> | null) => Record<string, unknown> | undefined,
 ) {
-  const next = update(this.loadSessionMetadata(id));
+  const next = update(metadataIfReadable(this.readSessionMetadataStrict(id)));
   if (next !== undefined) await this.saveSessionMetadata(id, next);
 }
 
 function makeSideChatStore(existing?: Record<string, unknown>) {
   return {
     sessions: {
-      loadSessionMetadata: vi.fn((_sessionId: string): Record<string, unknown> | null => existing ?? null),
+      readSessionMetadataStrict: vi.fn((_sessionId: string): SessionMetadataRead<Record<string, unknown>> => storedMetadata(existing)),
       saveSessionMetadata: vi.fn(async (_sessionId: string, _metadata: Record<string, unknown>) => {}),
       updateSessionMetadata,
       findPaneSession: vi.fn((_tabId: string): string | undefined => undefined),
@@ -782,7 +784,7 @@ describe("side-chat parentage", () => {
     const completion = deferred<void>();
     let metadata: Record<string, unknown> | null = null;
     const store = makeSideChatStore();
-    store.sessions.loadSessionMetadata.mockImplementation(() => metadata);
+    store.sessions.readSessionMetadataStrict.mockImplementation(() => storedMetadata(metadata));
     store.sessions.saveSessionMetadata.mockImplementation(async (_id, next) => {
       entered.resolve(undefined);
       await completion.promise;
@@ -923,7 +925,7 @@ function makePaneStore(files: Record<string, unknown[]>, paneOf: Record<string, 
   return {
     metadata,
     sessions: {
-      loadSessionMetadata: vi.fn((id: string) => metadata.get(id) ?? null),
+      readSessionMetadataStrict: vi.fn((id: string) => storedMetadata(metadata.get(id))),
       saveSessionMetadata: vi.fn(async (id: string, next: Record<string, unknown>) => { metadata.set(id, next); }),
       updateSessionMetadata,
       findPaneSession: vi.fn((tabId: string) => [...metadata.entries()]
@@ -1114,6 +1116,14 @@ describe("pane chats are their own conversations", () => {
     expect(rail.loadSession).not.toHaveBeenCalled();
   });
 
+  it("keeps a conversation out of the rail while its record cannot be read", async () => {
+    const { rail, store } = setup({ [STORED_PANE_SESSION]: [] }, { [STORED_PANE_SESSION]: PANE_A.tabId });
+    store.sessions.readSessionMetadataStrict.mockReturnValue({ failure: "locked" });
+    await expect(handlers.get(CHANNELS.sidechat.load)?.(ev("file:///index.html"), STORED_PANE_SESSION))
+      .resolves.toEqual({ ok: false, error: "session-unreadable", messages: [] });
+    expect(rail.loadSession).not.toHaveBeenCalled();
+  });
+
   it("keeps an unarchived pane conversation out of the rail when no pane holds it", async () => {
     const { rail, store } = setup({ [STORED_PANE_SESSION]: [] }, { [STORED_PANE_SESSION]: PANE_A.tabId });
     // The tab is open in no window: refused, with nothing to navigate to.
@@ -1137,7 +1147,7 @@ describe("pane chats are their own conversations", () => {
 
   it("surfaces a session metadata read failure instead of letting the rail take the conversation", async () => {
     const { rail, store } = setup({ [STORED_PANE_SESSION]: [] }, { [STORED_PANE_SESSION]: PANE_A.tabId });
-    vi.spyOn(store.sessions, "loadSessionMetadata").mockImplementation(() => { throw new Error("metadata unreadable"); });
+    vi.spyOn(store.sessions, "readSessionMetadataStrict").mockImplementation(() => { throw new Error("metadata unreadable"); });
     await expect(Promise.resolve().then(() => handlers.get(CHANNELS.sidechat.load)!(ev("file:///index.html"), STORED_PANE_SESSION)))
       .rejects.toThrow("metadata unreadable");
     expect(rail.loadSession).not.toHaveBeenCalled();

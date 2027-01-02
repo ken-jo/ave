@@ -53,6 +53,7 @@ import {
   runStreamedTurn,
   type ConversationStreamEventSink,
 } from "./chat-stream.js";
+import { metadataIfReadable } from "../../memory/session-metadata-read.js";
 
 const log = createLogger("chat");
 
@@ -1153,7 +1154,7 @@ export function handleChatSessionHistory(deps: IpcDeps, sessionId: string, befor
   let projectRoot: string | undefined;
   let projectName: string | undefined;
   try {
-    const meta = memoryManager.sessions.loadSessionMetadata(sessionId);
+    const meta = metadataIfReadable(memoryManager.sessions.readSessionMetadataStrict(sessionId));
     if (meta) {
       sessionKind = meta.sessionKind ?? "main";
       sessionTitle = meta.title;

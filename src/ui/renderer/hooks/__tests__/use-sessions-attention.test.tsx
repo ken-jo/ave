@@ -274,6 +274,16 @@ describe("useCurrentSession — what a tile holds on mount", () => {
     expect(result.current.entries).toMatchObject([{ kind: "user", text: "Question" }, { kind: "assistant", text: "Answer" }, ...rows]);
   });
 
+  it.each(["the state", "the chat"])("says so when a fresh chat stands in because %s could not be read", async (what) => {
+    const { api } = makeMockAveApi({ mainActiveState: resumeState, history: { sessionId: "loop-fresh", messages: [] } });
+    if (what === "the state") api.chatMainActiveState.mockRejectedValue(new Error("locked"));
+    else api.chatSessionResume.mockResolvedValue({ ok: false, compacted: false, compactedAt: null, removedMessageCount: 0, error: "session-unreadable" });
+    const onChatNewRefused = vi.fn();
+    const { result } = renderHook(() => useCurrentSession(api as unknown as AveApi, { applyInitialSession: vi.fn(), onChatNewRefused }));
+    await waitFor(() => expect(onChatNewRefused).toHaveBeenCalledWith("session-unreadable"));
+    expect(result.current.currentSessionId).toBe("loop-fresh");
+  });
+
   it("a refused history read on mount applies nothing and is never read as a history", async () => {
     const { api } = makeMockAveApi({ mainActiveState: resumeState, history: { sessionId: "loop-fresh", messages: [] } });
     api.chatGetHistory.mockResolvedValue({ ok: false, error: "unauthorized-frame" });

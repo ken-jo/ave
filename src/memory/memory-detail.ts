@@ -10,6 +10,7 @@ import type { MemoryManager, MemoryOriginV1, NoteEntry, ProjectScopedMemoryOptio
 import { readIdleWork } from "./idle-work-log.js";
 import type { SessionRepository } from "./session-repository.js";
 import { MEMORY_USAGE_LOG_FILENAME, type MemoryUseStore } from "./memory-usage-log.js";
+import { metadataIfReadable, type SessionMetadataRead } from "./session-metadata-read.js";
 
 const log = createLogger("memory-detail");
 const MAX_USAGE_READ_BYTES = 2 * 1024 * 1024;
@@ -20,7 +21,7 @@ const FILESYSTEM_ERROR_CODES = new Set(["ENOENT", "EACCES", "EPERM", "ENOTDIR", 
 interface MemoryConversationReader {
   /** Persistence is untrusted; source identity is decoded from the stored message metadata below. */
   loadSession: SessionRepository["loadSession"];
-  loadSessionMetadata: (sessionId: string) => { title?: string } | null;
+  readSessionMetadataStrict: (sessionId: string) => SessionMetadataRead<{ title?: string }>;
 }
 
 type MemoryConversationStores = Partial<Record<MemoryUseStore, MemoryConversationReader>>;
@@ -114,7 +115,8 @@ function resolveOrigin(origin: MemoryOriginV1 | undefined, stores: MemoryConvers
     let title: string | undefined;
     try {
       messages = reader.loadSession(origin.sessionId);
-      title = reader.loadSessionMetadata(origin.sessionId)?.title;
+      const metadata = metadataIfReadable(reader.readSessionMetadataStrict(origin.sessionId));
+      title = metadata?.title;
     } catch (error) {
       if (!isFilesystemError(error) && !(error instanceof SyntaxError)) throw error;
       logBoundaryFailure(error, "origin");
@@ -145,7 +147,7 @@ function metadataReader(stores: MemoryConversationStores) {
       const key = namespace + "\0" + sessionId;
       if (!cache.has(key)) {
         try {
-          const metadata = reader.loadSessionMetadata(sessionId);
+          const metadata = metadataIfReadable(reader.readSessionMetadataStrict(sessionId));
           if (metadata === null) log.warn({ sessionId, store: namespace, reason: "metadata-unavailable" }, "Recorded conversation metadata is unavailable");
           cache.set(key, { metadata, unavailable: metadata === null });
         }

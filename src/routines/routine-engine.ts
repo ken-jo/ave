@@ -19,6 +19,7 @@ import { turnExtensionPolicyContext } from "../shared/turn-extension-policy.js";
 import { routineSummaryOf } from "../shared/routine-summary.js";
 import { routineFailureWithHostDenial, routineToolsBlocked, routineTurnFailure } from "./routine-turn-outcome.js";
 import { redactOutgoingContent } from "../audit/outgoing-dlp.js";
+import { SessionMetadataUnreadableError } from "../memory/session-metadata-read.js";
 const log = createLogger("routine-engine");
 
 export interface Routine {
@@ -343,7 +344,14 @@ export class RoutineEngine {
     const loop = this.deps.createConversationLoop(normalizedInput);
     this.activeLoops.add(loop);
     try {
-      if (input.targetSessionId !== undefined && !(await loop.loadSession(input.targetSessionId))) {
+      let loaded = true;
+      try {
+        if (input.targetSessionId !== undefined) loaded = await loop.loadSession(input.targetSessionId);
+      } catch (error) {
+        if (!(error instanceof SessionMetadataUnreadableError)) throw error;
+        return { routineId: input.id, trigger: input.trigger, summary: "", generatedAt, failureReason: error.message };
+      }
+      if (!loaded) {
         return { routineId: input.id, trigger: input.trigger, summary: "", generatedAt, skipped: "chat-busy" };
       }
       const sessionId = input.targetSessionId ?? await loop.startRoutineConversation(

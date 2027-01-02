@@ -576,6 +576,7 @@ export const COMMON_IPC_ERROR_MESSAGES: Readonly<Record<string, string>> = {
   "queue-blocked": "formatIpcError.queueBlocked",
   "stale-row": "messageQueuePanel.staleRow",
   "session-open-in-pane": "formatIpcError.sessionOpenInPane",
+  "session-unreadable": "formatIpcError.sessionUnreadable",
   "pane-chat-ended": "formatIpcError.paneChatEnded",
   // ── Tiled chat groups ──
   "chat-group-limit-reached": "formatIpcError.chatGroupLimitReached",

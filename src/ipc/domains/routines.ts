@@ -23,6 +23,8 @@ import { MAX_ROUTINE_SOURCE_LENGTH } from "../../shared/routines-types.js";
 import { isValidSessionId } from "../../shared/session-id.js";
 import { projectRootEquals } from "../../shared/project-identity.js";
 import { defaultWorkspaceProject, resolveAuthorizedWorkspaceProject } from "../../main/project-root-authorization.js";
+import { cannotBeRead, knownMetadata } from "../../memory/session-metadata-read.js";
+import { SESSION_UNREADABLE } from "../../shared/session-unreadable.js";
 
 // The month grid spans at most six weeks; a little slack keeps a range that starts mid-day valid.
 const MAX_OCCURRENCE_RANGE_MS = 43 * 24 * 60 * 60 * 1000;
@@ -79,7 +81,9 @@ export function registerRoutineHandlers(deps: IpcDeps): void {
   // workspace, like everywhere else. Null when the chat may be connected, else the error code.
   const chatLinkError = (targetSessionId: string, projectRoot: string | undefined): string | null => {
     if (!memoryManager.sessions.hasSessionTranscript(targetSessionId)) return "chat-not-found";
-    const metadata = memoryManager.sessions.loadSessionMetadata(targetSessionId);
+    const read = memoryManager.sessions.readSessionMetadataStrict(targetSessionId);
+    if (cannotBeRead(read)) return SESSION_UNREADABLE;
+    const metadata = knownMetadata(read);
     const defaultRoot = () => defaultWorkspaceProject().projectRoot;
     return projectRootEquals(metadata?.projectRoot ?? defaultRoot(), projectRoot ?? defaultRoot()) ? null : "chat-other-project";
   };

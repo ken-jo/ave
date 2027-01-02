@@ -27,6 +27,7 @@ import * as windowsPathFacts from "../../shared/windows-path-facts.js";
 import { resolveWindowsPathKindHelper } from "../../main/windows-paths/path-kind-launcher.js";
 import { readWindowsAdminPolicy } from "../../shared/windows-admin-policy.js";
 import { setProcessPlatform } from "../../__tests__/support/process-platform.js";
+import { storedMetadata } from "../../__tests__/support/stored-metadata.js";
 
 const RESUME_SESSION_ID = "08001f8f-a6f5-4bb9-820d-df1e8366af93";
 const resumeMemory = (storedMessages: GenericMessage[] | null = null) =>
@@ -314,14 +315,14 @@ describe("ConversationLoop.resetAndResume", () => {
           if (id === "a1bdc27a-c758-4a74-8955-5e9188412366") return parentHistory;
           return null;
         }),
-        loadSessionMetadata: vi.fn((id: string) => {
+        readSessionMetadataStrict: vi.fn((id: string) => {
           if (id === "3e323a73-28d0-4dce-8229-3b0eca68d32a") {
-            return {
+            return storedMetadata({
               parentSessionId: "a1bdc27a-c758-4a74-8955-5e9188412366",
               summaryPreamble: "요약된 부모 맥락",
-            };
+            });
           }
-          return null;
+          return storedMetadata(null);
         }),
       },
     } as unknown as ConversationLoopDeps["memoryManager"];
@@ -352,7 +353,7 @@ describe("ConversationLoop.resetAndResume", () => {
       ...sessionMemory,
       sessions: {
         ...sessionMemory.sessions,
-        loadSessionMetadata: vi.fn(() => ({
+        readSessionMetadataStrict: vi.fn(() => storedMetadata({
           summaryPreamble: "FORK-SUMMARY",
           branchedFromCompactNum: 3,
           branchedAt: "2026-10-01T00:00:00.000Z",
@@ -383,7 +384,7 @@ describe("ConversationLoop.resetAndResume", () => {
     const sessionMemory = resumeMemory(history);
     const mem = {
       ...sessionMemory,
-      sessions: { ...sessionMemory.sessions, loadSessionMetadata: vi.fn(() => ({ summaryPreamble: "SUMMARY-OF-REMOVED-TURNS" })) },
+      sessions: { ...sessionMemory.sessions, readSessionMetadataStrict: vi.fn(() => storedMetadata({ summaryPreamble: "SUMMARY-OF-REMOVED-TURNS" })) },
     } as unknown as ConversationLoopDeps["memoryManager"];
     const loop = new ConversationLoop(resumeDeps({ memoryManager: mem }));
 

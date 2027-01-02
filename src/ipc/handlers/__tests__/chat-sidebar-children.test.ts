@@ -74,7 +74,7 @@ it("shares one metadata pass across families, pages, expansions, kept rows and p
   child(202, "work-board:1", project);
   child(203, "work-board-briefing:daily", project);
   child(204, id(2), project);
-  const read = vi.spyOn(children, "loadSessionMetadata");
+  const read = vi.spyOn(children, "readSessionMetadataStrict");
   const query = {
     families: ["main", "subagent", "work-board"], limit: 1,
     before: new Date(1204_000).toISOString(), beforeId: id(204),
@@ -156,8 +156,8 @@ it("includes a later child reparented during an earlier warm metadata read", () 
   const parent = earlier === 3 ? first : second;
   const ids = () => restored(parent)?.map((row) => row.childSessionId);
   expect(ids()).toEqual([id(earlier)]);
-  const load = children.loadSessionMetadata.bind(children);
-  vi.spyOn(children, "loadSessionMetadata").mockImplementationOnce((key) => {
+  const load = children.readSessionMetadataStrict.bind(children);
+  vi.spyOn(children, "readSessionMetadataStrict").mockImplementationOnce((key) => {
     expect(key).toBe(id(earlier));
     const path = `${childPath(later)}.meta.json`;
     writeFileSync(`${path}.new`, metadata(later, parent));
@@ -187,7 +187,7 @@ it("surfaces a metadata reader contract failure during checkpoint recovery", () 
   child(3, first);
   writeFileSync(`${childPath(3)}.jsonl`, "");
   const failure = new TypeError("unexpected metadata reader failure");
-  vi.spyOn(children, "loadSessionMetadata").mockImplementationOnce(() => { throw failure; });
+  vi.spyOn(children, "readSessionMetadataStrict").mockImplementationOnce(() => { throw failure; });
   expect(() => children.loadSession(id(3))).toThrow(failure);
 });
 
@@ -199,7 +199,7 @@ it("reads child metadata once for empty transcripts with and without checkpoint 
   }] });
   for (const i of [3, 4]) writeFileSync(`${childPath(i)}.jsonl`, "");
   await children.saveCheckpointSnapshot(id(4), 1, [{ role: "user", content: "Recovered" }]);
-  const read = vi.spyOn(children, "loadSessionMetadata");
+  const read = vi.spyOn(children, "readSessionMetadataStrict");
   const result = await handleChatSessions(deps, { families: ["subagent"], limit: 10, sidebar: { rootLimit: 10, expandedParentIds: [] } });
   expect(result.sessions.find((row) => row.id === id(4))?.preview).toBe("Recovered");
   expect(read.mock.calls.map(([key]) => key).sort()).toEqual([id(3), id(4)]);
@@ -213,7 +213,7 @@ it("rechecks matches only on a warm switch, keeping spawn fields and transcript 
   child(6, first, { sessionKind: "main" });
   expect(restored(second)?.map((row) => row.childSessionId)).toEqual([id(4)]);
   utimesSync(`${childPath(2)}.jsonl`, 2000, 2000);
-  const read = vi.spyOn(children, "loadSessionMetadata");
+  const read = vi.spyOn(children, "readSessionMetadataStrict");
   expect(restored(first)).toEqual([
     { childSessionId: id(2), spawnId: "spawn-2", title: "specific", toolUseId: "tool", modifiedAt: new Date(2000_000).toISOString() },
     { childSessionId: id(3), spawnId: "spawn-3", title: "child 3", modifiedAt: new Date(1003_000).toISOString() },
@@ -248,8 +248,8 @@ it("discovers same-size reparenting with restored mtime, replacements, local wri
 
 it("retries a replacement during metadata loading and a failed read without caching either as an exclusion", () => {
   child(2, first);
-  const load = children.loadSessionMetadata.bind(children);
-  const read = vi.spyOn(children, "loadSessionMetadata").mockImplementationOnce((key) => {
+  const load = children.readSessionMetadataStrict.bind(children);
+  const read = vi.spyOn(children, "readSessionMetadataStrict").mockImplementationOnce((key) => {
     const previous = load(key);
     const path = `${childPath(2)}.meta.json`;
     writeFileSync(`${path}.new`, metadata(2, second));
@@ -258,14 +258,14 @@ it("retries a replacement during metadata loading and a failed read without cach
   });
   restored(first);
   expect(restored(second)?.map((row) => row.childSessionId)).toEqual([id(2)]);
-  read.mockReturnValueOnce(null);
+  read.mockReturnValueOnce({ failure: "missing" });
   expect(restored(second)).toEqual([]);
   expect(restored(second)?.map((row) => row.childSessionId)).toEqual([id(2)]);
 });
 
 it("propagates an unexpected repository failure without losing the next lookup", () => {
   child(2, first);
-  vi.spyOn(children, "loadSessionMetadata").mockImplementationOnce(() => { throw new Error("unexpected read failure"); });
+  vi.spyOn(children, "readSessionMetadataStrict").mockImplementationOnce(() => { throw new Error("unexpected read failure"); });
   expect(() => restored(first)).toThrow("unexpected read failure");
   expect(restored(first)?.map((row) => row.childSessionId)).toEqual([id(2)]);
 });

@@ -23,6 +23,7 @@ import { approvalSurfaceRegistry } from "../../../permissions/approval-surface-r
 import { installNativeChatWindow, nativeChatFrameEvent } from "../../../__tests__/support/native-chat-window.js";
 import { isRemoteControllerBoundToSession, type RemoteControllerAuthority } from "../../../shared/chat-origin.js";
 import type { ConversationInputReply } from "../../../shared/conversation-input-command.js";
+import { storedMetadata } from "../../../__tests__/support/stored-metadata.js";
 
 // What preload sends once it consumed the click's gesture token: main runs a replay as the user's turn only with it.
 const KEYBOARD_GESTURE = { inputOrigin: "user-keyboard", userActivation: true } as const;
@@ -224,7 +225,7 @@ async function registerWithGroups(
       markMainActiveResume: vi.fn(async () => undefined),
       saveSessionMetadata: vi.fn(async () => undefined),
       updateSessionMetadata: vi.fn(async () => undefined),
-      loadSessionMetadata: vi.fn((_id: string) => null),
+      readSessionMetadataStrict: vi.fn((_id: string) => storedMetadata(null)),
       saveSession: vi.fn(async () => undefined),
       pruneCheckpointsDiscardedByRewind: vi.fn(async () => undefined),
       listSessions: vi.fn(() => []),
@@ -446,7 +447,7 @@ describe("ave:chat:* with chat groups", () => {
     Object.assign(main, { deps: { skillMemory: { queueArchive } } });
     Object.assign(memoryManager.sessions, {
       hasSessionMetadataFile: (sessionId: string) => sessionId === id,
-      loadSessionMetadata: (sessionId: string) => sessionId === id ? { archivedAt, projectRoot } : null,
+      readSessionMetadataStrict: (sessionId: string) => storedMetadata(sessionId === id ? { archivedAt, projectRoot } : null),
       updateSessionRowFields: async (_id: string, fields: { archivedAt: string | null }) => { archivedAt = fields.archivedAt; },
     });
     const archive = (archived: boolean) => invoke(CHANNELS.chat.sessionUpdate, { sessionId: id, archived });

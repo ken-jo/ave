@@ -26,6 +26,7 @@ import {
   conversationRouteWithModel,
 } from "../conversation-route.js";
 import { cleanModelOverride, subscriptionAcceptsModelOverride } from "./provider.js";
+import { SessionMetadataUnreadableError } from "../../memory/session-metadata-read.js";
 
 function toolProvenanceLabel(tool: {
   source: ToolSource;
@@ -260,7 +261,14 @@ export async function handleCommand(
         const sessions = self.listSessions();
         const match = findSessionByIdPrefix(sessions, targetId);
         if (!match) { result = t("be_conversationLoop.cmdLoadNotFound", { id: targetId }); break; }
-        const loaded = await self.loadSession(match.id);
+        let loaded: boolean;
+        try {
+          loaded = await self.loadSession(match.id);
+        } catch (error) {
+          if (!(error instanceof SessionMetadataUnreadableError)) throw error;
+          result = error.message;
+          break;
+        }
         result = loaded
           ? t("be_conversationLoop.cmdLoadSuccess", { id: match.id.slice(0, 8), count: self.history.length })
           : t("be_conversationLoop.cmdLoadFailed", { id: match.id });

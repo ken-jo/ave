@@ -45,6 +45,7 @@ import { browserCodeIsolationGuidance } from "../conversation.js";
 import { defaultWorkspaceProject } from "../../main/project-root-authorization.js";
 import { removeRoutineWithRuns } from "../../main/routines-store.js";
 import { createRoutineChatResolver, createRoutineProjectRootResolver, findSessionLiveLoop } from "./session-live-loop.js";
+import { knownMetadata, metadataIfReadable } from "../../memory/session-metadata-read.js";
 
 const log = createLogger("ave");
 
@@ -72,7 +73,7 @@ export async function setupWorkflowStores(
   approvalGate.setConversationTitleResolver((requestingSessionId) => {
     const sessionId = ctx.resolveRootSessionId(requestingSessionId);
     const store = sessionOwner(sessionId);
-    const metadata = store.sessions.loadSessionMetadata(sessionId);
+    const metadata = metadataIfReadable(store.sessions.readSessionMetadataStrict(sessionId));
     const liveLoop = findSessionLiveLoop(ctx, sessionId);
     return resolveConversationTitle({
       sessionId,
@@ -127,7 +128,7 @@ export async function setupWorkflowStores(
     get findLoopBySessionId() { return ctx.findLoopBySessionId; },
     get sideChatConversationLoop() { return ctx.sideChatConversationLoop; },
     get paneChatLoops() { return ctx.paneChatLoops; },
-    loadSessionMetadata: (sessionId) => sessionOwner(sessionId).sessions.loadSessionMetadata(sessionId),
+    loadKnownMetadata: (sessionId) => knownMetadata(sessionOwner(sessionId).sessions.readSessionMetadataStrict(sessionId)),
     defaultProjectRoot: () => defaultWorkspaceProject().projectRoot,
   });
   const mainChatStore = sessionMetadataStores[0];
@@ -137,7 +138,7 @@ export async function setupWorkflowStores(
     get sideChatConversationLoop() { return ctx.sideChatConversationLoop; },
     get paneChatLoops() { return ctx.paneChatLoops; },
     loadMainChatMetadata: (sessionId) => mainChatStore.sessions.hasSessionTranscript(sessionId)
-      ? mainChatStore.sessions.loadSessionMetadata(sessionId) ?? {}
+      ? knownMetadata(mainChatStore.sessions.readSessionMetadataStrict(sessionId)) ?? {}
       : undefined,
   });
   const workflowDeps: WorkflowToolDeps = {

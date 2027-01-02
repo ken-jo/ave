@@ -141,8 +141,15 @@ export async function searchLargeHistory(request: HistorySearch): Promise<Sessio
   try {
     check();
     if (matches.length >= SESSION_SEARCH_LIMIT) return matches;
-    const archived = await archives.list(request.checkpoints, check, id =>
-      !!metadata(id)?.checkpoints?.some(c => c.archivedHistory)
+    const namesArchive = (id: string): boolean => {
+      try {
+        return !!metadata(id)?.checkpoints?.some(c => c.archivedHistory);
+      } catch {
+        // Kept, so the search below counts as incomplete for this one chat.
+        return true;
+      }
+    };
+    const archived = await archives.list(request.checkpoints, check, id => namesArchive(id)
       || !!lstatSync(join(request.checkpoints, id, "history-pending.json"), { throwIfNoEntry: false }));
     const matched = new Set(matches.map(hit => hit.sessionId));
     for (const id of new Set([...large, ...archived])) {

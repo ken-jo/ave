@@ -48,6 +48,7 @@ import {
   type ResolvedAppCommandTarget,
 } from "./app-command-cards.js";
 import type { ChannelDispatchContext, LocalApiRequest, LocalApiResult } from "./local-api.js";
+import { metadataIfReadable } from "../memory/session-metadata-read.js";
 
 export interface AppCommandRequest {
   command: string;
@@ -225,7 +226,8 @@ async function pinConversation(ipc: IpcDeps, id: string, pinned: boolean): Promi
   const store = ipc.starredStore;
   if (!store) return { ok: false, error: "unavailable" };
   if (pinned) {
-    await store.add({ sessionId: id, messageIndex: -1, role: "session", text: sessionStarText(id, ipc.memoryManager.sessions.loadSessionMetadata(id)?.title) });
+    const metadata = metadataIfReadable(ipc.memoryManager.sessions.readSessionMetadataStrict(id));
+    await store.add({ sessionId: id, messageIndex: -1, role: "session", text: sessionStarText(id, metadata?.title) });
   } else {
     await store.removeBySessionAndIndex(id, -1);
   }

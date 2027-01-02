@@ -15,6 +15,7 @@ import {
   type SessionListQuery,
   type SessionListResult,
 } from "../../../shared/session-lookup.js";
+import { SESSION_UNREADABLE } from "../../../shared/session-unreadable.js";
 
 /**
  * One conversation the window lists. The row main assembled, under the name
@@ -407,8 +408,14 @@ export function useCurrentSession(api: AveApi, deps: CurrentSessionDeps = {}) {
         await applyFreshMain(h, freshProjectRef.current);
         return;
       }
-      const activeState = await api.chatMainActiveState();
+      // A fresh chat may stand here, but not without a word: which chat was open, or that chat itself, could not be read.
+      const activeState = await api.chatMainActiveState().catch(() => "unreadable" as const);
       if (token !== sessionReadTokenRef.current) return;
+      if (activeState === "unreadable") {
+        await applyFreshMain(h);
+        onChatNewRefusedRef.current?.(SESSION_UNREADABLE);
+        return;
+      }
       if (!activeState || activeState.mainActiveMode === "fresh" || !activeState.mainActiveSessionId) {
         await applyFreshMain(h);
         return;
@@ -418,6 +425,7 @@ export function useCurrentSession(api: AveApi, deps: CurrentSessionDeps = {}) {
       if (!resumed?.ok) {
         if (resumed?.heldBy !== undefined) onHeldElsewhere?.(activeState.mainActiveSessionId, resumed.heldBy);
         await applyFreshMain(h);
+        if (resumed?.error === SESSION_UNREADABLE) onChatNewRefusedRef.current?.(SESSION_UNREADABLE);
         return;
       }
       const persisted = await api.chatSessionHistory(activeState.mainActiveSessionId);
@@ -473,6 +481,7 @@ export function useCurrentSession(api: AveApi, deps: CurrentSessionDeps = {}) {
         if (res?.moved) return true;
         if (!res?.ok) {
           if (res?.heldBy !== undefined) onHeldElsewhere?.(sessionId, res.heldBy);
+          if (res?.error === SESSION_UNREADABLE) onChatNewRefusedRef.current?.(SESSION_UNREADABLE);
           if (!sessionVerifiedRef.current) {
             if (appliedSessionIdRef.current) await reconcileHeldSession(applyLoadedSession);
             else await hydrateInitialSession();
@@ -516,6 +525,7 @@ export function useCurrentSession(api: AveApi, deps: CurrentSessionDeps = {}) {
           await onSessionsChanged?.();
           return { ok: true };
         }
+        if (res.error === SESSION_UNREADABLE) onChatNewRefusedRef.current?.(SESSION_UNREADABLE);
         return { ok: false };
       } catch (err) {
         console.warn("[useSessions] fork failed", err);

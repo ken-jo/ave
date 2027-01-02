@@ -9,6 +9,7 @@ import {
   foreignFrameEvent,
   invokeRegisteredHandlerWithEvent,
 } from "../../../__tests__/test-helpers.js";
+import { storedMetadata } from "../../../__tests__/support/stored-metadata.js";
 
 const handlers = new Map<string, (...args: unknown[]) => unknown>();
 const UNDO_TOKEN = "11111111-2222-4333-8444-555555555555";
@@ -105,7 +106,7 @@ function makeMinimalDeps(loop: ReturnType<typeof makeConversationLoop>) {
         loadSession: vi.fn(() => null),
         listSessionEntries: vi.fn(() => []),
         searchSessions: vi.fn(() => []),
-        loadSessionMetadata: vi.fn(() => null),
+        readSessionMetadataStrict: vi.fn(() => storedMetadata(null)),
       },
       listMemoryEntries: vi.fn(() => []),
       saveMemory: vi.fn(),

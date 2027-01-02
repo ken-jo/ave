@@ -84,6 +84,7 @@ import {
 import { isSuggestionsSession } from "../shared/suggestions-session.js";
 import { openFeatureNamespace, preparePrivateFileDirectory, reportTranscriptRecovery } from "../main/storage/feature-namespace.js";
 import { platformHost } from "../main/platform-host.js";
+import { SessionMetadataUnreadableError, knownMetadata, metadataIfReadable, type SessionMetadataRead } from "./session-metadata-read.js";
 
 const log = createLogger("memory");
 const SCHEDULE_RUN_MARKER = '"schedule-run"';
@@ -1675,7 +1676,7 @@ export class SessionRepository {
   }
 
   // Empty searchable content removes the index row; derive timestamps from transcript mtime, not indexing time.
-  protected buildIndexInput(sessionId: string, messages: unknown[], metadata = this.loadSessionMetadata(sessionId)): IndexedSessionInput | null {
+  protected buildIndexInput(sessionId: string, messages: unknown[], metadata: SessionMetadata | null): IndexedSessionInput | null {
     const content = extractSearchableContent(messages);
     if (!content) return null;
     const summary = this.deriveSessionSummary(sessionId, messages);
@@ -1706,7 +1707,7 @@ export class SessionRepository {
   }
 
   protected readSessionMetadataForSearch(sessionId: string): SessionMetadata | null {
-    return this.loadSessionMetadata(sessionId);
+    return knownMetadata(this.readSessionMetadataStrict(sessionId));
   }
 
   // One index row requires a single text value. Never scan a paged source in a
@@ -1727,7 +1728,14 @@ export class SessionRepository {
 
   // Only persisted rows can be reused on rename. Live tool output may have been stripped on disk.
   protected writeSessionSearchRow(sessionId: string, messages?: unknown[]): boolean {
-    const metadata = this.readSessionMetadataForSearch(sessionId);
+    let metadata: SessionMetadata | null;
+    try {
+      metadata = this.readSessionMetadataForSearch(sessionId);
+    } catch (error) {
+      // The row it has names the right kind and project; a new one could not.
+      if (error instanceof SessionMetadataUnreadableError) return false;
+      throw error;
+    }
     const version = messages ? undefined : fileVersion(join(this.sessionsDir, `${sessionId}.jsonl`));
     const projection = version && !metadata?.checkpoints && !fileVersion(turnInflightPath(this.sessionsDir, sessionId))
       ? JSON.stringify([sessionId, version, metadata?.sessionKind ?? "main", metadata?.routineId, metadata?.projectRoot])
@@ -1914,7 +1922,15 @@ export class SessionRepository {
     for (const file of files) {
       const sessionId = file.slice(0, -".jsonl".length);
       if (!isValidSessionId(sessionId)) continue;
-      const metadata = this.readSessionMetadataForSearch(sessionId);
+      let metadata: SessionMetadata | null;
+      try {
+        metadata = this.readSessionMetadataForSearch(sessionId);
+      } catch (error) {
+        if (!(error instanceof SessionMetadataUnreadableError)) throw error;
+        // One chat of unknown kind and project waits for its row; the others stay searchable.
+        this.owedSearchRows.set(sessionId, undefined);
+        continue;
+      }
       // A missing sidecar must not turn a child transcript into a primary search hit.
       if (metadata?.sessionKind !== "subagent" && SESSION_ID_NAMESPACE_KINDS.some(kind => sessionId.startsWith(`${kind}-`))) continue;
       const input = this.sessionSearchInput(sessionId, metadata);
@@ -2253,7 +2269,8 @@ export class SessionRepository {
 
   archivedHistoryCheckpoint(sessionId: string) {
     if (!isValidSessionId(sessionId) || this.unavailableArchives.has(sessionId)) return;
-    const last = this.loadSessionMetadata(sessionId)?.checkpoints?.at(-1);
+    const metadata = metadataIfReadable(this.readSessionMetadataStrict(sessionId));
+    const last = metadata?.checkpoints?.at(-1);
     const pending = pendingArchiveLink(this.checkpointsDir, sessionId, join(this.sessionsDir, `${sessionId}.jsonl`), last?.compactNum ?? 0);
     if (pending) return pending;
     if (last?.archivedHistory && last.compactNum !== undefined && Number.isSafeInteger(last.compactNum)) {
@@ -2495,7 +2512,7 @@ export class SessionRepository {
 
   private recoverLatestCheckpointUserIfMissing(sessionId: string, messages: unknown[], readMetadata?: MetadataReader): unknown[] | null {
     if (messages.some(isRenderableUserRecord)) return null;
-    const metadata = readMetadata ? readMetadata(sessionId) : this.loadSessionMetadata(sessionId);
+    const metadata = readMetadata ? readMetadata(sessionId) : this.metadataForLists(sessionId);
     const checkpoints = metadata?.checkpoints ?? [];
     const latestCompactNum = checkpoints
       .map((checkpoint) => checkpoint.compactNum)
@@ -2635,7 +2652,7 @@ export class SessionRepository {
    * its name does not move to a later message at each compaction. A stored or sub-agent title already names it and is kept. */
   async keepTranscriptTitle(sessionId: string, messagesBefore: readonly unknown[]): Promise<void> {
     if (isSuggestionsSession(sessionId)) return;
-    const existing = this.loadSessionMetadata(sessionId);
+    const existing = metadataIfReadable(this.readSessionMetadataStrict(sessionId));
     if (existing?.title || existing?.subAgentTitle) return;
     const title = transcriptConversationTitle(messagesBefore, t);
     if (title) await this.updateSessionMetadata(sessionId, current =>
@@ -3082,9 +3099,7 @@ export class SessionRepository {
 
   // Consumers must distinguish a retryable read failure from missing or invalid metadata.
   // Read through the platform parser used for locked updates, without logging file contents.
-  readSessionMetadataStrict(sessionId: string):
-    | { metadata: SessionMetadata }
-    | { failure: "missing" | "isolated" | "damaged" | "locked" | "unreadable" } {
+  readSessionMetadataStrict(sessionId: string): SessionMetadataRead {
     if (!isValidSessionId(sessionId)) throw new Error("Invalid session ID");
     let raw: Record<string, unknown> | null;
     try {
@@ -3102,26 +3117,11 @@ export class SessionRepository {
     }
   }
 
-  loadSessionMetadata(sessionId: string): SessionMetadata | null {
-    if (this.isIsolatedChild(sessionId)) return null;
-    if (!isValidSessionId(sessionId)) {
-      throw new Error(`loadSessionMetadata: invalid sessionId "${sessionId}"`);
-    }
-    const path = join(this.sessionsDir, `${sessionId}.meta.json`);
-    try {
-      const raw = this.readMetadataObject(path);
-      return raw === null ? null : normalizeSessionMetadata(raw);
-    } catch {
-      log.warn({ sessionId }, "Could not read session metadata");
-      return null;
-    }
-  }
-
+  /** Null without a stored state or with a damaged one. Throws while the file cannot be read: another chat was open then, or none. */
   loadMainActiveSessionState(): MainActiveSessionState | null {
-    const path = join(this.sessionsDir, ACTIVE_SESSION_STATE_FILE);
+    const raw = readUtf8FileIfPresent(join(this.sessionsDir, ACTIVE_SESSION_STATE_FILE));
+    if (raw === null) return null;
     try {
-      const raw = readUtf8FileIfPresent(path);
-      if (raw === null) return null;
       const parsed = JSON.parse(raw) as Record<string, unknown>;
       const mode = parsed.mainActiveMode;
       if (mode !== "resume" && mode !== "fresh") return null;
@@ -3129,7 +3129,8 @@ export class SessionRepository {
       const updatedAt = typeof parsed.updatedAt === "string" ? parsed.updatedAt : new Date(0).toISOString();
       const mainActiveSessionId = isValidSessionId(id) ? id : null;
       if (mode === "resume" && mainActiveSessionId) {
-        const metadata = this.loadSessionMetadata(mainActiveSessionId);
+        // A chat of unknown kind stays named: opening it is refused until its record can be read.
+        const metadata = metadataIfReadable(this.readSessionMetadataStrict(mainActiveSessionId));
         if (metadata?.sessionKind === "routine") {
           return {
             mainActiveMode: "fresh",
@@ -3166,7 +3167,7 @@ export class SessionRepository {
 
   protected saveActiveStateDocument(targetPath: string, body: string): Promise<void> {
     return withFileLock(targetPath, async () => {
-      writeFileSync(targetPath, body, "utf-8");
+      await writeUtf8FileAtomic(targetPath, body);
     });
   }
 
@@ -3206,15 +3207,25 @@ export class SessionRepository {
     return newest?.id;
   }
 
+  private metadataForLists(sessionId: string): SessionMetadata | null {
+    return metadataIfReadable(this.readSessionMetadataStrict(sessionId));
+  }
+
   private paneSessionIndex(): Map<string, Set<string>> {
     if (this.paneSessions) return this.paneSessions.byTab;
     const byTab = new Map<string, Set<string>>();
+    let complete = true;
     this.paneSessions = { byTab, bySession: new Map() };
     for (const file of readdirIfPresent(this.sessionsDir)) {
       if (!file.endsWith(".meta.json")) continue;
       const id = file.slice(0, -".meta.json".length);
-      if (isValidSessionId(id)) this.notePaneSession(id, this.loadSessionMetadata(id));
+      if (!isValidSessionId(id)) continue;
+      const read = this.readSessionMetadataStrict(id);
+      if ("metadata" in read) this.notePaneSession(id, read.metadata);
+      else if (read.failure === "locked" || read.failure === "unreadable") complete = false;
     }
+    // Read again next time, or the chat would stay without its pane for the whole run.
+    if (!complete) this.paneSessions = null;
     return byTab;
   }
 
@@ -3254,7 +3265,7 @@ export class SessionRepository {
       }
       const stat = statPathIfPresent(join(this.sessionsDir, file));
       if (!stat) continue;
-      const metadata = this.loadSessionMetadata(id);
+      const metadata = this.metadataForLists(id);
       const origin = metadata?.sessionKind === "subagent" && metadata.spawnId ? metadata.originSessionId : undefined;
       // Never index a failed read or attribute metadata to a replacement file.
       if (metadata && version && version === metadataVersion(path)) next.set(id, { origin, version });
@@ -3282,7 +3293,7 @@ export class SessionRepository {
       const version = metadataVersion(path);
       const cached = cache.get(id);
       if (cached && cached.version === version) return cached.metadata;
-      const metadata = this.loadSessionMetadata(id);
+      const metadata = this.metadataForLists(id);
       if (metadata && version) cache.set(id, { version, metadata });
       else cache.delete(id);
       return metadata;
@@ -3311,12 +3322,12 @@ export class SessionRepository {
   }
 
   listSessionsPage(options: ListSessionsOptions = {}): SessionListEntry[] {
-    return this.readSessionPage(options, (id) => this.loadSessionMetadata(id));
+    return this.readSessionPage(options, (id) => this.metadataForLists(id));
   }
 
   /** The ids `listSessions` lists, in its order, without reading a transcript. */
   listSessionIds(options: ListSessionsOptions = {}): string[] {
-    return this.readScopedPage(options, (id) => this.loadSessionMetadata(id), ({ id }) => id);
+    return this.readScopedPage(options, (id) => this.metadataForLists(id), ({ id }) => id);
   }
 
   private readSessionPage(options: ListSessionsOptions, readMetadata: MetadataReader): SessionListEntry[] {
@@ -3366,7 +3377,7 @@ export class SessionRepository {
     const page: T[] = [];
     for (const session of candidates) {
       if (!isValidSessionId(session.id)) {
-        throw new InvalidSessionFilenameError(`loadSessionMetadata: invalid sessionId "${session.id}"`);
+        throw new InvalidSessionFilenameError(`session list: invalid sessionId "${session.id}"`);
       }
       if (deferOpen) {
         const stat = statPathIfPresent(join(this.sessionsDir, `${session.id}.jsonl`));
@@ -3386,7 +3397,7 @@ export class SessionRepository {
 
   /** Read one row without enumerating unrelated histories. */
   getSessionListEntry(sessionId: string): SessionListEntry | null {
-    return this.readSessionListEntry(sessionId, (id) => this.loadSessionMetadata(id));
+    return this.readSessionListEntry(sessionId, (id) => this.metadataForLists(id));
   }
 
   private readSessionListEntry(sessionId: string, readMetadata: MetadataReader): SessionListEntry | null {

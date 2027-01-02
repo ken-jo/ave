@@ -13,6 +13,7 @@ import { areExternalTurnHooksAllowed } from "../../shared/turn-extension-policy.
 import { ConversationLoop } from "../conversation-loop.js";
 import type { LLMProvider, StreamEvent, UserContentPart } from "../llm/types.js";
 import { makeBasicConversationLoopDeps, ScriptedTurnProvider } from "./support/conversation-loop-fixtures.js";
+import { storedMetadata } from "../../__tests__/support/stored-metadata.js";
 
 class SingleTurnProvider implements LLMProvider {
   readonly vendor = "openai" as const;
@@ -30,7 +31,7 @@ function buildLoop(scriptHookManager: ScriptHookManager): ConversationLoop {
       sessions: {
         saveSession: () => Promise.resolve(),
         listSessions: () => [],
-        loadSessionMetadata: () => null,
+        readSessionMetadataStrict: () => storedMetadata(null),
       },
     },
     disableSessionPersistence: true,
