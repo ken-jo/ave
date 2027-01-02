@@ -1,6 +1,6 @@
 import { testSurface } from "../../__tests__/support/approval-surface.js";
 import { randomUUID } from "node:crypto";
-import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -135,6 +135,15 @@ describe("what a find deletes", () => {
     "find . -name .mcp.json -exec rm {} +", "find . -path './.git/*' -exec rm {} +", "find . -name '*' -exec rm {} +", "find . ! -name '*.pyc' -exec rm {} +", "find . -name '*.json' -exec rm {} +",
     "find .. -name '*' -exec rm {} +", "find .. -name .mcp.json -exec rm {} +", "find src -name .mcp.json -exec rm {} +",
   ])("asks for %s", (command) => { expect(asks(command)).toMatch(/^(?:critical-delete|protected-path)$/u); });
+
+  it("asks for a pattern that could hit a protected file only while such a file is there", () => {
+    const lines = ["find . -name '*.json' -delete", "find . -name '*.json' -exec rm {} +"];
+    for (const line of lines) expect(asks(line), line).toMatch(/^(?:critical-delete|protected-path)$/u);
+    rmSync(join(project, ".mcp.json"));
+    for (const line of lines) expect(asks(line), line).toBeUndefined();
+    // A name that is written asks as with the bare command; Git's folder is there, so a name in it counts.
+    for (const line of ["find . -name .mcp.json -exec rm {} +", "find . -name config -delete", "find .. -name config -exec rm {} +"]) expect(asks(line), line).toBeDefined();
+  });
 
   it("answers a start folder outside the project like the bare rm there", () => {
     expect(asks("find .. -name '*.pyc' -exec rm {} +")).toBe(asks("rm ../a.pyc"));

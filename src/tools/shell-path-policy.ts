@@ -5,7 +5,7 @@ import { randomUUID } from "node:crypto";
 import { readShellOptionValue as readOptionValue } from "../shared/shell-option-value.js";
 import { classifySedArgumentSlots } from "../shared/shell-sed-arguments.js";
 import { literalShellBodies, packageCallBodies, type LiteralBodyBudget } from "../shared/shell-literal-bodies.js";
-import { basename as hostBasename, dirname as hostDirname, isAbsolute, join, posix, sep, win32 } from "node:path";
+import { basename as hostBasename, dirname as hostDirname, isAbsolute, join, posix, relative, sep, win32 } from "node:path";
 import { gitRevisionOperandIndices, readOnlyGitArguments } from "../permissions/rules/git-readonly-argv.js";
 import { isReadOnlyGitLeaf } from "../permissions/reviewer/host-risk-inspector.js";
 import { hostScriptInvocationReadPaths, isHostScriptReadPath, isWindowsWorkbookScript, WINDOWS_WORKBOOK_LITERAL_REQUIRED } from "../main/host-script-runtime.js";
@@ -2621,22 +2621,27 @@ export function reachesDriveRoot(target: string, directory: string | null, guest
 // A name that no written pattern means: a test that lets it pass keeps nothing back.
 const ANY_NAME = "\u0001";
 const PROTECTED_NAMES: ReadonlySet<string> = new Set([...PROTECTED_ROOT_ENTRIES.filter((entry) => !entry.includes("/")), ".ave"]);
-/** The protected files that a project can hold, whether they are there or not. What else its protected folders hold is listed. */
-const PROTECTED_BELOW_PROJECT: readonly string[] = [...PROTECTED_NAMES,
-  ...[...GIT_CONTROL_ENTRIES, ...SANDBOX_BARE_REPOSITORY_ENTRIES, "index", "packed-refs", `objects/00/${"0".repeat(38)}`, "objects/pack/pack-0.pack", "objects/pack/pack-0.idx"].map((name) => `.git/${name}`)];
+/** Git's objects are too many to list; one of each kind stands for them. */
+const GIT_OBJECTS: readonly string[] = [`00/${"0".repeat(38)}`, "pack/pack-0.pack", "pack/pack-0.idx"].map((name) => `.git/objects/${name}`);
+/** What stands for a project whose files cannot be looked at. */
+const PROTECTED_UNSEEN: readonly string[] = [...PROTECTED_NAMES, ...GIT_OBJECTS, ...[...GIT_CONTROL_ENTRIES, ...SANDBOX_BARE_REPOSITORY_ENTRIES, "index"].map((name) => `.git/${name}`)];
 const MAX_LISTED_PROTECTED = 2_000;
 
-/** Everything in the protected folders of `project`, without Git's objects. Undefined when that is too much to list. */
-function listProtectedFolders(project: string): string[] | undefined {
+/** The protected files that are in a folder now, with everything in its protected folders. Undefined when that is too much to list. */
+function protectedFilesIn(project: string): string[] | undefined {
   const found: string[] = [];
-  const open = [...PROTECTED_NAMES];
+  const open: string[] = [];
+  try {
+    for (const { name } of localFs.entries(admitLocalRoute(project).verdict)) if (PROTECTED_NAMES.has(name.toLowerCase())) { found.push(name); open.push(name); }
+  } catch { return undefined; }
   for (let folder = open.pop(); folder !== undefined; folder = open.pop()) {
     let entries: readonly LocalEntry[];
     try { entries = localFs.entries(admitLocalRoute(join(project, folder)).verdict); } catch { continue; }
     for (const entry of entries) {
       const path = `${folder}/${entry.name}`;
       found.push(path);
-      if (entry.isDirectory() && path !== ".git/objects") open.push(path);
+      if (path === ".git/objects") found.push(...GIT_OBJECTS);
+      else if (entry.isDirectory()) open.push(path);
     }
     if (found.length > MAX_LISTED_PROTECTED) return undefined;
   }
@@ -2863,9 +2868,12 @@ function findShellPathPolicyViolationInDecision(
         const protectedFiles = named.map(below);
         if (project === at || project.startsWith(at.endsWith("/") || at.endsWith(sep) ? at : at + (facts.guestPosixPaths ? "/" : sep))) {
           if (reaches(`${base}/${ANY_NAME}`)) return [root];
-          const listed = facts.guestPosixPaths ? [] : listProtectedFolders(at);
-          if (listed === undefined) return undefined;
-          protectedFiles.push(...[...PROTECTED_BELOW_PROJECT, ...listed].map((path) => `${base}/${path}`));
+          for (const place of new Set([at, project])) {
+            const files = facts.guestPosixPaths ? PROTECTED_UNSEEN : protectedFilesIn(place);
+            if (files === undefined) return undefined;
+            const inside = (facts.guestPosixPaths ? posix.relative(at, place) : relative(at, place).replaceAll(sep, "/"));
+            protectedFiles.push(...files.map((path) => [base, inside, path].filter((part, index) => index === 0 || part !== "").join("/")));
+          }
         }
         return protectedFiles.filter(reaches).slice(0, 3);
       },
