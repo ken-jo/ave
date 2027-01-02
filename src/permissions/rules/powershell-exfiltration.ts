@@ -1857,6 +1857,8 @@ function applyStartupPolicy(signals: ShellFloorSignals, executionPlan?: HostShel
 
 const HOME_WRITE = "The shell write target is in the home folder.";
 const HOME_PREFIX = /^(?:~|\$HOME|\$env:USERPROFILE)(?=[\\/]|$)/i;
+/** The places of the computer that an isolated command finds in its environment as they are here. */
+const COMPUTER_PLACE = /\$(?:\{env:(ProgramData|SystemDrive|SystemRoot|windir|ComSpec|USERNAME)\}|env:(ProgramData|SystemDrive|SystemRoot|windir|ComSpec|USERNAME)(?=[\\/]|$))/giu;
 
 interface PermissionStage { stage: StaticStage; conditional: boolean; uncertainLocation?: true }
 
@@ -2041,6 +2043,10 @@ function inspectPowerShellPermissionPathsInDecision(input: PowerShellCommandInpu
   const add = (binding: FilesystemArgumentBinding, effect: "read" | "write", deleting = false, literalPath = false, directory = currentDirectory) => {
     // The FileSystem provider qualifier names the same file, so the remainder gets the ordinary floor checks.
     let value = binding.value.replace(/^(?:(?:Microsoft\.PowerShell\.Core\\)?FileSystem::)+/i, "");
+    if (isolated && binding.dynamic) value = value.replace(COMPUTER_PLACE, (written, braced?: string, bare?: string) => {
+      const name = (braced ?? bare ?? "").toLowerCase();
+      return assigned.some((changed) => changed.toLowerCase() === name) ? written : process.env[name] ?? written;
+    });
     if (effect === "write" && (!isolated || deleting) && (binding.dynamic || !literalPath && /[*?[\]]/.test(value))) {
       unknownProtectedWrite ??= "The shell write target may resolve to a protected path.";
     }

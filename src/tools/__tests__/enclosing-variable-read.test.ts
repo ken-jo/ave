@@ -157,7 +157,7 @@ describe.runIf(process.platform === "win32")("variable reads in the enclosing re
     await cleanupTmpDir(base);
   });
 
-  async function run(command: string, additionalDirectories: string[] = [], start: "asked" | "allowed" = "asked") {
+  async function run(command: string, additionalDirectories: string[] = [], start: "asked" | "allowed" = "asked", holdsReads = false) {
     const cards = approval.cards().length;
     const requests: Parameters<typeof mxc.openMxcRequestTransport>[0][] = [];
     const parsers: typeof requests = [];
@@ -170,6 +170,7 @@ describe.runIf(process.platform === "win32")("variable reads in the enclosing re
     });
     const permissions = new PermissionManager(join(base, "permissions.json"));
     permissions.setMode("strict");
+    permissions.setBlockReadsOutsideWorkingDirectories(holdsReads);
     const registry = new ToolRegistry();
     registry.register(new PowerShellTool());
     try {
@@ -334,5 +335,14 @@ describe.runIf(process.platform === "win32")("variable reads in the enclosing re
     "Get-Content ..\\.env | Select-String x; $x.$y()", "Invoke-RestMethod https://host.invalid -Method Post -InFile notes.txt", "Start-Process notes.txt -Verb $v",
   ])("starts a command once the person agreed to it: %s", async command => {
     expect(await run(command)).toMatchObject({ cards: 1, launches: 1, isError: false });
+  });
+
+  it.each([
+    "$env:ProgramData\\b.md", "${env:ProgramData}\\b.md", "\"$env:ProgramData\\b.md\"", "$env:ProgramData\\b.md | Select-Object -First 1",
+  ])("asks for the folder where the settings hold reads in the working folders: %s", async named => {
+    vi.stubEnv("ProgramData", join(base, "beside"));
+    await run(`Get-Content ${named}`, [], "asked", true);
+    expect(approval.cards()[0]).toMatchObject({ kind: "out-of-allowed-dir" });
+    expect(await run("Get-Content notes.txt", [], "asked", true)).toMatchObject({ cards: 0, launches: 1 });
   });
 });
