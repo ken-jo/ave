@@ -1160,6 +1160,13 @@ export const ko: Record<MessageCatalogKey, string> = {
   "be_hooks.listDamaged": "{name} 훅이 이 호출을 검사하지만, 수락한 훅 목록이 손상되어 호출을 거부했습니다. 설정 > 권한에서 이 훅을 확인하거나 끄세요.",
   "be_hooks.hookUnreadable": "{name} 훅이 이 호출을 검사할 수 있지만, 지금 훅 파일을 읽을 수 없어 호출을 거부했습니다. 다음 호출 때 다시 읽습니다. 그래도 안 되면 설정 > 권한에서 이 훅을 끄세요.",
   "be_hooks.folderUnreadable": "훅 폴더를 지금 읽을 수 없고 그 안의 훅이 이 호출을 검사할 수 있어 호출을 거부했습니다. 다음 호출 때 다시 읽습니다. 그래도 안 되면 설정 > 권한에서 폴더를 따로 옮겨 두세요.",
+  "be_hooks.hookChanged": "훅 {name}이(가) 이 호출을 검사하는데, 확인하신 뒤 파일이 바뀌어 호출을 거절했습니다. 설정 > 권한에서 확인하거나 끄세요.",
+  "be_hooks.administratorUnreadable": "관리자의 훅이 이 호출을 검사할 수 있는데, {path} 파일을 쓸 수 없어({reason}) 호출을 거절했습니다. 관리자에게 파일 복구를 요청한 뒤 Ave를 다시 시작하세요.",
+  "be_hooks.administratorNoRead": "읽을 수 없음",
+  "be_hooks.administratorNoParse": "내용이 올바르지 않음",
+  "be_hooks.administratorDefinition": "훅 {id}을(를) 쓸 수 없음",
+  "be_hooks.administratorLeftOutTitle": "관리자 훅 일부를 쓰지 않습니다",
+  "be_hooks.administratorUnreadableTitle": "관리자 훅을 읽을 수 없어 도구 호출을 거절합니다",
   "be_hooks.unconfirmedTitle": "확인 안 된 훅: 도구 호출을 거부하고 있습니다",
   "be_hooks.unconfirmedBody": "설정 > 권한에서 훅을 확인하거나 끄세요.",
   "be_hooks.switchedOffTitle": "훅 꺼짐: {name}",
@@ -6360,6 +6367,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "schedulePanel.itemRemoved": "스케줄이 삭제되어 상세 창을 닫았습니다.",
 
   // sessionGoalPanel
+  "sessionGoalPanel.readFailed": "목표를 읽지 못했습니다",
   "sessionGoalPanel.panelTitle": "세션 목표: {goal} ({state})",
   "sessionGoalPanel.stateRunning": "진행 중",
   "sessionGoalPanel.statePaused": "일시 중지",
@@ -6380,6 +6388,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "sessionTasksPanel.statusPending": "대기",
   "sessionTasksPanel.statusInProgress": "진행",
   "sessionTasksPanel.statusCompleted": "완료",
+  "sessionTasksPanel.readFailed": "할 일을 읽지 못했습니다",
   "sessionTasksPanel.panelTitle": "Tasks",
   "sessionTasksPanel.dismissTitle": "완료된 Tasks 닫기",
 

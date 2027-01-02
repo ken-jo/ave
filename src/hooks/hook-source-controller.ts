@@ -1,19 +1,17 @@
-import { existsSync, readFileSync, readdirSync, realpathSync, statSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { isEntryMissing, readEntryState } from "../lib/entry-state.js";
 import { bindAveHomeAuthority, bindAveHomeFilesSync, replaceAveHomeAuthorityFileIfAsync, withAveHomeAuthorityLock } from "../shared/ave-home-authority.js";
 import { basename, dirname, join, resolve } from "node:path";
 import { createHash } from "node:crypto";
-import { parseConfigurationObject } from "../shared/configuration-document.js";
 import { t } from "../i18n/index.js";
 import { asidePath, defaultLockfilePath, disableHook, isOlderThan, readHookList, readHookListForChange, readLockfile, reportProjectHooksOff, reportUnconfirmedHooks, setHookListAside, UNREAD_HOOK_SHA256, type DiscoveredHook } from "./hook-discovery.js";
 import { HOOKS_CONFIG_FILENAME, lookAtActiveHooks } from "./hook-config-trust.js";
-import type { HookConfigEntry } from "./hook-config.js";
+import { refusingEntries, type HookConfigEntry } from "./hook-config.js";
 import { acceptHookTrust, disableHookTrust, hookDefinitionSummary, listHookTrustState, type HookTrustCommandOptions, type HookTrustCommandResult, type HookTrustRow } from "./hook-trust-commands.js";
 import { buildHookRegistry } from "./hook-registry.js";
 import { BLOCKING_HOOK_EVENTS, type HookEvent } from "./script-hook-types.js";
 import type { ScriptHookManager } from "./script-hook-manager.js";
 import type { HookRuntimePolicy, HookSourceKind } from "./hook-source-policy.js";
-import { disabledHookOriginalName } from "./hook-disable-state.js";
 import type { HookTrustReviewRequest } from "../shared/hook-trust-review.js";
 import { createLogger } from "../lib/logger.js";
 import { createHookTrustValidator } from "./hook-trust-validator.js";
@@ -56,15 +54,12 @@ function isProjectTrusted(source: HookSourceLocation, controller: SourceControll
   return source.projectRoot !== undefined && (readLockfile(controller.lockfilePath)?.trustedProjects ?? []).includes(source.projectRoot);
 }
 
-function userHooksDisabled(source: HookSourceLocation | undefined): boolean {
-  if (!source) return false;
-  const active = join(source.hooksDir, HOOKS_CONFIG_FILENAME);
-  try {
-    const candidates = !isEntryMissing(active) ? [active] : readdirSync(source.disabledDir)
-      .filter((name) => disabledHookOriginalName(name) === HOOKS_CONFIG_FILENAME)
-      .map((name) => join(source.disabledDir, name)).sort((left, right) => statSync(right).mtimeMs - statSync(left).mtimeMs);
-    return candidates.length > 0 && parseConfigurationObject(readFileSync(candidates[0], "utf8")).disableAllHooks === true;
-  } catch { return false; }
+/** The person's switch for all hooks, from the last hooks.json they confirmed: what stands in the file now may be somebody else's. */
+function userHooksDisabled(controller: SourceController): boolean {
+  const source = controller.sources.get("user");
+  if (!source || isEntryMissing(join(source.hooksDir, HOOKS_CONFIG_FILENAME))) return false;
+  const confirmed = readHookList(controller.lockfilePath).lockfile?.hooks.find((entry) => entry.sourceId === undefined && entry.fileName === HOOKS_CONFIG_FILENAME);
+  return confirmed?.disablesAll === true;
 }
 
 function trustedSource(source: HookSourceLocation, controller: SourceController): { shHooks: DiscoveredHook[]; configEntries: HookConfigEntry[]; signature: string } {
@@ -80,23 +75,26 @@ function trustedSource(source: HookSourceLocation, controller: SourceController)
     if (mayHaveRun) reportProjectHooksOff(source.projectRoot ?? source.hooksDir, mayHaveRun.fileName);
     return untrusted;
   }
-  const unconfirmed = diff.filter((entry) => entry.state === "unconfirmed").map(({ hook, unusable }) => ({ hook, unusable,
-    text: t(unusable ? "be_hooks.hookUnreadable" : lost === "unreadable" ? "be_hooks.listUnreadable" : "be_hooks.listDamaged", { name: hook.fileName }) }));
+  const unconfirmed = diff.filter((entry) => entry.state === "unconfirmed").map(({ hook, unusable, judged }) => ({ hook, unusable, judged,
+    text: t(judged ? "be_hooks.hookChanged" : unusable ? "be_hooks.hookUnreadable" : lost === "unreadable" ? "be_hooks.listUnreadable" : "be_hooks.listDamaged", { name: hook.fileName }) }));
   // The events and matchers of something that cannot be read are not known, so it may judge every call and every prompt.
-  const everyCall = (name: string, text: string): HookConfigEntry[] => BLOCKING_HOOK_EVENTS.map((event) =>
-    ({ id: `${name}#${event}`, event, command: [name], timeoutMs: 0, source: "config", hookSource: source.kind, unconfirmed: text }));
-  const scriptGuards: DiscoveredHook[] = unconfirmed.filter(({ hook }) => hook.fileName !== HOOKS_CONFIG_FILENAME)
+  const everyCall = (name: string, text: string): HookConfigEntry[] => refusingEntries(name, text, source.kind, BLOCKING_HOOK_EVENTS.map((event) => ({ event })));
+  const scriptGuards: DiscoveredHook[] = unconfirmed.filter(({ hook, judged }) => !judged && hook.fileName !== HOOKS_CONFIG_FILENAME)
     .map(({ hook, text }) => ({ ...hook, hookSource: source.kind, sourceId: source.id, unconfirmed: text }));
   const configGuards: HookConfigEntry[] = [
-    ...unconfirmed.filter(({ hook }) => hook.fileName === HOOKS_CONFIG_FILENAME).flatMap(({ hook, unusable, text }) => unusable ? everyCall(hook.fileName, text)
+    ...unconfirmed.flatMap(({ hook, text, judged }) => refusingEntries(hook.fileName, text, source.kind, judged ?? [])),
+    ...unconfirmed.filter(({ hook, judged }) => !judged && hook.fileName === HOOKS_CONFIG_FILENAME).flatMap(({ hook, unusable, text }) => unusable ? everyCall(hook.fileName, text)
       : found.config.entries.map((entry) => ({ ...entry, hookSource: source.kind, unconfirmed: text }))),
     ...(folderHeld && unconfirmed.length === 0 ? everyCall(basename(source.hooksDir), t("be_hooks.folderUnreadable")) : []),
   ];
   const first = scriptGuards[0]?.fileName ?? configGuards[0]?.command[0];
   const blocking = [...scriptGuards.map((hook): HookEvent => hook.hookType), ...configGuards.map((entry) => entry.event)]
     .some((event) => (BLOCKING_HOOK_EVENTS as readonly HookEvent[]).includes(event));
-  reportUnconfirmedHooks(controller.lockfilePath, source.id, first === undefined || controller.policy.allowManagedHooksOnly
-    || userHooksDisabled(controller.sources.get("user")) ? undefined : { fileName: first, blocking });
+  // All hooks stay off, and the person hears that their new hooks.json does not count yet.
+  const switchWaits = source.id === "user" && userHooksDisabled(controller) ? unconfirmed.find(({ hook, judged }) => judged && hook.fileName === HOOKS_CONFIG_FILENAME) : undefined;
+  reportUnconfirmedHooks(controller.lockfilePath, source.id, controller.policy.allowManagedHooksOnly ? undefined
+    : switchWaits ? { fileName: HOOKS_CONFIG_FILENAME, blocking: false }
+    : first === undefined || userHooksDisabled(controller) ? undefined : { fileName: first, blocking });
   const guardSignature = [unconfirmed.map(({ hook, text }) => [hook.fileName, hook.sha256, text]), folderHeld];
   if (!projectTrusted) return { shHooks: scriptGuards, configEntries: configGuards, signature: JSON.stringify(["untrusted", guardSignature]) };
   for (const entry of diff) {
@@ -112,9 +110,9 @@ function trustedSource(source: HookSourceLocation, controller: SourceController)
   });
   return { shHooks: [...trusted.filter((hook) => hook.fileName !== HOOKS_CONFIG_FILENAME)
     .map((hook) => ({ ...hook, hookSource: source.kind, sourceId: source.id, validateTrust: validator(hook.fileName, hook.sha256) })), ...scriptGuards],
-    configEntries: found.config.errors.length === 0 && trusted.some((hook) => hook.fileName === HOOKS_CONFIG_FILENAME)
+    configEntries: [...(found.config.errors.length === 0 && trusted.some((hook) => hook.fileName === HOOKS_CONFIG_FILENAME)
       ? found.config.entries.map((entry) => ({ ...entry, hookSource: source.kind,
-        validateTrust: validator(HOOKS_CONFIG_FILENAME, found.config.trustHash ?? "") })) : configGuards,
+        validateTrust: validator(HOOKS_CONFIG_FILENAME, found.config.trustHash ?? "") })) : []), ...configGuards],
     signature: JSON.stringify([trusted.map((hook) => [hook.fileName, hook.sha256]), guardSignature]),
   };
 }
@@ -137,7 +135,7 @@ export function registerHookSourceController(manager: ScriptHookManager, policy:
   controllers.set(manager, controller);
   const { signatures } = controller;
   const refresh = () => {
-    const disabled = userHooksDisabled(controller.sources.get("user"));
+    const disabled = userHooksDisabled(controller);
     for (const source of controller.sources.values()) {
       if (source.kind === "project") continue;
       const loaded = trustedSource(source, controller);

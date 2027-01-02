@@ -96,7 +96,7 @@ describe("boot wireHookSystem — hooks.json rides the TOFU quarantine gate (#81
     expect(secondBoot.manager.size()).toBe(1);
   });
 
-  it("a CHANGED hooks.json after trust is re-quarantined — commands stop running", async () => {
+  it("a CHANGED hooks.json after trust runs nothing and refuses the calls it judged", async () => {
     writeJsonConfig(configPath, CONFIG);
     const boot1 = await wireHookSystem(layout);
     await acceptHookTrust(HOOKS_CONFIG_FILENAME, { ...layout, manager: boot1.manager });
@@ -105,8 +105,8 @@ describe("boot wireHookSystem — hooks.json rides the TOFU quarantine gate (#81
 
     writeJsonConfig(configPath, { ...CONFIG, version: 999 });
     const boot3 = await wireHookSystem(layout);
-    expect(boot3.manager.size()).toBe(0);
+    expect(boot3.manager.hooksOfType("pre")).toMatchObject([{ unconfirmed: expect.stringContaining(HOOKS_CONFIG_FILENAME) }]);
     expect(boot3.trust.trustedConfigEntries).toEqual([]);
-    expect(existsSync(join(disabledDir, HOOKS_CONFIG_FILENAME))).toBe(true);
+    expect(existsSync(configPath)).toBe(true);
   });
 });

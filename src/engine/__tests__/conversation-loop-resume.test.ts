@@ -777,7 +777,7 @@ describe("ConversationLoop command routing", () => {
       chmodSync(hookPath, 0o700);
       const boot = await wireHookSystem({ hooksDir, disabledDir, lockfilePath, policy,
       });
-      expect(boot.manager.size()).toBe(0);
+      expect(boot.manager.size()).toBe(policy.managedHooks.length);
       expect(existsSync(join(disabledDir, "pre-demo.sh"))).toBe(true);
       const loop = new ConversationLoop(resumeDeps({
         scriptHookManager: boot.manager,
@@ -797,7 +797,7 @@ describe("ConversationLoop command routing", () => {
       expect(listHookTrustState({ hooksDir, disabledDir, lockfilePath }).active).toContainEqual(expect.objectContaining({
         fileName: "pre-demo.sh", state: "trusted",
       }));
-      expect(boot.manager.size()).toBe(activeHooks);
+      expect(boot.manager.size()).toBe(activeHooks + policy.managedHooks.length);
       expect(existsSync(join(hooksDir, "pre-demo.sh"))).toBe(true);
     } finally {
       await cleanupTmpDir(tmpDir);
