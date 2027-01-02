@@ -94,7 +94,7 @@ import { ShellCwdProbeFilter, type ShellCwdProbe } from "./shell-cwd-probe.js";
 import { createShellExecutableGuard, markShellExecutableRefusal, SHELL_EXECUTABLE_REFUSAL_MESSAGE } from "./shell-executable-guard.js";
 import { clearShellSessionCwd, recordShellSessionCwd } from "./shell-session-cwd.js";
 import { queryWindowsOemCodePage } from "../main/windows-paths/path-kind-launcher.js";
-import { cmdTextCommands, cmdTextStart, isWindowsProgramSwitch } from "../shared/windows-native-command-operands.js";
+import { cmdRunText, cmdTextCommands, isWindowsProgramSwitch } from "../shared/windows-native-command-operands.js";
 import { isWindowsNativeHost } from "../shared/windows-native-host.js";
 import { resolveOemLabel } from "./windows-output-decoder.js";
 import { WindowsOutputTranscript } from "./windows-output-transcript.js";
@@ -5488,17 +5488,16 @@ function checkPowerShellAstPaths(
       }
     }
     const codePlaces = codeArgumentPlaces(nativeWords.map(word => word ?? ""));
-    const cmdText = process.platform === "win32" ? cmdTextStart(nativeWords) : undefined;
+    const cmdRun = process.platform === "win32" && /^cmd(?:\.(?:exe|com))?$/iu.test(nativeWords[0] ?? "") ? cmdRunText(nativeWords.slice(1)) : undefined;
     // `cmd /c` takes everything behind it as text. Its paths are judged word by word, and the text of a runtime value is unknown.
-    const cmdWords = cmdText === undefined ? [] : nativeWords.slice(cmdText);
-    if (cmdText !== undefined) {
-      const violation = inspectCmdText(cmdWords, command.text); if (violation) return violation;
+    if (cmdRun?.plain) {
+      const violation = inspectCmdText(cmdRun.words, command.text); if (violation) return violation;
     }
     let positional = 0;
     for (let index = 1; index < command.arguments.length; index += 1) {
       if (nativeRoles?.nonPathIndices.includes(index)) continue;
       if (process.platform === "win32" && isWindowsProgramSwitch(nativeWords, index)) continue;
-      if (cmdText !== undefined && index >= cmdText) continue;
+      if (cmdRun?.plain && index > cmdRun.at) continue;
       if (itemName?.indices.includes(index)) continue;
       if (process.platform === "win32" && (isGitSshRepository(nativeWords, index) || isNonPathColonOperand(nativeWords, index))) continue;
       const argument = command.arguments[index]!;

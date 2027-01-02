@@ -40,7 +40,7 @@ import { createKeyMaterialPathMatcher, createPermissionPathEvidence, keepProject
 import { aveHome } from "../../shared/ave-home.js";
 import { isPowerShellFilesystemSyntax, localDriveAlias, modelShellPath, powerShellProviderPathReadings } from "../../shared/shell-native-path.js";
 import { resolveShellFilesystemPath } from "../../shared/shell-filesystem-path.js";
-import { cmdRunWords, cmdTextPrograms } from "../../shared/windows-native-command-operands.js";
+import { cmdRunText, cmdTextPrograms } from "../../shared/windows-native-command-operands.js";
 import { archiveProgram, CURRENT_BRANCH, type FolderListings, inspectImplicitGitWriteTargets, inspectPosixShellPermissionPaths, reachesDriveRoot, inspectUnknownNativeWriteArguments, inspectUnknownNativeWriteLocation, isProvenGitRead, protectedFilesFound, wildcardFilePattern } from "../../tools/shell-path-policy.js";
 import { shellQuote } from "../../lib/shell-resolver.js";
 import { homedir } from "node:os";
@@ -1647,7 +1647,7 @@ function startedFromWords(name: string, argv: readonly string[], depth: number, 
     return given === undefined || given.length === 0 ? [] : text(given.join(" "));
   }
   if (name === "cmd") {
-    const { commands, exact } = cmdTextPrograms(cmdRunWords(args) ?? [], source);
+    const { commands, exact } = cmdTextPrograms(cmdRunText(args)?.words ?? [], source);
     return [...commands.flatMap(command), ...exact ? [] : [[null]]];
   }
   if (name === "start-process") {

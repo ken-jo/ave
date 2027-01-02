@@ -4,7 +4,7 @@ import { wrapperCommand } from "../permissions/rules/shell-prefix-policy.js";
 import { isEncodedPowerShellParameter } from "../permissions/rules/powershell-encoded-command.js";
 import { stripCommandPath } from "./shell-effective-command.js";
 import { parseShellSyntax } from "./shell-parser.js";
-import { bareCmdText } from "./windows-native-command-operands.js";
+import { bareCmdText, cmdRunText } from "./windows-native-command-operands.js";
 import { sep } from "node:path";
 
 interface LiteralShellBody {
@@ -39,11 +39,8 @@ export function packageCallBodies(argv: readonly LiteralShellArgument[]): Litera
       const text = option[1] ?? argv[at];
       if (typeof text !== "string") return [];
       if (sep !== "\\") return [{ text, dialect: "posix", index: at, packageCall: true }];
-      // Both readings follow cmd's `cd /d` as a plain `cd`.
-      const entered = bareCmdText(text).replace(/(^|[&|]\s*)(?:cd|chdir)\s*\/d\s+(?=[^\s&|])/giu, "$1cd ");
-      const command: LiteralShellBody = { text: entered, dialect: "powershell", index: at, packageCall: true };
-      // cmd's `set NAME=value` is no Bash `set`; it does nothing to a path.
-      const slashed = entered.replace(/\\(?!")/gu, "/").replace(/(^|[&|]\s*)set\s+\w+=[^&|<>"'$`]*/giu, "$1: ");
+      const command: LiteralShellBody = { text: bareCmdText(text), dialect: "powershell", index: at, packageCall: true };
+      const slashed = bareCmdText(text, true).replace(/\\(?!")/gu, "/");
       try { parseShellSyntax(slashed); } catch { return [command]; }
       return [{ text: slashed, dialect: "posix", index: at, packageCall: true }, command];
     }
@@ -160,19 +157,23 @@ export function literalShellBodies(
   if (calls.length > 0) return calls;
   const shell = ["sh", "dash", "bash", "zsh", "ksh"].includes(name);
   const powerShell = ["pwsh", "powershell"].includes(name);
-  const commandShell = name === "cmd";
-  if (!shell && !powerShell && !commandShell) return [];
+  if (name === "cmd") {
+    const run = cmdRunText(argv.slice(1));
+    const words = strings(run?.words ?? []);
+    return run && words?.length ? [{ text: bareCmdText(words.join(" ")), dialect: "powershell", index: run.at + 1 }] : [];
+  }
+  if (!shell && !powerShell) return [];
   for (let index = 1; index < argv.length; index++) {
     const value = argv[index];
     if (typeof value !== "string") continue;
     if (powerShell && isEncodedPowerShellParameter(value)) return [];
     const shellOption = shell ? /^-[A-Za-z]*?c([\s\S]*)$/u.exec(value) : null;
-    const command = shell ? shellOption !== null : commandShell ? /^\/(?:c|k)$/iu.test(value) : /^-(?:c|command)$/iu.test(value);
+    const command = shell ? shellOption !== null : /^-(?:c|command)$/iu.test(value);
     if (!command) continue;
     if (shellOption?.[1]) return [{ text: shellOption[1], dialect: name === "bash" ? "bash" : "posix", index }];
     const start = index + 1;
-    const values = strings(powerShell || commandShell ? argv.slice(start) : argv.slice(start, start + 1));
-    return values?.length ? [{ text: commandShell ? bareCmdText(values.join(" ")) : values.join(" "), dialect: powerShell || commandShell ? "powershell" : name === "bash" ? "bash" : "posix", index: start }] : [];
+    const values = strings(powerShell ? argv.slice(start) : argv.slice(start, start + 1));
+    return values?.length ? [{ text: values.join(" "), dialect: powerShell ? "powershell" : name === "bash" ? "bash" : "posix", index: start }] : [];
   }
   const stdinSelected = argv.length === 1 || argv[1] === "-"
     || argv.slice(1).some(value => typeof value === "string" && /^-[A-Za-z]*s[A-Za-z]*$/u.test(value))

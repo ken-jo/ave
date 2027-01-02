@@ -220,10 +220,11 @@ describe("a saved deny rule and the program that cmd starts", () => {
     ";@git push", "echo a&;git push", "echo a & \"git\" push", "call git push", "call;git push", "cmd /c ;git push", "cmd /c \"git\" push", "cmd /c \"git push\"", "cmd /s/c git push", "cmd/c git push", "C:/W/cmd.exe /c node & git push", "\"C:/a b/cmd.exe\" /d/c ;git push",
     ">x git push", "2>nul git push", "<nul git push", "git >x push", ">\"a b\" \"git\" push", "git push %x%", "git\tpush --force", "C:\\tools/git push", "\"git push\"",
     // Behind a word of cmd's own.
-    ...["if exist a", "if 1==1", "if /i not a EQU b", "if not \"%x%\"==\"\"", "if exist a (echo a) else", "for %i in (1) do", "start", "start \"my title\" /b", "start /d \"C:\\a b\""]
+    ...["if exist a", "if 1==1", "if /i not a EQU b", "if not \"%x%\"==\"\"", "if exist a (echo a) else", "for %i in (1) do", "start", "start \"my title\" /b", "start /wait \"\"", "start /min /b /low \"my title\" /wait", "start /d \"C:\\a b\" \"\""]
       .flatMap((front) => ["git push", "@git push", ";git push", ",git push", "@\"git\" push", "git,push", "git;push", "(git push)", "cmd /c git push", "\"C:\\a b\\git.exe\" push"].map((text) => `${front} ${text}`)),
     // A second cmd reads the text once more, without the first `^`.
     "cmd /c echo a^&git push", "start /b cmd /c echo a^&git push", "cmd /c \"echo a\" ^& git push", "echo a^&git push | more", "echo b | echo a^&git push", "(echo a^&git push) | more", "cmd /c cmd /c echo a^^^&git push",
+    "start /d \"C:\\a b\" git push", "start /d \"C:\\a b\" ;git push",
     "if exist a,git push", "if exist a;git push",
   ])("denies cmd /c '%s'", (text) => expect(deny(text)).toEqual(denied));
 

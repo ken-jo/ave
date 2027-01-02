@@ -6,6 +6,7 @@ import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from "v
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { configureHostResources } from "../../main/host-resources.js";
 import { inspectPowerShellPermissionPaths, parsePowerShellCommand, powerShellStartedCommands } from "../../permissions/rules/powershell-exfiltration.js";
+import { cmdTextPrograms } from "../../shared/windows-native-command-operands.js";
 import * as powerShellStartup from "../../shared/powershell-startup-policy.js";
 import { findPowerShellAstPathViolation, findPowerShellCommandPathViolation, type PowerShellAstSummary } from "../shell-tools.js";
 
@@ -76,6 +77,32 @@ describe.runIf(process.platform === "win32")("switches of Windows programs in Po
       expect(shown(glued)).toEqual(shown(spaced));
       const started = (text: string) => powerShellStartedCommands(parsePowerShellCommand(`cmd /c "${text}"`));
       expect(started(glued)?.slice(1)).toEqual(started(spaced)?.slice(1));
+    });
+
+    // Every way to start the text leads to the same card, the same started programs and the same check.
+    it.each([["/r"], ["/d/c"], ["/s/c"], ["/d /s /r"], ["/C"]])("reads the text behind cmd %s", (switches) => {
+      for (const text of ["type ..\\x", "type src\\a.txt", "cd /d src && type a.txt", "set A=1&& type ..\\x"]) {
+        const shown = (line: string) => inspectPowerShellPermissionPaths(line, root).paths.map(({ lexical, effect }) => [lexical, effect]);
+        expect(shown(`cmd ${switches} "${text}"`)).toEqual(shown(`cmd /c "${text}"`));
+        const started = (line: string) => powerShellStartedCommands(parsePowerShellCommand(line))?.slice(1);
+        expect(started(`cmd ${switches} "${text}"`)).toEqual(started(`cmd /c "${text}"`));
+        expect(check(["cmd", ...switches.split(" "), text])).toEqual(check(["cmd", "/c", text]));
+      }
+    });
+
+    it.each([["/d/c"], ["/r"], ["/s/r"]])("judges the command behind cmd %s", (switches) => {
+      expect(check(["cmd", switches, "dir"])).toBeNull();
+      expect(check(["cmd", switches, "type ..\\x"])).not.toBeNull();
+      expect(check(["cmd", switches, "type", "..\\x"])).not.toBeNull();
+      expect(check(["cmd", `${switches} type ..\\x`])).not.toBeNull();
+    });
+
+    it.each([["/k"], ["/v:on /c"], ["//c"], ["/temp /c"], ["word /c"]])("keeps cmd %s", (switches) => expect(check(["cmd", ...switches.split(" "), "npm test"])).not.toBeNull());
+
+    it("reads many delimiters in a row in step with their number", () => {
+      const from = performance.now();
+      cmdTextPrograms([`x${" ,".repeat(50_000)}`]);
+      expect(performance.now() - from).toBeLessThan(1_000);
     });
 
     it.each([["tasklist/v"], ["findstr/i word a.txt"], ["dir/b src"], ["cmd/c npm test"]])("runs %s", (text) => expect(check(["cmd", "/c", text])).toBeNull());
