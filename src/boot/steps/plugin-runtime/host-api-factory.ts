@@ -950,7 +950,7 @@ export function createHostApiFactory(
         } as const;
         if (startedPastDeadline && recheck() === "plugin-unconfined") {
           refuseWorkerOfUnconfinedPlugin({ ...pending, identity: extensionStartIdentity(workerSpec), cause: "readiness-deadline" });
-          throw new WorkerNotLaunchableError(t("extensionStart.notStartedPluginUnconfined", { name: pending.label }));
+          throw new WorkerNotLaunchableError("the plugin was started without a container before the container was ready; restart Ave to run both isolated");
         }
         const worker = await runExtensionStart(
           pending,

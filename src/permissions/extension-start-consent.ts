@@ -115,7 +115,7 @@ type PendingExtensionStartKind = "plugin-child" | "mcp-stdio" | "worker" | "plug
 /** What the gate says about a waiting start now: a backend confines it, it still needs a person, or it is refused outright. */
 export type ExtensionStartRecheck = "confined" | "refused" | ExtensionStartUnconfinedCause;
 /** A worker needs the container of its plugin, and this plugin was started without one before the container was ready. */
-export type WorkerStartRecheck = ExtensionStartRecheck | "plugin-unconfined";
+type WorkerStartRecheck = ExtensionStartRecheck | "plugin-unconfined";
 
 export interface PendingExtensionStart {
   /** Which extension starts; one waiting start per key. */
