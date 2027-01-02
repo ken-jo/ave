@@ -55,6 +55,7 @@ import {
 import { refreshApplicationMenu } from "./main/app-menu.js";
 import { ensureTray, openNewMainWindow, refreshTrayMenu, showOrCreateMainWindow, showOrCreatePrimaryMainWindow } from "./main/app-tray.js";
 import { configureNativeWindowCoordinator } from "./main/native-window-coordinator.js";
+import { completeProgramSearchPath } from "./main/program-search-path.js";
 import { readStartupLaunchState } from "./main/startup-launch.js";
 import { HIDDEN_LAUNCH_ARG } from "./shared/startup-launch-args.js";
 import { reconcileOsIntegrationOnBoot } from "./main/reconcile-os-integration.js";
@@ -751,6 +752,9 @@ if (!gotSingleInstanceLock) {
     // window back; only an explicit "New Window" action opens another.
     showOrCreatePrimaryMainWindow("second-instance");
   });
+
+  // Not for a headless request: its caller chose the environment.
+  if (execRequest === null) completeProgramSearchPath();
 
   // whenReady is scoped to the primary-instance branch — second-instance
   // processes must NOT run main(). See the comment on `app.quit()` above.

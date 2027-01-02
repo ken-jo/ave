@@ -55,6 +55,7 @@ const LAUNCH_FILES = [
   "main/memory-map/inference-child-win32.ts",
   "main/ngrok-tunnel.ts", // The person's own ngrok: absolute program from the resolver, started only by their click.
   "main/process-group-reaper.ts",
+  "main/program-search-path.ts", // The account's login shell by absolute path, macOS and Linux only, with a fixed question.
   "main/python-runtime.ts",
   "main/tailnet-cli.ts",
   "main/terminal/pwsh-command.ts", // Host image with the resolved node-pty console-list helper and a PID.

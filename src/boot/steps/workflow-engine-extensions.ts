@@ -16,6 +16,7 @@ import { bindStageWorkspace, unbindStageWorkspace } from "../../permissions/stag
 import type { PermissionManager } from "../../permissions/permission-manager.js";
 import { createRunScopeHooks } from "../../permissions/run-scope.js";
 import { getHostShellExecutionPlan, waitForShellRouteSettled, onSandboxStatusChanged } from "../../permissions/sandbox-capability.js";
+import { programSearchPathPending } from "../../main/program-search-path.js";
 import { getUnattendedPathReadRoots, protectedReadDenyMatcher } from "../../permissions/os-sandbox.js";
 import { proveUnattendedIsolation } from "../../permissions/unattended-isolation.js";
 import { policyHomeAnchors } from "../../shared/policy-home.js";
@@ -150,6 +151,7 @@ export function workflowEngineExtensions(store: WorkBoardStore, templates: Pick<
           const changesFiles = attachment && scope?.kind === "project" ? () => scheduleChangesFiles(attachment.scheduleId, scope.projectRoot) : undefined;
           // A pending container start check holds the proof (tree U3); past the bound its blocked plan proves nothing.
           await waitForShellRouteSettled(signal);
+          await programSearchPathPending();
           let toolchainRoots: readonly string[] | undefined;
           const prove = () => {
             const plan = getHostShellExecutionPlan("default", "shell");

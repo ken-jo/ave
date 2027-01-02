@@ -13,6 +13,7 @@ import type { ApprovalGate } from "../permissions/approval-gate.js";
 import type { HostShellExecutionPlan } from "../permissions/host-shell-execution-plan.js";
 import { HookRunner } from "../hooks/hook-runner.js";
 import type { ScriptHookManager } from "../hooks/script-hook-manager.js";
+import { programSearchPathPending } from "../main/program-search-path.js";
 import type { BashAstValidator } from "../main/bash-ast-validator.js";
 import type { PermissionDirectoryLifecycle } from "../permissions/permission-slash.js";
 import { RateLimiter } from "./pipeline/rate-limiter.js";
@@ -361,6 +362,9 @@ export class ToolExecutor {
     toolUses: ToolUseBlock[],
     opts: ExecuteOptions = {},
   ): Promise<ToolResult[]> {
+    // Before the permission check, which reads the same PATH as the command.
+    const searchPath = programSearchPathPending();
+    if (searchPath) await searchPath;
     const groupId = randomUUID();
     const results: ToolResult[] = new Array(toolUses.length);
     const startAt = (index: number) => this.invokeOne(toolUses[index], groupId, index, opts);
