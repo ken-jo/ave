@@ -30,7 +30,7 @@ import { CURL_OPTION_TABLE, WGET_OPTION_TABLE, WGETRC_COMMAND_TABLE, type ShellO
 import { shellFloorParserBudgetExceeded } from "../permissions/rules/shell-floor-policy.js";
 import { MAX_SHELL_ANALYSIS_TOKENS } from "../shared/shell-analysis-limits.js";
 import { POWERSHELL_COMMAND_POLICIES } from "../permissions/rules/powershell-command-policy.js";
-import { codeArgumentPlaces, codeNamesKeptFile, startsDirectly } from "../permissions/rules/project-work.js";
+import { codeArgumentPlaces, codeNamesKeptFile, startsDirectly, textsDirectly } from "../permissions/rules/project-work.js";
 import { wrapperCommand, wrapperOptions } from "../permissions/rules/shell-prefix-policy.js";
 import { shellQuote } from "../lib/shell-resolver.js";
 
@@ -2727,15 +2727,25 @@ function findShellPathPolicyViolationInDecision(
     if (!evidence || runner === "docker" || PRIVILEGE_ESCALATION_COMMANDS.has(runner)) return;
     const raw = (index: number): string => words[index]?.source.raw ?? "";
     const shown = new Set(argv.flatMap((value, index) => value === undefined ? [raw(index)] : []));
-    // Each has the budget that it would have alone, so a long line behind a runner is read as far as without it.
-    for (let started of startsDirectly(argv.map((value, index) => value ?? raw(index)))) {
+    const known = argv.map((value, index) => value ?? raw(index));
+    // `find` puts what it finds below its start folders in place of `{}`. `xargs` adds the names at the end, unless an option gives them a place.
+    const firstTest = known.findIndex((word, index) => index > 0 && /^(?:-(?![HLP]$|O\d$|-$)|[!(]|\\[!(])/u.test(word));
+    const below = runner === "find" ? known.slice(1, firstTest < 0 ? undefined : firstTest).filter((word) => !word.startsWith("-")) : [];
+    const roots = runner === "find" && below.length === 0 ? ["."] : below;
+    const texts = textsDirectly(argv.map((value, index) => value ?? raw(index).replace(/^"([\s\S]*)"$/u, "$1")));
+    for (let started of startsDirectly(known)) {
       // The same runner again says nothing new, and a chain of them must not go one reading deeper for each.
       while (commandName(started[0] ?? "") === runner) {
         const [next, ...others] = startsDirectly(started);
         if (next === undefined || others.length > 0) break;
         started = next;
       }
-      const text = started.map((word) => shown.has(word) ? word : shellQuote(word)).join(" ");
+      if (runner === "find") started = started.flatMap((word) => word.includes("{}") ? roots.map((root) => word.replaceAll("{}", root)) : [word]);
+      const adds = runner === "xargs" && !known.slice(1, known.length - started.length).some((word) => /^(?:-[IJi]|--replace)/u.test(word));
+      texts.push([...started.map((word) => shown.has(word) ? word : shellQuote(word)), ...adds ? ["{}"] : []].join(" "));
+    }
+    // Each has the budget that it would have alone, so a long line behind a runner is read as far as without it.
+    for (const text of texts) {
       const nested = inspectPosixShellPermissionPaths(text, folder, facts, undefined, { tokens: { count: 0 }, depth: literalBudget.depth + 1 }, inspectPowerShellBody, undefined, observeDirectory);
       if (nested.unproven?.kind === "analysis-limit") throw new ShellExecutionError("Shell analysis total token limit exceeded");
       evidence.push(...nested.paths.filter((path) => path.deleteIntent || path.effect === "write" && path.protectedControl && !nested.gitWorkOnly));

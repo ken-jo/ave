@@ -728,6 +728,26 @@ describe("permission manager pipeline integration", () => {
     for (const other of ["docker exec c", "flock f echo"]) expect(answers(`${other} ${deletion}`), other).not.toEqual(bare);
   });
 
+  it.each([
+    // `xargs` adds the names that it reads at the end.
+    ["git clone x", ["cat r.txt | xargs -n1 git clone", "cat r.txt | xargs -I{} git clone {}"]],
+    ["git checkout x", ["cat r.txt | xargs git checkout", "cat r.txt | xargs -I{} git checkout {}"]],
+    // Some runners take the command as one text.
+    ["rm -rf .git", ["watch 'rm -rf .git'", "watch -n 5 'rm -rf .git'", "flock f -c 'rm -rf .git'", "env -S 'rm -rf .git'"]],
+    ["rm -rf /", ["watch 'rm -rf /'", "flock f -c 'rm -rf /'"]],
+    // `find` puts what lies below its start folder in place of `{}`.
+    ["rm -rf .git", ["find .git -exec rm -rf {} +", "find .git -exec rm -rf {} ';'"]],
+    ["find . -name '*.pyc' -delete", ["find . -name '*.pyc' -exec rm {} +"]],
+    ["rm -rf build", ["find build -exec rm -rf {} +"]],
+  ])("answers %s like the line that a runner completes", (bare, lines) => {
+    // Decided here only; no command runs.
+    const answers = (command: string) => (["strict", "auto", "allow"] as const).flatMap((mode) => {
+      manager.setMode(mode);
+      return ([undefined, "unavailable"] as const).map((approvalSurface) => manager.checkDetailed("bash", "builtin", "shell", undefined, { ruleSubject: { kind: "shell", dialect: "bash", command, cwd: directory }, invocationCwd: directory, shellExecution: { runsSandboxed: true }, ...(approvalSurface ? { approvalSurface } : {}) }).decision);
+    });
+    for (const line of lines) expect(answers(line), line).toEqual(answers(bare));
+  });
+
   it("does not read a line of many thousand characters, and asks or refuses instead", () => {
     manager.setMode("allow");
     const command = `${`sh -c '"$@"' `.repeat(3_500)}npm test`;

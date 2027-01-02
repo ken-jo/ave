@@ -695,6 +695,11 @@ function textWords(name: string, args: readonly string[]): string[] {
   return !settled && TEXT_WRAPPERS.has(name) ? args.filter(mayBeText) : [];
 }
 
+/** The shell texts that this command hands on itself: `watch 'text'`, `flock f -c 'text'`, `env -S 'text' word`. */
+export function textsDirectly(argv: readonly string[]): string[] {
+  return wrappedTexts(plainName(argv[0] ?? ""), argv.slice(1));
+}
+
 /** The texts that the wrapper itself splits and runs: `flock f -c 'text'`, `env -S 'text' word`. */
 function wrappedTexts(name: string, args: readonly string[]): string[] {
   if (name === "ssh") return [remoteText(args)].filter(Boolean);
