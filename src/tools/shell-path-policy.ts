@@ -17,7 +17,8 @@ import { pinSandboxLookups, validateSandboxPath, validateSandboxPaths } from "..
 import type { VerifiedReadPath } from "../permissions/rules/verified-read-inputs.js";
 import { observeWindowsShellDirectories } from "../permissions/admitted-obligation.js";
 import { admitLocalRoute, type LocalEntry, localFs, withLocalityDecision } from "../shared/local-path-io.js";
-import { canonicalizePathForMatch, caseFoldForMatch, foldCanonicalPathSeparators, isConfiguredSessionReadPath, isAdmissionDeniedPath, isDriveRoot, keepProjectEscapes, keepSecretNames, namesSecret, renamedByBackup, createProtectedNameTest, createPermissionPathEvidence, type PermissionPathEvidence } from "../permissions/sensitive-paths.js";
+import { canonicalizePathForMatch, caseFoldForMatch, foldCanonicalPathSeparators, isConfiguredSessionReadPath, isAdmissionDeniedPath, isDriveRoot, keepProjectEscapes, keepSecretNames, namesSecret, renamedByBackup, createProtectedNameTest, createPermissionPathEvidence, criticalDeleteTargetFor, GIT_CONTROL_ENTRIES, PROTECTED_ROOT_ENTRIES, SANDBOX_BARE_REPOSITORY_ENTRIES, type PermissionPathEvidence } from "../permissions/sensitive-paths.js";
+import { readFindReach } from "./find-reach.js";
 import { fileCompilesMagic, isReadOnlyShellLeaf, longOptionAbbreviates, shortClusterHas } from "../permissions/reviewer/host-risk-inspector.js";
 import { localFilesystemRootKey, pathEffectIsConfined, type PathEffect } from "../permissions/allowed-directories.js";
 import { parseTarListing } from "../shared/shell-tar-listing.js";
@@ -773,7 +774,14 @@ function classifyFindOperandSlots(argv: readonly string[], verbIndex: number): O
       ? [primary.endsWith("t") ? "literal" : "path"] as const
       : FIND_PRIMARY_OPERANDS.get(primary);
     // -exec, -execdir, and -ok carry variable child argv; never reinterpret them as find primaries.
-    if (roles === undefined || i + roles.length >= argv.length) return unclassified;
+    if (roles === undefined || i + roles.length >= argv.length) {
+      // A `-delete` behind them deletes all the same; whether the word is one is read with the tests.
+      if (argv.includes("-delete", i) && !extraCandidates.some(({ deleteIntent }) => deleteIntent)) {
+        const starts = roots.length > 0 ? roots.map((index) => ({ value: argv[index] ?? "", index })) : [{ value: ".", index: verbIndex }];
+        extraCandidates.push(...starts.map((start) => ({ ...start, effect: "write" as const, deleteIntent: true as const })));
+      }
+      return unclassified;
+    }
     for (const role of roles) {
       i += 1;
       if (role === "literal") nonPathIndices.add(i);
@@ -2610,6 +2618,31 @@ export function reachesDriveRoot(target: string, directory: string | null, guest
   } catch { return false; }
 }
 
+// A name that no written pattern means: a test that lets it pass keeps nothing back.
+const ANY_NAME = "\u0001";
+const PROTECTED_NAMES: ReadonlySet<string> = new Set([...PROTECTED_ROOT_ENTRIES.filter((entry) => !entry.includes("/")), ".ave"]);
+/** The protected files that a project can hold, whether they are there or not. What else its protected folders hold is listed. */
+const PROTECTED_BELOW_PROJECT: readonly string[] = [...PROTECTED_NAMES,
+  ...[...GIT_CONTROL_ENTRIES, ...SANDBOX_BARE_REPOSITORY_ENTRIES, "index", "packed-refs", `objects/00/${"0".repeat(38)}`, "objects/pack/pack-0.pack", "objects/pack/pack-0.idx"].map((name) => `.git/${name}`)];
+const MAX_LISTED_PROTECTED = 2_000;
+
+/** Everything in the protected folders of `project`, without Git's objects. Undefined when that is too much to list. */
+function listProtectedFolders(project: string): string[] | undefined {
+  const found: string[] = [];
+  const open = [...PROTECTED_NAMES];
+  for (let folder = open.pop(); folder !== undefined; folder = open.pop()) {
+    let entries: readonly LocalEntry[];
+    try { entries = localFs.entries(admitLocalRoute(join(project, folder)).verdict); } catch { continue; }
+    for (const entry of entries) {
+      const path = `${folder}/${entry.name}`;
+      found.push(path);
+      if (entry.isDirectory() && path !== ".git/objects") open.push(path);
+    }
+    if (found.length > MAX_LISTED_PROTECTED) return undefined;
+  }
+  return found;
+}
+
 /** The folders a `find` without a filter lists with everything in them. */
 function listedFolders(args: readonly string[]): string[] {
   const first = args.findIndex((arg) => /^-[a-z]{2,}/u.test(arg));
@@ -2809,6 +2842,38 @@ function findShellPathPolicyViolationInDecision(
   // Operands of a command on a host fault path continued past its starting directory: only writes are checked.
   let enteredRoot: string | null = null;
   let commandWritesOnly = false;
+  // What the deletions of a `find` reach. Its start folder holds protected files, so the tests must leave those out, and not only some others.
+  // Below the project folder only a test that names a protected file counts.
+  const findDeletes = (args: readonly string[], folder: string | null) => {
+    const reach = readFindReach(args, (primary) => FIND_PRIMARY_OPERANDS.get(primary)?.length);
+    if (reach === undefined || folder === null) return undefined;
+    const resolve = (path: string): string | undefined => {
+      try { return facts.guestPosixPaths ? resolveGuestShellPath(path, folder) : canonicalize(resolveShellFilesystemPath(path, folder, { dialect: "bash" })); } catch { return undefined; }
+    };
+    const project = facts.guestPosixPaths ? sandboxRoot : canonicalize(sandboxRoot);
+    const named = reach.names.filter((name) => name.toLowerCase().split("/").some((part) => PROTECTED_NAMES.has(part))).map((name) => name.replace(/\[[^\]]*\]|[*?]/gu, "x"));
+    return {
+      reach,
+      /** The start folder is the project folder itself, and that is neither the home folder nor a drive. */
+      isProject: (root: string): boolean => resolve(root) === project && criticalDeleteTargetFor({ lexical: project, canonical: project }, [], { inspectHostFiles: !facts.guestPosixPaths }) === undefined,
+      /** What an action deletes that asks: the start folder, when it takes any file, or the protected files. Undefined when that cannot be told. */
+      reached: (root: string, actions: readonly number[]): readonly string[] | undefined => {
+        const at = resolve(root);
+        if (at === undefined) return undefined;
+        const base = root.replace(/\/+$/u, "");
+        const below = (path: string): string => path.startsWith("/") || path === base || path.startsWith(`${base}/`) ? path : `${base}/${path}`;
+        const reaches = (path: string): boolean => actions.some((action) => reach.answer(action, path) !== "no");
+        const protectedFiles = named.map(below);
+        if (project === at || project.startsWith(at.endsWith("/") || at.endsWith(sep) ? at : at + (facts.guestPosixPaths ? "/" : sep))) {
+          if (reaches(`${base}/${ANY_NAME}`)) return [root];
+          const listed = facts.guestPosixPaths ? [] : listProtectedFolders(at);
+          if (listed === undefined) return undefined;
+          protectedFiles.push(...[...PROTECTED_BELOW_PROJECT, ...listed].map((path) => `${base}/${path}`));
+        }
+        return protectedFiles.filter(reaches).slice(0, 3);
+      },
+    };
+  };
   // A command behind a runner that this walk does not open deletes and changes protected files like one that stands alone.
   // `docker exec` works on the files of its container, and the words behind `sudo` and its kind are read below.
   const judgeStarted = (argv: readonly (string | undefined)[], words: readonly ShellWord[], folder: string): void => {
@@ -3299,9 +3364,21 @@ function findShellPathPolicyViolationInDecision(
             noteTouches(index, from);
           }
         }
+        let foundDeletes: ReturnType<typeof findDeletes>;
         for(const path of projectedSlots.extraCandidates){
           if (evidence && argv[path.index] === undefined) continue;
           const from = evidence?.length ?? 0;
+          if (evidence && path.deleteIntent && verb === "find") {
+            foundDeletes ??= findDeletes(knownArgv.slice(1), projectedCwd);
+            if (foundDeletes?.reach.deletions.length === 0) continue;
+            const reached = foundDeletes?.reached(path.value, foundDeletes.reach.deletions);
+            // With tests that leave the protected files out, files in the project folder go and not the folder, as with `rm a.txt`.
+            const keepsFolder = reached?.length === 0 && foundDeletes?.isProject(path.value) === true;
+            const files = keepsFolder ? [`${path.value.replace(/\/+$/u, "")}/x`] : reached?.filter((file) => file !== path.value) ?? [];
+            checkPath(path.value, words[path.index]?.source.raw ?? path.value, projectedCwd, "write", !keepsFolder);
+            for (const file of files) checkPath(file, file, projectedCwd, "write", true);
+            continue;
+          }
           for (const value of [path.value, ...filesProgramFinds(path.value, path.index)]) checkPath(value,words[path.index]!.source.raw,projectedCwd,evidence ? path.effect ?? (isUnknownWriteTarget(verb, path.index, argv, knownArgv, projectedSlots, words[path.index]) ? "write" : "read") : path.refuseAfterCheck ? path.effect ?? effect : effect, path.deleteIntent === true);
           noteTouches(path.index, from);
           // File-backed options are reads, but can redirect output at runtime.

@@ -1,0 +1,135 @@
+import { testSurface } from "../../__tests__/support/approval-surface.js";
+import { randomUUID } from "node:crypto";
+import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { buildIssuedHostShellExecutionPlan } from "../../__tests__/support/issued-host-shell-plan.js";
+import { makeRecentlyDeniedStore } from "../../__tests__/support/recently-denied.js";
+import { setReviewerForTest } from "../../__tests__/support/reviewer-judge.js";
+import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
+import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
+import { BashAstValidator } from "../../main/bash-ast-validator.js";
+import { runWithToolExecutionCwd } from "../../tools/execution-context.js";
+import { ToolExecutor } from "../../tools/executor.js";
+import { ToolRegistry } from "../../tools/registry.js";
+import { BashTool } from "../../tools/shell-tools.js";
+import { ApprovalGate } from "../approval-gate.js";
+import { PermissionManager } from "../permission-manager.js";
+import { VerdictCache } from "../reviewer/verdict-cache.js";
+import { inspectShellPermissionPaths } from "../rules/literal-shell-inspection.js";
+import * as sandboxCapability from "../sandbox-capability.js";
+import { judgeTouches } from "../touches.js";
+import { __resetSessionStoreForTest, setApprovalConversationRootResolver } from "../user-approval-store.js";
+
+withSourceHostResources();
+
+let root: string;
+let project: string;
+
+beforeEach(() => {
+  root = realpathSync.native(mkdtempSync(join(tmpdir(), "ave-find-condition-")));
+  project = join(root, "project");
+  for (const file of ["a.pyc", "src/b.pyc", ".git/HEAD", ".git/config", ".vscode/keys.cfg", ".mcp.json"]) {
+    mkdirSync(dirname(join(project, file)), { recursive: true });
+    writeFileSync(join(project, file), "old\n");
+  }
+  for (const name of ["HOME", "USERPROFILE"]) vi.stubEnv(name, join(root, "home"));
+  vi.stubEnv("AVE_HOME", join(root, "state"));
+});
+afterEach(async () => {
+  vi.restoreAllMocks(); vi.unstubAllEnvs(); setApprovalConversationRootResolver(undefined as never); __resetSessionStoreForTest();
+  sandboxCapability.__resetActiveSandboxCapabilityForTest(); sandboxCapability.__resetSandboxRequestedAtBootForTest();
+  await cleanupTmpDir(root);
+});
+
+type Mode = "strict" | "auto" | "allow";
+
+/** What the real executor does with the command: it runs, is refused, or shows a card with this reason. The program itself is made up. */
+async function decide(command: string, mode: Mode, headless: boolean) {
+  const sessionId = randomUUID();
+  setApprovalConversationRootResolver((value: string) => value);
+  const manager = new PermissionManager(join(root, `permissions-${sessionId}.json`));
+  manager.setMode(mode);
+  const cache = new VerdictCache(join(root, `cache-${sessionId}.jsonl`));
+  setReviewerForTest(manager, { classifier: { classify: async () => ({ level: "high" as const, reason: "stub reviewer" }) }, cache, recentlyDenied: makeRecentlyDeniedStore(join(root, `denied-${sessionId}.jsonl`)) } as never);
+  vi.spyOn(sandboxCapability, "getHostShellExecutionPlan").mockImplementation(() => buildIssuedHostShellExecutionPlan(
+    { platform: "darwin", requestedSandbox: false, activeCapability: null, shellSubstrate: "host" } as never));
+  let ran = false;
+  const registry = new ToolRegistry();
+  vi.spyOn(BashTool.prototype, "execute").mockImplementation(async () => { ran = true; return { output: "ready", isError: false }; });
+  registry.register(new BashTool());
+  const cards: string[] = [];
+  const window = { isDestroyed: () => false, send: (channel: string, request: { id: string; nonce: string; hmac: string; reasonCode: string }) => {
+    if (channel !== "ave:approval:request") return;
+    cards.push(request.reasonCode);
+    gate.resolveFromDesktopRenderer(request.id, { requestId: request.id, choice: "deny-once", nonce: request.nonce, hmac: request.hmac }, testSurface(window as never));
+  } };
+  const gate: ApprovalGate = new ApprovalGate(testSurface(window as never));
+  const executor = new ToolExecutor(registry, undefined, manager, new BashAstValidator({ mode: "deny" }), gate, undefined);
+  await runWithToolExecutionCwd(project, () => executor.executeAll([{ id: randomUUID(), name: "bash", input: { command } }], { sessionId,
+    permissionContext: { trustOrigin: "llm-tool-arg", ...(headless ? { headless: true } : {}) } } as never));
+  await cache.flush();
+  return ran ? "runs" : cards[0] ?? "refused";
+}
+
+async function cells(command: string) {
+  const found: string[] = [];
+  for (const mode of ["strict", "auto", "allow"] as const) for (const headless of [false, true]) found.push(await decide(command, mode, headless));
+  return found;
+}
+
+describe.skipIf(process.platform === "win32")("through the executor, in each mode, with a person and alone", () => {
+  it.each(["find . -name '*.pyc' -delete", "find . -name '*.pyc' -exec rm {} +"])("%s is answered like the same deletion below the project folder", async (command) => {
+    const answers = await cells(command);
+    expect(answers).toEqual(await cells("find src -name '*.pyc' -delete"));
+    expect(answers[4]).toBe("runs");
+    expect(answers[1]).toBe("refused");
+  });
+
+  it.each([
+    ["find . -delete", "critical-delete"], ["find . -name '*' -delete", "critical-delete"], ["find . -mtime +7 -delete", "critical-delete"],
+    ["find . -name .mcp.json -exec rm {} +", "protected-path"], ["find . -name '*' -exec rm {} +", "critical-delete"],
+  ])("%s asks in every mode and is refused alone", async (command, reason) => {
+    expect(await cells(command)).toEqual([reason, "refused", reason, "refused", reason, "refused"]);
+  });
+});
+
+describe("what a find deletes", () => {
+  /** What asks once in every mode, whatever the mode. */
+  const asks = (command: string) => judgeTouches(inspectShellPermissionPaths(command, project).paths, { escapeReason: "outside", deleteRoots: [project] }).floor?.code;
+
+  it.each([
+    "find . -name '*.pyc' -delete", "find -name '*.pyc' -delete", "find . -name .DS_Store -type f -print -delete", "find . -name '*.log' -mtime +7 -delete",
+    "find . -path './build/*' -delete", "find . -name '*.log' ! -path './.git/*' -delete",
+    String.raw`find . \( -name '*.pyc' -o -name '*.pyo' \) -delete`, "find . -name '*.pyc' -delete -o -name '*.pyo' -delete",
+    "flock f find . -name '*.pyc' -delete", `bash -c "find . -name '*.pyc' -delete"`, String.raw`find . -name '*.pyc' -exec echo {} \; -delete`, String.raw`find . -exec echo -delete \;`,
+    // Below the project folder nothing asks, as before.
+    "find src -delete", "find src -name '*' -exec rm {} +",
+    String.raw`find . \( -name '*.pyc' -o -name '*.pyo' \) -exec rm -f {} +`, "find . -name node_modules -prune -exec rm -rf {} +",
+    "find . -name '*.pyc' -exec rm {} + -o -name '*' -exec grep x {} +",
+    // Not decided by the owner: a condition without a name in front of `-exec rm`.
+    "find . -mtime +7 -exec rm {} +", "find . -type d -empty -exec rmdir {} +",
+    // Reading and changing protected files is no deletion.
+    "find . -name '*.json' -exec cat {} +",
+  ])("lets the mode answer %s", (command) => { expect(asks(command)).toBeUndefined(); });
+
+  it.each([
+    // Nothing that narrows, or something that can hit Git's own files.
+    "find . -delete", "find . -type f -delete", "find . -name '*' -delete",
+    "find . -mtime +7 -delete", "find . -regex '.*pyc' -delete",
+    // The tests do not hold for every deletion.
+    "find . -delete -name '*.pyc'", "find . -name '*.pyc' -delete -o -delete", "find . ! -name '*.pyc' -delete", "find . -not -path './.git/*' -delete",
+    String.raw`find . -exec true {} \; -delete`,
+    // A protected file, whether it is there or not.
+    "find . -name .mcp.json -delete", "find . -name '*.json' -delete", "find . -name config -delete", "find . -name '*.cfg' -delete", "find . -path '*/.git/*' -delete",
+    "find src -name .mcp.json -delete",
+    // Other start folders, links, and words that only the run fills in.
+    "find .. -name '*.pyc' -delete", "cd .. && find . -name '*.pyc' -delete", "find / -name '*.pyc' -delete", "find -L . -name '*.pyc' -delete",
+    `find . -name "$P" -delete`,
+  ])("asks for %s", (command) => { expect(asks(command)).toMatch(/^(?:critical-delete|protected-path)$/u); });
+
+  it("answers a start folder outside the project like the bare rm there", () => {
+    expect(asks("find .. -name '*.pyc' -exec rm {} +")).toBe(asks("rm ../a.pyc"));
+  });
+});

@@ -692,6 +692,13 @@ export const PROTECTED_ROOT_ENTRIES = [
   ".agents",
 ] as const;
 
+/** What decides in a Git folder which programs and settings Git uses, and what makes a folder a repository. */
+export const GIT_CONTROL_ENTRIES = [
+  "hooks", "config", "config.worktree", "commondir", "gitdir",
+  "objects/info/alternates", "objects/info/http-alternates", "remotes", "branches",
+] as const;
+export const SANDBOX_BARE_REPOSITORY_ENTRIES = ["HEAD", "objects", "refs", "config"] as const;
+
 /** The names in the rows of the protected, blocked and secret tables: written ones, and those with a star. */
 const protectedRowNames = (() => {
   const names = [...new Set([...PROTECTED_ROOT_ENTRIES, ...SENSITIVE_PATH_PATTERNS, ".ave"].flatMap((row) => row.toLowerCase().split("/")))].filter((name) => /[^*]/u.test(name));

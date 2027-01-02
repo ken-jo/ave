@@ -12,7 +12,7 @@ import { userApprovalFilePath } from "./user-approval-store.js";
 import { getAdminPolicyPath, USER_POLICY_FILENAME, userPolicyPath } from "./policy-store.js";
 import { permissionsFilePath } from "./permissions-store.js";
 import { projectRulesDirectory } from "./rules/project-rule-files.js";
-import { PROTECTED_ROOT_ENTRIES, canonicalizePathForMatch, caseFoldForMatch } from "./sensitive-paths.js";
+import { GIT_CONTROL_ENTRIES, PROTECTED_ROOT_ENTRIES, SANDBOX_BARE_REPOSITORY_ENTRIES, canonicalizePathForMatch, caseFoldForMatch } from "./sensitive-paths.js";
 import { sandboxQuarantineRoot } from "./sandbox-quarantine.js";
 import { t } from "../i18n/index.js";
 import { globToRegex } from "./linux-read-deny-glob-pattern.js";
@@ -78,12 +78,7 @@ export function assertSandboxWritePolicySize(entries: readonly FilesystemPathEnt
 }
 const MAX_MISSING_PATH_ANCESTORS = 64;
 const MAX_REPOSITORY_ANCESTORS = 256;
-export const GIT_CONTROL_ENTRIES = [
-  "hooks", "config", "config.worktree", "commondir", "gitdir",
-  "objects/info/alternates", "objects/info/http-alternates", "remotes", "branches",
-] as const;
 const LINUX_GIT_CONTROL_ENTRIES = [...GIT_CONTROL_ENTRIES, "info/attributes"] as const;
-export const SANDBOX_BARE_REPOSITORY_ENTRIES = ["HEAD", "objects", "refs", "config"] as const;
 const MAC_GIT_CONTROL_GLOBS = GIT_CONTROL_ENTRIES.flatMap(entry => [
   `/**/${caseInsensitivePattern(`.git/${entry}`)}`,
   `/**/${caseInsensitivePattern(".git/modules")}/**/${caseInsensitivePattern(entry)}`,

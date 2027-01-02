@@ -1602,6 +1602,10 @@ is LOW. A guest shell is graded first match wins:
    Removing regenerable state stays LOW too: build outputs and packages
    (`cargo clean`, `mvn clean`, `npm prune`, `apt-get purge`/`autoremove`)
    and `rmdir`, which only removes an empty directory, are not user work.
+   This grade says nothing about which folder is deleted: a `find -delete`
+   started at the project folder is a critical deletion, unless its tests of a
+   name or a path leave every protected file and some other file out. Then it
+   deletes files in that folder, like `rm` with their names (2027-01-02).
 2. **Not on the guest allowlist → MEDIUM**, because the guest does not
    confine network. A leaf's argv and supported command structure must be
    visible on the line, subject to the script and planted-file limits below:
