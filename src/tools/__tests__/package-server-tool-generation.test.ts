@@ -9,6 +9,7 @@ import { PersonaPromptStore } from "../../main/persona-prompt-store.js";
 import { ScriptHookManager } from "../../hooks/script-hook-manager.js";
 import { AgentPluginMcpRuntime } from "../../marketplace/content/agent-plugin-mcp-runtime.js";
 import type { InstalledAgentPluginRuntime } from "../../marketplace/content/service.js";
+import { bundledConfigId } from "../../mcp/bundled-credential.js";
 import { McpGovernance } from "../../mcp/mcp-governance.js";
 import { McpManager } from "../../mcp/mcp-manager.js";
 import { MCP_PROTOCOL_VERSION } from "../../mcp/protocol-constants.js";
@@ -116,6 +117,21 @@ describe("a package's MCP tool in the runner", () => {
     vi.spyOn(h.registry, "findByName").mockReturnValue(h.tool);
     expect(await h.call()).toMatchObject({ is_error: true, hostRefused: true, content: expect.stringContaining("is not active") });
     expect(h.calls).toEqual([]);
+    await h.manager.disconnectAll();
+  });
+
+  it("lists the reason for a server whose program is not on this computer, until the package is removed", async () => {
+    const h = await harness();
+    vi.stubEnv("PATH", join(root, "no-programs"));
+    const item = installed("1.1.0");
+    await h.runtime.activate({ ...item, content: { ...item.content, components: { ...item.content.components, mcpServers: {
+      notes: { transport: "stdio", command: "npx", args: ["example-server@1.2.3"], cwd: `\${PLUGIN_ROOT}`, digest: DIGEST },
+    } } } } as InstalledAgentPluginRuntime, [{ name: "notes", digest: DIGEST }]);
+    expect(h.manager.listServers()).toEqual([expect.objectContaining({
+      id: bundledConfigId({ kind: "agent-plugin", name: "meeting-kit" }, "notes"), status: "error", lastError: "mcp-package-start-failed:executable-unavailable",
+    })]);
+    await h.runtime.deactivate("meeting-kit");
+    expect(h.manager.listServers()).toEqual([]);
     await h.manager.disconnectAll();
   });
 
