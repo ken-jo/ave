@@ -1032,6 +1032,7 @@ export function registerChatHandlers(deps: IpcDeps): ChatRegistration {
       buildSink: buildGroupSink,
       turns,
     };
+    surfaceRuntime.waitingMessages = (sessionId) => loop.getSessionId() === sessionId ? context.inputQueue : undefined;
     detach.push(() => context.inputQueue?.retire());
     // Goal revival belongs to the group's held session and starts only after its turn lease releases.
     if (deps.sessionGoalStore) {

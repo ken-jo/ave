@@ -1047,11 +1047,14 @@ describe("PermissionsTab — OS sandbox toggle and capability rendering", () => 
     expect(screen.getAllByRole("alert").find((el) => !el.hasAttribute("data-notice-live"))).toHaveTextContent("Ave를 다시 시작하고 있습니다. 잠시 기다려 주세요.");
   });
 
-  it("keeps a refused restart open with the localized reason", async () => {
+  it.each([
+    ["update-install-in-progress", "앱 업데이트를 설치 중입니다. 완료될 때까지 기다려 주세요."],
+    ["only-at-this-computer", "연결한 컴퓨터 앞에서만 할 수 있습니다."],
+  ] as const)("keeps a refused restart open with the localized reason: %s", async (error, reason) => {
     const api = await togglePending("shell");
-    api.relaunchApp.mockResolvedValue({ ok: false, error: "update-install-in-progress" });
+    api.relaunchApp.mockResolvedValue({ ok: false, error });
     await act(async () => { fireEvent.click(screen.getByRole("button", { name: t("permissionsTab.sandboxRestartNow") })); });
-    expect(screen.getByRole("dialog", { name: "샌드박스 변경 사항을 적용하려면 Ave를 다시 시작할까요?" })).toHaveTextContent("앱 업데이트를 설치 중입니다. 완료될 때까지 기다려 주세요.");
+    expect(screen.getByRole("dialog", { name: "샌드박스 변경 사항을 적용하려면 Ave를 다시 시작할까요?" })).toHaveTextContent(reason);
   });
 
   it("rolls back optimistic enable when settings IPC returns an error", async () => {
@@ -2469,81 +2472,46 @@ describe("owner-away approval auto-skip", () => {
     return window.aveApi as unknown as { getSettings: ReturnType<typeof vi.fn>; updateSettings: ReturnType<typeof vi.fn> };
   }
 
-  it("shows unlimited by default and saves the chosen number of minutes", async () => {
+  // One setting for approval cards and question cards (owner decision 2027-01-02), with the choices in the owner's order.
+  it("offers when an unanswered card closes: 1, 5, 10 minutes, then never, which is shown when nothing is stored", async () => {
     installApi([[]]);
-    settingsApi().getSettings.mockResolvedValue({ permissions: { ownerAwayAutoSkipMinutes: 0 } });
-    settingsApi().updateSettings.mockResolvedValue({ permissions: { ownerAwayAutoSkipMinutes: 7 } });
+    settingsApi().getSettings.mockResolvedValue({ permissions: {} });
     await renderPermissionsTab();
-    const input = screen.getByTestId("owner-away-auto-skip");
-    expect(input).toHaveValue(0);
-    fireEvent.change(input, { target: { value: "7" } });
-    fireEvent.blur(input);
-    await waitFor(() => expect(settingsApi().updateSettings).toHaveBeenCalledWith({ permissions: { ownerAwayAutoSkipMinutes: 7 } }));
-    await waitFor(() => expect(screen.getByTestId("owner-away-auto-skip")).toHaveValue(7));
+    const select = screen.getByTestId("unanswered-card-close") as HTMLSelectElement;
+    expect([...select.options].map((option) => option.textContent)).toEqual(["1분 뒤 닫기", "5분 뒤 닫기", "10분 뒤 닫기", "닫지 않기"]);
+    expect(select).toHaveValue("0");
+    expect(screen.getByText("답이 없는 카드")).toBeInTheDocument();
+    expect(screen.getByText("승인 카드와 질문 카드를 언제 닫을지 정합니다.")).toBeInTheDocument();
   });
 
-  it("restores the saved value after an invalid edit or rejected save", async () => {
+  it.each([1, 5, 10] as const)("saves %s minutes and shows what the host took", async (minutes) => {
     installApi([[]]);
-    settingsApi().getSettings.mockResolvedValue({ permissions: { ownerAwayAutoSkipMinutes: 4 } });
-    settingsApi().updateSettings.mockResolvedValue({ ok: false, error: "invalid-owner-away-auto-skip" });
+    settingsApi().getSettings.mockResolvedValue({ permissions: { unansweredCardCloseMinutes: 0 } });
+    settingsApi().updateSettings.mockResolvedValue({ permissions: { unansweredCardCloseMinutes: minutes } });
     await renderPermissionsTab();
-    const input = screen.getByTestId("owner-away-auto-skip");
-    fireEvent.change(input, { target: { value: "-1" } });
-    fireEvent.blur(input);
-    await waitFor(() => expect(screen.getByTestId("owner-away-auto-skip")).toHaveValue(4));
-    expect(settingsApi().updateSettings).not.toHaveBeenCalled();
-    fireEvent.change(screen.getByTestId("owner-away-auto-skip"), { target: { value: "9" } });
-    fireEvent.blur(screen.getByTestId("owner-away-auto-skip"));
-    await waitFor(() => expect(settingsApi().updateSettings).toHaveBeenCalled());
-    await waitFor(() => expect(screen.getByTestId("owner-away-auto-skip")).toHaveValue(4));
+    fireEvent.change(screen.getByTestId("unanswered-card-close"), { target: { value: String(minutes) } });
+    await waitFor(() => expect(settingsApi().updateSettings).toHaveBeenCalledExactlyOnceWith({ permissions: { unansweredCardCloseMinutes: minutes } }));
+    await waitFor(() => expect(screen.getByTestId("unanswered-card-close")).toHaveValue(String(minutes)));
   });
 
-  it.each(["-1", "1.5", "10081", ""])("refuses invalid minutes %s with a range message", async (draft) => {
+  it("keeps the stored choice and says so when the host refuses the save", async () => {
     installApi([[]]);
-    settingsApi().getSettings.mockResolvedValue({ permissions: { ownerAwayAutoSkipMinutes: 4 } });
+    settingsApi().getSettings.mockResolvedValue({ permissions: { unansweredCardCloseMinutes: 5 } });
+    settingsApi().updateSettings.mockRejectedValue(new Error("write refused"));
     await renderPermissionsTab();
-    const input = screen.getByTestId("owner-away-auto-skip");
-    expect(input.getAttribute("max")).toBe("10080");
-    fireEvent.change(input, { target: { value: draft } });
-    fireEvent.blur(input);
-    await waitFor(() => expect(screen.getByTestId("owner-away-auto-skip")).toHaveValue(4));
-    expect(screen.getByTestId("owner-away-error")).toHaveTextContent("0~10080분 범위의 정수를 입력하세요. 저장된 값으로 복원했습니다.");
-    expect(settingsApi().updateSettings).not.toHaveBeenCalled();
+    expect(screen.getByTestId("unanswered-card-close")).toHaveValue("5");
+    fireEvent.change(screen.getByTestId("unanswered-card-close"), { target: { value: "0" } });
+    await waitFor(() => expect(screen.getByTestId("unanswered-card-close-error")).toHaveTextContent("설정을 저장하지 못했습니다. 다시 시도하세요."));
+    expect(screen.getByTestId("unanswered-card-close")).toHaveValue("5");
   });
 
-  it("accepts a seven-day wait and reflects the host response", async () => {
+  it("has no owner-away setting beside it", async () => {
     installApi([[]]);
-    settingsApi().getSettings.mockResolvedValue({ permissions: { ownerAwayAutoSkipMinutes: 0 } });
-    settingsApi().updateSettings.mockResolvedValue({ permissions: { ownerAwayAutoSkipMinutes: 10080 } });
+    settingsApi().getSettings.mockResolvedValue({ permissions: { unansweredCardCloseMinutes: 5 } });
     await renderPermissionsTab();
-    fireEvent.change(screen.getByTestId("owner-away-auto-skip"), { target: { value: "10080" } });
-    fireEvent.blur(screen.getByTestId("owner-away-auto-skip"));
-    await waitFor(() => expect(screen.getByTestId("owner-away-auto-skip")).toHaveValue(10080));
-    expect(settingsApi().updateSettings).toHaveBeenCalledExactlyOnceWith({ permissions: { ownerAwayAutoSkipMinutes: 10080 } });
-    expect(screen.queryByTestId("owner-away-error")).toBeNull();
-  });
-
-  it("normalizes an unchanged spelling without saving or reporting success", async () => {
-    installApi([[]]);
-    settingsApi().getSettings.mockResolvedValue({ permissions: { ownerAwayAutoSkipMinutes: 4 } });
-    await renderPermissionsTab();
-    const input = screen.getByTestId("owner-away-auto-skip");
-    fireEvent.change(input, { target: { value: "0004" } });
-    fireEvent.blur(input);
-    await waitFor(() => expect((screen.getByTestId("owner-away-auto-skip") as HTMLInputElement).value).toBe("4"));
-    expect(settingsApi().updateSettings).not.toHaveBeenCalled();
-    expect(screen.queryByTestId("owner-away-error")).toBeNull();
-  });
-
-  it("renders the normalized number from the save response", async () => {
-    installApi([[]]);
-    settingsApi().getSettings.mockResolvedValue({ permissions: { ownerAwayAutoSkipMinutes: 4 } });
-    settingsApi().updateSettings.mockResolvedValue({ permissions: { ownerAwayAutoSkipMinutes: 8 } });
-    await renderPermissionsTab();
-    fireEvent.change(screen.getByTestId("owner-away-auto-skip"), { target: { value: "7" } });
-    fireEvent.blur(screen.getByTestId("owner-away-auto-skip"));
-    await waitFor(() => expect(screen.getByTestId("owner-away-auto-skip")).toHaveValue(8));
-    expect(settingsApi().updateSettings).toHaveBeenCalledExactlyOnceWith({ permissions: { ownerAwayAutoSkipMinutes: 7 } });
+    expect(screen.getByTestId("unanswered-card-close")).toHaveValue("5");
+    expect(screen.queryByTestId("owner-away-auto-skip")).toBeNull();
+    expect(document.querySelector('[data-setting-row="permissions.ownerAwayAutoSkipMinutes"]')).toBeNull();
   });
 });
 
@@ -2572,7 +2540,7 @@ describe("reviewer mode recovery", () => {
         throw new Error(`unexpected reviewerDispatch: ${rawArgs}`);
       });
       const settings = window.aveApi as unknown as { getSettings: ReturnType<typeof vi.fn>; updateSettings: ReturnType<typeof vi.fn> };
-      settings.getSettings.mockResolvedValue({ permissions: { ownerAwayAutoSkipMinutes: 9 } });
+      settings.getSettings.mockResolvedValue({ permissions: { unansweredCardCloseMinutes: 10 } });
 
       await renderPermissionsTab();
 
@@ -2586,7 +2554,7 @@ describe("reviewer mode recovery", () => {
       expect(judgeMode).toHaveDisplayValue(locale === "ko" ? "선택 필요" : "Choose a mode");
       expect(judgeMode).toHaveAttribute("aria-describedby", "reviewer-mode-fault");
       expect(document.querySelector('[data-testid^="permissions-load-error"]')).toBeNull();
-      expect(screen.getByTestId("owner-away-auto-skip")).toHaveValue(9);
+      expect(screen.getByTestId("unanswered-card-close")).toHaveValue("10");
       expect(document.body.textContent).not.toContain("private unsupported reviewer value");
       expect(api.permission.reviewerDispatch.mock.calls.map(([verb]) => verb)).toEqual(["show"]);
 
@@ -2596,7 +2564,7 @@ describe("reviewer mode recovery", () => {
       expect(screen.queryByTestId("reviewer-mode-fault")).toBeNull();
       expect(screen.getByLabelText(t("permissionJudge.mode"))).toBeEnabled();
       expect(screen.getByLabelText(t("permissionJudge.mode"))).toHaveValue("off");
-      expect(screen.getByTestId("owner-away-auto-skip")).toHaveValue(9);
+      expect(screen.getByTestId("unanswered-card-close")).toHaveValue("10");
       expect(api.permission.setMode).not.toHaveBeenCalled();
       expect(settings.updateSettings).not.toHaveBeenCalled();
       expect(screen.queryByRole("dialog")).toBeNull();

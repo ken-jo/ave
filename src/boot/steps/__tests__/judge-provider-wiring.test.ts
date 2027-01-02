@@ -93,7 +93,7 @@ describe("judge configured provider wiring", () => {
       const context = {
         host: createBootHostFixture(), toolRegistry: { setDenyRules: vi.fn() },
         permissionManager: new PermissionManager(join(directory, "permissions.json")),
-        approvalGate: { setOwnerAwayAutoSkipMinutes: vi.fn() },
+        approvalGate: {},
         settingsService, providerFetch: () => unusedNetworkFetch, singleHopNetworkFetch: unusedNetworkFetch,
         getMainWindow: () => null, subscriptionProviderFactory: vi.fn(() => provider),
       };
@@ -106,7 +106,6 @@ describe("judge configured provider wiring", () => {
       const rewire = () => (context as unknown as { rewireReviewerAgent: () => Promise<void> }).rewireReviewerAgent();
       const lastJudge = () => wireJudgeAgent.mock.lastCall?.[0] as JudgeDeps;
       const lastReviewer = () => wireReviewerAgent.mock.lastCall?.[0] as ReviewerDeps;
-      expect(context.approvalGate.setOwnerAwayAutoSkipMinutes).toHaveBeenCalledWith(0);
       expect(settingsService.onChanged).toHaveBeenCalledWith("permissions", expect.any(Function));
       expect(lastJudge().networkFetch).toBe(unusedNetworkFetch);
 
@@ -234,7 +233,7 @@ describe("judge configured provider wiring", () => {
       const context = {
         host: createBootHostFixture(), toolRegistry: { setDenyRules: vi.fn() },
         permissionManager: new PermissionManager(join(directory, "permissions.json")),
-        approvalGate: { setOwnerAwayAutoSkipMinutes: vi.fn() },
+        approvalGate: {},
         settingsService, providerFetch: () => unusedNetworkFetch, singleHopNetworkFetch: unusedNetworkFetch,
         getMainWindow: () => null, subscriptionProviderFactory: vi.fn(() => provider),
       };

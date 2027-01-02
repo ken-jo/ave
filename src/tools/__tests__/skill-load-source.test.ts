@@ -11,6 +11,7 @@ import { SkillApprovalsStore } from "../../main/skill-approvals-store.js";
 import { SkillOverlay } from "../../main/skill-overlay.js";
 import { SkillStore } from "../../main/skill-store.js";
 import { ApprovalGate } from "../../permissions/approval-gate.js";
+import { NO_APPROVER_MESSAGE } from "../../permissions/decision-pipeline.js";
 import { PermissionManager } from "../../permissions/permission-manager.js";
 import { mcpSkillSelector } from "../../shared/mcp-skill-selector.js";
 import { turnExtensionPolicyContext } from "../../shared/turn-extension-policy.js";
@@ -64,6 +65,35 @@ describe("an installed skill loads without asking", () => {
     for (const mode of ["strict", "auto", "allow"] as const) for (const person of [true, false]) {
       expect(await load(name, mode, person), `${mode}, ${person ? "person" : "nobody"}`).toBe("loads");
     }
+  });
+
+  // A server's skill asks once for each text. With nobody to ask no card opens: a text accepted before still loads, a new
+  // one is refused with the gate's own words (owner decision 2027-01-02).
+  it.each([
+    ["a person there, new text", true, false, "card"],
+    ["a person there, accepted text", true, true, "loads"],
+    ["nobody to ask, new text", false, false, NO_APPROVER_MESSAGE],
+    ["nobody to ask, accepted text", false, true, "loads"],
+  ] as const)("a server's skill: %s", async (_name, person, accepted, expected) => {
+    const requestAndWait = vi.fn(answeringRequestAndWait(() => ({ choice: "deny-once" })));
+    const manager = new PermissionManager(join(root, "permissions.json"));
+    manager.setMode("allow");
+    const registry = new ToolRegistry();
+    registry.register(createSkillLoadTool({
+      store: { isMcpSkillCurrent: () => true, load: async () => ({ name: "summary", body: "server text", description: "summary", resources: [], frontmatter: {},
+        mcpOwner: { serverId: "server", fingerprint: "f", entry: { uri: "skill://server/SKILL.md" } } }) } as unknown as SkillStore,
+      overlay: { register: () => undefined } as unknown as SkillOverlay,
+      approvals: { isApproved: async () => accepted } as unknown as SkillApprovalsStore,
+      approvalGate: { requestAndWait } as never, emit: () => undefined,
+    }));
+    const [result] = await new ToolExecutor(registry, undefined, manager, undefined, { requestAndWait } as never, undefined).executeAll(
+      [{ id: "call", name: "skill_load", input: { serverId: "server", uri: "skill://server/SKILL.md" } }], {
+        sessionId: "s", executionCwd: root,
+        permissionContext: { trustOrigin: "user-keyboard", ...(person ? {} : { start: COMMAND_LINE, approvalSurface: "unavailable" }) },
+      });
+    const content = String(result?.content);
+    expect(requestAndWait.mock.calls.length > 0 ? "card" : content.includes("server text") ? "loads" : content).toContain(expected);
+    if (!person) expect(requestAndWait).not.toHaveBeenCalled();
   });
 
   it("does not ask again after an update or the person's own edit", async () => {

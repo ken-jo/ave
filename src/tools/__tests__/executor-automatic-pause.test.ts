@@ -14,6 +14,7 @@ import * as decisionProjection from "../pipeline/audit-entries.js";
 import { t } from "../../i18n/index.js";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { applyUnansweredCardCloseMinutes, DEFAULT_UNANSWERED_CARD_CLOSE_MINUTES } from "../../shared/unanswered-card-close.js";
 import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { ScriptHookManager } from "../../hooks/script-hook-manager.js";
 import { PermissionTestResources } from "../../permissions/__tests__/test-resources.js";
@@ -296,6 +297,9 @@ function memoryReview(current: Awaited<ReturnType<typeof subject>>, input: Recor
 
 
 describe("executor automated approval pause", () => {
+  // These rows were written for cards that close after five minutes; that is now one choice of the person's setting.
+  beforeEach(() => applyUnansweredCardCloseMinutes(5));
+  afterEach(() => applyUnansweredCardCloseMinutes(DEFAULT_UNANSWERED_CARD_CLOSE_MINUTES));
   it("denies a late hook replacement without replaying an earlier completed hook effect", async () => {
     const current = await subject();
     const execute = vi.fn(async () => "wrote");

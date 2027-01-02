@@ -3,7 +3,8 @@ import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { applyUnansweredCardCloseMinutes, DEFAULT_UNANSWERED_CARD_CLOSE_MINUTES } from "../../shared/unanswered-card-close.js";
 import { deferred } from "../../__tests__/support/deferred.js";
 import { createEgressAskCallback } from "../../__tests__/support/egress-permission.js";
 import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
@@ -243,6 +244,9 @@ describe.skipIf(process.platform === "win32")("isolated background Bash", () => 
   ] as const)(
     "keeps the foreground or headless deadline without re-launching",
     async (headless, seconds, deadline) => {
+      // The room for a card's waiting is 15 minutes where the person's setting closes an unanswered card.
+      applyUnansweredCardCloseMinutes(5);
+      onTestFinished(() => applyUnansweredCardCloseMinutes(DEFAULT_UNANSWERED_CARD_CLOSE_MINUTES));
       const run = fixture();
       const start = run.start(headless, headless, seconds);
       await run.started.promise;

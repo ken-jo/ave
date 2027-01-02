@@ -1,4 +1,5 @@
 import { floorFromFileReads, holdsOnlyFiles, takenInBefore, type TurnContent } from "../../shared/turn-content.js";
+import { approvalSurfaceNow } from "./approval-surface-now.js";
 import { beganUnseen, nobodyToAsk, wokenForPerson } from "../../shared/turn-start.js";
 import { logPermissionEvent, permissionLogId } from "../../lib/permission-log.js";
 import { routeInput } from "../../core/route-input.js";
@@ -29,7 +30,7 @@ import type { ChatInputOrigin } from "../../shared/chat-origin.js";
 import { userContentText, type MessageMeta } from "../llm/types.js";
 import { ARCHIVED_NOTE } from "../summary-transcript.js";
 import type * as QueryLoopModule from "./query-loop.js";
-import { isOwnComputerJob, isRemoteConnection, isRemoteControllerBoundToSession, isRemoteUserOrigin } from "../../shared/chat-origin.js";
+import { isOwnComputerJob, isOwnersConnection, isRemoteConnection, isRemoteControllerAuthorityCurrent, isRemoteControllerBoundToSession, isRemoteUserOrigin } from "../../shared/chat-origin.js";
 import { typedOwnAddressMeta } from "../typed-own-address.js";
 import { continuedTurnHeldOtherContent, continuedTurnHeldOtherInput, continuedTurnTookExternalContent, initialToolTrustOrigin, otherPrincipalOf, summarizePermissionUserIntent, turnContent, turnStartToolTrustOrigin,
 } from "./trust-origin.js";
@@ -304,13 +305,16 @@ async function runTurnInSpan(
     );
     let skillEvidenceCommitted = false;
     let skillCommand: string | undefined;
-    // Extension starts nothing confines wait for a person: a verified local turn asks one card each, a turn nobody can answer starts none.
+    // Extension starts nothing confines wait for a person: a turn the owner sent, here or from a paired device of theirs, asks one card each
+    // (owner decision 2027-01-02); a turn nobody can answer starts none.
     // Any other turn only runs the ones a backend has come to confine since.
-    const personPresent = userKeyboardVerified && !isRemoteControllerTurn && options.unattendedAuthority === undefined && !noApprover;
-    const runWithLocalOwner = <T>(operation: () => T): T => personPresent
+    const nobodyNow = () => nobodyToAsk({ headless: self.deps.headless, approvalSurface: approvalSurfaceNow(self.deps, effectiveSessionId, options.remoteControllerAuthority) });
+    const sentByOwner = isRemoteControllerTurn ? isRemoteUserOrigin(inputOrigin) && isOwnersConnection(options.remoteControllerAuthority) : userKeyboardVerified;
+    const personPresent = () => sentByOwner && isRemoteControllerAuthorityCurrent(options.remoteControllerAuthority) && options.unattendedAuthority === undefined && !nobodyNow();
+    const runWithLocalOwner = <T>(operation: () => T): T => personPresent()
       ? runWithWindowsExtensionDesktopOwner(effectiveSessionId, turnSignal, operation)
       : operation();
-    void runWithLocalOwner(() => settlePendingExtensionStarts(personPresent || noApprover ? { sessionId: effectiveSessionId, attended: personPresent } : undefined));
+    void runWithLocalOwner(() => settlePendingExtensionStarts(personPresent() || nobodyNow() ? { sessionId: effectiveSessionId, attended: personPresent() } : undefined));
     const runLifecycle = <T>(operation: () => Promise<T>): Promise<T> => {
       const inherited = turnExtensionPolicyContext.getStore();
       const otherPrincipal = otherPrincipalOf(lifecycleProvenance.toolTrustOrigin, lifecycleProvenance.approvalReasonPrefix) ||
@@ -319,7 +323,8 @@ async function runTurnInSpan(
         ...inherited,
         allowExternalHooks: inherited?.allowExternalHooks !== false,
         headless: self.deps.headless,
-        approvalSurface: self.deps.approvalSurface, remoteControllerAuthority: options.remoteControllerAuthority,
+        get approvalSurface() { return approvalSurfaceNow(self.deps, effectiveSessionId, options.remoteControllerAuthority); },
+        remoteControllerAuthority: options.remoteControllerAuthority,
         floor: turnFloor(inherited?.floor, otherPrincipal ? otherPrincipalFloor(lifecycleProvenance.approvalReasonPrefix ?? "This principal requires local approval for the action.", floorFromFileReads(lifecycleProvenance.content)) : undefined),
         overlayTriggerOrigin: lifecycleProvenance.overlayTriggerOrigin, abortSignal: turnSignal,
       }), operation));
@@ -791,7 +796,7 @@ async function runTurnInSpan(
 
     // The first attended turn re-admits, once, the notes Ave's own change history vouches for, before this turn's prompt reads notes
     // (owner decision 2026-12-21). A failure leaves them held out, which is the safe state, and the next attended turn tries again.
-    if (personPresent && self.sessionKind !== "subagent" && isAveHomeMemoryNoteReadmissionDue()) {
+    if (personPresent() && !isRemoteControllerTurn && self.sessionKind !== "subagent" && isAveHomeMemoryNoteReadmissionDue()) {
       try {
         const readmission = await self.deps.memoryManager.readmitLegacyMemoryNotesOnce();
         if (readmission) {

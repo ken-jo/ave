@@ -12,6 +12,11 @@ import { __resetSandboxRequestedAtBootForTest, setShellSandboxRequestedAtBoot } 
 import { PERMISSIONS } from "../../../shared/ipc-channels.js";
 import { securitySettingsGestures } from "../../security-settings-gesture.js";
 import { registerPermissionsHandlers } from "../permissions.js";
+import { remoteConnectionFixture } from "../../../__tests__/support/remote-connection.js";
+import { attachApprovalSurface } from "../../../main/approval-surfaces.js";
+import { notePressFromAfar } from "../../../main/remote-press.js";
+import type { RemoteControllerAuthority } from "../../../shared/chat-origin.js";
+import { withholdSessionAuthorityFor } from "../../../shared/turn-extension-policy.js";
 
 const { handlers, ownerForSession, homeTrustPending, brokerActive } = vi.hoisted(() => ({
   handlers: new Map<string, (...args: unknown[]) => unknown>(),
@@ -51,25 +56,27 @@ beforeEach(() => {
   vi.stubEnv("AVE_SANDBOX_ENABLED", undefined);
   homeTrustPending.mockReturnValue(false);
 });
+const remoteWindows: ReturnType<typeof attachApprovalSurface>[] = [];
 afterEach(async () => {
+  for (const window of remoteWindows.splice(0)) window.detach();
   await cleanupTmpDir(root);
   setProcessPlatform(ORIGINAL_PLATFORM);
   __resetSandboxRequestedAtBootForTest();
   vi.unstubAllEnvs();
 });
 
-function fixture() {
+function fixture(connection?: RemoteControllerAuthority, manager = new PermissionManager(join(root, "permissions.json"))) {
   const frame = { url: "file:///app/index.html" };
   const contents = Object.assign(new EventEmitter(), { mainFrame: frame, isDestroyed: () => false, send: vi.fn() });
   const window = { webContents: contents, isDestroyed: () => false };
   ownerForSession.mockImplementation(sessionId => sessionId === SESSION ? contents : null);
-  const manager = new PermissionManager(join(root, "permissions.json"));
   const setRoute = vi.spyOn(manager, "setConversationShellRoute");
   registerPermissionsHandlers({
     conversationLoop: { permissionManager: manager },
     getMainWindow: () => window,
   } as never);
-  testSurface(contents);
+  if (connection) remoteWindows.push(attachApprovalSurface(contents as never, 900 + remoteWindows.length, { connection }));
+  else testSurface(contents);
   securitySettingsGestures.observe(contents as never);
   const event = { sender: contents, senderFrame: frame };
   const invoke = (channel: string, payload: unknown, sender = event) =>
@@ -78,6 +85,85 @@ function fixture() {
   const request = { sessionId: SESSION, route: "host", intent: { inputOrigin: "user-keyboard", userActivation: true } };
   return { manager, setRoute, event, contents, invoke, nativeClick, request };
 }
+
+describe("the switch on the person's own other computer", () => {
+  const set = PERMISSIONS.setConversationShellRoute;
+  const afar = () => {
+    const connection = remoteConnectionFixture();
+    const f = fixture(connection.authority);
+    return { ...f, authority: connection.authority, pairing: connection.pairing, press: (channel: string = set) => notePressFromAfar(f.contents as never, channel) };
+  };
+
+  it("takes the press that computer vouched for, once for each change", async () => {
+    const f = afar();
+    f.press();
+    expect(await f.invoke(set, f.request)).toMatchObject({ ok: true, status: { route: "host", availability: "available" } });
+    const contained = { ...f.request, route: "contained" };
+    expect(await f.invoke(set, contained)).toEqual({ ok: false, error: "user-keyboard-required" });
+    f.press();
+    expect(await f.invoke(set, contained)).toMatchObject({ ok: true, status: { route: "contained" } });
+    expect(f.manager.conversationShellRoute(SESSION)).toBe("contained");
+  });
+
+  it("refuses without a press, with one for another call, and for a conversation its window does not show", async () => {
+    const f = afar();
+    expect(await f.invoke(set, f.request)).toEqual({ ok: false, error: "user-keyboard-required" });
+    f.press(PERMISSIONS.updateSecuritySettings);
+    expect(await f.invoke(set, f.request)).toEqual({ ok: false, error: "user-keyboard-required" });
+    f.press();
+    expect(await f.invoke(set, { ...f.request, sessionId: OTHER })).toEqual({ ok: false, error: "session-changed" });
+    expect(f.setRoute).not.toHaveBeenCalled();
+  });
+
+  it("refuses in a schedule's run and where the environment requires isolation", async () => {
+    const f = afar();
+    const release = withholdSessionAuthorityFor(SESSION);
+    f.press();
+    expect(await f.invoke(set, f.request)).toEqual({ ok: false, error: "session-authority-withheld" });
+    release();
+    vi.stubEnv("AVE_SANDBOX_ENABLED", "1");
+    f.press();
+    expect(await f.invoke(set, f.request)).toEqual({ ok: false, error: "environment-forced" });
+    expect(f.setRoute).not.toHaveBeenCalled();
+  });
+
+  it("is isolated again when the pairing ends, also for a command that was being prepared", async () => {
+    const f = afar();
+    f.press();
+    await f.invoke(set, f.request);
+    const prepared = f.manager.selectConversationShellRoute(SESSION);
+    expect([f.manager.conversationShellRoute(SESSION), f.manager.conversationShellRoute(OTHER), prepared.isCurrent()]).toEqual(["host", "contained", true]);
+    f.pairing.current = false;
+    expect([f.manager.conversationShellRoute(SESSION), prepared.isCurrent()]).toEqual(["contained", false]);
+  });
+
+  it("shows each window what holds for its own turns", async () => {
+    const f = afar();
+    f.press();
+    await f.invoke(set, f.request);
+    const routeIn = async (connection?: RemoteControllerAuthority) => {
+      const answer = await fixture(connection, f.manager).invoke(PERMISSIONS.getConversationShellRoute, SESSION);
+      return (answer as { status: { route: string } }).status.route;
+    };
+    expect(await routeIn(f.authority)).toBe("host");
+    expect(await routeIn()).toBe("host");
+    expect(await routeIn(remoteConnectionFixture({ share: "another" }).authority)).toBe("contained");
+  });
+
+  it("leaves what was turned off at this computer alone when the pairing ends, and this computer turns on what was turned off from there", async () => {
+    const f = afar();
+    f.manager.setConversationShellRoute(SESSION, "host");
+    f.pairing.current = false;
+    expect(f.manager.conversationShellRoute(SESSION)).toBe("host");
+    f.manager.setConversationShellRoute(SESSION, "contained");
+    f.pairing.current = true;
+    f.press();
+    await f.invoke(set, f.request);
+    const running = f.manager.selectConversationShellRoute(SESSION);
+    f.manager.setConversationShellRoute(SESSION, "contained");
+    expect([f.manager.conversationShellRoute(SESSION), running.invalidated.aborted]).toEqual(["contained", true]);
+  });
+});
 
 describe("desktop conversation shell route IPC", () => {
   it("requires the registered frame, exact session, preload intent and one native gesture for either direction", async () => {
@@ -96,7 +182,7 @@ describe("desktop conversation shell route IPC", () => {
     expect(await f.invoke(set, contained)).toEqual({ ok: false, error: "user-keyboard-required" });
     f.nativeClick();
     expect(await f.invoke(set, contained)).toMatchObject({ ok: true, status: { route: "contained" } });
-    expect(f.setRoute.mock.calls).toEqual([[SESSION, "host"], [SESSION, "contained"]]);
+    expect(f.setRoute.mock.calls).toEqual([[SESSION, "host", undefined], [SESSION, "contained", undefined]]);
   });
 
   it("reports the exclusive broker and refuses the host route on the desktop", async () => {

@@ -8,7 +8,7 @@
 // CSS (modules included). `plane` and `hairline` are free. The depth ink and alphas are only read by the recipes in
 // the token source. A name built at run time (`--depth-${k}`, `"--depth-" + k`, `"bg-" + "signal"`) is refused,
 // because no scan can see what it becomes. A depth or signal token inside a raw box-shadow (a declaration, an inline
-// or quoted `boxShadow`, an arbitrary `[box-shadow:…]` class or `setProperty("box-shadow", …)`) is refused everywhere:
+// or quoted `boxShadow`, an arbitrary `[box-shadow:…]` class or `setProperty("box-shadow", …)`) is refused in every window:
 // it would replace the focus ring that Tailwind's shadow utilities compose with.
 // It fails closed on a missing scan root, DESIGN.md, role row or mapped file, and on a scan that reads no file.
 import { existsSync, readFileSync } from "node:fs";
@@ -67,6 +67,8 @@ const ROLE_MAP = {
     [`${RENDERER}/chat-surface.ts`]: "decision",
     [`${RENDERER}/WorkBoardPanel.tsx`]: "decision",
     [`${RENDERER}/PaneFrame.tsx`]: "decision",
+    // The card that waits on the page of a paired device.
+    "src/api/tailnet-web-work-reviews.ts": "decision",
   },
   // The signal colours and the dot ring: the dot, badge, pill and text of an item that needs you.
   signal: {
@@ -104,6 +106,8 @@ const ROLE_MAP = {
     [`${RENDERER}/schedule/ScheduleChatChip.tsx`]: "needs-you",
     [`${RENDERER}/schedule/ScheduleRecentRuns.tsx`]: "needs-you",
     [`${RENDERER}/schedule/SchedulePanel.tsx`]: "needs-you",
+    // The paired page's own copy of the halo, which is made of this colour.
+    "src/api/tailnet-page-colours.ts": "needs-you",
   },
   "surface-main": {
     [`${RENDERER}/PaneFrame.tsx`]: "main-panel",
@@ -115,6 +119,9 @@ const ROLE_MAP = {
     "src/styles.css": "window-ground",
   },
 };
+// Pages served outside the app's windows. They have no Tailwind, so no shadow utility and no focus ring that a raw
+// box-shadow could replace; the roles above hold for them as for every file.
+const PLAIN_PAGES = new Set(["src/api/tailnet-web-work-reviews.ts"]);
 // The one file whose sink is only the momentary press: every reference must sit in an `active:` class.
 const PRESS_ONLY = { file: `${UI}/button.tsx`, token: "sink" };
 // The token source: its custom-property definitions and @theme aliases are not uses.
@@ -344,7 +351,7 @@ for (const p of files) {
     const line = css ? rawLine : blankTestIds(rawLine);
     const at = `${rel}:${i + 1}`;
     for (const m of line.matchAll(RAW_SHADOW)) {
-      if (DEPTH_IN_VALUE.test(m[1])) violations.push(`${at}  raw box-shadow with a depth or signal token (use a shadow-(--depth-*) utility so the focus ring composes)`);
+      if (!PLAIN_PAGES.has(rel) && DEPTH_IN_VALUE.test(m[1])) violations.push(`${at}  raw box-shadow with a depth or signal token (use a shadow-(--depth-*) utility so the focus ring composes)`);
     }
     for (const pattern of DYNAMIC) {
       if (pattern.test(line)) violations.push(`${at}  a depth or signal name built at run time; write the whole name so the role check can see it`);

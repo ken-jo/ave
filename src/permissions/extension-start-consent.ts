@@ -8,6 +8,7 @@ import { createLogger } from "../lib/logger.js";
 import { canonicalStringify } from "../shared/canonical-json.js";
 import { errorMessage } from "../shared/error-message.js";
 import type { ExtensionStartChoice, TrustedWindowsExtensionDisclosure } from "../shared/permissions-events.js";
+import { isOwnersConnection, isRemoteControllerAuthorityCurrent } from "../shared/chat-origin.js";
 import { ownerAway, turnExtensionPolicyContext, unattendedApprovalDenial } from "../shared/turn-extension-policy.js";
 import type { ApprovalFailureKind } from "./approval-gate.js";
 import type { WindowsExtensionTrust } from "./windows-extension-trust.js";
@@ -163,7 +164,7 @@ export interface ExtensionStartSession {
 export function turnExtensionStartSession(sessionId: string): ExtensionStartSession {
   const turn = turnExtensionPolicyContext.getStore();
   const attended = !unattendedApprovalDenial() && turn !== undefined && !nobodyToAsk(turn) && !ownerAway(turn.start)
-    && turn.remoteControllerAuthority === undefined;
+    && (turn.remoteControllerAuthority === undefined || isOwnersConnection(turn.remoteControllerAuthority) && isRemoteControllerAuthorityCurrent(turn.remoteControllerAuthority));
   return { sessionId, attended, ...(turn?.abortSignal ? { abortSignal: turn.abortSignal } : {}) };
 }
 

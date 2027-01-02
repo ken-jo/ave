@@ -58,6 +58,8 @@ export function resolveTurnExtensionPolicy(
   return Object.freeze({
     ...DEFAULT_TURN_EXTENSION_POLICY,
     ...context,
+    // Read again at each call; a copied value would hold what was true when the turn began.
+    get approvalSurface() { return context.approvalSurface; },
     headless,
     remoteControllerAuthority: authority,
     allowExternalHooks: inherited?.unattendedStage !== true,

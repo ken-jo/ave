@@ -9,6 +9,7 @@ import { REMOTE_CALLS, REMOTE_EMPTY_ANSWERS } from "../../shared/remote-environm
 import { decodeRemote, encodeRemote } from "../../shared/remote-environment-wire.js";
 import { createRemoteEnvironments } from "../remote-environments.js";
 import { takePressFromAfar } from "../remote-press.js";
+import { APP_RESTART_ERROR_KEYS, type AppRelaunchError } from "../../shared/app-relaunch.js";
 
 const { CHANNELS, SETTINGS, PERMISSIONS } = contract;
 const main = vi.hoisted(() => ({ listeners: new Map<string, (event: object, ...args: unknown[]) => void>() }));
@@ -124,6 +125,18 @@ describe("a press at the other computer", () => {
     expect(taken()).toBe(false);
   });
 
+  it.each([
+    [PERMISSIONS.setConversationShellRoute, { sessionId: "chat", route: "host" }],
+    [PERMISSIONS.updateSecuritySettings, { patch: { features: { osToolSandbox: false } } }],
+  ])("is passed on for %s", async (channel, asked) => {
+    const { press, call, windows } = await setUpPressed();
+    await call(channel, asked);
+    expect(takePressFromAfar(windows[0]?.webContents as never, channel)).toBe(false);
+    await press(channel);
+    await call(channel, asked);
+    expect(takePressFromAfar(windows[0]?.webContents as never, channel)).toBe(true);
+  });
+
   it("opens nothing else that asks for a press", async () => {
     const { press, call, windows } = await setUpPressed();
     await press(CHANNELS.artifactShare.stopOther);
@@ -178,6 +191,38 @@ describe("the screen of an opened computer", () => {
     await vi.waitFor(() => expect(stream.lines()).toHaveLength(2));
     expect(stream.lines()[0]).toMatchObject({ channel: CHANNELS.chat.stream, args: [{ text: "hello" }] });
     expect(stream.text.value).not.toMatch(/mine alone|secret output/);
+  });
+
+  it("changes of the security settings only the two for isolation, and shows how they stand here", async () => {
+    const { windows, call, reply, open } = setup();
+    const { stream } = await open();
+    const channel = PERMISSIONS.updateSecuritySettings;
+    const refused = [
+      undefined, {}, { patch: {} }, { patch: { features: { includeEnclosingRepository: false } } }, { patch: { features: { shellEgressAsk: false } } },
+      { patch: { features: { osToolSandbox: false, a2aRemoteReceiver: true } } },
+      { patch: { features: { osToolSandbox: false }, system: { localApiServer: true } } },
+    ];
+    for (const asked of refused) await call(channel, asked);
+    await vi.waitFor(() => expect(stream.lines()).toHaveLength(refused.length));
+    expect(stream.lines().every(({ error }) => error === "only-at-this-computer")).toBe(true);
+    expect(windows[0]?.webContents.send).not.toHaveBeenCalled();
+
+    await call(channel, { patch: { features: { osToolSandbox: false, pluginWorkerConfinement: true } } });
+    expect(windows[0]?.webContents.send).toHaveBeenCalledOnce();
+    reply(channel, { ...changedSettings, features: { ...DEFAULT_SETTINGS.features, osToolSandbox: false, pluginWorkerConfinement: true, a2aRemoteReceiver: true } });
+    await vi.waitFor(() => expect(stream.lines()).toHaveLength(refused.length + 1));
+    expect(stream.lines().at(-1)).toMatchObject({ value: { features: { osToolSandbox: false, pluginWorkerConfinement: true, a2aRemoteReceiver: false } } });
+    expect(stream.text.value).not.toContain("mine alone");
+  });
+
+  it("does not restart this computer's app, and says so to the dialog that offers it", async () => {
+    const { windows, call, open } = setup();
+    const { stream } = await open();
+    await call(CHANNELS.app.relaunch);
+    await vi.waitFor(() => expect(stream.lines()).toHaveLength(1));
+    const { value } = stream.lines()[0] as { value: { ok: boolean; error: AppRelaunchError } };
+    expect([value.ok, APP_RESTART_ERROR_KEYS[value.error]]).toEqual([false, "formatIpcError.onlyAtThisComputer"]);
+    expect(windows[0]?.webContents.send).not.toHaveBeenCalled();
   });
 
   it("takes no settings change but a layout of its own", async () => {

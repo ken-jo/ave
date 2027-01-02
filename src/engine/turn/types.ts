@@ -429,6 +429,8 @@ export interface TurnContextRequest {
   scope: ToolScope;
   rolePrompt: ActiveRolePrompt | undefined;
   sessionId: string;
+  /** Who sent the turn from afar: what it is told of its isolation is what its commands get. */
+  remoteControllerAuthority?: import("../../shared/chat-origin.js").RemoteControllerAuthority;
 }
 
 export interface ToolScope {

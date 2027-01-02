@@ -1,9 +1,9 @@
-import { revealHiddenCharacters } from "../../../../shared/display-safe-text.js";
-import type { TranslateFn } from "../../../../i18n/translate.js";
-import { isRecord } from "../../../../shared/is-record.js";
-import { approvalFileData } from "../../../../shared/approval-file-data.js";
-import { formatBytes } from "../../../../lib/turn-summary-format.js";
-import type { ApprovalRequest } from "../../types.js";
+import { revealHiddenCharacters } from "../shared/display-safe-text.js";
+import type { TranslateFn } from "../i18n/translate.js";
+import { isRecord } from "../shared/is-record.js";
+import { approvalFileData } from "../shared/approval-file-data.js";
+import { formatBytes } from "../lib/turn-summary-format.js";
+import type { ApprovalRequest } from "./approval-gate.js";
 import { builtinApprovalAction } from "./builtin-approval-action.js";
 
 const MAX_FILE_NAME_CHARACTERS = 80;

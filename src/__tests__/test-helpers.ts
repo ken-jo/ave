@@ -336,3 +336,10 @@ export async function occupyLoopbackPort(port: number): Promise<() => Promise<vo
   if (!bound) return async () => undefined;
   return () => new Promise<void>((resolve) => held.close(() => resolve()));
 }
+
+/** Whether a promise has settled yet, asked without waiting for it: for a row that shows something is still waiting. */
+export function settledProbe(pending: Promise<unknown>): () => boolean {
+  let done = false;
+  void pending.then(() => { done = true; }, () => { done = true; });
+  return () => done;
+}

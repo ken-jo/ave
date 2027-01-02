@@ -1275,7 +1275,7 @@ async function runToolInvocationAttempt(
       : parseHostShellExecutionInput(finalInput);
     if (hostShellInput !== undefined && sessionId !== undefined &&
       (process.platform === "darwin" || process.platform === "linux")) {
-      conversationRouteSelection = services.permissionManager?.selectConversationShellRoute(sessionId);
+      conversationRouteSelection = services.permissionManager?.selectConversationShellRoute(sessionId, permissionContext?.remoteControllerAuthority);
     }
     // Tree U3: a shell waits for a pending container start check instead of taking a host route, and its row says so meanwhile.
     // Past the bound its plan stays blocked and the permission check refuses it with the retry notice.
@@ -1698,7 +1698,9 @@ async function runToolInvocationAttempt(
         if (hasRemoteApprover()) return false;
         if (permissionContext.headless === true) return true;
         if (!beganUnseen(permissionContext.start) && !checkFileAttendance && !checkShellAttendance()) return false;
-        return services.approvalGate?.hasToolApprovalRecipient?.(approvalSessionId) === false;
+        // A page counts only where the person began the turn: for a schedule, a window has to show the chat right now.
+        return services.approvalGate?.hasToolApprovalRecipient?.(approvalSessionId) === false
+          && (ownerAwayTurn || beganUnseen(permissionContext.start) || services.approvalGate.hasPageRecipient?.(approvalSessionId) !== true);
       },
       rationaleAvailable: rationaleBatchContext !== undefined || rationaleResumeContext !== undefined,
       ...(approvalCacheKey ? { approvalCacheKey } : {}),

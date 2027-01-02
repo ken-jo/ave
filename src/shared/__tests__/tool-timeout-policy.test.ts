@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   containerHolderStopMs,
-  containerLimitBehindQuestions,
+  commandQuestionWaitMs, containerLimitBehindQuestions,
   MAX_TIMER_DELAY_MS,
   nativePluginChildStopBudgetMs,
   resolveShellTimeoutMs,
@@ -11,6 +11,7 @@ import {
   resolveWorkloadBrokerInvocationBudgetMs,
   resolveSubAgentCeilingMs,
 } from "../tool-timeout-policy.js";
+import { applyUnansweredCardCloseMinutes, DEFAULT_UNANSWERED_CARD_CLOSE_MINUTES } from "../unanswered-card-close.js";
 import {
   SUBAGENT_MAX_ROUNDS_DEFAULT,
   SUBAGENT_MAX_ROUNDS_MIN,
@@ -194,13 +195,28 @@ describe("normalizeShutdownCleanupTimeoutMs", () => {
     expect(normalizeShutdownCleanupTimeoutMs("999999999999")).toBe(MAX_TIMER_DELAY_MS);
   });
 
+  // The person's setting for unanswered cards decides how long a command may wait for answers: 15 minutes in all where
+  // cards close by themselves, without end where they never close (the default).
+  const LONGEST = MAX_TIMER_DELAY_MS - TOOL_TIMEOUT_POLICY.shellCeilingGraceMs;
   it.each([
-    ["a person can be asked", 120_000, true, 1_020_000],
-    ["nobody is there", 120_000, false, 120_000],
-    ["the command has no limit", 0, true, 0],
-    ["the timer could not hold more", MAX_TIMER_DELAY_MS - TOOL_TIMEOUT_POLICY.shellCeilingGraceMs, true, MAX_TIMER_DELAY_MS - TOOL_TIMEOUT_POLICY.shellCeilingGraceMs],
-  ] as const)("keeps the container's limit behind the questions when %s", (_case, limitMs, mayAsk, expected) => {
-    expect(containerLimitBehindQuestions(limitMs, mayAsk)).toBe(expected);
+    ["a person can be asked and cards close", 5, 120_000, true, 1_020_000],
+    ["a person can be asked and cards never close", 0, 120_000, true, LONGEST],
+    ["nobody is there", 5, 120_000, false, 120_000],
+    ["nobody is there and cards never close", 0, 120_000, false, 120_000],
+    ["the command has no limit", 0, 0, true, 0],
+    ["the timer could not hold more", 5, LONGEST, true, LONGEST],
+  ] as const)("keeps the container's limit behind the questions when %s", (_case, closeMinutes, limitMs, mayAsk, expected) => {
+    applyUnansweredCardCloseMinutes(closeMinutes);
+    try {
+      expect(containerLimitBehindQuestions(limitMs, mayAsk)).toBe(expected);
+    } finally { applyUnansweredCardCloseMinutes(DEFAULT_UNANSWERED_CARD_CLOSE_MINUTES); }
+  });
+
+  it.each([[1, 15], [5, 15], [10, 15], [0, Infinity]] as const)("lets a command wait for answers %s-minute setting: %s minutes in all", (closeMinutes, minutes) => {
+    applyUnansweredCardCloseMinutes(closeMinutes);
+    try {
+      expect(commandQuestionWaitMs()).toBe(minutes * 60_000);
+    } finally { applyUnansweredCardCloseMinutes(DEFAULT_UNANSWERED_CARD_CLOSE_MINUTES); }
   });
 
   it("accepts the shipped default — the control must be able to offer it back", () => {

@@ -81,7 +81,7 @@ flowchart TD
   E["격리 없이 확장이나 MCP 서버 시작"] --> EB{"격리가 필수? 설치할 때 알렸나?"}
   EB -->|필수| DENY
   EB -->|"마켓플레이스 MCP 서버, 설치 때 알림"| V
-  EB -->|"그 밖"| EP{"사람이 이 컴퓨터에 있음?"}
+  EB -->|"그 밖"| EP{"사람이 이 컴퓨터나 짝지은 본인 기기에 있음?"}
   EP -->|아니오| DENY
   EP -->|"예, 이 정의를 이미 신뢰함"| V
   EP -->|"예, 그 밖"| ONCE
@@ -201,7 +201,7 @@ Template stages that a schedule started have [their own rules](#templates-and-sc
 - **Not proven**: the card offers this time, or this conversation if nothing else asks once. "This conversation" covers its later commands too; dangerous deletions, protected files and deny rules keep applying, and leaving the allowed folders still asks (owner answer 2027-01-01). A saved rule that matches the command exactly replaces the card while a person is there.
 - **Git Bash on Windows** is never isolated, so no rule on isolated work applies to it, and every command is approved in every mode, except a plain `pwd` or `echo` and Git reads that Ave has verified. Its card offers the command for this conversation or as a saved project rule (2026-12-03: “승인 후 실행”, “정확+접두사”). Such a rule also works with nobody there.
 - **Over the person's remote connection** (2026-12-24): “다만 사용자가 원격 연결로 연 대화에서는 그 대화를 연 컴퓨터에 카드가 뜨고, 컴퓨터 앞에 있을 때와 같게 이번 명령 한 번 또는 이번 대화 동안 허용할 수 있다.”
-- **Off for one conversation**: on macOS and Linux the person at this computer can choose that. It answers no card and passes to no helper.
+- **Off for one conversation** (2027-01-02): on macOS and Linux the person can choose that, here or from a paired computer of their own. Chosen there, it ends with the pairing. It answers no card and passes to no helper.
 - While Ave's own folder cannot be proven private, or its content waits for the person's review, nothing saved stands in for isolation.
 
 ### Nobody there
@@ -237,7 +237,7 @@ Template stages that a schedule started have [their own rules](#templates-and-sc
 - **MCP servers from the marketplace** (2026-12-25): 조직 정책이 없거나 사용자 승인 서버를 허용하면, 마켓플레이스에서 MCP 서버를 설치하는 것이 그 서버를 쓰겠다는 승인이다. 조직 정책이 금지하면 지금처럼 거부한다. The page also says when the server will run without isolation here; its starts then do not ask (owner answer 2027-01-01).
 - **Their data** (2026-12-25): "격리한 MCP 서버는 자기 데이터 폴더에 쓸 수 있다. 다른 서버의 데이터 폴더와 자기 프로그램이 있는 폴더에는 쓸 수 없다."
 - **Isolation per server** (2026-12-18): "on" waits for the proof and is refused without it; "off" needs the owner's choice for exactly this definition and the owner at this computer at each start. An isolated server reaches only the addresses and the one folder approved for it in Settings; anything else is refused, never asked.
-- **Starts without isolation**: each card is for one start. On Windows, where the container itself cannot hold a program, the person at this computer may also trust its exact definition (2026-12-03). Required isolation without a proof never starts.
+- **Starts without isolation**: each card is for one start. On Windows, where the container itself cannot hold a program, the person may also trust its exact definition, here or on a paired device or computer of their own (2027-01-02). Required isolation without a proof never starts.
 - **An approved folder** (2026-12-17, "승인한 폴더만 허용 (권장)") gives one extension reading in that one folder, until withdrawn.
 - **Ave's own background features on Windows** (2026-11-25) run without isolation; a switch, on at first, ends that.
 - **Document engine** (2026-11-28): installed like any app, it runs without isolation, Windows included, and gets only copies.
@@ -246,7 +246,7 @@ Template stages that a schedule started have [their own rules](#templates-and-sc
 
 - **Own account only** (2026-11-02, 본인 계정만 연결 허용). The owner over a remote connection has the same rules and answers as at this computer.
 - **Paired computer** (2026-12-24): 내 컴퓨터 원격 연결: 같은 Tailscale 계정이고 양쪽 화면에서 여섯 자리를 확인해 짝지은 본인 컴퓨터는, 끊거나 30일 동안 쓰지 않을 때까지 이 컴퓨터의 모든 프로젝트와 대화를 열고 새 대화를 시작할 수 있다. 연 대화마다 원격 사용자로 묶이며 순서는 그대로다.
-- **Cards there** (2026-12-24): 원격 연결로 연 대화의 승인 카드는 그 대화를 연 컴퓨터에 뜨고, 사람은 이 컴퓨터 앞에 있을 때와 똑같이 답한다. 호스트 셸, 에이전트의 터미널 명령, 로그인된 탭, 새 사이트도 포함한다. 격리 끄기, 권한 모드와 규칙 변경, 확장 설치, 짝짓기는 이 컴퓨터 앞에서만 한다.
+- **Cards there** (2026-12-24, 2027-01-02): 원격 연결로 연 대화의 승인 카드는 그 대화를 연 컴퓨터에 뜨고, 사람은 이 컴퓨터 앞에 있을 때와 똑같이 답한다. 호스트 셸, 에이전트의 터미널 명령, 로그인된 탭, 새 사이트, 격리 없이 시작하기도 포함한다. 짝지은 본인 기기의 페이지에서도 같다. 격리 끄기도 짝지은 본인 컴퓨터에서 할 수 있다. 권한 모드와 규칙 변경, 확장 설치, 짝짓기는 이 컴퓨터 앞에서만 허용하고, 페이지에서는 거부할 수 있다.
 - **Terminals there** (2026-12-24): 짝지은 본인 컴퓨터에서 사람이 원격 연결의 터미널에 직접 입력한 명령은 이 컴퓨터 앞에서 입력한 것과 같이 승인 없이 실행된다. 원격 연결 화면은 사람만 조작하며, AI 에이전트는 그 화면을 읽거나 대신 조작하지 않는다.
 - **Ending it** (2026-12-24): 원격 연결을 끊으면 그 컴퓨터에서 연 터미널을 닫고 그 컴퓨터에서 시작한 대화 차례를 중단한다.
 - **Jobs** (2026-12-23): 맡긴 일: 짝지은 본인 컴퓨터에서 사용자가 직접 써서 보낸 일은, 허용한 폴더에서 새 백그라운드 대화를 시작할 수 있다. 원격 사용자와 같은 순서를 따르되 허용 모드 대신 기본 모드로 돌고, 질문은 받는 컴퓨터에만 뜨며, 그곳에 사람이 없으면 거부한다. 짝을 끊으면 그 컴퓨터가 맡긴 일도 중단한다. (2026-12-31): "본인 컴퓨터가 맡긴 일에서도 격리된 빌드, 테스트, 스크립트는 묻지 않는다. 그 컴퓨터 앞에 사람이 없어도 같다." Restorable edits in its folder run as in a conversation.
@@ -279,6 +279,7 @@ Template stages that a schedule started have [their own rules](#templates-and-sc
 - **Never a card, then a refusal**: a refusal for form, such as a PowerShell line its tool cannot run, comes before any card, with a person there or not.
 - **An answer counts only for the question shown**, checked again before it runs. A changed call, folder or program, or a withdrawn right, refuses it.
 - **Reviewer** (2026-10-30): a low or medium risk runs. On high, the model accepts the refusal, quotes once a message in which the person allowed it, or asks for a card. Errors and repeated refusals go to the card. The reviewer never sees "asks once" and never overrides a rule.
+- **A card nobody answers** (2027-01-02): "사용자의 설정에따라 질문카드를 영원히대기할지, 일정시간 이후에 닫히게 될지 설정하면 될일이지 중지버튼이 있을 필요가 없다." One setting holds for approval cards and question cards: close after 1, 5 or 10 minutes, or never, which is the default ("1번으로하고, 설정에서 10분뒤닫기 이후에 닫지않기를 두도록 합니다"). A card takes the setting when it opens; a later change leaves an open card alone. A card that closes unanswered is a refusal for that one call, as before. A card that never closes ends with the answer, the person's stop of the answer, the end of the run, or Ave's quit. Nobody there is refused at once, whatever the setting says. A command-line run's card follows the same setting and keeps its "nobody can approve" message to the model; the separate owner-away time is gone ("부재 중 자동 스킵" removed, owner 2027-01-02).
 - **Hooks** may block a call or change its input; they never allow one.
 - **Safety filter**: 안전 필터: 모델에 전달되는 도구 결과를 숨기거나 표시할 뿐, 어떤 권한 결정도 바꾸지 않는다.
 

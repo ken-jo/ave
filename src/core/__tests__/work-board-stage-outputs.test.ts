@@ -542,7 +542,8 @@ it.each(cases)("shows and executes identical args for %s after the ordinary appr
     expect(executor.executeAll).toHaveBeenCalledWith(expect.any(Array), expect.objectContaining({ executionCwd: run.projectRoot ?? DEFAULT_WORKSPACE }));
     answerOutput(fixture, card);
     await expect(pending).resolves.toMatchObject({ status: "done" });
-    expect(handler).toHaveBeenCalledExactlyOnceWith(decl.toolName, opts.args);
+    // An MCP server's tool also gets the end of the call that asked, so that a question it raises ends with that call.
+    expect(handler).toHaveBeenCalledExactlyOnceWith(decl.toolName, opts.args, ...(opts.owner === "server" ? [expect.any(AbortSignal)] : []));
     expect(canonicalWorkflowJson(handler.mock.calls[0][1])).toBe(request.output.args);
     expect(events).toEqual(["card shown", "card answered", "approvedInvocation", "handler"]);
     expect(fsFrames).toEqual([]);

@@ -1,3 +1,4 @@
+import type { AskUserQuestionGate } from "./ask-user-question-gate.js";
 import { logPermissionEvent, permissionLogId } from "../lib/permission-log.js";
 import { redactForLLM } from "../audit/dlp-filter.js";
 import { hasUnsafeDirectiveControlChars } from "../engine/parent-directive.js";
@@ -25,6 +26,8 @@ import type { WorkBoardStore } from "./work-board-store.js";
 import { attachWorkflowSchedule } from "./workflow-schedule-attachment.js";
 import { mintHostDecisionProof, type HostDecisionProof, type RemoteWorkDecisionEvidence } from "./workflow-template-decision.js";
 import type { WorkflowTemplateStore } from "./workflow-template-store.js";
+import { conversationShellRouteStatus } from "../permissions/conversation-shell-route-status.js";
+import type { PermissionManager } from "../permissions/permission-manager.js";
 
 interface TailnetWorkDecisionServices {
   workBoardStore: WorkBoardStore;
@@ -35,6 +38,8 @@ interface TailnetWorkDecisionServices {
   toolRegistry: Pick<ToolRegistry, "findByName">;
   approvalGate: Pick<ApprovalPort, "resolveWithFreshIdentity"> & Pick<ApprovalGate,
     "hasRequestedOutputPage" | "canReceiveRequestedOutputs" | "listRequestedOutputCards" | "filterCurrentRequestedOutputCards">;
+  askUserQuestionGate: Pick<AskUserQuestionGate, "listForPage" | "resolveFromPage">;
+  permissionManager: Pick<PermissionManager, "conversationShellRoute" | "conversationShellRouteBlocker" | "setConversationShellRoute">;
 }
 
 type RequestedOutputDecision = { ok: true } | { ok: false; error: string };
@@ -63,7 +68,8 @@ const REQUESTED_OUTPUT_REVIEW_TTL_MS = 30_000;
 
 function outputPage(evidence: RemoteWorkDecisionEvidence): RequestedOutputPage | undefined {
   if (!evidence.outputPage) return;
-  return { id: evidence.outputPage.id, login: evidence.login, authority: evidence.authority, canViewProject: canViewOutputProject };
+  return { id: evidence.outputPage.id, login: evidence.login, authority: evidence.authority, canViewProject: canViewOutputProject,
+    conversation: { sessionId: evidence.conversationId, controller: evidence.outputPage.controller } };
 }
 
 function withProjectAuthority(evidence: RemoteWorkDecisionEvidence, projectRoot: string | undefined): RemoteWorkDecisionEvidence {
@@ -278,8 +284,21 @@ export function createTailnetWorkDecisions(services: Partial<TailnetWorkDecision
     if (request.kind === "output-execution-card") {
       const page = outputPage(evidence);
       if (!gate || !page) return refused("requested-output-card-unavailable");
-      const result = await gate.resolveWithFreshIdentity(request.input.handle, request.input.choice, page);
+      const result = await gate.resolveWithFreshIdentity(request.input.handle, request.input.choice, page, request.input.starts);
       return result === "accepted" ? { ok: true, kind: request.kind } : refused(result);
+    }
+    if (request.kind === "question-card") {
+      const page = outputPage(evidence);
+      const taken = page && await services.askUserQuestionGate?.resolveFromPage({ ...request.input, answers: request.input.answers?.map(answer => ({ ...answer })) }, page);
+      return taken ? { ok: true, kind: request.kind } : refused("question-card-unavailable");
+    }
+    if (request.kind === "isolation") {
+      const { permissionManager } = services;
+      const { conversationId, device } = evidence;
+      if (!permissionManager || !device || conversationShellRouteStatus(permissionManager, conversationId, device).availability !== "available") return refused("isolation-unavailable");
+      if (!await evidence.authority.refreshCurrent()) return refused(WORK_DECISION_AUTHORITY_REVOKED);
+      permissionManager.setConversationShellRoute(conversationId, request.input.off ? "host" : "contained", device);
+      return { ok: true, kind: request.kind };
     }
     if (request.kind === "template-confirmation") {
       const { templateId, input } = request;
@@ -395,7 +414,16 @@ export function createTailnetWorkDecisions(services: Partial<TailnetWorkDecision
       }
       if (!page.authority.isCurrent()) return;
       const cards = gate.listRequestedOutputCards(page);
-      return () => ({ outputCards: gate.filterCurrentRequestedOutputCards(page, cards), outputRetries });
+      const isolation = services.permissionManager && evidence.device
+        && conversationShellRouteStatus(services.permissionManager, evidence.conversationId, evidence.device);
+      return () => ({
+        ...(isolation?.availability === "available" && { isolationOff: isolation.route === "host" }),
+        outputCards: gate.filterCurrentRequestedOutputCards(page, cards), outputRetries,
+        questionCards: services.askUserQuestionGate?.listForPage(page).map(({ id, questions }) => ({
+          requestId: id,
+          questions: questions.map(({ question, choices, recommendedIndex, allowMultiple, allowFreeText, placeholder }) => ({ question, choices, recommendedIndex, allowMultiple, allowFreeText, placeholder })),
+        })),
+      });
     },
     registerRequestedOutputDecision(handler) {
       if (outputRegistration) throw new Error("Requested output decision handler already registered");
@@ -416,7 +444,7 @@ export function createTailnetWorkDecisions(services: Partial<TailnetWorkDecision
         if (error instanceof WorkflowTemplateError || error instanceof WorkDecisionAuthorityError) return refused(error.code);
         throw error;
       }
-      if (result.ok && request.kind !== "output-execution-card") {
+      if (result.ok && request.kind !== "output-execution-card" && request.kind !== "question-card") {
         logPermissionEvent("remote_work_decision", {
           origin: "tailnet-surface",
           kind: request.kind,
@@ -459,8 +487,10 @@ export function createTailnetWorkDecisions(services: Partial<TailnetWorkDecision
 }
 
 
-function workDecisionLogFields(request: Exclude<TailnetWorkDecisionRequest, { kind: "output-execution-card" }>) {
+function workDecisionLogFields(request: Exclude<TailnetWorkDecisionRequest, { kind: "output-execution-card" | "question-card" }>) {
   switch (request.kind) {
+    case "isolation":
+      return { decision: request.input.off ? "off" : "on" };
     case "plan":
       return { itemId: request.itemId, runId: permissionLogId(request.input.runId, "uuid"), decision: request.input.decision };
     case "stage":
