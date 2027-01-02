@@ -381,7 +381,8 @@ describe("AcpSubscriptionRuntimeRegistry text sessions", () => {
     });
     const toolRound = (path: string) => [
       { type: "tool_call", id: expect.any(String), name: "read_project_file", input: { path } },
-      { type: "message_complete", stopReason: "tool_use" },
+      // This agent does not say that its answer is complete.
+      { type: "message_complete", stopReason: "tool_use", callsMayBeMissing: true },
     ];
     expect(rounds).toEqual([
       toolRound("README.md"), toolRound("LICENSE"),

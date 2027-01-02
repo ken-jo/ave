@@ -597,36 +597,33 @@ function readStartedCommands(program: ShellStatement | WorkPlan): CommandLineTex
   return { commands, handedOn, carried, actsElsewhere: elsewhere, handsOnShellText: handsOn, otherShellTexts };
 }
 
-const DATA_RUNNERS = new Set(["flock", "runuser", "timeout", "nice", "nohup", "stdbuf", "setsid", "time", "caffeinate"]);
-const FILE_SHELLS = new Set(["sh", "bash", "dash", "zsh", "ksh"]);
+const DATA_RUNNERS = new Set(["flock", "timeout", "nice", "nohup", "stdbuf", "setsid", "time", "caffeinate"]);
 
 /** For a whole line that is one command of fixed words, whether it keeps them as data: a message for `git commit`, a pattern for a search,
- * printed text, or the words of a script file. Every other line, also one that only looks harmless, is read in both ways below. */
+ * or printed text. A script may run the words it gets, so they are not among these. Every other line, also one that only looks harmless, is read in both ways below. */
 function keepsItsWords(program: ShellStatement | WorkPlan): boolean {
   let node = "source" in program ? program : undefined;
   while (node?.kind === "sequence" && node.statements.length === 1) node = node.statements[0];
   if (node?.kind !== "command" || node.assignments.length > 0 || node.redirects.length > 0) return false;
   const argv = node.words.flatMap((word) => staticShellWord(word) ?? []), spaced = (word: string) => /\s/u.test(word);
+  // Only the program of the system: `./echo` is one of the project's own.
+  const named = (at: number) => (argv[at] ?? "").replace(/^(?:\/usr)?\/bin\/(?=[^/]+$)/u, "");
   if (argv.length !== node.words.length) return false;
   let start = 0;
-  while (DATA_RUNNERS.has(plainName(argv[start] ?? ""))) {
+  while (DATA_RUNNERS.has(named(start))) {
     const { index, code, ordinaryAsk, candidateRange } = wrapperCommand(argv, 1, start);
-    const own = argv.slice(start, index);
-    // `runuser` without `-u` gives the words to a shell.
-    if (index >= argv.length || code || ordinaryAsk || candidateRange || own.some(spaced) || plainName(own[0] ?? "") === "runuser" && !own.includes("-u")) return false;
+    if (index >= argv.length || code || ordinaryAsk || candidateRange || argv.slice(start, index).some(spaced)) return false;
     start = index;
   }
-  const name = plainName(argv[start] ?? ""), args = argv.slice(start + 1);
-  if (name === "echo" || name === "printf") return true;
+  const name = named(start), args = argv.slice(start + 1);
+  // `printf -v` sets a variable, and its name may hold a command.
+  if (name === "echo" || name === "printf") return name === "echo" || !args[0]?.startsWith("-");
   if (SEARCHES_TEXT.has(name)) {
     const first = args.findIndex((word) => !/^-[EFPivwxclLnshHoqRr]+$/u.test(word)), pattern = args[first] === "-e" ? first + 1 : first;
     return first >= 0 && (pattern > first || !args[first]?.startsWith("-")) && args.every((word, at) => at === pattern || !spaced(word) && !word.startsWith("--"));
   }
-  if (name === "git") return args[0] === "commit" && args.every((word, at) => /^(?:-[aqsnv]*[mF]|--message|--file)$/u.test(args[at - 1] ?? "") || /^--(?:message|file)=/u.test(word)
+  return name === "git" && args[0] === "commit" && args.every((word, at) => /^(?:-[aqsnv]*[mF]|--message|--file)$/u.test(args[at - 1] ?? "") || /^--(?:message|file)=/u.test(word)
     || !spaced(word) && (!word.startsWith("-") || /^(?:-[aqsnv]*[mF]?|--message|--file|--amend|--no-edit|--signoff|--allow-empty|--all|--quiet)$/u.test(word)));
-  if (!FILE_SHELLS.has(name)) return false;
-  const file = args.find((word) => !/^-[euvx]+$/u.test(word)) ?? "";
-  return /^[\w.~/][\w.~/-]*$/u.test(file) && /[./]/u.test(file) && !/^\/(?:dev|proc)\//u.test(file) && !carriesCommand(plainName(file));
 }
 
 /** What a command shows of the work it starts, for a run where nobody can answer: Bash text, or the plan of a PowerShell text that Ave reads completely.

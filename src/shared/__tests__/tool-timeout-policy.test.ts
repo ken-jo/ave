@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   containerHolderStopMs,
+  containerLimitBehindQuestions,
   MAX_TIMER_DELAY_MS,
   nativePluginChildStopBudgetMs,
   resolveShellTimeoutMs,
@@ -191,6 +192,15 @@ describe("normalizeShutdownCleanupTimeoutMs", () => {
     expect(normalizeShutdownCleanupTimeoutMs(MAX_TIMER_DELAY_MS)).toBe(MAX_TIMER_DELAY_MS);
     expect(normalizeShutdownCleanupTimeoutMs(MAX_TIMER_DELAY_MS + 1)).toBe(MAX_TIMER_DELAY_MS);
     expect(normalizeShutdownCleanupTimeoutMs("999999999999")).toBe(MAX_TIMER_DELAY_MS);
+  });
+
+  it.each([
+    ["a person can be asked", 120_000, true, 1_020_000],
+    ["nobody is there", 120_000, false, 120_000],
+    ["the command has no limit", 0, true, 0],
+    ["the timer could not hold more", MAX_TIMER_DELAY_MS - TOOL_TIMEOUT_POLICY.shellCeilingGraceMs, true, MAX_TIMER_DELAY_MS - TOOL_TIMEOUT_POLICY.shellCeilingGraceMs],
+  ] as const)("keeps the container's limit behind the questions when %s", (_case, limitMs, mayAsk, expected) => {
+    expect(containerLimitBehindQuestions(limitMs, mayAsk)).toBe(expected);
   });
 
   it("accepts the shipped default — the control must be able to offer it back", () => {

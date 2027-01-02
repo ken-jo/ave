@@ -5,7 +5,6 @@ import { publishWindowsIndex, readWindowsSearchIndex, runWindowsIndex, windowsIn
 import { join } from "node:path";
 import { isValidSessionId } from "../shared/session-id.js";
 import type { ScheduleRunRecord } from "../shared/routines-types.js";
-import { projectRootKey } from "../shared/project-identity.js";
 import type { SessionSearchIndexPolicy, SessionSearchIndexPolicySource } from "./session-search-index.js";
 import { createLogger } from "../lib/logger.js";
 import { isRecord } from "../shared/is-record.js";
@@ -14,8 +13,8 @@ import { parseStrictJsonText } from "../shared/strict-json.js";
 import { encodeAppendRows, type AppendOptions, type AppendedTranscriptState, turnInflightPath, writeTurnInflightRecord, type TurnInflightRecord, type TurnInflightPartial } from "./session-turn-journal.js";
 import {
   SessionRepository, liveTurnJournals, statPathIfPresent, versionOf,
-  normalizeSessionKind, normalizeSessionMetadata, sessionMetadataInProject, MAX_PROJECT_ROOT_CHARS,
-  type SessionSearchEntry, type ListSessionsOptions, type SessionMetadata, type TranscriptReplacement,
+  normalizeSessionKind, normalizeSessionMetadata, MAX_PROJECT_ROOT_CHARS,
+  SessionMetadataCorruptError, type SessionSearchEntry, type ListSessionsOptions, type SessionMetadata, type TranscriptReplacement,
 } from "./session-repository.js";
 
 const log = createLogger("memory");
@@ -35,10 +34,17 @@ function readSessionMetadataObject(path: string): Record<string, unknown> | null
     forbiddenKeys: SESSION_METADATA_FORBIDDEN_KEYS,
     nullPrototypeObjects: true,
     rejectNonFiniteNumbers: true,
-    fail: () => { throw new SyntaxError("invalid session metadata"); },
+    fail: reason => {
+      // Only syntax failures identify a damaged file. Do not reparse over a
+      // duplicate key, numeric constraint, or nesting limit.
+      const syntax = reason.startsWith("expected ") || [
+        "invalid string", "control character in string", "unterminated string", "unexpected token", "trailing content",
+      ].includes(reason);
+      throw new SessionMetadataCorruptError("invalid session metadata", syntax);
+    },
   });
   if (!isRecord(parsed)) {
-    throw new TypeError("session metadata must be an object");
+    throw new SessionMetadataCorruptError("session metadata must be an object");
   }
   return parsed;
 }
@@ -734,23 +740,6 @@ export class WindowsSessionRepository extends SessionRepository {
     };
   }
 
-  override countSessionsInProject(projectRoot: string): number {
-    if (!projectRootKey(projectRoot)) return 0;
-    let count = 0;
-    for (const { sessionId, targetPath } of this.sessionMetadataTargets()) {
-      let parsed: Record<string, unknown> | null;
-      try {
-        parsed = readSessionMetadataObject(targetPath);
-      } catch (error) {
-        const errorName = error instanceof Error ? error.name : "UnknownError";
-        log.warn("countSessionsInProject: invalid metadata for %s (%s)", sessionId, errorName);
-        throw Object.assign(new Error("workspace session metadata unreadable"), { code: "SESSION_METADATA_INVALID", cause: error });
-      }
-      if (parsed !== null && sessionMetadataInProject(parsed, projectRoot)) count += 1;
-    }
-    return count;
-  }
-
   protected override readMetadataForUpdate(targetPath: string): Record<string, unknown> | null {
     return readSessionMetadataObject(targetPath);
   }
@@ -793,6 +782,7 @@ export class WindowsSessionRepository extends SessionRepository {
   }
 
   protected override readSessionMetadataForSearch(sessionId: string): SessionMetadata | null {
+    if (this.isIsolatedChild(sessionId)) return null;
     const path = join(this.sessionsDir, `${sessionId}.meta.json`);
     try {
       const metadata = readSessionMetadataObject(path);
@@ -813,6 +803,7 @@ export class WindowsSessionRepository extends SessionRepository {
   }
 
   override loadSessionMetadata(sessionId: string): SessionMetadata | null {
+    if (this.isIsolatedChild(sessionId)) return null;
     if (!isValidSessionId(sessionId)) {
       throw new Error(`loadSessionMetadata: invalid sessionId "${sessionId}"`);
     }

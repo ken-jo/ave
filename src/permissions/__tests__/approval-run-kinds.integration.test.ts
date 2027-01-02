@@ -22,6 +22,7 @@ import { makeSubagentLoopDeps, patchLoopProvider } from "../../engine/__tests__/
 import type { LLMProvider, StreamEvent } from "../../engine/llm/types.js";
 import { PARENT_ALL_TOOL_SCOPE, SubAgentRunner } from "../../engine/subagent-runner.js";
 import { MemoryManager } from "../../memory/memory-manager.js";
+import { turnExtensionPolicyContext } from "../../shared/turn-extension-policy.js";
 import { CHANNELS } from "../../contract/app-contract.js";
 import { registerChatHandlers } from "../../ipc/domains/chat.js";
 import { registerSideChatHandlers } from "../../ipc/domains/sidechat.js";
@@ -304,7 +305,7 @@ describe("production run construction approval ownership", () => {
     childMemory.load();
     const runner = new SubAgentRunner({ parentDeps: f.deps, toolRegistry: f.registry, subAgentMemoryManager: childMemory });
     const running = runner.spawn({
-      title: "Late child", instructions: "Perform the bounded action", originSessionId,
+      attended: true, title: "Late child", instructions: "Perform the bounded action", originSessionId,
       projectRoot: f.root, background: true, toolScope: PARENT_ALL_TOOL_SCOPE, maxRounds: 3,
     }, { onLinked: ({ childSessionId }) => { f.sessions.add(childSessionId); } });
     f.pending.push(running);
@@ -373,13 +374,14 @@ describe("production run construction approval ownership", () => {
           { type: "message_complete", stopReason: "end_turn" },
         ]);
         patchLoopProvider(new ActionProvider(turns));
-        const input = { title: "Owned child", instructions: "Perform the bounded action", originSessionId, projectRoot: f.root, toolScope: PARENT_ALL_TOOL_SCOPE, maxRounds: path.factory === "runResume" ? 1 : 3 };
+        const input = { attended: true as const, title: "Owned child", instructions: "Perform the bounded action", originSessionId, projectRoot: f.root, toolScope: PARENT_ALL_TOOL_SCOPE, maxRounds: path.factory === "runResume" ? 1 : 3 };
         let running: Promise<unknown>;
         if (path.factory === "runResume") {
           const paused = await runner.spawn(input);
           f.sessions.add(paused.childSessionId);
           expect(paused.stopReason).toBe("round-cap");
-          running = runner.resume(paused.childSessionId, "Continue the approved task", input.title, undefined, originSessionId);
+          running = turnExtensionPolicyContext.run({ allowExternalHooks: true, start: { startedBy: "message", answers: "person" } },
+            () => runner.resume(paused.childSessionId, "Continue the approved task", input.title, undefined, originSessionId));
         } else {
           running = runner.spawn(input, { onLinked: ({ childSessionId }) => { f.sessions.add(childSessionId); } });
         }
@@ -456,7 +458,7 @@ describe("production run construction approval ownership", () => {
       ],
     ]));
     const running = runner.spawn({
-      title: "Background child", instructions: "Perform the bounded background action",
+      attended: true, title: "Background child", instructions: "Perform the bounded background action",
       originSessionId, projectRoot: f.root, background: true, toolScope: PARENT_ALL_TOOL_SCOPE, maxRounds: 3,
     }, { onLinked: ({ childSessionId }) => { f.sessions.add(childSessionId); } });
     f.pending.push(running);

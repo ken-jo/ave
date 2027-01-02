@@ -627,9 +627,13 @@ describe("the fixed text given to a nested shell (owner decision 2026-12-25)", (
 
   it("lets a command in a text go only where the whole line is one command that keeps its words", () => {
     const answer = (command: string) => evaluateShellRules(command, rules({ deny: ["Bash(rm *)"] })).decision;
-    for (const command of ["flock f git commit -m 'rm a'", "flock f git commit -qam 'rm a'", "flock f git commit --message='rm a' b", "flock f grep 'rm a' b", "flock f grep -rn -e 'rm a' b", "flock f rg 'rm a'", "flock f echo 'x; rm a'", "flock f printf 'rm a\\n'",
-      "runuser -u b -- grep 'rm a' f", "flock f bash s.sh 'rm a'", "flock f bash -x ./s.sh 'rm a'"]) expect(answer(command), command).toBeNull();
-    for (const command of ["flock f nodemon --exec 'rm a'", "flock f concurrently 'rm a' ls", "flock f anything 'rm a'", "git bisect run bash -c 'rm a'", "flock f sh -c 'ssh h \"$@\"' sh 'rm a'", "flock f sh -c 'awk \"BEGIN{system(\\\"$*\\\")}\"' sh 'rm a'",
+    for (const command of ["flock f git commit -m 'rm a'", "flock f git commit -qam 'rm a'", "flock f git commit --message='rm a' b", "flock f grep 'rm a' b", "flock f grep -rn -e 'rm a' b", "flock f rg 'rm a'", "flock f echo 'x; rm a'", "flock f printf 'rm a\\n'", "/usr/bin/flock f /bin/echo 'rm a'"]) expect(answer(command), command).toBeNull();
+    for (const command of [
+      // A script may run the words it gets.
+      "flock f bash s.sh 'rm a'", "flock f bash -x ./s.sh 'rm a'", "flock f sh ./wait-for-it.sh db:1 -- sh -c 'rm a'", "flock f bash ./docker-entrypoint.sh sh -c 'rm a'", "flock f bash ./node_modules/.bin/concurrently 'rm a'",
+      // These are programs of the project, or ones that need more than a name to judge.
+      "flock f ./echo 'rm a'", "flock f bin/printf 'rm a'", "flock f node_modules/.bin/echo 'rm a'", "./flock f echo 'rm a'", "runuser -u b -- grep 'rm a' f", "runuser -w -u x echo -c 'rm a'", "flock f printf -v 'rm a' x",
+      "flock f nodemon --exec 'rm a'", "flock f concurrently 'rm a' ls", "flock f anything 'rm a'", "git bisect run bash -c 'rm a'", "flock f sh -c 'ssh h \"$@\"' sh 'rm a'", "flock f sh -c 'awk \"BEGIN{system(\\\"$*\\\")}\"' sh 'rm a'",
       "flock f git -c x=y commit -m 'rm a'", "flock f git rebase --exec 'rm a' main", "flock f git commit -m x 'rm a'", "flock f rg --pre 'rm a' x", "flock f grep x 'rm a'", "flock f echo 'rm a' | sh", "flock f echo 'rm a'; ls", "X=1 flock f echo 'rm a'", "flock f echo 'rm a' > s.sh",
       "flock f echo \"$X\" 'rm a'", "watch echo 'rm a'", "su b -- echo 'rm a'", "runuser b echo 'rm a'", "flock 'rm a' echo x", "flock f bash -c 'rm a'", "flock f bash sh 'rm a'", "flock f bash /dev/stdin 'rm a'", "flock f bash -O extglob s.sh 'rm a'", "flock f python -c 'rm a'"]) expect(answer(command), command).toBe("deny");
   });
