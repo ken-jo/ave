@@ -421,7 +421,7 @@ export function ModelPickerList({
             onClick={(event) => toggleFavorite(option, event.currentTarget)}
             className={cn(
               "inline-flex size-9 shrink-0 cursor-pointer items-center justify-center rounded-md outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring",
-              favorite ? "text-warning" : "text-muted-foreground",
+              favorite ? "ave-mark-warning" : "text-muted-foreground",
             )}
           >
             <Star className={cn("size-4", favorite && "fill-current")} aria-hidden="true" />
@@ -533,7 +533,7 @@ export function ModelPickerList({
                       {tab.label}
                       {tab.kind ? <span className="block text-caption font-normal text-muted-foreground">{tab.kind}</span> : null}
                     </>
-                  ) : <Star className="my-1 size-4 fill-current text-warning" aria-hidden="true" />}
+                  ) : <Star className="my-1 size-4 fill-current text-warning-fill" aria-hidden="true" />}
                 </button>
               );
             })}

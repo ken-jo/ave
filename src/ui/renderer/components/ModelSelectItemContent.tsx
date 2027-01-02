@@ -142,7 +142,7 @@ export function ModelSelectItemContent({
           )}
           {facts.length > 0 && (
             <span
-              className={`min-w-0 truncate text-tiny ${tone === "destructive" ? "text-destructive" : "text-muted-foreground"}`}
+              className={`min-w-0 truncate text-tiny ${tone === "destructive" ? "ave-mark-destructive" : "text-muted-foreground"}`}
               data-testid={`llm-tab:model-facts:${option}`}
             >
               {facts.join(" · ")}

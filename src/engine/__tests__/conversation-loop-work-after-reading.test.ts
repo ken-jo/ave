@@ -588,6 +588,11 @@ describe("work after reading a file", () => {
         expect(await ran(command).catch(() => false)).toBe(false);
       });
 
+      it.runIf(shell === "bash").each(["flock lock %", "flock -w 5 lock %", "flock --new-option lock %", "script -q out %", "taskset 0x1 %", "chrt 5 %", "timeout 5 flock lock %"])("finds the command behind the wrapper's own words: %s", async (form) => {
+        expect(await ran(form.replace("%", "git push"))).toBe(false);
+        expect(await ran(form.replace("%", "npm test"))).toBe(true);
+      });
+
       it.runIf(shell === "bash").each([
         "git -c alias.p=push p", "git --config-env=alias.p=P p", "GIT_CONFIG_COUNT=1 git p", "git send-pack origin", "git unknown-word", "git submodule foreach 'git push'", "git rebase -x 'git push' main", "git bisect run git push",
         "gh pr merge 1", "gh -R o/r pr close 1", "gh api repos/o/r/issues -f title=x", "gh api -X PATCH repos/o/r", "gh alias-of-mine", "az vm delete -n x", "aws ec2 run-instances", "aws s3 cp a s3://b", "kubectl apply -f x.yml", "helm upgrade a b",
@@ -859,7 +864,7 @@ describe("work after reading a file", () => {
       // Owner answer 2027-01-01. The commands that need the server or the repository's settings have their own route.
       it("runs everyday git of the repository in Allow without Allow on the command line", async () => {
         execFileSync("git", ["init", "-q", project]);
-        for (const command of ["git add notes.md", `git add notes.md ${and} git commit -m x`, `git checkout -b f ${and} git merge main`, 
+        for (const command of ["git add notes.md", `git add notes.md ${and} git commit -m x`, `git checkout -b f ${and} git merge main`,
           // The isolation on Windows and PowerShell cannot make a repository.
           ...shell === "bash" && process.platform !== "win32" ? ["git init sub"] : []]) {
           for (const before of [[], [READ], [call("web_fetch")]]) expect(await ran(command, { before, options: nobody(false) }), command).toBe(true);

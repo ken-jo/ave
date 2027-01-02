@@ -229,7 +229,7 @@ describe.each(SURFACES)("Composer [%s]", (surface) => {
         initialAttachments={five}
       />,
     );
-    expect(screen.getByTestId("composer-limit-warning")).toBeTruthy();
+    expect(screen.getByTestId("chip-count-badge").textContent).toBe("5/5 가득 참");
   });
 
   // Long text normally becomes a `paste` attachment chip with a marker token in the textarea. Ctrl/⌘+Shift+V asks for the
@@ -1346,7 +1346,7 @@ describe("Composer — @ resource mention", () => {
         initialAttachments={resources}
       />,
     );
-    expect(screen.queryByTestId("composer-limit-warning")).toBeNull();
+    expect(screen.queryByText("5/5 가득 참")).toBeNull();
   });
 
   it("does not splice into a DIFFERENT mention typed during the read", async () => {
@@ -1429,7 +1429,7 @@ describe("Composer — @ resource mention", () => {
     );
     // Five images fill the chip-strip lane, so the warning is on — the resources did not consume it, and they did not suppress
     // it either.
-    expect(screen.getByTestId("composer-limit-warning")).toBeTruthy();
+    expect(screen.getByTestId("chip-count-badge").textContent).toBe("5/5 가득 참");
   });
 
   it("counts two resources and three images as three slots, on the chip and for the limit", () => {
@@ -1446,7 +1446,7 @@ describe("Composer — @ resource mention", () => {
         initialAttachments={[...images, ...resources]}
       />,
     );
-    expect(screen.queryByTestId("composer-limit-warning")).toBeNull();
+    expect(screen.queryByText("5/5 가득 참")).toBeNull();
     // Five chips are stacked, and the badge counts the three that take a slot.
     expect(screen.getByTestId("chip-stack").getAttribute("data-layers")).toBe("5");
     expect(screen.getByTestId("chip-count-badge").textContent).toBe("3/5");
@@ -1486,10 +1486,10 @@ describe("Composer — removing an attachment from its chip", () => {
   it("frees the slot: the limit notice goes away when one of five is removed", () => {
     const five: Attachment[] = Array.from({ length: 5 }, (_, i) => ({ ...img1, id: `i${i}`, n: i + 1 }));
     render(<Harness initialText={five.map((a) => `[Image #${a.n}]`).join(" ")} initialAttachments={five} />);
-    expect(screen.getByTestId("composer-limit-warning")).toBeTruthy();
+    expect(screen.getByTestId("chip-count-badge").textContent).toBe("5/5 가득 참");
     fireEvent.click(screen.getByTestId("attachment-chip-collapsed"));
     fireEvent.click(screen.getAllByTestId("overlay-item-remove")[4]);
-    expect(screen.queryByTestId("composer-limit-warning")).toBeNull();
+    expect(screen.queryByText("5/5 가득 참")).toBeNull();
     expect(screen.getByTestId("chip-count-badge").textContent).toBe("4/5");
   });
 });

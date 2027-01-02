@@ -30,7 +30,7 @@ export function StatusDot({
   testId,
   placement,
 }: {
-  /** `{ signal }` for an item that needs you, or a background utility on a semantic token (`bg-destructive`, ...). */
+  /** `{ signal }` for an item that needs you, or a background utility on a semantic token (`bg-destructive-fill`, ...). */
   tone: { signal: SignalNeed } | `bg-${string}`;
   /** The state's name, read by assistive tech. */
   label: string;

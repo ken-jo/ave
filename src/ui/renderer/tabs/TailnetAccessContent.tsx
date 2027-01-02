@@ -137,11 +137,11 @@ function PairingStepRow({ step, number, title, reason, children }: {
       <div className="min-w-0 flex-1 space-y-2">
         <div className="flex flex-wrap items-center gap-2">
           <h3 className="text-body-sm font-medium">{title}</h3>
-          <span className={step.status === "blocked" ? "text-micro text-destructive" : "text-micro text-muted-foreground"}>
+          <span className={step.status === "blocked" ? "text-micro ave-mark-destructive" : "text-micro text-muted-foreground"}>
             {t(STEP_STATUS[step.status])}
           </span>
         </div>
-        {reason ? <p className={step.status === "blocked" ? "text-micro text-destructive" : "text-micro text-muted-foreground"}>{reason}</p> : null}
+        {reason ? <p className={step.status === "blocked" ? "text-micro ave-mark-destructive" : "text-micro text-muted-foreground"}>{reason}</p> : null}
         {children}
       </div>
     </li>
@@ -357,7 +357,7 @@ export function TailnetAccessContent({ api, onCompleted }: TailnetAccessContentP
           <p>{t("tailnetAccessTab.pageDescription")}</p>
           <p>{t("tailnetAccessTab.pairingIsNotAccess")}</p>
         </div>
-        <Button size="sm" variant="outline" disabled={busy !== null} onClick={() => {
+        <Button variant="outline" disabled={busy !== null} onClick={() => {
           setFeedback(null);
           setRefreshVersion(version => version + 1);
           void refresh();
@@ -365,8 +365,8 @@ export function TailnetAccessContent({ api, onCompleted }: TailnetAccessContentP
           {t("tailnetAccessTab.refresh")}
         </Button>
       </div>
-      {feedback ? <p role={feedback.tone === "error" ? "alert" : "status"} data-testid="tailnet-access-feedback" className={feedback.tone === "error" ? "text-body-sm text-destructive" : "text-body-sm"}>{feedback.text}</p> : null}
-      {identityError ? <p role="alert" data-testid="tailnet-access-identity-warning" className="text-body-sm text-destructive">{errorText(identityError, t)}</p> : null}
+      {feedback ? <p role={feedback.tone === "error" ? "alert" : "status"} data-testid="tailnet-access-feedback" className={feedback.tone === "error" ? "text-body-sm ave-mark-destructive" : "text-body-sm"}>{feedback.text}</p> : null}
+      {identityError ? <p role="alert" data-testid="tailnet-access-identity-warning" className="text-body-sm ave-mark-destructive">{errorText(identityError, t)}</p> : null}
       <div className="flex flex-wrap items-start gap-4">
         <ol className="min-w-0 flex-[3_1_26rem] space-y-2" aria-label={t("tailnetAccessTab.stepsLabel")}>
           <PairingStepRow step={steps.setup} number={1} title={t("tailnetAccessTab.detectedTitle")} reason={reason(steps.setup)}>
@@ -388,7 +388,6 @@ export function TailnetAccessContent({ api, onCompleted }: TailnetAccessContentP
                 <NativeSelect
                   id={invitationDurationId}
                   data-settings-transient="invitation-and-share-draft"
-                  size="sm"
                   value={invitationDuration}
                   disabled={busy !== null}
                   onChange={(event) => setInvitationDuration(event.target.value as TailnetInvitationDurationPreset)}
@@ -401,7 +400,6 @@ export function TailnetAccessContent({ api, onCompleted }: TailnetAccessContentP
               </label>
               <Button
                 ref={invitationButtonRef}
-                size="sm"
                 disabled={busy !== null}
                 onClick={() => void createInvitation()}
                 data-testid="tailnet-access-create-invitation"
@@ -420,7 +418,7 @@ export function TailnetAccessContent({ api, onCompleted }: TailnetAccessContentP
                     <code className="max-w-full overflow-x-auto rounded bg-background px-2 py-1 font-mono text-micro" data-testid="tailnet-access-invitation-code">
                       {visibleInvitation.code}
                     </code>
-                    <Button size="sm" variant="outline" onClick={copyInvitation} data-testid="tailnet-access-copy-invitation">
+                    <Button variant="outline" onClick={copyInvitation} data-testid="tailnet-access-copy-invitation">
                       {copied ? t("tailnetAccessTab.copied") : t("tailnetAccessTab.copy")}
                     </Button>
                   </div>
@@ -466,7 +464,6 @@ export function TailnetAccessContent({ api, onCompleted }: TailnetAccessContentP
                 <NativeSelect
                   id={sharePermissionId}
                   data-settings-transient="invitation-and-share-draft"
-                  size="sm"
                   value={sharePermission}
                   disabled={busy !== null}
                   onChange={(event) => {
@@ -485,7 +482,6 @@ export function TailnetAccessContent({ api, onCompleted }: TailnetAccessContentP
                 <NativeSelect
                   id={shareDurationId}
                   data-settings-transient="invitation-and-share-draft"
-                  size="sm"
                   value={shareDuration}
                   disabled={busy !== null}
                   onChange={(event) => setShareDuration(event.target.value as TailnetShareDurationPreset)}

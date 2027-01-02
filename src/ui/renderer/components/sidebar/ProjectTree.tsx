@@ -290,7 +290,7 @@ function SessionRow({
               void onTogglePin();
             }}
             className={[
-              "absolute inset-0 items-center justify-center rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+              "absolute -inset-1.75 items-center justify-center rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
               isPinned ? "flex text-primary" : "hidden group-hover:flex group-focus-within:flex",
             ].join(" ")}
             aria-label={pinLabel}
@@ -414,20 +414,22 @@ function SessionRow({
           opens the same menu, but a right-click is undiscoverable — the button
           is what tells the user the menu exists. Both call one handler. */}
       {onOpenMenu ? (
-        <button
+        <Button
           type="button"
+          variant="ghost"
+          size="icon-sm"
           tabIndex={-1}
           onClick={(event) => {
             event.stopPropagation();
             onOpenMenu(event);
           }}
-          className="mr-1 hidden shrink-0 rounded p-1 hover:bg-muted-foreground/(--opacity-subtle) focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring group-hover:flex group-focus-within:flex"
+          className="mr-0.5 hidden hover:bg-muted-foreground/(--opacity-subtle) group-hover:flex group-focus-within:flex"
           aria-label={t("sidebar.conversationMenu")}
           title={t("sidebar.conversationMenu")}
           data-testid={`sidebar-session-menu-${session.id}`}
         >
-          <MoreHorizontal className="h-3.5 w-3.5" />
-        </button>
+          <MoreHorizontal />
+        </Button>
       ) : null}
       </div>
     </div>
@@ -1184,36 +1186,40 @@ export function ProjectTree({
             )}
           </button>
         )}
-        <button
+        <Button
           type="button"
+          variant="ghost"
+          size="icon-sm"
           tabIndex={-1}
           onClick={(event) => {
             event.stopPropagation();
             newChatIn(project);
           }}
-          className="hidden shrink-0 rounded p-1 hover:bg-muted-foreground/(--opacity-subtle) focus-visible:outline-none group-hover:flex group-focus-within:flex"
+          className="hidden hover:bg-muted-foreground/(--opacity-subtle) group-hover:flex group-focus-within:flex"
           aria-label={t("sidebar.newProjectChat", { project: name })}
           title={t("sidebar.newProjectChat", { project: name })}
           data-new-chat-launcher=""
           data-testid={`sidebar-project-new-${testId}`}
         >
-          <Plus className="h-3.5 w-3.5" />
-        </button>
-        <button
+          <Plus />
+        </Button>
+        <Button
           type="button"
+          variant="ghost"
+          size="icon-sm"
           tabIndex={-1}
           onClick={(event) => {
             event.stopPropagation();
             openNativeContextMenu(event, "project", projectMenuHandlers(project));
           }}
-          className="mr-1 hidden shrink-0 rounded p-1 hover:bg-muted-foreground/(--opacity-subtle) focus-visible:outline-none group-hover:flex group-focus-within:flex"
+          className="mr-1 hidden hover:bg-muted-foreground/(--opacity-subtle) group-hover:flex group-focus-within:flex"
           aria-label={t("sidebar.projectMenu")}
           title={t("sidebar.projectMenu")}
           data-new-chat-launcher=""
           data-testid={`sidebar-project-menu-${testId}`}
         >
-          <MoreHorizontal className="h-3.5 w-3.5" />
-        </button>
+          <MoreHorizontal />
+        </Button>
       </div>
     );
   };
@@ -1429,9 +1435,9 @@ export function ProjectTree({
         /** Same acknowledgement text the composer selector shows for the same `pickRoot` warning — one flow, one wording. */
         <div
           data-testid="sidebar-project-root-warning"
-          className="ave-sidebar-warning my-1 space-y-2 rounded-md border border-destructive bg-destructive/(--opacity-muted) p-2 text-dense"
+          className="ave-sidebar-warning my-1 space-y-2 rounded-md border border-destructive-fill bg-destructive-wash p-2 text-dense"
         >
-          <div className="font-medium text-destructive">{t("composerProjectSelector.rootWarningTitle")}</div>
+          <div className="font-medium ave-mark-destructive">{t("composerProjectSelector.rootWarningTitle")}</div>
           <ul className="list-disc space-y-0.5 pl-4 text-muted-foreground [overflow-wrap:anywhere]">
             {pendingWarning.warnings.map((warning) => (
               <li key={warning}>{warning}</li>
@@ -1460,7 +1466,7 @@ export function ProjectTree({
         </div>
       )}
       {deletionFailures.length > 0 && (
-        <div role="alert" className="px-2 py-1 text-dense text-destructive">
+        <div role="alert" className="px-2 py-1 text-dense ave-mark-destructive">
           <ul className="space-y-1">
             {deletionFailures.map(({ sessionId, title, error }) => (
               <li key={sessionId}>

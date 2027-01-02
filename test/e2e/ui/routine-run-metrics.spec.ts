@@ -56,7 +56,7 @@ test("recorded run metrics appear on schedule chips, details and completed board
     await expect(recent).toContainText("3분 12초 · 4.1k 토큰");
     await page.screenshot({ path: testInfo.outputPath("schedule-run-detail.png"), fullPage: true });
     await page.keyboard.press("Escape");
-    await page.getByTestId("sidebar-card-work-board").click();
+    await page.getByTestId("toolbar-work-board").click();
     await page.getByTestId("work-board-show-schedule").waitFor();
     const completedTab = page.getByTestId("work-board-tab-completed");
     if (await completedTab.isVisible()) await completedTab.click();

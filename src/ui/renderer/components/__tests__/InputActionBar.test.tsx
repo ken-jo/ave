@@ -193,10 +193,10 @@ function renderBar(overrides: Partial<BarProps & RowProps> = {}, width?: number,
     <TooltipProvider>
       <div data-testid="composer-frame" style={{ width }}>
         <ConversationModelContext.Provider value={conversation}>
-          <InputActionBar {...barProps} statusSlot={<ComposerStatusRow {...rowProps} />} />
+          <InputActionBar {...barProps} statusSlot={<ComposerStatusRow {...rowProps} />} trailingSlot={<span data-testid="ring-slot" />} />
         </ConversationModelContext.Provider>
       </div>
-      <ComposerSandboxRow statusRow={rowProps.statusRow} ringSlot={<span data-testid="ring-slot" />} />
+      <ComposerSandboxRow statusRow={rowProps.statusRow} />
     </TooltipProvider>,
   );
 }
@@ -458,7 +458,7 @@ describe("InputActionBar (unified bar)", () => {
     }
   });
 
-  it("renders the status sub-row in reversed order: ring (left) before permission · model · dot", () => {
+  it("keeps the status row on one line and the context ring beside the turn control", () => {
     const { getByTestId } = renderBar();
     const row = getByTestId("iab-status-row");
     expect(row).toHaveClass("flex-nowrap", "whitespace-nowrap");
@@ -467,8 +467,11 @@ describe("InputActionBar (unified bar)", () => {
     expect(getByTestId("iab-status-model").textContent).toContain("gpt-5.4");
     expect(getByTestId("iab-status-model").querySelector("svg")).toBeTruthy();
     const ringHost = getByTestId("iab-status-ring");
-    expect(getByTestId("iab-sandbox-row")).toContainElement(ringHost);
+    const trailing = getByTestId("iab-trailing");
+    expect(trailing).toContainElement(ringHost);
+    expect(trailing.firstElementChild).toBe(ringHost);
     expect(row).not.toContainElement(ringHost);
+    expect(getByTestId("iab-sandbox-row")).not.toContainElement(ringHost);
     expect(ringHost.querySelector('[data-testid="ring-slot"]')).toBeTruthy();
   });
 
@@ -587,21 +590,20 @@ describe("InputActionBar (unified bar)", () => {
     expect(warning).toHaveAccessibleDescription(expect.stringContaining("설정에서 비활성화됨"));
   });
 
-  it("colors the permission text per mode (no pill/outline)", () => {
-    const cases: Array<[InputStatusRow["permissionMode"], string]> = [
-      ["strict", "text-destructive"],
-      ["auto", "text-warning"],
-      ["allow", "text-success"],
-    ];
-    for (const [mode, cls] of cases) {
+  it("writes the asking and reviewing modes in the text colour and marks only the allowing mode", () => {
+    // Owner decision 2027-01-01. The word always names the mode; the caution mark is the allowing mode's second cue.
+    for (const mode of ["strict", "auto", "allow"] as const) {
       const { getByTestId, unmount } = renderBar({
         statusRow: { ...defaultStatusRow, permissionMode: mode },
       });
       const perm = getByTestId("iab-status-permission");
-      expect(perm.className).toContain(cls);
+      expect(perm.className).toContain("text-foreground");
+      expect(perm.className).not.toMatch(/text-(destructive|warning|success)(\s|$)/);
       // No pill/outline (border-*) classes on the bare-text permission cell.
       expect(perm.className).not.toContain("border-");
       expect(perm.getAttribute("data-mode")).toBe(mode);
+      expect(perm.querySelectorAll("svg.text-warning-fill")).toHaveLength(mode === "allow" ? 1 : 0);
+      expect(perm.textContent?.trim().length).toBeGreaterThan(0);
       unmount();
     }
   });
@@ -1487,7 +1489,7 @@ function ComposerWithCard() {
     <TooltipProvider>
       <ConversationModelContext.Provider value={CONVERSATION}>
         <ComposerStatusRow statusRow={statusRow} onOpenPermissions={vi.fn()} enableThinkingChat={false} onToggleThinking={vi.fn()} onOpenModelSettings={vi.fn()} />
-        <ComposerSandboxRow statusRow={statusRow} ringSlot={null} />
+        <ComposerSandboxRow statusRow={statusRow} />
       </ConversationModelContext.Provider>
     </TooltipProvider>
   );
@@ -1713,7 +1715,7 @@ describe("permission card sandbox checkbox", () => {
     expect(checkbox.hasAttribute("disabled")).toBe(false);
     const status = getByTestId("permission-quick-picker-sandbox-status");
     expect(status.textContent).toBe("상태 오류 — Ave가 샌드박스 상태를 판단하지 못했습니다. 로그를 확인하세요.");
-    expect(status.className).toContain("text-destructive");
+    expect(status.className).toContain("ave-mark-destructive");
 
     fireEvent.click(checkbox);
 

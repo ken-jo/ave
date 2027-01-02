@@ -97,7 +97,7 @@ export function LocalModelsSection({ api, settings, orchestrator }: {
             );
           }) : <p className="px-4 py-3 text-body-sm text-muted-foreground">{t("localModels.none")}</p>}
         </div>
-        {error && !model ? <p role="alert" className="text-body-sm text-destructive">{t("localModels.error.failed")}</p> : null}
+        {error && !model ? <p role="alert" className="text-body-sm ave-mark-destructive">{t("localModels.error.failed")}</p> : null}
         {job === null ? (
           <>
             {running ? <p role="status" className="text-body-sm wrap-anywhere">{t("localModels.running", { model: running.repo })}</p> : null}

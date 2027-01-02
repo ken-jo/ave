@@ -202,7 +202,7 @@ describe("human evidence re-adjudication card", () => {
     try {
       setLocale(locale);
       show();
-      expect(screen.getByLabelText(locale === "ko" ? "MEDIUM으로 재판정" : "Re-adjudicate as MEDIUM")).not.toBeChecked();
+      expect(screen.getByLabelText(locale === "ko" ? "위험도를 보통으로 다시 판정" : "Judge again as medium risk")).not.toBeChecked();
       expect(screen.getByTestId("approval-readjudication")).toHaveTextContent(t("toolApprovalDialog.readjudicationNote"));
     } finally { setLocale(previous); }
   });

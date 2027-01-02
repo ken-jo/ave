@@ -714,6 +714,8 @@ export async function setupPluginToolExecutor(ctx: BootContext): Promise<void> {
               toolCategory: "write",
               args: inspected.approvalArgs,
               reason: `Plugin '${pluginId}' requests one execution of '${inspected.operation}'`,
+              // Display data only: the card words this code in the person's language; the English text above is for the audit rows.
+              reasonCode: "plugin-operation",
               source: "plugin",
               sourcePluginId: pluginId,
               approvalScope: `operation:${inspected.operation}`,
