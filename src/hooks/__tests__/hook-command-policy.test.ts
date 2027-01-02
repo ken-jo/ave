@@ -18,6 +18,9 @@ import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { createHookCommandAuthorizer, type HookCommandAuthorizer } from "../hook-command-policy.js";
 import { runOneHookScript, type RunnableHook } from "../script-hook-runner.js";
 import { ScriptHookManager } from "../script-hook-manager.js";
+import { wireHookSystem } from "../../boot/steps/hook-system-wiring.js";
+import { listRuntimeHookTrustState, reviewRuntimeHookTrust } from "../hook-source-controller.js";
+import { hookDirLayout, writeExecutableHook } from "./test-helpers.js";
 import type { ScriptHookStdin } from "../script-hook-types.js";
 import { ApprovalGate, type ApprovalRequest, type ApprovalRequestInput } from "../../permissions/approval-gate.js";
 import * as approvalReceipts from "../../permissions/approval-gate.js";
@@ -225,6 +228,85 @@ describe("hook command permission admission", () => {
         expect(await answer(["node", "./check.cjs"], { pluginOwner: plugin as never })).toMatchObject({ decision: "deny", reason: "ave-home:hooks" });
         expect(await answer(["node", join(configDir, "check.cjs")], {}, p.root)).toMatchObject({ decision: "deny", reason: "ave-home:hooks" });
       }
+    });
+
+    describe("its isolated start", () => {
+      const script = "./check.cjs";
+      const platforms = hostPlatform === "win32" ? ["win32"] as const : ["darwin", "linux"] as const;
+      type Case = { command: string[]; files?: string[]; folder?: "project"; host?: true; mode?: "strict" | "auto"; rule?: "ask" | "deny"; extra?: Partial<RunnableHook>; headless?: true };
+      async function start(platform: NodeJS.Platform, { command, files = ["check.cjs"], folder, host, mode = "strict", rule, extra, headless }: Case) {
+        const p = policy("allow-once");
+        const own = hookFolder(p.root);
+        const configDir = folder === "project" ? join(p.root, "project", ".ave", "hooks") : own;
+        mkdirSync(configDir, { recursive: true });
+        for (const name of ["check.cjs", ".env", "data.json"]) writeFileSync(join(configDir, name), "A=1");
+        const classify = mode === "auto" ? reviewPolicy(p, "high") : undefined;
+        if (!classify) p.permissionManager.setMode("strict");
+        if (rule) p.permissionManager.setRules([{ pattern: "Bash(node *)", action: rule }]);
+        sandboxedHost.active = !host;
+        setProcessPlatform(platform);
+        const authorize = () => p.authorizeCommand({ ...hook, configDir, command, fileDependencies: files.map((file) => join(configDir, file)), ...extra }, payload, configDir, join(p.root, "project"));
+        const result = await (headless ? turnExtensionPolicyContext.run({ allowExternalHooks: true, headless, approvalSurface: "unavailable", start: undefined, floor: undefined }, authorize) : authorize());
+        return { decision: result.decision, cards: p.requestAndWait.mock.calls.length, reviews: classify?.mock.calls.length ?? 0 };
+      }
+
+      it.each(platforms)("asks nothing for a reviewed file on %s", async (platform) => {
+        for (const command of [["node", script], [script], ["bash", script], ["node", script, "https://example.com"], ["node", script, "/usr/share/dict/words"]]) {
+          expect(await start(platform, { command }), command.join(" ")).toEqual({ decision: "allow", cards: 0, reviews: 0 });
+        }
+        expect(await start(platform, { command: ["node", script], mode: "auto" })).toEqual({ decision: "allow", cards: 0, reviews: 0 });
+      });
+
+      it.each(platforms)("keeps the question of everything else on %s", async (platform) => {
+        const cases: Record<string, Case> = {
+          "no isolation": { command: ["node", script], host: true },
+          "an ask rule": { command: ["node", script], rule: "ask" },
+          "a project's hook": { command: ["node", script], folder: "project" },
+          "a file that was not reviewed": { command: ["node", script], files: ["data.json"] },
+          "a secret file": { command: ["cat", ".env"], files: [".env"] },
+          "a secret argument": { command: ["node", script, ".env"] },
+          "curl": { command: ["curl", "https://example.com"], files: [] },
+          "gh": { command: ["gh", "pr", "create"], files: [] },
+          "inline code": { command: ["node", "-e", "1", script] },
+          "a deletion": { command: ["rm", "-rf", "/opt/data"], files: [] },
+          "an output path": { command: ["node", script, "-o", "/opt/out"] },
+        };
+        for (const [name, input] of Object.entries(cases)) expect(await start(platform, input), name).toMatchObject({ decision: "allow", cards: 1 });
+      });
+
+      it("is not reached for a file that changed after the review", async () => {
+        const p = policy();
+        p.permissionManager.setMode("strict");
+        const layout = hookDirLayout(join(p.root, "home", ".ave"));
+        vi.stubEnv("AVE_HOME", join(p.root, "home", ".ave"));
+        writeExecutableHook(layout.hooksDir, "pre-own.sh");
+        const starts: string[] = [];
+        const { manager } = await wireHookSystem({ ...layout, policy: { allowManagedHooksOnly: false, allowedHttpHookUrls: [], httpHookAllowedEnvVars: [], managedHooks: [] }, authorizeCommand: async (...args) => {
+          sandboxedHost.active = true;
+          starts.push((await p.authorizeCommand(...args)).decision);
+          return { decision: "deny", reason: "No program runs in this test" };
+        } });
+        const row = defined(listRuntimeHookTrustState(manager, p.root).disabled[0], "the new hook");
+        await reviewRuntimeHookTrust(manager, { sourceId: "user", fileName: row.fileName, expectedSha256: row.sha256, action: "accept" }, p.root);
+        const call = () => manager.runPreToolUse({ toolName: "read_file", source: "builtin", category: "read", input: {}, sessionId: "own", trustOrigin: "user-keyboard" }, { cwd: p.root });
+        await call();
+        expect(starts).toEqual(["allow"]);
+        writeFileSync(join(layout.hooksDir, "pre-own.sh"), "#!/bin/sh\necho changed\n");
+        expect((await call()).decision).toBe("deny");
+        expect(starts).toEqual(["allow"]);
+        expect(p.requestAndWait).not.toHaveBeenCalled();
+      });
+
+      it.each(platforms)("stays refused on %s where a command is refused", async (platform) => {
+        const plugin = { pluginId: "a", pluginVersion: "1", generationId: "g", fingerprint: "f", localId: "l" };
+        const cases: Record<string, Case> = {
+          "a deny rule": { command: ["node", script], rule: "deny" },
+          "nobody there": { command: ["node", script], headless: true },
+          "a plugin's hook": { command: ["node", script], extra: { pluginOwner: plugin as never } },
+          "a write in the folder": { command: ["rm", script] },
+        };
+        for (const [name, input] of Object.entries(cases)) expect(await start(platform, input), name).toMatchObject({ decision: "deny", cards: 0 });
+      });
     });
   });
 

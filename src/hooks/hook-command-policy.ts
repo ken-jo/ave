@@ -1,5 +1,6 @@
 import { nobodyToAsk, startedOnCommandLine } from "../shared/turn-start.js";
 import { randomUUID } from "node:crypto";
+import { resolve } from "node:path";
 import type { PermissionCheckResult, PermissionManager } from "../permissions/permission-manager.js";
 import { admitApprovalAnswer, approvalReasonFields, hostApprovalDenialReason, type AnsweredRecord, type ApprovalDecision, type ApprovalGate, type ApprovalPort } from "../permissions/approval-gate.js";
 import { errorMessage } from "../shared/error-message.js";
@@ -7,6 +8,8 @@ import { refreshRemoteControllerBoundToSession, isRemoteControllerBoundToSession
 import { getHostShellExecutionPlan, waitForShellRouteSettled } from "../permissions/sandbox-capability.js";
 import { getHostShellExecutionPlanAuditProjection, isOrdinaryHostShellPlan, type HostShellExecutionPlan } from "../permissions/host-shell-execution-plan.js";
 import { withLocalityDecision } from "../shared/local-path-io.js";
+import { canonicalizePathForMatch, caseFoldForMatch } from "../permissions/sensitive-paths.js";
+import { isPathWithin } from "../plugins/plugin-storage-containment.js";
 import { buildHostShellExecutionPermitBinding, createShellApprovalDirectory, mintHostShellExecutionPermit, consumeHostShellExecutionPermit } from "../permissions/host-shell-execution-permit.js";
 import { assertWindowsExtensionStartIntegrity } from "../permissions/windows-extension-start-integrity.js";
 import { captureShellWorkingDirectoryIdentity, matchesShellWorkingDirectoryIdentity } from "../permissions/shell-working-directory-identity.js";
@@ -32,6 +35,15 @@ export type HookCommandAuthorizer = (
 ) => Promise<{ decision: "allow" | "deny"; reason: string; plan?: HostShellExecutionPlan; assertAllowed?: () => void;
   refreshAllowed?: () => Promise<void>; spendHostPermit?: () => void } &
   Pick<ScriptHookInvocationResult, "commandAdmissionFailure">>;
+
+/** The program of the command, or its first argument, is a file the person reviewed with this hook, and lies in the hook's folder. */
+function startsReviewedFile(hook: RunnableHook, folder: string): boolean {
+  return withLocalityDecision(() => {
+    const physical = (path: string) => caseFoldForMatch(canonicalizePathForMatch(resolve(folder, expandLeadingTilde(path))));
+    const reviewed = new Set((hook.fileDependencies ?? []).map(physical));
+    return hook.command.slice(0, 2).some((word) => reviewed.has(physical(word)) && isPathWithin(physical(folder), physical(word)));
+  });
+}
 
 // Enrollment supplies executable identity; the shared pipeline supplies authority.
 export function createHookCommandAuthorizer(deps: {
@@ -102,7 +114,14 @@ export function createHookCommandAuthorizer(deps: {
       source: "builtin", category: "shell", trustOrigin, executionCwd: cwd,
       allowedDirectories: [projectDir], pathFields: [], targetFilePaths: [], sensitivePathsAdjacent: [],
     });
-    if (result.reviewer) {
+    // The isolated start of the person's own reviewed hook asks nothing: the runner checks its content again right before the start.
+    // Only the question every command gets falls away; a rule, a floor, a write, a secret file and a start nobody could answer keep theirs.
+    const isReviewedStart = ({ decision, reasonCode, forceModal, pipelineRequest: request }: PermissionCheckResult): boolean =>
+      decision === "ask" && inHookFolder && plan.sandboxed && !forceModal && (reasonCode === "shell-approval" || reasonCode === "review-required")
+      && request !== undefined && !request.headless && !request.secretRead && request.shell?.destructive === false
+      && request.paths?.every((path) => path.effect === "read") === true && startsReviewedFile(hook, cwd);
+    const reviewedStart = isReviewedStart(result);
+    if (result.reviewer && !reviewedStart) {
       const review = await deps.permissionManager.dispatchReviewer("bash", {
         invocationId: id, sessionId: payload.sessionId, source: "builtin", category: "shell", pathFields: [],
         finalInput: args, executionCwd: cwd, allowedDirectories: [projectDir], sensitivePathsAdjacent: [],
@@ -125,7 +144,7 @@ export function createHookCommandAuthorizer(deps: {
     let transferred = false;
     try {
     let approval: ApprovalDecision | undefined;
-    const asksPerson = result.decision === "ask";
+    const asksPerson = result.decision === "ask" && !reviewedStart;
     const assertIntegrity = () => assertWindowsExtensionStartIntegrity("ordinary-host");
     if (asksPerson) assertIntegrity();
     const card = asksPerson ? openPendingAnswerCard(deps.permissionManager, result, () => {
@@ -180,6 +199,7 @@ export function createHookCommandAuthorizer(deps: {
     } else {
       current = check();
       if (current.decision === "deny") return { decision: "deny", reason: current.reason };
+      if (reviewedStart && current.decision === "ask" && !isReviewedStart(current)) return { decision: "deny", reason: t("be_executor.answerQuestionChanged") };
     }
     if (effectIdentity(current) !== requestedEffect) return { decision: "deny", reason: "Hook command effect changed during approval" };
     if (!matchesShellWorkingDirectoryIdentity(cwd, cwdIdentity)) return { decision: "deny", reason: "Hook working directory changed during approval" };
