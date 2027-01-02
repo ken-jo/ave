@@ -12,7 +12,7 @@ it("keeps the cut mark main put on a capped body", () => {
   let deliver: ((payload: unknown) => void) | undefined;
   const api = { onNotificationToast: (cb: (payload: unknown) => void) => { deliver = cb; return () => {}; } } as unknown as AveApi;
   const receiveToast = vi.fn((_id: string, _input: { message: string }) => "id");
-  renderHook(() => useStatusBarNotifications({ api, receiveToast }));
+  renderHook(() => useStatusBarNotifications({ api, receiveToast, pushToast: vi.fn() }));
   const body = `${"가".repeat(79)}😀…`;
   deliver?.({ id: "main:1", createdAt: 1, kind: "turn-end", title: "응답 완료", body });
   expect(receiveToast.mock.calls[0]?.[1].message).toBe(`응답 완료: ${body}`);
