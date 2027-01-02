@@ -5,6 +5,7 @@ import { ToolRegistry } from "../../tools/registry.js";
 import { createDynamicTool } from "../../tools/base.js";
 import { NotificationService } from "../../main/notification-service.js";
 import { makeBasicConversationLoopDeps, ScriptedTurnProvider, toolCallRound } from "./support/conversation-loop-fixtures.js";
+import { turnExtensionPolicyContext } from "../../shared/turn-extension-policy.js";
 import { ApprovalGate } from "../../permissions/approval-gate.js";
 import { testSurface } from "../../__tests__/support/approval-surface.js";
 import { userKeyboardTurn } from "../../__tests__/support/user-keyboard-turn.js";
@@ -135,6 +136,21 @@ describe("turn owner lifetime", () => {
     expect(loop.currentAbortController).toBeNull();
   });
 
+  it("does not let a delayed child turn cross into a replacement profile", async () => {
+    const loop = makeLoop();
+    loop.sessionKind = "subagent";
+    const owner = attachOwner(loop);
+    const parent = loop.deps.memoryManager.sessions.turnOwnerSignal;
+    const claim = vi.fn(async () => async () => {});
+    Object.defineProperty(loop.deps.memoryManager.sessions, "beginOwnedTurn", { value: claim });
+    owner.lose();
+    owner.confirm();
+    const result = await turnExtensionPolicyContext.run({ allowExternalHooks: true, ownerSignal: parent },
+      () => loop.runTurn("ask", undefined, undefined, userKeyboardTurn()));
+    expect(result.stopReason).toBe("interrupted");
+    expect(claim).not.toHaveBeenCalled();
+  });
+
   it("notifies settlement even when the live writer refuses a release", async () => {
     const loop = makeLoop();
     attachOwner(loop);
@@ -156,10 +172,12 @@ describe("turn owner lifetime", () => {
     const late = deferred<void>();
     const finished = deferred<void>();
     const text: string[] = [];
+    const owners: Array<AbortSignal | undefined> = [];
     const requests: Array<AbortSignal | undefined> = [];
     loop.provider = {
       vendor: "openai",
       async *streamTurn(params): AsyncIterable<StreamEvent> {
+        owners.push(turnExtensionPolicyContext.getStore()?.ownerSignal);
         requests.push(params.abortSignal);
         if (requests.length === 1) {
           try {
@@ -185,6 +203,8 @@ describe("turn owner lifetime", () => {
       expect(requests).toHaveLength(1);
       owner.confirm();
       expect(await run()).toMatchObject({ text: "next", stopReason: "end_turn" });
+      expect(owners[0]?.aborted).toBe(true);
+      expect(owners[1]?.aborted).toBe(false);
       expect(requests[1]?.aborted).toBe(false);
       expect(requests[0]?.aborted).toBe(true);
     } finally { late.resolve(); }

@@ -1339,7 +1339,10 @@ export class ConversationLoop {
     }
     // Bind before policy admission. A replacement can accept the next turn,
     // but cannot inherit this turn's approval, tool calls or provider stream.
-    const owner = this.deps.memoryManager.sessions?.turnOwnerSignal;
+    const profile = this.deps.memoryManager.sessions?.turnOwnerSignal;
+    // A child can finish setup after the parent has lost its generation.
+    const parent = this.sessionKind === "subagent" ? turnExtensionPolicyContext.getStore()?.ownerSignal : undefined;
+    const owner = parent && profile ? AbortSignal.any([parent, profile]) : parent ?? profile;
     if (owner?.aborted) return { text: "", toolCalls: [], route: "general", stopReason: "interrupted" };
     if (owner) abortSignal = abortSignal ? AbortSignal.any([abortSignal, owner]) : owner;
     const sessionEpoch = this.sessionEpoch;
@@ -1353,6 +1356,7 @@ export class ConversationLoop {
           code: "other-principal", reason: options.approvalReasonPrefix,
         } } : {}),
         abortSignal,
+        ...(owner && { ownerSignal: owner }),
       }),
       () => runTurn(this, input, callbacks, abortSignal, options),
     );
