@@ -72,6 +72,9 @@ const entries: Readonly<Record<string, readonly string[]>> = {
   "src/main/host-script-runtime.ts": ["admitLocalRoute(left)", "admitLocalRoute(right)"],
 };
 
+// Each of them runs its callback in the running decision, or opens one.
+const DECISION_OPENERS = new Set(["withLocalityDecision", "withSharedLookups", "withLookupsSharedOnce", "withLiveLookups"]);
+
 function synchronousDecision(call: ts.CallExpression): ts.CallExpression | undefined {
   let node: ts.Node | undefined = call.parent;
   while (node !== undefined && !ts.isSourceFile(node)) {
@@ -85,7 +88,7 @@ function synchronousDecision(call: ts.CallExpression): ts.CallExpression | undef
         return parent.arguments[3] === node ? parent : undefined;
       }
       if (parent.arguments[0] !== node) return undefined;
-      if (ts.isIdentifier(parent.expression) && parent.expression.text === "withLocalityDecision") return parent;
+      if (ts.isIdentifier(parent.expression) && DECISION_OPENERS.has(parent.expression.text)) return parent;
       // An inline synchronous array callback runs before its caller returns.
       if (!ts.isPropertyAccessExpression(parent.expression)
         || !["every", "filter", "find", "flatMap", "map", "some"].includes(parent.expression.name.text)) return undefined;

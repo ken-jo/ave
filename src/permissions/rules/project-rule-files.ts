@@ -13,7 +13,7 @@ import type { PermissionRule } from "../permission-manager.js";
 import { PermissionRulesFileCorruptError, inertRulePatterns, invalidJsonDetail, parseUnverifiedRules, readRulesInput, unverifiedDenyRules, validateRuleList } from "./rule-files.js";
 import { assertAveHomeInputWritable } from "../../shared/ave-home-trust.js";
 import { withShellPolicyMutation } from "../shell-policy-handoff.js";
-import { admitLocalPath, admitLocalRoute, localFs, rethrowLocalityFailure, withLocalityDecision } from "../../shared/local-path-io.js";
+import { admitLocalPath, admitLocalRoute, localFs, rethrowLocalityFailure, withLiveLookups, withLocalityDecision, withLookupsSharedOnce } from "../../shared/local-path-io.js";
 
 import { assertApprovalPersistenceCurrent, commitApprovalFile, type ApprovalPersistenceGuard } from "../approval-persistence-guard.js";
 
@@ -50,7 +50,7 @@ function readRepositoryMetadata(path: string): string {
   const entry = repositoryEntry(path);
   if (!entry.isFile()) throw new Error("Invalid repository metadata");
   const flags = constants.O_RDONLY | constants.O_NONBLOCK | (constants.O_NOFOLLOW ?? 0);
-  const fd = process.platform === "win32" ? localFs.open(admitLocalRoute(path).verdict, flags) : openNonblockingReadOnlyFileSync(path);
+  const fd = process.platform === "win32" ? withLiveLookups(() => localFs.open(admitLocalRoute(path).verdict, flags)) : openNonblockingReadOnlyFileSync(path);
   try {
     const opened = fstatSync(fd);
     if (!opened.isFile() || opened.size > MAX_REPOSITORY_METADATA_BYTES) throw new Error("Invalid repository metadata");
@@ -184,7 +184,7 @@ export function projectRulesDirectory(baseDir: string): string {
 }
 
 export function projectRulesLocation(baseDir: string, projectCwd: string): ProjectRulesLocation {
-  const { path, identity } = withLocalityDecision(() => captureApprovalWorkingDirectory(projectRootFor(projectCwd)));
+  const { path, identity } = withLookupsSharedOnce(() => captureApprovalWorkingDirectory(projectRootFor(projectCwd)));
   return {
     filePath: resolve(projectRulesDirectory(baseDir), `${identity}.json`),
     projectRoot: path,

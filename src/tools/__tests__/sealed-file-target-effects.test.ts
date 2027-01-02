@@ -83,8 +83,8 @@ import { createToolEffectResolver } from "../../permissions/tool-effect-evidence
 import { withCodeCheckpoint } from "../../memory/code-checkpoints.js";
 import { approvalCacheKeyIdentity, captureApprovalWorkingDirectory, recordApproval, revokeApproval } from "../../permissions/user-approval-store.js";
 import { allowKeyMaterialInspectionUnder } from "../../permissions/sensitive-paths.js";
-import { sealTargets } from "../../permissions/target-seal.js";
-import { localFs } from "../../shared/local-path-io.js";
+import { sealTargets, TargetIdentityChangedError } from "../../permissions/target-seal.js";
+import { localFs, withLocalityDecision, withSharedLookups } from "../../shared/local-path-io.js";
 import { resolvePhysicalFilesystemPath } from "../../shared/shell-filesystem-path.js";
 import { setWindowsDriveQueryForTest } from "../../shared/windows-drive-locality.js";
 import { answeringRequestAndWait } from "../../__tests__/support/answering-approval-gate.js";
@@ -496,6 +496,24 @@ describe.runIf(process.platform === "win32")("sealed file targets at handler adm
     expect(drifted).toBeGreaterThan(0);
     expect(result?.is_error).toBe(true);
     expect(execute).not.toHaveBeenCalled();
+  });
+
+  it.each([["one decision", withLocalityDecision], ["shared lookups", withSharedLookups]] as const)("reads the folder once per verify, and again for the next one, inside %s", async (_name, within) => {
+    mkdirSync(join(project, "sub", "deep"));
+    writeFileSync(join(project, "sub", "deep", "note.txt"), "before");
+    await manager.addRulePersist({ pattern: "Edit(sub/deep/note.txt)", action: "allow" }, { kind: "user" });
+    const { execute } = await write("sub/deep/note.txt", project);
+    const seal = execute.mock.calls[0]?.[1].fileTargetSeal;
+    if (seal === undefined) throw new Error("The write has no seal");
+    const realpath = vi.spyOn(realpathSync, "native");
+    within(() => {
+      seal.verify();
+      expect(realpath.mock.calls.filter(([path]) => path === join(project, "sub"))).toHaveLength(1);
+      renameSync(join(project, "sub"), join(project, "sub-before"));
+      // The same file and folder behind a link: only a new reading of the route sees it.
+      symlinkSync(join(project, "sub-before"), join(project, "sub"), "junction");
+      expect(() => seal.verify()).toThrow(TargetIdentityChangedError);
+    });
   });
 });
 
