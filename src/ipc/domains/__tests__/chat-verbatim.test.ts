@@ -3472,7 +3472,7 @@ describe("host input queue through the main chat adapter", () => {
     const guide = vi.fn((_text: string, _disposition: { onInjected(): void; onDropped(): void }) => "queued");
     const original = makeConversationLoop("fcb144f2-f6a1-4485-acdf-c8c6c18be477", []);
     const loop = Object.assign(original, {
-      getSessionEpoch: () => 1,
+      getSessionEpoch: (): number => 1,
       onProviderReadinessChanged: (listener: () => void) => {
         readinessListeners.add(listener);
         return () => { readinessListeners.delete(listener); };
@@ -3960,6 +3960,126 @@ describe("host input queue through the main chat adapter", () => {
       release.resolve();
       expansion.mockRestore();
     }
+  });
+
+  async function pendingStop() {
+    const f = await fixture();
+    const finalSave = deferred<typeof clean>();
+    f.loop.runTurn.mockImplementationOnce(admittedTurn(finalSave.promise));
+    const original = f.send("original");
+    await vi.waitFor(() => expect(f.loop.runTurn).toHaveBeenCalledOnce());
+    await f.add("older");
+    await f.add("old steer", "steer");
+    const stop = () => invokeRegisteredHandler<Promise<unknown>>(handlers, CHANNELS.chat.abort, "main");
+    const stopping = stop();
+    await vi.waitFor(() => expect(f.loop.abortCurrentTurn).toHaveBeenCalledOnce());
+    const command = { kind: "interrupt" as const, afterStop: true as const, ids: [], generation: f.generation, draft: { text: "next" } };
+    const settle = async (reason = "interrupted") => {
+      finalSave.resolve({ ...clean, stopReason: reason });
+      await Promise.all([original, stopping]);
+    };
+    return { ...f, stop, command, settle };
+  }
+
+  it.each(["interrupted", "end_turn"])("waits for the final save and goal and approval holds after Stop (%s)", async reason => {
+    const f = await pendingStop();
+    const { command } = f;
+    const initial = await f.readQueue();
+    expect(initial).toMatchObject({ running: true, stopping: true, snapshot: { paused: true } });
+    expect(await f.invoke(command)).toEqual({ ok: false, error: "user-keyboard-required" });
+    const blocked = { ok: false, error: "queue-blocked" };
+    expect(await f.invoke({ ...command, afterStop: undefined }, true)).toEqual(blocked);
+    expect(await f.invoke({ ...command, ids: [initial.snapshot.rows[0].id] }, true)).toEqual(blocked);
+    expect(await f.invoke({ ...command, draft: { text: "next", appSource: "app:red" } }, true)).toEqual(blocked);
+    expect(await f.invoke({ ...command, draft: { text: "/clear" } }, true)).toEqual(blocked);
+    const attachments = { ...command, draft: { text: "next", attachments: ["file"] } };
+    expect(await f.invoke(attachments, true)).toEqual({ ok: false, error: "invalid-input" });
+    f.hold(true);
+    expect(await f.invoke(command, true)).toEqual(blocked);
+    f.hold(false);
+    expect(await f.invoke(command, true)).toMatchObject({ ok: true, stopping: true });
+    const reserved = await f.readQueue();
+    const nextId = reserved.snapshot.rows.find(row => row.text === "next")?.id;
+    expect(nextId).toBeDefined();
+    expect(reserved.afterStopId).toBe(nextId);
+    expect(await f.invoke(command, true)).toEqual(blocked);
+    expect(f.loop.abortCurrentTurn).toHaveBeenCalledOnce();
+    expect(f.loop.runTurn).toHaveBeenCalledOnce();
+
+    const goal = f.activity.beginSessionTransitionAdmission();
+    expect(goal).not.toBeNull();
+    await f.settle(reason);
+    expect(f.loop.runTurn).toHaveBeenCalledOnce();
+    f.hold(true);
+    goal?.release();
+    expect((await f.readQueue()).afterStopId).toBe(nextId);
+    expect(f.loop.runTurn).toHaveBeenCalledOnce();
+    f.hold(false);
+    await vi.waitFor(() => expect(f.loop.runTurn.mock.calls.map(([text]) => text)).toEqual(["original", "next"]));
+    await f.activity.activeTurn();
+    const options = f.loop.runTurn.mock.calls[1]?.at(-1);
+    expect(options).toMatchObject({ inputOrigin: "user-keyboard" });
+    expect(spendUserKeyboardIntent(options.userKeyboardIntent)).toBe(true);
+    expect(spendUserKeyboardIntent(options.userKeyboardIntent)).toBe(false);
+    const state = await f.readQueue();
+    expect(state.stopping).toBeUndefined();
+    expect(state.afterStopId).toBeUndefined();
+    expect(state.snapshot).toMatchObject({ paused: true, rows: [{ text: "older" }, { text: "old steer" }] });
+    expect(f.guide).toHaveBeenCalledOnce();
+  });
+
+  it.each(["during save", "under approval hold"])("keeps the draft paused after Stop is repeated %s", async when => {
+    const f = await pendingStop();
+    expect(await f.invoke(f.command, true)).toMatchObject({ ok: true });
+    if (when === "under approval hold") {
+      f.hold(true);
+      await f.settle();
+      await f.stop();
+      f.hold(false);
+    } else {
+      const again = f.stop();
+      await vi.waitFor(() => expect(f.loop.abortCurrentTurn).toHaveBeenCalledTimes(2));
+      await f.settle();
+      await again;
+    }
+    const state = await f.readQueue();
+    expect(state.afterStopId).toBeUndefined();
+    expect(state.snapshot).toMatchObject({ paused: true, rows: [{ text: "older" }, { text: "old steer" }, { text: "next" }] });
+    expect(f.loop.runTurn).toHaveBeenCalledOnce();
+  });
+
+  it("discards the reservation after Stop if the session changes during the final save", async () => {
+    const f = await pendingStop();
+    expect(await f.invoke(f.command, true)).toMatchObject({ ok: true });
+    vi.spyOn(f.loop, "getSessionEpoch").mockReturnValue(2);
+    await f.settle();
+    expect(await f.invoke(f.command, true)).toEqual({ ok: false, error: "session-changed" });
+    expect((await f.readQueue()).snapshot.rows).toEqual([]);
+    expect(f.loop.runTurn).toHaveBeenCalledOnce();
+  });
+
+  it("sends only the new draft when settlement wins the race after Stop", async () => {
+    const f = await pendingStop();
+    await f.settle();
+    expect(await f.invoke(f.command, true)).toMatchObject({ ok: true });
+    await f.activity.activeTurn();
+    expect(f.loop.runTurn.mock.calls.map(([text]) => text)).toEqual(["original", "next"]);
+    expect(f.loop.abortCurrentTurn).toHaveBeenCalledOnce();
+    expect((await f.readQueue()).snapshot).toMatchObject({ paused: true, rows: [{ text: "older" }, { text: "old steer" }] });
+  });
+
+  it("rejects a late draft after Stop without interrupting a replacement turn", async () => {
+    const f = await pendingStop();
+    await f.settle();
+    const running = deferred<typeof clean>();
+    f.loop.runTurn.mockReturnValueOnce(running.promise);
+    const replacement = f.send("replacement");
+    await vi.waitFor(() => expect(f.loop.runTurn).toHaveBeenCalledTimes(2));
+    expect(await f.invoke(f.command, true)).toEqual({ ok: false, error: "queue-blocked" });
+    expect(f.loop.abortCurrentTurn).toHaveBeenCalledOnce();
+    running.resolve(clean);
+    await replacement;
+    expect(f.loop.runTurn).toHaveBeenCalledTimes(2);
   });
 
   it("sends only the requested row from a paused queue until Resume", async () => {

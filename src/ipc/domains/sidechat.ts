@@ -346,6 +346,7 @@ export function registerSideChatHandlers(deps: IpcDeps): void {
     ) : undefined;
     const binding = new ConversationInputBinding(() => loop.getSessionEpoch(), {
       terminal,
+      allowDraftAfterStop: true,
       getSessionId: () => loop.getSessionId(),
       isCurrent: () => !window.isDestroyed() && !contents.isDestroyed() && mainWindowForContents(contents)?.id === window.id
         && turns.queueTarget === target && (!target.surface || panes.get(window.id, target.surface.tabId) === loop),

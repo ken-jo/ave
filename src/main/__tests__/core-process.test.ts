@@ -313,6 +313,50 @@ describe("private core lifetime", () => {
     }
   });
 
+  it.each(["success", "timeout", "refused", "unshared"])("retries only an unbound relay timeout on one new input (%s)", async scenario => {
+    const { launch, children } = fixture(false, true);
+    const owner = new SessionCore(process.execPath, () => {
+      const processChild = launch();
+      const count = children.length;
+      if (count === 2 || (count === 3 && scenario === "timeout")) {
+        (processChild.stdin as PassThrough).pause();
+        queueMicrotask(() => children[count - 1].exit(scenario === "refused" ? 1 : 75));
+      }
+      return processChild;
+    }, 1_000, "43003a005c006100", scenario !== "unshared");
+    try {
+      await owner.acquireProfile(() => {});
+      const former = owner.profileSignal;
+      children[0].exit(1);
+      await setImmediate();
+      expect(former.aborted).toBe(true);
+      expect(await owner.profileRestored()).toBe(false);
+      const eligible = scenario === "success" || scenario === "timeout";
+      expect(owner.canResumeOnInput).toBe(eligible);
+      expect(children).toHaveLength(2);
+      const verify = vi.fn();
+      const signal = new AbortController().signal;
+      expect(await owner.recoverForInput(AbortSignal.abort(), verify)).toBe(false);
+      expect(verify).not.toHaveBeenCalled();
+      const retry = () => owner.recoverForInput(signal, verify);
+      const restored = scenario === "success";
+      expect(await Promise.all([retry(), retry()])).toEqual([restored, restored]);
+      expect(verify).toHaveBeenCalledTimes(eligible ? 1 : 0);
+      expect(owner.canResumeOnInput).toBe(false);
+      if (restored) {
+        expect(owner.profileEpoch).toBe(3);
+        expect(children[2].nonce).not.toBe(children[0].nonce);
+        expect(children[2].methods).toEqual(["initialize", "initialized", "core/windowsProfile", "core/windowsProfile"]);
+        await expect(owner.localApi("check", "a".repeat(64), former)).rejects.toThrow("owner unavailable");
+      } else {
+        expect(await retry()).toBe(false);
+      }
+      expect(children).toHaveLength(eligible ? 3 : 2);
+    } finally {
+      await owner.shutdown();
+    }
+  });
+
   it("does not revive a terminal protocol failure on new input", async () => {
     const { launch, children } = fixture();
     const owner = new SessionCore(process.execPath, launch, 1000);

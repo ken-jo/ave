@@ -90,6 +90,68 @@ describe("main chat busy Enter mode", () => {
     expect(textarea.value).toBe("");
   });
 
+  it("keeps the answer and older queue on Stop and submits only the new draft once", async () => {
+    const app = await renderBusyChat();
+    const firstStop = deferred<{ ok: boolean }>();
+    const stop = vi.fn().mockReturnValueOnce(firstStop.promise).mockResolvedValue({ ok: true });
+    Object.assign(app.api, { chatAbort: stop });
+    app.type("older draft");
+    await act(async () => { fireEvent.keyDown(app.textarea, { key: "Enter", altKey: true }); });
+    const snapshot = await app.api.chatQueueInput({ kind: "snapshot" });
+    expect(snapshot.snapshot.rows).toHaveLength(1);
+    await act(async () => { fireEvent.click(byTestId(app.container, "composer-cancel-button")); });
+    expect(app.textarea).not.toHaveAttribute("readonly");
+    app.type("new draft");
+    const send = byTestId(app.container, "composer-send-button");
+    expect(send).toHaveAccessibleName(t("composerBusyEnter.queueAction"));
+    const acceptance = deferred<void>();
+    app.api.chatQueueInput.mockImplementationOnce(async () => {
+      await acceptance.promise;
+      return snapshot;
+    });
+    await act(async () => {
+      fireEvent.keyDown(app.textarea, { key: "Enter" });
+      fireEvent.click(send);
+    });
+    const requests = app.api.chatQueueInput.mock.calls.filter(([cmd]) => cmd.kind === "interrupt");
+    expect(requests).toEqual([[
+      { kind: "interrupt", generation: snapshot.snapshot.generation, afterStop: true, ids: [], draft: { text: "new draft" } },
+      expect.objectContaining({ inputOrigin: "user-keyboard" }),
+    ]]);
+    await act(async () => { acceptance.resolve(); });
+    expect(app.textarea.value).toBe("");
+    expect(byTestId(app.container, "message-queue-row-text")).toHaveTextContent("older draft");
+    expect(app.container).toHaveTextContent("partial answer");
+    await act(async () => { fireEvent.click(byTestId(app.container, "composer-cancel-button")); });
+    expect(stop).toHaveBeenCalledTimes(2);
+    await act(async () => { firstStop.resolve({ ok: false }); });
+    app.type("still editing");
+    expect(byTestId(app.container, "composer-send-button")).toHaveAccessibleName(t("composerBusyEnter.queueAction"));
+    expect(app.api.chatSend).toHaveBeenCalledOnce();
+  });
+
+  it("leaves a refused post-stop draft editable and keeps attachments out of the reservation", async () => {
+    const app = await renderBusyChat("queue");
+    Object.assign(app.api, { chatAbort: vi.fn(async () => ({ ok: true })) });
+    await act(async () => { fireEvent.keyDown(app.textarea, { key: "Escape" }); });
+    app.type("still mine");
+    app.api.chatQueueInput.mockResolvedValueOnce({ ok: false, error: "queue-blocked" });
+    await act(async () => { fireEvent.keyDown(app.textarea, { key: "Enter", altKey: true }); });
+    expect(app.api.chatQueueInput.mock.lastCall?.[0]).toMatchObject({ kind: "interrupt", afterStop: true });
+    expect(app.textarea.value).toBe("still mine");
+    expect(app.container).toHaveTextContent(t("formatIpcError.queueBlocked"));
+    const { release } = pasteComposerImage(app.textarea);
+    const main = within(byTestId(app.container, "chat-main-column"));
+    await main.findByTestId("attachment-chip");
+    const original = app.textarea.value;
+    const calls = app.api.chatQueueInput.mock.calls.length;
+    await act(async () => { fireEvent.keyDown(app.textarea, { key: "Enter" }); });
+    expect(app.api.chatQueueInput).toHaveBeenCalledTimes(calls);
+    expect(app.textarea.value).toBe(original);
+    expect(main.getByTestId("attachment-chip")).toBeVisible();
+    expect(release).not.toHaveBeenCalled();
+  });
+
   it("shows a queue-blocked Send Now refusal in main chat", async () => {
     const app = await renderBusyChat("queue");
     app.type("held draft");

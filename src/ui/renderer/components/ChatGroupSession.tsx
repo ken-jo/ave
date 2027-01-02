@@ -781,22 +781,22 @@ export function ChatGroupSession({
 
   const [stoppedStream, setStoppedStream] = useState<number | null>(null);
   const answerStopping = streaming && stoppedStream !== null && stoppedStream === ownStreamId();
+  const stopAttempt = useRef(0);
   const handleAbort = useCallback(async () => {
+    const attempt = ++stopAttempt.current;
+    const stream = ownStreamId();
     flushStreamingText();
     turnSignalTracker.noteUserStop();
-    setStoppedStream(ownStreamId());
+    setStoppedStream(stream);
     // The owned completion frame marks the interrupted draft.
     try {
-      const result = await api.chatAbort();
-      if (!result.ok) {
-        turnSignalTracker.clearUserStop();
-        setStoppedStream(null);
-      }
+      if ((await api.chatAbort()).ok) return;
     } catch {
-      // The abort never reached the turn, so it is still running and its end is the agent's again.
-      turnSignalTracker.clearUserStop();
-      setStoppedStream(null);
+      // A failed abort leaves the original answer running.
     }
+    if (stopAttempt.current !== attempt || ownStreamId() !== stream) return;
+    turnSignalTracker.clearUserStop();
+    setStoppedStream(null);
   }, [api, flushStreamingText, ownStreamId, turnSignalTracker]);
 
   const handleGuide = useCallback(async (
