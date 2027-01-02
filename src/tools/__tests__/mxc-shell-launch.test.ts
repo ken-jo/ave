@@ -1548,8 +1548,8 @@ describe("prepareMxcShellLaunch", () => {
     try {
       const launch = await prepareMxcShellLaunch({ ...INPUT, ...(parser ? { rowScope: [WS] } : {}) }, lifecycle);
       const request = decodeRequest(launch.argv);
-      expect(request["runtimeConfig"]).toEqual(proxy ? { networkProxy: `http://127.0.0.1:${launch.proxyPort}` } : undefined);
-      expect(request["network"]["ingress"]).toEqual(proxy ? { default: "allow", hostLoopback: "allow" } : { default: "deny", hostLoopback: "deny" });
+      expect(request.runtimeConfig).toEqual(proxy ? { networkProxy: `http://127.0.0.1:${launch.proxyPort}` } : undefined);
+      expect(request.network.ingress).toEqual(proxy ? { default: "allow", hostLoopback: "allow" } : { default: "deny", hostLoopback: "deny" });
       expect(launch.proxyPort > 0).toBe(proxy);
       expect(openListener).toHaveBeenCalledTimes(proxy ? 1 : 0);
       expect(h.openRelay).toHaveBeenCalledTimes(proxy ? 1 : 0);

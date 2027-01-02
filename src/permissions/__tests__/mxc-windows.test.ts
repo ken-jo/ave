@@ -629,7 +629,7 @@ describe("probeMxcStartWithoutProxy", () => {
     const d = deps();
     await expect(probeMxcStartWithoutProxy(d)).resolves.toEqual({ state: "available", windowsBuild: "10.0.26300" });
     expect(d.calls.map(args => args[0])).toEqual(["--config-base64"]);
-    const request = JSON.parse(Buffer.from(d.calls[0]![1]!, "base64").toString("utf8"));
+    const request = JSON.parse(Buffer.from(d.calls[0]?.[1] ?? "", "base64").toString("utf8"));
     expect(request.network).toEqual({ egress: { default: "deny" }, ingress: { default: "deny", hostLoopback: "deny" } });
     expect(Object.keys(request)).not.toContain("runtimeConfig");
   });
