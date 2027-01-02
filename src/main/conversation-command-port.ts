@@ -6,6 +6,7 @@ import {
   type PlatformConversationEventSink,
 } from "../engine/conversation-platform-protocol.js";
 import type { ConversationSurfaceRuntime } from "../engine/conversation-surface-runtime.js";
+import { bindRemoteTurn } from "./windows-paths/remote-turn.js";
 import type { ConversationPublicTurnControl } from "../engine/conversation-turn-registry.js";
 import {
   handleChatSend,
@@ -256,14 +257,19 @@ export function createConversationCommandPort(
         if (ownerKey === undefined || !isPublicTurnId(command.turnId)) {
           return Promise.resolve({ ok: false, error: "turn-not-found" });
         }
+        const sessionId = deps.conversationLoop.getSessionId();
+        const pause = (result: string) => {
+          if (result !== "cancel-requested") return false;
+          runtime.waitingMessages?.(sessionId)?.pauseForStop();
+          return true;
+        };
         return stopTurnAndGoal(
           deps.sessionGoalStore,
-          deps.conversationLoop.getSessionId(),
+          sessionId,
           runtime.activity,
           () => {
-            if (runtime.turns.cancelOwned(ownerKey, command.turnId) !== "cancel-requested") return false;
-            runtime.waitingMessages?.(deps.conversationLoop.getSessionId())?.pauseForStop();
-            return true;
+            const result = runtime.turns.cancelOwned(ownerKey, command.turnId);
+            return typeof result === "string" ? pause(result) : result.then(pause);
           },
         ).then((stopped) => stopped ? { ok: true, cancelled: true } : { ok: false, error: "turn-not-found" });
       }
@@ -285,18 +291,21 @@ export function createConversationCommandPort(
     const held = waiting.holdFromPage(input, async (text, queued) => {
       // A page whose access has ended has no turn to register; the send itself refuses it.
       const publicTurn = tailnetPublicTurnOwnerKey(actor) === undefined ? undefined : publicTurnControlFor(actor, command);
-      const registration = publicTurn && runtime.turns.register(publicTurn);
+      const registration = publicTurn && runtime.turns.register(publicTurn, () => bindRemoteTurn(publicTurn));
       try {
+        if (registration === null || (registration?.admitted && !await registration.admitted)) {
+          return { ok: false, error: "remote-controller-revoked" };
+        }
         return await executeCommand(actor, { ...command, payload: { input: text } }, {
           ...context,
           ...queued,
           // The next message may start as soon as this lease ends, so its turn must be free by then.
           trackStreamTurn: (factory) => queued.trackStreamTurn(async (signal) => {
-            try { return await factory(signal); } finally { registration?.complete(); }
+            try { return await factory(signal); } finally { await registration?.complete(); }
           }),
         });
       } finally {
-        registration?.complete();
+        await registration?.complete();
       }
     });
     if (held === "queue-full") return refuse(held);
@@ -305,23 +314,32 @@ export function createConversationCommandPort(
 
   return {
     execute: (actor, command): Promise<ConversationCommandResult> =>
-      executeCommand(actor, command, context),
+      command.kind === "message.send" && command.publicTurn
+        ? Promise.resolve({ ok: false, error: "tailnet-public-turn-invalid" })
+        : executeCommand(actor, command, context),
     submit: (actor, command): ConversationCommandSubmission | null => {
       assertKnownActor(actor);
       if (command.kind !== "message.send") return null;
       const publicTurn = publicTurnControlFor(actor, command);
       const registration = publicTurn === undefined
         ? undefined
-        : runtime.turns.register(publicTurn);
+        : runtime.turns.register(publicTurn, () => bindRemoteTurn(publicTurn));
       if (publicTurn !== undefined && registration === null) return wait(actor, command);
 
       const completion = runtime.activity.tryTrackTurn(
         async (signal) => {
-          try { return await executeCommand(actor, command, reservedContext(signal)); } finally { registration?.complete(); }
+          try {
+            if (registration?.admitted && !await registration.admitted) {
+              return { ok: false as const, error: "remote-controller-revoked" };
+            }
+            return await executeCommand(actor, command, reservedContext(signal));
+          } finally {
+            await registration?.complete();
+          }
         },
       );
       if (completion === null) {
-        registration?.complete();
+        void registration?.complete();
         return wait(actor, command);
       }
       // Another computer's window has its own button for the messages that wait; the phone page has only the next message.

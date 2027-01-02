@@ -295,6 +295,24 @@ A waiting message stays in its queue until the owner admits the input.
 Progress before admission cannot consume the row. Owner loss pauses the
 queue for the user to resume explicitly.
 
+### Paired remote turns
+
+The host checks the paired share and reserves the conversation synchronously.
+In the Windows trial, execution also needs a ticket for the confirmed
+profile. The service receives a digest of the host-derived actor, pairing,
+share, scope and public turn identity. Only that connection can cancel or
+finish the matching ticket. Cancellation does not release the slot. A close
+discards it, and the host aborts the turn on reader or profile loss. The host
+rechecks the share before applying a cancellation. A stale receipt cannot
+pause the goal of a subsequent conversation. Queued messages take a ticket
+only when dispatched. An older peer can negotiate without this capability,
+but the request then fails before transmission.
+
+Run the shared service probe with `--windows-sharing` to exercise two
+connections, wrong bindings, stale tickets and relay loss. The command
+port tests cover revoked shares, cancellation during registration and
+late replies. Pairing, HTTP and model execution still run in the host.
+
 ### Policy decisions
 
 For initial and post-review decisions including unattended calls, the service receives

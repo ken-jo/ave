@@ -1,4 +1,4 @@
-/** Keep live cancellation process-local and bound to exact actor/share ownership.
+/** Bind live cancellation to the exact actor/share and, when present, the profile owner.
  * Durable receipts survive restart; model calls are never revived. */
 
 type ConversationTurnCancelResult =
@@ -16,14 +16,22 @@ export interface ConversationPublicTurnControl {
   readonly isCurrent: () => boolean;
 }
 
+export interface RemoteTurnLease {
+  readonly signal: AbortSignal;
+  readonly admitted: Promise<boolean>;
+  cancel(): Promise<boolean>;
+  finish(): Promise<void>;
+}
+
 interface ConversationTurnRegistration {
-  complete(): void;
+  readonly admitted?: Promise<boolean>;
+  complete(): void | Promise<void>;
 }
 
 export interface ConversationTurnRegistry {
   // This registry owns cancellation identity; the activity coordinator owns execution exclusivity.
-  register(control: ConversationPublicTurnControl): ConversationTurnRegistration | null;
-  cancelOwned(actorId: string, turnId: string): ConversationTurnCancelResult;
+  register(control: ConversationPublicTurnControl, lease?: () => RemoteTurnLease | undefined): ConversationTurnRegistration | null;
+  cancelOwned(actorId: string, turnId: string): ConversationTurnCancelResult | Promise<ConversationTurnCancelResult>;
   invalidateStale(): void;
   /** The running turn of exactly this owner. */
   ownedTurn(actorId: string): string | undefined;
@@ -36,6 +44,8 @@ interface ActiveTurn {
   readonly actorId: string;
   readonly abortController: AbortController;
   readonly isCurrent: () => boolean;
+  readonly lease?: RemoteTurnLease;
+  cancelling?: Promise<ConversationTurnCancelResult>;
   cancelled: boolean;
 }
 
@@ -48,51 +58,71 @@ export function createConversationTurnRegistry(): ConversationTurnRegistry {
     entry.abortController.abort(new Error(reason));
   };
 
-  const register = (control: ConversationPublicTurnControl): ConversationTurnRegistration | null => {
+  const register = (control: ConversationPublicTurnControl, bind?: () => RemoteTurnLease | undefined): ConversationTurnRegistration | null => {
     if (!isValidControl(control) || active !== null) return null;
     const entry: ActiveTurn = {
       turnId: control.turnId,
       actorId: control.actorId,
       abortController: control.abortController,
       isCurrent: control.isCurrent,
+      lease: bind?.(),
       cancelled: false,
     };
     active = entry;
-    let completed = false;
+    const lease = entry.lease;
+    const lost = () => requestAbort(entry, "remote turn owner lost");
+    if (lease?.signal.aborted) lost();
+    else lease?.signal.addEventListener("abort", lost, { once: true });
     return Object.freeze({
-      complete(): void {
-        if (completed) return;
-        completed = true;
-        if (active === entry) active = null;
+      admitted: lease?.admitted.then(async (accepted) => {
+        if (entry.cancelling) await entry.cancelling;
+        return accepted && active === entry && !entry.abortController.signal.aborted && current(entry);
+      }),
+      complete() {
+        if (active !== entry) return;
+        active = null;
+        lease?.signal.removeEventListener("abort", lost);
+        return lease?.finish();
       },
     });
   };
 
   return Object.freeze({
     register,
-    cancelOwned(actorId: string, turnId: string): ConversationTurnCancelResult {
+    cancelOwned(actorId: string, turnId: string) {
       const entry = active;
       if (entry === null || entry.turnId !== turnId) return "not-active";
       if (entry.actorId !== actorId) return "not-owner";
-      requestAbort(entry, "remote owner cancelled turn");
-      return "cancel-requested";
+      if (!entry.lease) {
+        requestAbort(entry, "remote owner cancelled turn");
+        return "cancel-requested" as const;
+      }
+      if (!current(entry) || entry.lease.signal.aborted) return "not-active";
+      // A late reply must never interrupt a replacement, even with the same public id.
+      entry.cancelling ??= entry.lease.cancel().then((accepted): ConversationTurnCancelResult => {
+        if (!accepted || active !== entry || entry.lease?.signal.aborted || !current(entry)) {
+          delete entry.cancelling;
+          return "not-active";
+        }
+        requestAbort(entry, "remote owner cancelled turn");
+        return "cancel-requested";
+      });
+      return entry.cancelling;
     },
     invalidateStale(): void {
       const entry = active;
       if (entry === null) return;
-      let current = false;
-      try {
-        current = entry.isCurrent() === true;
-      } catch {
-        current = false;
-      }
-      if (!current) requestAbort(entry, "remote paired share revoked");
+      if (!current(entry)) requestAbort(entry, "remote paired share revoked");
     },
     ownedTurn: (actorId: string) => active?.actorId === actorId ? active.turnId : undefined,
     hasActiveTurn(turnId: string): boolean {
       return active?.turnId === turnId;
     },
   });
+}
+
+function current(entry: ActiveTurn): boolean {
+  try { return entry.isCurrent() === true; } catch { return false; }
 }
 
 function isValidControl(value: ConversationPublicTurnControl): boolean {
