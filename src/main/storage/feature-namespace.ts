@@ -179,10 +179,9 @@ export function fileStamp(path: string): string | undefined {
   return [file.dev, file.ino, file.ctimeNs, file.mtimeNs, file.size].join(":");
 }
 
-export async function preserveDamagedFile(filePath: string, original: Uint8Array, authority = false, notice: StorageNotice | null = "saved"): Promise<void> {
+export async function preserveDamagedFile(filePath: string, original: Uint8Array, notice: StorageNotice | null = "saved"): Promise<void> {
   const backup = `${filePath}.damaged.bak`;
-  const save = () => preserveRecoveryCopy(backup, original, preparePrivateFileDirectory);
-  const created = authority ? await withBoundAtomicWrite(backup, bindAveHomeAuthority(filePath), save) : await save();
+  const created = await preserveRecoveryCopy(backup, original, preparePrivateFileDirectory, bindAveHomeAuthority(filePath));
   if (created) {
     const feature = logRecoveryCopy(created);
     if (notice) onStorageNotice?.(notice === "saved" && feature ? feature : notice);
@@ -191,7 +190,7 @@ export async function preserveDamagedFile(filePath: string, original: Uint8Array
 
 export async function removeDamageCopy(filePath: string): Promise<void> {
   const files = bindAveHomeFiles(dirname(filePath));
-  await removeRecoveryCopies(`${filePath}.damaged.bak`, path => files.remove(path, { force: true }));
+  await removeRecoveryCopies(`${filePath}.damaged.bak`, path => files.remove(path, { force: true }), bindAveHomeAuthority(filePath));
 }
 
 async function blockedJson(path: string, input: StoredJson, options: StoredJsonOptions): Promise<void> {
@@ -199,7 +198,7 @@ async function blockedJson(path: string, input: StoredJson, options: StoredJsonO
   if (input.state === "untrusted") throw new Error("Stored data is not trusted");
   if (input.state === "damaged") {
     onStorageNotice?.(options.blockedNotice ?? "blocked");
-    await preserveDamagedFile(path, input.bytes, options.authority, null);
+    await preserveDamagedFile(path, input.bytes, null);
     throw new Error("Stored data is damaged and requires recovery");
   }
 }
@@ -220,7 +219,7 @@ export async function prepareJsonWrite(path: string, options: StoredJsonOptions 
   if (input.state === "untrusted") throw new Error("Stored data is not trusted");
   if (input.state === "damaged" && options.policy !== "cache") {
     await blockedJson(path, input, options);
-    await preserveDamagedFile(path, input.bytes, options.authority, options.savedNotice);
+    await preserveDamagedFile(path, input.bytes, options.savedNotice);
   }
   if ((input.state === "missing") !== (version === undefined) || fileStamp(path) !== version) {
     throw new Error("Stored data changed during read");

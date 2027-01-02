@@ -100,7 +100,7 @@ export function createDirStorage(rootDir: string): WorkBoardStorage {
         text,
         async append(line) {
           const intact = intactRecords(original);
-          if (intact !== text) await preserveDamagedFile(path, original, false, intact ? "boardPartial" : "boardEmpty");
+          if (intact !== text) await preserveDamagedFile(path, original, intact ? "boardPartial" : "boardEmpty");
           const separator = intact && !intact.endsWith("\n") ? "\n" : "";
           if (!await writeFileAtomicAtPathIf(path, intact + separator + line, current)) {
             throw new Error("Work Board history changed during append");

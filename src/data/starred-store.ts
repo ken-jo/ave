@@ -1,7 +1,7 @@
-import { isCommittedAtomicWriteError, replaceUtf8FileAtomicIf } from "../lib/atomic-file.js";
+import { isCommittedAtomicWriteError } from "../lib/atomic-file.js";
 import { createSerialQueue } from "../lib/with-file-lock.js";
 import { join, resolve } from "node:path";
-import { prepareJsonWrite } from "../main/storage/feature-namespace.js";
+import { prepareJsonWrite, writeAuthorityFileAtomicAtPathIf } from "../main/storage/feature-namespace.js";
 import { aveHome } from "../shared/ave-home.js";
 import { readAveHomeInputSync } from "../shared/ave-home-trust.js";
 import { isRecord } from "../shared/is-record.js";
@@ -79,7 +79,7 @@ export class StarredStore {
 
   private async persist(next: StarredMessage[], current: () => boolean): Promise<void> {
     try {
-      if (!await replaceUtf8FileAtomicIf(this.filePath, JSON.stringify(next, null, 2), current)) {
+      if (!await writeAuthorityFileAtomicAtPathIf(this.filePath, JSON.stringify(next, null, 2), current)) {
         throw new Error("Starred messages changed before commit");
       }
     } catch (error) {

@@ -7,6 +7,8 @@ import { join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import {
   openFeatureNamespace,
+  removeDamageCopy,
+  prepareJsonWrite,
   observeStorageNotices,
   readStoredJson,
   replaceNamespaceFile,
@@ -14,6 +16,7 @@ import {
   writeAuthorityFileAtomicAtPath,
   writeFileAtomicAtPath,
 } from "../feature-namespace.js";
+import { assertBoundAtomicWrite } from "../../../lib/atomic-file.js";
 import * as windowsRename from "../../../lib/windows-write-through-rename.js";
 import { cleanupTmpDir } from "../../../__tests__/support/tmp-dir-teardown.js";
 import { ensureAveHomePrivate } from "../../../shared/ave-home.js";
@@ -369,6 +372,43 @@ describe("feature-namespace", () => {
   it("readStoredJson returns the fallback for a missing path", async () => {
     const value = await readStoredJson(join(tempDir, "missing.json"), () => ({ raw: "fallback" }), value => value);
     expect(value).toEqual({ raw: "fallback" });
+  });
+
+  it.runIf(process.platform === "win32")("binds every recovery slot and refuses cleanup after home drift", async () => {
+    const boundary = bootWindowsHomeDriftFixture(tempDir);
+    try {
+      const path = join(tempDir, "record.json");
+      const first = `${path}.damaged.bak`;
+      const pending = `${first}.pending`;
+      const destinations: string[] = [];
+      const rename = fs.rename;
+      vi.spyOn(fs, "rename").mockImplementation(async (from, to) => {
+        if (String(to).startsWith(first)) {
+          assertBoundAtomicWrite(String(to));
+          destinations.push(String(to));
+        }
+        return rename(from, to);
+      });
+      const unlink = fs.unlink;
+      vi.spyOn(fs, "unlink").mockImplementation(async file => {
+        if (file === pending) assertBoundAtomicWrite(pending);
+        return unlink(file);
+      });
+      writeFileSync(pending, "incomplete");
+      for (const content of ["{1", "{2", "{3", "{4"]) {
+        writeFileSync(path, content);
+        await prepareJsonWrite(path);
+      }
+      expect(destinations).toEqual([first, `${first}.2`, `${first}.3`, `${first}.3`]);
+      expect(readFileSync(first, "utf8")).toBe("{1");
+      expect(readFileSync(`${first}.3`, "utf8")).toBe("{4");
+      boundary.restamp();
+      await expect(removeDamageCopy(path)).rejects.toMatchObject({ reason: "permissions" });
+      await expect(prepareJsonWrite(path)).rejects.toMatchObject({ reason: "permissions" });
+      expect(readFileSync(first, "utf8")).toBe("{1");
+    } finally {
+      boundary.close();
+    }
   });
 
   it("separates blocked data from disposable caches and emits only one category per boot", async () => {

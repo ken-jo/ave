@@ -1,6 +1,6 @@
 import { lstatSync, promises as fs } from "node:fs";
 import { basename } from "node:path";
-import { writeFileAtomic } from "./atomic-file.js";
+import { guardAtomicWritePhase, withBoundAtomicWrite, writeFileAtomic } from "./atomic-file.js";
 import { withFileLock } from "./with-file-lock.js";
 
 function slots(first: string) {
@@ -17,8 +17,12 @@ function regular(path: string) {
  * only the owner may clean an interrupted stage. Never modify the source. */
 export async function preserveRecoveryCopy(
   first: string, bytes: Uint8Array, prepare: (path: string) => Promise<void>,
+  admit?: Parameters<typeof withBoundAtomicWrite>[1],
 ): Promise<string | undefined> {
-  await prepare(first);
+  // The destination changes when a slot is occupied. Bind the actual
+  // destination for each effect, not just the name of the first slot.
+  const bound = <T>(path: string, work: () => T) => admit ? withBoundAtomicWrite(path, admit, work) : work();
+  await bound(first, () => prepare(first));
   return withFileLock(first, async () => {
     let stage: string | undefined;
     let available: string | undefined;
@@ -26,7 +30,7 @@ export async function preserveRecoveryCopy(
     for (const path of slots(first)) {
       const pending = `${path}.pending`;
       const stale = regular(pending);
-      if (stale) await fs.unlink(pending);
+      if (stale) await bound(pending, () => guardAtomicWritePhase(pending, () => fs.unlink(pending)));
       if (stale !== null) stage ??= pending;
       const entry = regular(path);
       if (entry === null) continue;
@@ -38,18 +42,18 @@ export async function preserveRecoveryCopy(
     if (!stage || !latest) throw new Error("No safe recovery slot available");
     const name = basename(stage);
     const destination = available ?? latest;
-    await writeFileAtomic(destination, bytes, prepare, () => name);
+    await bound(destination, () => writeFileAtomic(destination, bytes, prepare, () => name));
     return destination;
-  }, { createTarget: false });
+  }, { createTarget: false, beforeCoordination: admit });
 }
 
 /** Remove copies under the same lock, using the caller's directory authority. */
-export async function removeRecoveryCopies(first: string, remove: (path: string) => Promise<void>): Promise<void> {
+export async function removeRecoveryCopies(first: string, remove: (path: string) => Promise<void>, admit: () => void): Promise<void> {
   await withFileLock(first, async () => {
     for (const path of slots(first)) {
       for (const entry of [path, `${path}.pending`]) {
         if (regular(entry)) await remove(entry);
       }
     }
-  }, { createTarget: false });
+  }, { createTarget: false, beforeCoordination: admit });
 }
