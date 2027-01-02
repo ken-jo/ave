@@ -127,6 +127,8 @@ vi.mock("node:fs", async (importOriginal) => {
   return {
     ...original,
     existsSync: () => true,
+    lstatSync: (path: Parameters<typeof original.lstatSync>[0], options: Parameters<typeof original.lstatSync>[1]) =>
+      String(path).endsWith("ave-settings.json") ? { isFile: () => true } : original.lstatSync(path, options),
     readFileSync: (path: Parameters<typeof original.readFileSync>[0], options: Parameters<typeof original.readFileSync>[1]) =>
       String(path).endsWith("ave-settings.json")
         ? JSON.stringify({ appearance: electronMock.savedAppearance })
