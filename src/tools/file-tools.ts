@@ -63,7 +63,9 @@ import {
   createStageWorkspacesSkip,
   ensureFileAccess,
   sensitiveFilePattern,
+  ensureOpenForReading,
 } from "./file-access-policy.js";
+import { closedForReading, type SavedFileDenies } from "../permissions/rules/scoped-rule-matcher.js";
 import {
   GREP_FILES_DESCRIPTION,
   GrepFilesInputSchema,
@@ -904,6 +906,7 @@ export class ViewImageTool extends FileTool<typeof ViewImageInputSchema> {
       const scope = {
         cwd: ctx.cwd, extraAllowedDirectories: [...ctx.extraAllowedDirectories],
         blockReadsOutsideWorkingDirectories: ctx.blockReadsOutsideWorkingDirectories === true,
+        ...(ctx.savedFileDenies === undefined ? {} : { savedFileDenies: ctx.savedFileDenies }),
       };
       const options = { maxBytes: input.maxBytes, maxDimension: input.maxDimension };
       const seal = ctx.fileTargetSeal;
@@ -1137,7 +1140,7 @@ export class ListFilesTool extends FileTool<typeof ListFilesInputSchema> {
     const blocked = this.ensureAllowed(root, ctx, "read");
     if (blocked) return blocked;
 
-    const listed = await listEntries(root, input.depth, input.limit, ctx.fileTargetSeal, { signal: ctx.abortSignal, now: this.now });
+    const listed = await listEntries(root, input.depth, input.limit, ctx.fileTargetSeal, { signal: ctx.abortSignal, now: this.now }, ctx.savedFileDenies);
     if (!listed.ok) return listed.error;
     return {
       output: renderListFilesText({
@@ -1145,6 +1148,7 @@ export class ListFilesTool extends FileTool<typeof ListFilesInputSchema> {
         entries: listed.value.entries,
         truncated: listed.value.truncated,
         stoppedAt: listed.value.stoppedAt,
+        closed: listed.value.closed,
         skippedUnreadable: listed.value.skippedUnreadable,
         includeMtime: input.includeMtime,
       }),
@@ -1197,7 +1201,7 @@ export class GlobFilesTool extends FileTool<typeof GlobFilesInputSchema> {
     const blocked = this.ensureAllowed(root, ctx, "read");
     if (blocked) return blocked;
 
-    const listed = await collectFiles(root, { pattern: input.pattern, limit: input.limit + 1 }, ctx.fileTargetSeal, { signal: ctx.abortSignal, now: this.now });
+    const listed = await collectFiles(root, { pattern: input.pattern, limit: input.limit + 1 }, ctx.fileTargetSeal, { signal: ctx.abortSignal, now: this.now }, ctx.savedFileDenies);
     if (!listed.ok) return listed.error;
     const matches = listed.value.files.slice(0, input.limit);
     return {
@@ -1207,6 +1211,7 @@ export class GlobFilesTool extends FileTool<typeof GlobFilesInputSchema> {
         relativePaths: matches.map((entry) => entry.relativePath),
         truncated: listed.value.truncated,
         stoppedAt: listed.value.stoppedAt,
+        closed: listed.value.closed,
         skippedUnreadable: listed.value.truncated
           ? { ...listed.value.skippedUnreadable, scope: "scanned portion only" }
           : listed.value.skippedUnreadable,
@@ -1272,7 +1277,7 @@ export class GrepFilesTool extends FileTool<typeof GrepFilesInputSchema> {
       authorizeCandidate === undefined ? undefined : async (lexical, runtimePath, signal) => {
         const current = () => this.ensureAllowed(lexical, ctx, "read") === null && this.ensureAllowed(runtimePath, ctx, "read") === null;
         return current() && await authorizeCandidate(lexical, runtimePath, signal) === true && current();
-      });
+      }, ctx.savedFileDenies);
   }
 }
 
@@ -1789,7 +1794,7 @@ export class MoveFileTool extends FileTool<typeof MoveFileInputSchema> {
         ctx.abortSignal,
       );
     }
-    const sourceBlocked = this.ensureAllowed(source, ctx, "write");
+    const sourceBlocked = this.ensureAllowed(source, ctx, "write") ?? ensureOpenForReading(source, ctx);
     if (sourceBlocked) return sourceBlocked;
     const destinationBlocked = this.ensureAllowed(destination, ctx, "write");
     if (destinationBlocked) return destinationBlocked;
@@ -2234,7 +2239,8 @@ async function listEntries(
   limit: number,
   seal?: TargetSeal,
   stop?: WalkStop,
-): Promise<Result<{ entries: ListedEntry[]; truncated: boolean; stoppedAt?: string; skippedUnreadable: SkippedUnreadable }>> {
+  closedBy?: SavedFileDenies,
+): Promise<Result<{ entries: ListedEntry[]; truncated: boolean; stoppedAt?: string; skippedUnreadable: SkippedUnreadable; closed: number }>> {
   try {
     seal?.verify();
     const rootStat = await stat(root);
@@ -2244,10 +2250,10 @@ async function listEntries(
     const entries: ListedEntry[] = [];
     const state = newWalkState(undefined, stop);
     const secretRoot = process.platform === "win32" ? undefined : sensitiveFilePattern(root) !== null;
-    await walk(root, root, depth, limit, entries, { filesOnly: false, secretRoot, skip: createStageWorkspacesSkip(root), seal }, state);
+    await walk(root, root, depth, limit, entries, { filesOnly: false, closedBy, secretRoot, skip: createStageWorkspacesSkip(root), seal }, state);
     seal?.verify();
     const truncated = entries.length >= limit || state.truncated;
-    return { ok: true, value: { entries, truncated, stoppedAt: state.stoppedAt, skippedUnreadable: state.skipped } };
+    return { ok: true, value: { entries, truncated, stoppedAt: state.stoppedAt, skippedUnreadable: state.skipped, closed: state.closed } };
   } catch (err) {
     return { ok: false, error: toolError(`list_files failed: ${(err as Error).message}`) };
   }
@@ -2302,7 +2308,8 @@ export async function collectFiles(
   request: { pattern: string; limit: number },
   seal?: TargetSeal,
   stop?: WalkStop,
-): Promise<Result<{ base: string; files: ListedEntry[]; truncated: boolean; stoppedAt?: string; skippedUnreadable: SkippedUnreadable }>> {
+  closedBy?: SavedFileDenies,
+): Promise<Result<{ base: string; files: ListedEntry[]; truncated: boolean; stoppedAt?: string; skippedUnreadable: SkippedUnreadable; closed: number }>> {
   const { limit } = request;
   const patterns = globAlternatives(request.pattern);
   if (patterns === undefined) {
@@ -2319,7 +2326,7 @@ export async function collectFiles(
     const files: ListedEntry[] = [];
     const state = newWalkState(undefined, stop);
     if (state.withDrive(() => admissionDeniedFilePattern(root))) {
-      return { ok: true, value: { base: root, files, truncated: false, skippedUnreadable: state.skipped } };
+      return { ok: true, value: { base: root, files, truncated: false, skippedUnreadable: state.skipped, closed: state.closed } };
     }
     if (rootStat.isFile()) {
       const relativePath = root.split(sep).pop() ?? root;
@@ -2332,14 +2339,14 @@ export async function collectFiles(
       });
     } else if (rootStat.isDirectory()) {
       const secretRoot = process.platform === "win32" ? undefined : sensitiveFilePattern(root) !== null;
-      await walk(root, root, MAX_LIST_DEPTH, limit, files, { filesOnly: true, glob, secretRoot, skip: createStageWorkspacesSkip(root), seal }, state);
+      await walk(root, root, MAX_LIST_DEPTH, limit, files, { filesOnly: true, closedBy, glob, secretRoot, skip: createStageWorkspacesSkip(root), seal }, state);
     } else {
       return { ok: false, error: toolError(`file search requires a file or directory: ${root}`) };
     }
     seal?.verify();
     // A file root is relative to its parent even when the pattern excludes the file.
     const base = rootStat.isFile() ? dirname(root) : root;
-    return { ok: true, value: { base, files, truncated: files.length >= limit || state.truncated, stoppedAt: state.stoppedAt, skippedUnreadable: state.skipped } };
+    return { ok: true, value: { base, files, truncated: files.length >= limit || state.truncated, stoppedAt: state.stoppedAt, skippedUnreadable: state.skipped, closed: state.closed } };
   } catch (err) {
     return { ok: false, error: toolError(`file search failed: ${(err as Error).message}`) };
   }
@@ -2363,6 +2370,8 @@ interface WalkState {
   scannedFiles: number;
   truncated: boolean;
   skipped: SkippedUnreadable;
+  /** Entries a saved rule closes for reading. */
+  closed: number;
   signal?: AbortSignal;
   outOfTime: () => boolean;
   /** The folder the walk was in when its time was up, root-relative. */
@@ -2372,7 +2381,7 @@ interface WalkState {
 function newWalkState(withDrive = createWindowsDriveOperation(), { signal, now = () => performance.now() }: WalkStop = {}): WalkState {
   const start = now();
   return {
-    withDrive, visited: 0, scannedFiles: 0, truncated: false, skipped: { count: 0, paths: [] }, signal,
+    withDrive, visited: 0, scannedFiles: 0, truncated: false, skipped: { count: 0, paths: [] }, closed: 0, signal,
     outOfTime: () => now() - start >= TOOL_TIMEOUT_POLICY.fileWalkMs,
   };
 }
@@ -2465,7 +2474,7 @@ async function walk(
   remainingDepth: number,
   limit: number,
   output: ListedEntry[],
-  opts: { filesOnly: boolean; glob?: RegExp; secretRoot: boolean | undefined; skip: (path: string) => boolean; seal?: TargetSeal },
+  opts: { filesOnly: boolean; closedBy?: SavedFileDenies; glob?: RegExp; secretRoot: boolean | undefined; skip: (path: string) => boolean; seal?: TargetSeal },
   state: WalkState,
 ): Promise<void> {
   if (output.length >= limit || remainingDepth < 1 || walkEnds(root, current, state)) return;
@@ -2482,7 +2491,9 @@ async function walk(
   // One locality decision per chunk shares the resolved policy anchors; a decision per entry re-resolved them every time.
   const judge = (paths: readonly string[]) => withLocalityDecision(() => {
     const secretRoot = opts.secretRoot ?? policy.sensitive(root) !== null;
-    return paths.map(path => policy.admissionDenied(path) !== null || (!secretRoot && policy.sensitive(path) !== null) || opts.skip(path));
+    const closed = closedForReading(opts.closedBy);
+    return paths.map(path => policy.admissionDenied(path) !== null || (!secretRoot && policy.sensitive(path) !== null) || opts.skip(path)
+      || (closed?.(path) !== undefined && "closed"));
   });
   const enters = (dirent: Dirent) => dirent.isDirectory() && remainingDepth > 1 && !DEFAULT_SKIP_DIRS.has(dirent.name);
   let start = 0;
@@ -2534,7 +2545,10 @@ async function walk(
           state.truncated = true;
           return;
         }
-        if (batch.statted[offset] || passedOver[offset]) continue;
+        if (batch.statted[offset] || passedOver[offset]) {
+          if (batch.statted[offset] === "closed" || passedOver[offset] === "closed") state.closed += 1;
+          continue;
+        }
         const type = dirent.isDirectory()
           ? "directory"
           : dirent.isFile()

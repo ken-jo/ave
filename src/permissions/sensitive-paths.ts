@@ -769,6 +769,55 @@ export interface PermissionPathEvidence {
   parentPathOnly?: true;
   // Shell inspectors set this only for parsed deletion operands; native callers know tool intent.
   deleteIntent?: true;
+  /** The call gives this file a second or new name (source of a move, target of a link), so it counts as read. */
+  renamed?: true;
+}
+
+/** The path itself names a secret, so every read of it asks. A spelling that cannot be resolved names nothing. */
+function namesSecret(path: Pick<PermissionPathEvidence, "secret">): boolean {
+  return path.secret !== null && path.secret !== OPAQUE_NATIVE_PATH;
+}
+
+export interface TargetFolderFacts {
+  evidenceFor: (path: { lexical: string; canonical: string; effect: PathEffect }) => PermissionPathEvidence;
+  /** Whether the command's own form takes its target as a folder; with "look" the disk decides. */
+  folder: "yes" | "no" | "look";
+  /** What the command touches before this step: a folder it removes or replaces there proves nothing. */
+  before: readonly PermissionPathEvidence[];
+}
+
+function isFolderNow({ runtimePath }: PermissionPathEvidence, before: readonly PermissionPathEvidence[]): boolean {
+  if (runtimePath === undefined || isWindowsNetworkOrDevicePath(runtimePath)) return false;
+  const spelled = (path: string) => `${caseFoldForMatch(normalizePath(path)).replace(/\/+$/u, "")}/`;
+  const target = spelled(runtimePath);
+  if (before.some((path) => path.effect === "write" && target.startsWith(spelled(path.runtimePath ?? path.canonical)))) return false;
+  try { return localFs.lstat(admitLocalPath(runtimePath))?.isDirectory() === true; }
+  catch (error) { rethrowLocalityFailure(error); return false; }
+}
+
+/** A new name that is a secret name too changes nothing: the move or link stays a write. In a folder a file keeps its name. */
+export function keepSecretNames(sources: readonly PermissionPathEvidence[], targets: readonly PermissionPathEvidence[], folder?: TargetFolderFacts): void {
+  if (targets.length === 0) return;
+  const inFolder = folder && targets.every((target) => folder.folder === "yes" || folder.folder === "look" && isFolderNow(target, folder.before)) ? folder : undefined;
+  for (const source of sources) {
+    if (targets.every((target) => namesSecret(target) || inFolder !== undefined && namesSecret(placed(target, `/${basename(source.lexical)}`, inFolder)))) delete source.renamed;
+  }
+}
+
+function placed(path: PermissionPathEvidence, added: string, { evidenceFor }: TargetFolderFacts): PermissionPathEvidence {
+  return evidenceFor({ lexical: path.lexical + added, canonical: path.canonical + added, effect: "write" });
+}
+
+/** A backup gives the file that is replaced another name as well. Returns the replaced files whose new name is not a secret name; an unknown suffix is null. */
+export function renamedByBackup(
+  sources: readonly PermissionPathEvidence[], targets: readonly PermissionPathEvidence[], suffixes: readonly (string | null)[], facts: TargetFolderFacts,
+): PermissionPathEvidence[] {
+  const replaced = targets.flatMap((target) => [
+    ...facts.folder === "yes" ? [] : [target],
+    ...facts.folder === "yes" || facts.folder === "look" && isFolderNow(target, []) ? sources.map((source) => placed(target, `/${basename(source.lexical)}`, facts)) : [],
+  ]);
+  return replaced.filter((path) => namesSecret(path) && suffixes.some((suffix) => suffix === null || !namesSecret(placed(path, suffix, facts))))
+    .map((path) => ({ ...path, renamed: true as const }));
 }
 
 /** A link leads the path out of the project. A path whose own words lead out gets the answer of the same place written in full. */
@@ -1233,7 +1282,7 @@ interface SensitivePatternIndex {
 }
 const sensitivePatternIndexes = new Map<string, SensitivePatternIndex>();
 // `.env.*` names that hold no secrets by convention: templates, and `.env.test`, which is committed test defaults (its secret-bearing sibling `.env.test.local` still asks).
-const ENV_TEMPLATE_NAMES: ReadonlySet<string> = new Set([".env.example", ".env.sample", ".env.template", ".env.dist", ".env.test"]);
+export const ENV_TEMPLATE_NAMES: ReadonlySet<string> = new Set([".env.example", ".env.sample", ".env.template", ".env.dist", ".env.test"]);
 
 function isEnvironmentTemplatePath(path: string, insensitive: boolean): boolean {
   const name = basename(normalizePath(path).replace(/\/+$/u, ""));

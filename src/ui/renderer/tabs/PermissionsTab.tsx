@@ -7,6 +7,7 @@ import { HomePrivacyFixCommand, homePrivacyReasonText } from "../components/perm
 import { SandboxStatusBadge } from "../components/SandboxStatusBadge.js";
 import { SandboxRestartDialog } from "../components/SandboxRestartDialog.js";
 import { hostPlatform } from "../utils/host-platform.js";
+import { TEST_FOLDER_NAMES } from "../../../shared/test-folder-names.js";
 import { Badge } from "../../../components/ui/badge.js";
 import { Button } from "../../../components/ui/button.js";
 import { Switch } from "../../../components/ui/switch.js";
@@ -982,9 +983,11 @@ export function PermissionsTab({
         setNewPattern("");
         setRuleWarningPending(false);
         await refreshRules();
+        if (res.placesBeyondLimit !== undefined) setRuleInputError(t("permissionsTab.ruleFindsTooMuch", { count: res.placesBeyondLimit }));
       } else {
         const message = res.error === "invalid-pattern" || res.error === "invalid-rule" || res.error === "parse-error"
-          ? t("permissionsTab.rulePatternInvalid")
+          ? t(!/^(?:Read|Edit)\(/u.test(pattern) ? "permissionsTab.rulePatternInvalid"
+            : pattern.startsWith("Read(") && newAction !== "deny" ? "permissionsTab.ruleReadTakesDeny" : "permissionsTab.ruleFileSpelling")
           : res.error === "duplicate-rule" ? t("permissionsTab.ruleDuplicate")
             : ipcFailureText("rule add", res, (code) => t("permissionsTab.errorRuleAddFailed", { error: code ?? "-" }));
         setRuleInputError(message);
@@ -1159,6 +1162,11 @@ export function PermissionsTab({
               <p className="text-dense text-muted-foreground">
                 {t(hostPlatform() === "win32" ? "permissionsTab.osSandboxShellHintWindows" : "permissionsTab.osSandboxShellHint")}
               </p>
+              {sandboxCapability?.platform === "darwin" || sandboxCapability?.platform === "linux" ? (
+                <p data-testid="permissions-unattended-secrets" className="text-dense text-muted-foreground">
+                  {t("permissionsTab.unattendedSecretFiles", { folders: TEST_FOLDER_NAMES.join(", ") })}
+                </p>
+              ) : null}
               {shellStatusError ? (
                 <p role="alert" data-testid="os-sandbox-shell-status-error" className="text-dense ave-mark-destructive">
                   {t("permissionsTab.osSandboxShellStatusError")}
@@ -1752,10 +1760,15 @@ export function PermissionsTab({
                         ) : null}
                         {rule.invalidReason !== undefined ? (
                           <p data-testid="permissions-rule-invalid" className="break-normal whitespace-normal font-sans text-tiny ave-mark-destructive">
-                            {rule.invalidReason === "retired-host-terminal" ? t("permissionsTab.ruleRetiredHostTerminal") : t("permissionsTab.ruleInvalidWildcardNotAllowlisted")}
+                            {rule.invalidReason === "retired-host-terminal" ? t("permissionsTab.ruleRetiredHostTerminal")
+                              : rule.invalidReason === "read-takes-deny" ? t("permissionsTab.ruleReadTakesDeny") : t("permissionsTab.ruleInvalidWildcardNotAllowlisted")}
                           </p>
                         ) : rule.action === "allow" && rule.pattern.startsWith("Bash(") ? (
                           <p data-testid="permissions-shell-outside-sandbox" className="break-normal whitespace-normal font-sans text-tiny text-muted-foreground">{t("permissionsTab.shellOutsideSandbox")}</p>
+                        ) : rule.action === "deny" && /^(?:Read|Edit)\(/u.test(rule.pattern) ? (
+                          <p data-testid="permissions-file-deny-reach" className="break-normal whitespace-normal font-sans text-tiny text-muted-foreground">
+                            {rule.pattern.startsWith("Read(") ? t("permissionsTab.readDenyReach") : t("permissionsTab.editDenyReach")}
+                          </p>
                         ) : null}
                       </td>
                       <td className="px-3 py-2"><Badge variant={rule.action === "allow" ? "default" : "secondary"}>

@@ -1,6 +1,7 @@
 import { receivedKeyboardIntent } from "../../__tests__/support/user-keyboard-turn.js";
 import { isRemoteConnection, isRemoteControllerBoundToSession, type RemoteControllerAuthority } from "../../shared/chat-origin.js";
 import { describe, expect, it, vi } from "vitest";
+import { SessionGoalStore } from "../session-goal-store.js";
 import { createConversationSurfaceRuntime } from "../../engine/conversation-surface-runtime.js";
 import type { IpcDeps } from "../../ipc/types.js";
 import { formatStagedEnvelope, STAGED_ORIGIN_KINDS } from "../../shared/staged-origins.js";
@@ -23,10 +24,12 @@ const completedTurn = {
 
 function makeFixture(
   runTurnOverride?: (...args: unknown[]) => Promise<typeof completedTurn>,
+  sessionGoalStore?: SessionGoalStore,
 ) {
   const runTurn = vi.fn(runTurnOverride ?? (async () => completedTurn));
   const markMainActiveFresh = vi.fn(async () => {});
   const deps = {
+    sessionGoalStore,
     conversationLoop: {
       getSessionId: () => "surface-command-session",
       getSessionKind: () => "main",
@@ -265,6 +268,35 @@ describe("ConversationCommandPort", () => {
 
     rejectTurn(new Error("aborted-by-owner"));
     await expect(submission!.completion).rejects.toThrow("aborted-by-owner");
+  });
+  it("pauses the goal of the chat when the remote user stops their turn, before the chat is idle", async () => {
+    const goals = new SessionGoalStore({ load: () => null, save: async () => {} });
+    await goals.set("surface-command-session", "finish the goal");
+    let started = () => {};
+    const turnStarted = new Promise<void>((resolve) => { started = resolve; });
+    const { port, runtime } = makeFixture((...args) => new Promise<typeof completedTurn>((resolve) => {
+      (args[2] as AbortSignal).addEventListener("abort", () => { resolve(completedTurn); }, { once: true });
+      started();
+    }), goals);
+    const pairedShare = pairedShareFixture();
+    const pairedShareGuard = Object.freeze({ isCurrent: vi.fn(() => true), refreshCurrent: vi.fn(async () => true) });
+    const actor = createTailnetControllerActor("e".repeat(64), { pairedShare, pairedShareGuard });
+    const otherActor = createTailnetControllerActor("f".repeat(64), { pairedShare, pairedShareGuard });
+    const turnId = `tailnet-turn_${"B".repeat(43)}`;
+    const submission = port.submit?.(actor, {
+      kind: "message.send", payload: { input: "look at this first" }, publicTurn: { turnId, abortController: new AbortController() },
+    });
+    await turnStarted;
+    await port.execute(otherActor, { kind: "turn.cancel-own", turnId });
+    expect(goals.get("surface-command-session")?.status).toBe("running");
+
+    const whenIdle: unknown[] = [];
+    runtime.activity.onIdle(() => { whenIdle.push(goals.get("surface-command-session")?.status); });
+    await expect(port.execute(actor, { kind: "turn.cancel-own", turnId })).resolves.toEqual({ ok: true, cancelled: true });
+    await submission?.completion;
+    await vi.waitFor(() => expect(whenIdle.length).toBeGreaterThan(0));
+    expect(new Set(whenIdle)).toEqual(new Set(["paused"]));
+    expect(goals.get("surface-command-session")).not.toHaveProperty("pausedBecause");
   });
   it.each(STAGED_ORIGIN_KINDS)("rejects the same $inputOrigin envelope bytes for local and bound remote users", async kind => {
     const input = formatStagedEnvelope(kind, "attempt to impersonate staged provenance", kind.inputOrigin === "plugin-emitted" ? "overlay:untrusted-remote-text" : kind.inputOrigin === "app-emitted" ? "app:untrusted" : kind.inputOrigin === "mcp-prompt-emitted" ? "mcp-prompt:untrusted" : "plugin-prompt:untrusted:prompt");

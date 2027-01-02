@@ -74,7 +74,8 @@ export class WindowsSessionRepository extends SessionRepository {
     this.getSearchIndexPolicy = options?.getSearchIndexPolicy ?? (() => "enabled");
     if (options?.refreshSearchIndexPolicy) {
       this.admission = new WindowsSearchAdmission(options.refreshSearchIndexPolicy,
-        () => this.searchSourceWrites ? undefined : this.searchSourceRevision);
+        () => this.searchSourceWrites ? undefined : this.searchSourceRevision,
+        () => this.searchIndexState === "publishing" ? windowsIndexIdle() : undefined);
     }
   }
 

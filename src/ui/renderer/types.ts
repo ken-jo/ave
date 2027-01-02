@@ -1402,7 +1402,7 @@ export type AveUserApprovalApi = {
 };
 
 export type AddRuleResult =
-  | { ok: true; rule: PermissionRule }
+  | { ok: true; rule: PermissionRule; placesBeyondLimit?: number }
   | { ok: false; error: string; message?: string };
 
 export type RemoveRuleResult =

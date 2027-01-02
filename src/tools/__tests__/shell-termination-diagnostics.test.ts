@@ -64,7 +64,7 @@ vi.mock("../mxc-posix-shell-launch.js", async () => {
       containerLaunch.input = input;
       containerLaunch.prepared?.();
       return {
-        carvedReadLimitedAt: undefined, proxyPort: 1, narrowedWriteRoots: containerLaunch.narrowedWriteRoots,
+        carvedReadLimitedAt: undefined, proxyPort: 1, unheldRules: [], heldFolders: [], narrowedWriteRoots: containerLaunch.narrowedWriteRoots,
         // As the real route: macOS spends a permit at the workload's grant, Linux before start.
         spendsPermitAtGrant: process.platform !== "linux",
         start(_label: string, authorize: (grant: () => boolean) => Promise<boolean>, release: () => boolean) {
@@ -78,8 +78,9 @@ vi.mock("../mxc-posix-shell-launch.js", async () => {
           lifecycle.jobStarted(completion);
           return { child, completion, readiness: Promise.resolve(true) };
         },
+        fromWaiting: false, waits: undefined, holdsHostGit: false,
         checkBackend() {}, retryStop: () => Promise.resolve(true),
-      };
+      } satisfies import("../../__tests__/support/posix-container-launch-bridge.js").MadeUpPosixLaunch;
     }),
   };
 });

@@ -36,6 +36,8 @@ export interface PosixPolicyLookups {
    * long-lived holder's user folders, design 7). Such a name is in no list; it is returned in `watched`.
    */
   readonly watchedRoots?: readonly string[];
+  /** Mounts the person's saved file rules need, beside what the limit on grants counts. */
+  readonly savedRuleMounts?: number;
 }
 
 export type PosixPolicyRefusal =
@@ -345,9 +347,10 @@ function carveGrants(
   let ro = readonly.filter(path => !carvedChain(path));
   const denied = readDenies.filter(deny => !carvedDenies.has(deny));
   let final = finalize({ readwrite: rw, readonly: ro, denied });
-  const firstExcess = [...final.readwrite, ...final.readonly][MAX_CARVE_GRANTS];
+  const limit = MAX_CARVE_GRANTS + (lookups.savedRuleMounts ?? 0);
+  const firstExcess = [...final.readwrite, ...final.readonly][limit];
   if (firstExcess !== undefined) {
-    throw new PosixContainerPolicyError("grant-limit-exceeded", `Container grant limit (${MAX_CARVE_GRANTS}) exceeded at: ${firstExcess}`);
+    throw new PosixContainerPolicyError("grant-limit-exceeded", `Container grant limit (${limit}) exceeded at: ${firstExcess}`);
   }
   const grantKeys = new Set(grants.map(key));
   const keptWhole = [...rw, ...ro];
@@ -397,7 +400,7 @@ function carveGrants(
     }
 
     if (candidates.size === 0) continue;
-    if (emitted.size + candidates.size > MAX_CARVE_GRANTS) {
+    if (emitted.size + candidates.size > limit) {
       limited.push(folder);
       continue;
     }
@@ -409,7 +412,7 @@ function carveGrants(
       output.push(path);
     }
     const next = finalize({ readwrite: nextRw, readonly: nextRo, denied });
-    if (next.readwrite.length + next.readonly.length > MAX_CARVE_GRANTS) {
+    if (next.readwrite.length + next.readonly.length > limit) {
       limited.push(folder);
       continue;
     }
@@ -605,9 +608,10 @@ function applyBubblewrapRows(result: PosixFilesystemGrants, lookups: PosixPolicy
   }
 
   const writable = [...readwrite, ...pins];
-  const firstExcess = [...writable, ...projectedReadonly, ...projectedDenied][MAX_CARVE_GRANTS];
+  const limit = MAX_CARVE_GRANTS + (lookups.savedRuleMounts ?? 0);
+  const firstExcess = [...writable, ...projectedReadonly, ...projectedDenied][limit];
   if (firstExcess !== undefined) {
-    throw new PosixContainerPolicyError("grant-limit-exceeded", `Container grant limit (${MAX_CARVE_GRANTS}) exceeded at: ${firstExcess}`);
+    throw new PosixContainerPolicyError("grant-limit-exceeded", `Container grant limit (${limit}) exceeded at: ${firstExcess}`);
   }
   return { ...result, readwrite: writable, readonly: projectedReadonly, denied: projectedDenied, pins: [...pins], placeholders,
     ...(watched.length === 0 ? {} : { watched }) };

@@ -2,6 +2,7 @@
 import { describe, expect, it, beforeEach, afterEach } from "vitest";
 import {
   chmodSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -12,14 +13,13 @@ import { join } from "node:path";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { buildHookRegistry, filterRegistryByEventAndTool } from "../hook-registry.js";
 import {
-  buildAcceptedAtMap,
   diffAgainstLockfile,
   disableHook,
   discoverHooks,
   ensureHooksDirectory,
   hookMatcherError,
   compileHookMatcher,
-  persistLockfile,
+  changeHookList,
   readLockfile,
   type DiscoveredHook,
   type LockfileShape,
@@ -168,30 +168,34 @@ describe("Permission policy P4 hook-discovery", () => {
     });
   });
 
-  describe("persistLockfile", () => {
-    it("writes a v1 lockfile with mode 0o600 + 0o700 dir", async () => {
+  describe("changeHookList", () => {
+    const discover = () => {
       const dir = join(tmpDir, "hooks");
       mkdirSync(dir);
       writeHook(dir, "pre-x.sh", "echo");
-      const discovered = discoverHooks(dir);
-      const path = join(dir, ".lockfile.json");
-      const lf = await persistLockfile(discovered, path);
-      expect(lf.schemaVersion).toBe(1);
-      expect(lf.hooks).toHaveLength(1);
-      expect(lf.hooks[0].fileName).toBe("pre-x.sh");
-      const onDisk = JSON.parse(readFileSync(path, "utf-8")) as LockfileShape;
-      expect(onDisk).toEqual(lf);
+      return { path: join(dir, ".lockfile.json"), hooks: discoverHooks(dir) };
+    };
+
+    it("writes a v1 lockfile", async () => {
+      const { path, hooks } = discover();
+      const list = await changeHookList(path, undefined, () => ({ accept: hooks }));
+      expect(list).toMatchObject({ schemaVersion: 1, hooks: [{ fileName: "pre-x.sh" }] });
+      expect(JSON.parse(readFileSync(path, "utf-8"))).toEqual(list);
     });
 
-    it("preserves existing acceptedAt for known hooks", async () => {
-      const dir = join(tmpDir, "hooks");
-      mkdirSync(dir);
-      writeHook(dir, "pre-x.sh", "echo");
-      const discovered = discoverHooks(dir);
-      const path = join(dir, ".lockfile.json");
-      const previousMap = new Map([["pre-x.sh", "2025-01-01T00:00:00Z"]]);
-      const lf = await persistLockfile(discovered, path, previousMap);
-      expect(lf.hooks[0].acceptedAt).toBe("2025-01-01T00:00:00Z");
+    it("keeps the time of a known hook and the entries of other sources, and drops what is gone", async () => {
+      const { path, hooks } = discover();
+      const acceptedAt = "2025-01-01T00:00:00Z";
+      const entry = (fileName: string, sourceId?: string) => ({ ...(sourceId ? { sourceId } : {}), fileName, sha256: "old", acceptedAt });
+      writeFileSync(path, JSON.stringify({ schemaVersion: 1, updatedAt: "", hooks: [entry("pre-x.sh"), entry("pre-gone.sh"), entry("pre-gone.sh", "system")] }));
+      const list = await changeHookList(path, undefined, () => ({ accept: hooks, gone: new Set(["pre-gone.sh"]) }));
+      expect(list?.hooks).toEqual([entry("pre-gone.sh", "system"), { fileName: "pre-x.sh", sha256: hooks[0].sha256, acceptedAt }]);
+    });
+
+    it("writes nothing when nothing changes", async () => {
+      const { path } = discover();
+      await changeHookList(path, undefined, () => ({ gone: new Set(["pre-gone.sh"]) }));
+      expect(existsSync(path)).toBe(false);
     });
   });
 
@@ -220,26 +224,6 @@ describe("Permission policy P4 hook-discovery", () => {
       const dest = await disableHook(hooks[0], disabledDir, "user");
       expect(dest).not.toBe(join(disabledDir, "pre-bad.sh"));
       expect(dest).toContain("pre-bad.sh.");
-    });
-  });
-
-  describe("buildAcceptedAtMap", () => {
-    it("returns empty map for null lockfile", () => {
-      expect(buildAcceptedAtMap(null).size).toBe(0);
-    });
-
-    it("maps fileName → acceptedAt", () => {
-      const lf: LockfileShape = {
-        schemaVersion: 1,
-        updatedAt: "x",
-        hooks: [
-          { fileName: "pre-a.sh", sha256: "aaa", acceptedAt: "2025-01-01" },
-          { fileName: "post-b.sh", sha256: "bbb", acceptedAt: "2025-02-02" },
-        ],
-      };
-      const map = buildAcceptedAtMap(lf);
-      expect(map.get("pre-a.sh")).toBe("2025-01-01");
-      expect(map.get("post-b.sh")).toBe("2025-02-02");
     });
   });
 });

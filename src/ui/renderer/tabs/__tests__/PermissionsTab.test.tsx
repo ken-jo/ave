@@ -916,6 +916,16 @@ describe("PermissionsTab — OS sandbox toggle and capability rendering", () => 
     });
   });
 
+  it.each(["darwin", "linux", "win32"] as const)("says which secret files programs cannot read with nobody there, only where that holds: %s", async platform => {
+    const ave = installApi([]);
+    ave.permission.sandboxCapability.mockResolvedValue({ ...await ave.permission.sandboxCapability(), platform });
+    await act(async () => { render(<PermissionsTab />); });
+    await screen.findByTestId("os-sandbox-toggle");
+    const line = screen.queryByTestId("permissions-unattended-secrets");
+    if (platform === "win32") { expect(line).toBeNull(); return; }
+    for (const name of [".npmrc", "test, tests, __tests__", "testdata"]) expect(line).toHaveTextContent(name);
+  });
+
   it.each([
     ["en", /this device’s network.*Direct connections.*local addresses are refused.*refuses unspecified addresses, and loopback addresses unless you typed that exact address, or pasted it alone, in the conversation.*Other destinations follow Ave’s network rules/u],
     ["ko", /이 기기의 네트워크.*로컬 주소로 직접 연결할 수 없습니다.*미지정 주소를 거부하고, 루프백 주소는 대화에 그 주소를 직접 입력하거나 그 주소만 붙여 넣은 경우에만 허용합니다.*그 밖의 목적지는 Ave의 네트워크 규칙을 따릅니다/u],
@@ -2312,6 +2322,32 @@ describe("PermissionsTab unified permission rules", () => {
     await waitFor(() => expect(api.permission.removeScopedRule).toHaveBeenCalledWith(inert));
     await waitFor(() => expect(screen.queryByTestId("permissions-rule-invalid")).toBeNull());
     expect(table).toHaveTextContent(healthy.pattern);
+  });
+
+  it.each(["en", "ko"] as const)("says how far a saved file deny reaches, and that Read takes only deny, in %s", async (locale) => {
+    setLocale(locale);
+    const api = installApi([[]]);
+    const rules = [{ pattern: "Read(private/**)", action: "deny", scope: "user" }, { pattern: "Edit(locked/**)", action: "deny", scope: "user" },
+      { pattern: "Read(notes/**)", action: "allow", scope: "user", invalidReason: "read-takes-deny" }];
+    (api.permission.listScopedRules as unknown as ReturnType<typeof vi.fn>).mockResolvedValue({ rules, errors: [] });
+    await act(async () => { render(<PermissionsTab />); });
+    const table = await screen.findByTestId("permissions-rules-table");
+    const row = (pattern: string) => [...table.querySelectorAll("tr")].find(each => each.textContent?.includes(pattern));
+    expect(row("Read(private/**)")).toHaveTextContent(t("permissionsTab.readDenyReach"));
+    expect(row("Edit(locked/**)")).toHaveTextContent(t("permissionsTab.editDenyReach"));
+    expect(row("Read(notes/**)")).toHaveTextContent(t("permissionsTab.ruleReadTakesDeny"));
+    expect(row("Read(notes/**)")).not.toHaveTextContent(t("permissionsTab.readDenyReach"));
+  });
+
+  it("says at once when a saved pattern finds more than the isolation can hold", async () => {
+    const api = installApi([[]]);
+    (api.permission.addRule as unknown as ReturnType<typeof vi.fn>).mockResolvedValue({ ok: true, rule: { pattern: "Read(**/*.md)", action: "deny" }, placesBeyondLimit: 2198 });
+    await act(async () => { render(<PermissionsTab />); });
+    fireEvent.change(screen.getByTestId("permissions-rule-pattern-input"), { target: { value: "Read(**/*.md)" } });
+    fireEvent.click(screen.getByTestId("permissions-rule-action"));
+    fireEvent.click(screen.getByRole("option", { name: t("permissionsTab.actionDeny") }));
+    await act(async () => { fireEvent.click(screen.getByTestId("permissions-rule-add")); });
+    expect(screen.getByTestId("permissions-rule-input-error")).toHaveTextContent(t("permissionsTab.ruleFindsTooMuch", { count: 2198 }));
   });
 
   it.each(["en", "ko"] as const)("says a saved exact or prefix shell rule runs matching commands outside the sandbox unasked in %s", async (locale) => {

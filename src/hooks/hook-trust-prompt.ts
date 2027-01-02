@@ -1,27 +1,18 @@
 // Boot quarantines every new or changed hook without prompting or silently allowing it; production enrollment requires a user-keyboard accept command (docs/architecture/permission-policy-design.md).
 import { existsSync } from "node:fs";
 import {
-  buildAcceptedAtMap,
+  changeHookList,
   defaultDisabledDir,
+  defaultLockfilePath,
   defaultHooksDir,
-  diffAgainstLockfile,
   disableHook,
-  discoverHooks,
   ensureHooksDirectory,
-  persistLockfile,
-  readLockfile,
+  settleHookList,
   type DiscoveredHook,
   type HookDiff,
   type LockfileShape,
 } from "./hook-discovery.js";
-import {
-  HOOKS_CONFIG_FILENAME,
-  defaultHooksConfigPath,
-  loadHookConfig,
-  syntheticConfigHook,
-  discoverHookTrustFiles,
-} from "./hook-config-trust.js";
-import { disabledHookOriginalName } from "./hook-disable-state.js";
+import { HOOKS_CONFIG_FILENAME, lookAtHooks } from "./hook-config-trust.js";
 import type { HookConfigEntry } from "./hook-config.js";
 import { createLogger } from "../lib/logger.js";
 
@@ -63,16 +54,26 @@ export async function runHookTrustWorkflow(
   // Fresh installs require an empty hooks directory.
   ensureHooksDirectory(options.hooksDir);
 
-  const shHooks = discoverHooks(options.hooksDir);
+  const where = { hooksDir: options.hooksDir ?? defaultHooksDir(), disabledDir: options.disabledDir ?? defaultDisabledDir(), sourceId: options.sourceId };
+  const lockfilePath = options.lockfilePath ?? defaultLockfilePath();
+  // While the list is lost every hook is unconfirmed: it stays where it is, and nothing is written.
+  const list = await settleHookList(lockfilePath);
+  const { lockfile } = list;
   // The composite config hash shares script quarantine; changed or untrusted config commands must not load.
-  const configPath = defaultHooksConfigPath(options.hooksDir);
-  const loadedConfig = loadHookConfig(configPath);
-  const configHook = syntheticConfigHook(loadedConfig);
-  const discovered = configHook ? [...shHooks, configHook] : shHooks;
-
-  const lockfile = readLockfile(options.lockfilePath);
-  const acceptedAtMap = buildAcceptedAtMap(lockfile);
-  const diff = diffAgainstLockfile(discovered, lockfile, options.sourceId);
+  const { found: { config: loadedConfig }, diff, gone } = lookAtHooks(where, list);
+  // Look again under the lock: the list or the hooks may have changed since.
+  const change = async (accept: readonly DiscoveredHook[]): Promise<LockfileShape | null> => {
+    try {
+      return await changeHookList(lockfilePath, options.sourceId, (current) => {
+        const now = lookAtHooks(where, { lockfile: current });
+        return { gone: now.gone, accept: accept.filter((hook) => now.found.hooks.some((item) => item.fileName === hook.fileName && item.sha256 === hook.sha256)) };
+      }) ?? lockfile;
+    } catch (error) {
+      // A list that cannot be written now is written by a later start or answer; it never keeps the app from starting.
+      log.warn("hook-trust: %s; the list stays as it is", (error as Error).message);
+      return lockfile;
+    }
+  };
 
   const newOrChanged = diff.filter(
     (d) => d.state === "new" || d.state === "changed",
@@ -80,10 +81,6 @@ export async function runHookTrustWorkflow(
   const configValid = loadedConfig.errors.length === 0;
   const trusted = diff.filter((d) => d.state === "trusted"
     && (d.hook.fileName !== HOOKS_CONFIG_FILENAME || configValid)).map((d) => d.hook);
-  const disabledNames = new Set(discoverHookTrustFiles(options.disabledDir ?? defaultDisabledDir(), true,
-    options.hooksDir ?? defaultHooksDir()).hooks.map((hook) => disabledHookOriginalName(hook.fileName)));
-  const retainedDefinitions = diff.filter((entry) => entry.state === "removed" && disabledNames.has(entry.hook.fileName))
-    .map((entry) => entry.hook);
 
   const configTrusted = (trustedSet: DiscoveredHook[]): HookConfigEntry[] =>
     trustedSet.some((h) => h.fileName === HOOKS_CONFIG_FILENAME)
@@ -91,22 +88,11 @@ export async function runHookTrustWorkflow(
       : [];
 
   if (newOrChanged.length === 0) {
-    // Refresh deleted entries out of the lockfile so removed hooks stop appearing in later diffs.
-    const removed = diff.filter((d) => d.state === "removed" && !disabledNames.has(d.hook.fileName));
-    if (removed.length > 0 && lockfile) {
-      const next = await persistLockfile([...trusted, ...retainedDefinitions], options.lockfilePath, acceptedAtMap, options.sourceId);
-      return {
-        trustedHooks: trusted,
-        disabledHooks: [],
-        lockfile: next,
-        diff,
-        trustedConfigEntries: configTrusted(trusted),
-      };
-    }
     return {
       trustedHooks: trusted,
       disabledHooks: [],
-      lockfile,
+      // Refresh deleted entries out of the lockfile so removed hooks stop appearing in later diffs.
+      lockfile: gone.size > 0 ? await change([]) : lockfile,
       diff,
       trustedConfigEntries: configTrusted(trusted),
     };
@@ -158,10 +144,7 @@ export async function runHookTrustWorkflow(
   }
 
   const allTrusted = [...trusted, ...newlyTrusted];
-  const previousDefinitions = newOrChanged.flatMap((entry) => entry.state === "changed" && entry.previousSha256
-    ? [{ ...entry.hook, sha256: entry.previousSha256 }] : []);
-  const next = await persistLockfile([...allTrusted, ...retainedDefinitions, ...previousDefinitions.filter((entry) =>
-    !allTrusted.some((trustedHook) => trustedHook.fileName === entry.fileName))], options.lockfilePath, acceptedAtMap, options.sourceId);
+  const next = await change(newlyTrusted);
   return {
     trustedHooks: allTrusted,
     disabledHooks: disabled,

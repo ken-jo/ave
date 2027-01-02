@@ -294,7 +294,8 @@ export async function collectRoundStream(
           const classification = providerDeclined
             ? "refusal"
             : imageInputRefused || subscriptionModelRefused
-              ? "model" : event.providerError?.classification ?? classified.category;
+              ? "model" : event.providerError?.providerCode === "subscription-usage-limit"
+                ? "rate-limit" : event.providerError?.classification ?? classified.category;
           const userMessage = imageInputRefused
             ? `${t("be_streamCollector.imageInputUnsupported")} ${imageInputRecoveryMessage(t)}`
             : providerDeclined

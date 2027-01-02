@@ -53,6 +53,19 @@ function volatileNamespace(): FeatureNamespaceHandle {
 
 const permissionEvents = trackPermissionEvents();
 
+it("retries locked and future-version directives without rewriting pending deliveries", async () => {
+  const namespace = volatileNamespace();
+  vi.spyOn(namespace, "readJson")
+    .mockRejectedValueOnce(new Error("locked"))
+    .mockResolvedValueOnce({ version: 99, entries: [] });
+  const write = vi.spyOn(namespace, "writeJson");
+  const mailbox = new ParentDirectiveMailbox(namespace);
+  await expect(mailbox.peek(OWNED_CHILD, ROOT_SESSION)).rejects.toThrow("locked");
+  await expect(mailbox.peek(OWNED_CHILD, ROOT_SESSION)).rejects.toThrow("parent-directives-unsupported-version");
+  expect(write).not.toHaveBeenCalled();
+  await expect(mailbox.peek(OWNED_CHILD, ROOT_SESSION)).resolves.toEqual([]);
+});
+
 type MetadataById = Record<string, Record<string, unknown>>;
 
 function stubbedRunner(metadataById: MetadataById) {

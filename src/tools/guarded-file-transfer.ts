@@ -9,7 +9,7 @@ import { canonicalizePathForMatch, caseFoldForMatch, foldCanonicalPathSeparators
 import { expandLeadingTilde } from "../shared/home-tilde.js";
 import { sameFileIdentity, type FileIdentity } from "../lib/file-identity.js";
 import { errorMessage } from "../shared/error-message.js";
-import { ensureFileAccess } from "./file-access-policy.js";
+import { ensureFileAccess, ensureOpenForReading } from "./file-access-policy.js";
 import { FileTransferError } from "./file-transfer-error.js";
 import { FILE_TRANSFER_LIMITS, validateFileTransferLimits } from "./file-transfer-policy.js";
 import type { CopyPathInput, FileTransferLimits, TransferResult, TransferSession, TransferSummary } from "./file-transfer-types.js";
@@ -99,6 +99,12 @@ function assertAccess(path: string, context: ToolExecutionContext, assertPath?: 
   });
 }
 
+function assertReadableSource(path: string, context: ToolExecutionContext, assertPath?: (path: string) => void): void {
+  assertAccess(path, context, assertPath);
+  const closed = ensureOpenForReading(path, context);
+  if (closed) throw new FileTransferError("path-denied", closed.output);
+}
+
 function assertSupported(stats: BigIntStats, path: string): void {
   if ((!stats.isFile() && !stats.isDirectory()) || (stats.isFile() && stats.nlink > 1n)) {
     throw new FileTransferError("unsupported-entry", `Unsupported source entry: ${path}`);
@@ -107,7 +113,7 @@ function assertSupported(stats: BigIntStats, path: string): void {
 
 async function sourceEndpoint(input: string, context: ToolExecutionContext, assertPath?: (path: string) => void): Promise<{ path: string; stats: BigIntStats }> {
   const lexical = resolvedInput(input, context);
-  assertAccess(lexical, context, assertPath);
+  assertReadableSource(lexical, context, assertPath);
   const before = await lstat(lexical, { bigint: true });
   assertSupported(before, lexical);
   const path = await realpath(lexical);
@@ -811,7 +817,7 @@ export async function copyPath(
             if (!entry) break;
             check();
             const childSource = join(sourcePath, entry.name);
-            assertAccess(childSource, context, options.assertPath);
+            assertReadableSource(childSource, context, options.assertPath);
             const childRelative = destinationRelative === "" ? entry.name : `${destinationRelative}/${entry.name}`;
             if (childRelative.split("/").length > session.limits.maxDepth || Buffer.byteLength(childRelative) > session.limits.maxRelativePathBytes) {
               throw new FileTransferError("limit-exceeded", "Source tree exceeds the path or depth limit");
