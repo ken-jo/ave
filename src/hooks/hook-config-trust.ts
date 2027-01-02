@@ -9,6 +9,8 @@ import {
   type HookConfigEntry,
 } from "./hook-config.js";
 import { defaultHooksDir, diffAgainstLockfile, discoverHooks, readHooksFolder, type DiscoveredHook, type HookDiff, type HookList, type UnusableHooks } from "./hook-discovery.js";
+import { judgedCalls } from "./script-hook-types.js";
+import { isRecord } from "../shared/is-record.js";
 import { sha256Hex } from "../lib/hex-digest-equal.js";
 import { withLocalityDecision } from "../shared/local-path-io.js";
 import { expandLeadingTilde } from "../shared/home-tilde.js";
@@ -84,6 +86,8 @@ export interface LoadedHookConfig {
   warnings: string[];
   // Fatal handler or binary-only rejections.
   errors: string[];
+  // Its `disableAllHooks`. It counts only once the person confirmed this text.
+  disablesAll?: boolean;
   // Hash config bytes and every referenced script; null when config is absent.
   trustHash: string | null;
   // The file, or a script it starts, is there but cannot be read, or the file is no JSON document.
@@ -136,6 +140,7 @@ export function loadHookConfig(
       .map((entry) => ({ ...entry, configPath, reviewedHash: trustHash, fileDependencies: fileDependencies.get(entry.id) })),
     warnings: parsed.warnings,
     errors: [...parsed.errors, ...anchorErrors],
+    disablesAll: isRecord(parsedJson) && parsedJson.disableAllHooks === true,
     trustHash,
     ...(unusable ? { unusable: true as const } : {}),
   };
@@ -264,5 +269,7 @@ export function syntheticConfigHook(loaded: LoadedHookConfig): DiscoveredHook | 
     hookType: "pre",
     sha256: loaded.trustHash,
     size: 0,
+    judges: judgedCalls(loaded.entries),
+    ...(loaded.disablesAll ? { disablesAll: true } : {}),
   };
 }

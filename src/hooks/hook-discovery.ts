@@ -4,10 +4,10 @@ import { homedir } from "node:os";
 import { dirname, extname, join, resolve as pathResolve } from "node:path";
 import { createLogger } from "../lib/logger.js";
 import { bindAveHomeFilesSync, withAveHomeAuthorityLock, writeAveHomeAuthorityFileAsync } from "../shared/ave-home-authority.js";
-import type { ScriptHookType } from "./script-hook-types.js";
 import { readEntryState } from "../lib/entry-state.js";
 import { sha256Hex } from "../lib/hex-digest-equal.js";
 import type { HookSourceKind } from "./hook-source-policy.js";
+import { EVERY_TOOL_CALL, judgedCalls, type JudgedCalls, type ScriptHookType } from "./script-hook-types.js";
 import { clearHookDisableCause, disabledHookOriginalName, readHookDisableCause, writeHookDisableCause, type HookDisableCause } from "./hook-disable-state.js";
 
 const log = createLogger("hook-discovery");
@@ -23,6 +23,10 @@ export interface DiscoveredHook {
   size: number;
   // Optional header matcher restricts tool names; absence matches all.
   matcher?: string;
+  // Only for hooks.json, whose entries are not in this record: what they judge.
+  judges?: readonly JudgedCalls[];
+  // Only for hooks.json: it switches off every hook that is not the administrator's.
+  disablesAll?: boolean;
   // Set while nobody can tell whether this hook was accepted: it never runs, and a call it would judge is refused with this text.
   unconfirmed?: string;
 }
@@ -35,6 +39,10 @@ export interface LockfileEntry {
   sha256: string;
   // ISO timestamp when first accepted by user.
   acceptedAt: string;
+  // What the accepted hook judges. Lists from before this was written down do not have it.
+  judges?: readonly JudgedCalls[];
+  // The accepted hooks.json switched all hooks off. This answer holds until the person confirms another text.
+  disablesAll?: boolean;
 }
 
 export interface LockfileShape {
@@ -86,6 +94,8 @@ export interface HookDiff {
   previousSha256?: string;
   // Its file, or the folder that holds it, cannot be used.
   unusable?: true;
+  // The accepted hook judged these calls, and its file changed since. Empty for a hooks.json that had only switched all hooks off.
+  judged?: readonly JudgedCalls[];
 }
 
 // Keep hooks outside the app home so a compromised app cannot mutate its own trust root.
@@ -376,6 +386,17 @@ export function isOlderThan(path: string, time: string | undefined): boolean {
   try { return lstatSync(path).ctimeMs <= Date.parse(time); } catch { return false; }
 }
 
+function callsJudgedBy(hook: DiscoveredHook): readonly JudgedCalls[] {
+  return hook.judges ?? judgedCalls([{ event: hook.hookType, matcher: hook.matcher }]);
+}
+
+/** What the accepted hook judged. The changed file does not say it: whoever changed it may have taken calls out. */
+function callsJudgedBefore({ fileName, judges }: LockfileEntry): readonly JudgedCalls[] {
+  if (Array.isArray(judges) && judges.every((call) => EVERY_TOOL_CALL.some(({ event }) => event === call?.event) && ["undefined", "string"].includes(typeof call.matcher))) return judges;
+  const event = hookTypeFromName(fileName);
+  return event === null ? EVERY_TOOL_CALL : judgedCalls([{ event }]);
+}
+
 // Removed hooks are informational and require no user action.
 export function diffAgainstLockfile(
   discovered: DiscoveredHook[],
@@ -395,8 +416,11 @@ export function diffAgainstLockfile(
     } else if (prev.sha256 === hook.sha256) {
       out.push({ hook, state: "trusted" });
     } else {
-      // A damaged file is not a changed hook.
-      out.push({ hook, state: damaged.unusable ? "unconfirmed" : "changed", previousSha256: prev.sha256, ...damaged });
+      // A damaged file is not a changed hook. A changed one that judged tool calls waits for the person in its place,
+      // and so does a hooks.json whose confirmed text switched all hooks off; any other is skipped.
+      const judged = damaged.unusable ? [] : callsJudgedBefore(prev);
+      const waits = judged.length > 0 || !damaged.unusable && prev.disablesAll === true;
+      out.push({ hook, state: damaged.unusable || waits ? "unconfirmed" : "changed", previousSha256: prev.sha256, ...damaged, ...(waits ? { judged } : {}) });
     }
   }
   const seen = new Set(discovered.map((d) => d.fileName));
@@ -448,6 +472,8 @@ export async function changeHookList(
         fileName: hook.fileName,
         sha256: hook.sha256,
         acceptedAt: previous.get(hook.fileName)?.acceptedAt ?? now,
+        judges: callsJudgedBy(hook),
+        ...(hook.disablesAll ? { disablesAll: true } : {}),
       })),
     ] };
     bindAveHomeFilesSync(lockfilePath).mkdir(dirname(lockfilePath), { recursive: true, mode: 0o700 });

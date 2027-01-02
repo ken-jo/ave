@@ -111,7 +111,8 @@ function validateHookName(fileName: string): string | null {
 
 function rowFromDiff(diff: HookDiff): HookTrustRow {
   return {
-    ...rowFromHook(diff.hook, diff.state),
+    // The person reads why it waits: its file changed, not the list.
+    ...rowFromHook(diff.hook, diff.judged ? "changed" : diff.state),
     ...(diff.previousSha256 ? { previousSha256: diff.previousSha256 } : {}),
     ...(diff.unusable ? { unusable: true as const } : {}),
   };

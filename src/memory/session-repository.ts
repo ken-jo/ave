@@ -940,6 +940,7 @@ export function normalizeSessionMetadata(raw: Record<string, unknown>): SessionM
     ? {
         text: raw.goal.text,
         status: raw.goal.status,
+        ...(raw.goal.pausedBecause === undefined ? {} : { pausedBecause: raw.goal.pausedBecause }),
         round: raw.goal.round,
         ceiling: raw.goal.ceiling,
         createdAt: raw.goal.createdAt,

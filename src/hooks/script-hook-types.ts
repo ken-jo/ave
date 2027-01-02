@@ -30,6 +30,14 @@ export const USER_PROMPT_SUBMIT_EVENT = "UserPromptSubmit" as const;
 /** The events whose denial stops what they judge. A hook for one of them that cannot run refuses; other hooks are skipped. */
 export const BLOCKING_HOOK_EVENTS = ["pre", "perm", USER_PROMPT_SUBMIT_EVENT] as const;
 
+/** The calls a hook judges before a tool runs. A hook that changed refuses exactly these until the person confirms it. */
+export interface JudgedCalls { event: "pre" | "perm"; matcher?: string }
+export const EVERY_TOOL_CALL: readonly JudgedCalls[] = [{ event: "pre" }, { event: "perm" }];
+
+export function judgedCalls(hooks: readonly { event: HookEvent; matcher?: string }[]): JudgedCalls[] {
+  return hooks.flatMap(({ event, matcher }) => event === "pre" || event === "perm" ? [{ event, ...(matcher === undefined ? {} : { matcher }) }] : []);
+}
+
 // Keep blocking-event detection centralized so it cannot enter the observe-only path.
 export function isBlockingLifecycleEvent(
   event: LifecycleHookEvent,

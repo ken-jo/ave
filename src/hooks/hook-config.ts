@@ -36,12 +36,19 @@ export interface HookConfigEntry {
   source: "config";
 }
 
+/** Entries that run nothing and refuse `calls` with `text`. */
+export function refusingEntries(name: string, text: string, hookSource: HookSourceKind, calls: readonly { event: HookEvent; matcher?: string }[]): HookConfigEntry[] {
+  return calls.map((call, at) => ({ id: `${name}#${call.event}${at}`, ...call, command: [name], timeoutMs: 0, source: "config", hookSource, unconfirmed: text }));
+}
+
 export interface ParsedHookConfig {
   entries: HookConfigEntry[];
   // Non-fatal: shapes we ignored (unknown event, malformed sub-entry, …).
   warnings: string[];
   // Fatal per-entry rejections (binary-only command, bad handler type, …).
   errors: string[];
+  // What `warnings` and `errors` leave out or read differently than written; `id` is the event, the group or the one handler.
+  broken: { id: string; event?: HookEvent }[];
 }
 
 // Unknown events warn and are ignored. Lifecycle events map to themselves; UserPromptSubmit alone is blocking and fail-closed.
@@ -66,38 +73,45 @@ export function parseHookConfig(raw: unknown, options: { bundled?: boolean } = {
   const entries: HookConfigEntry[] = [];
   const warnings: string[] = [];
   const errors: string[] = [];
+  const broken: ParsedHookConfig["broken"] = [];
 
   if (raw === undefined || raw === null) {
-    return { entries, warnings, errors };
+    return { entries, warnings, errors, broken };
   }
   if (!isRecord(raw)) {
+    broken.push({ id: "hooks" });
     warnings.push("hooks.json: top-level value is not an object — ignored");
-    return { entries, warnings, errors };
+    return { entries, warnings, errors, broken };
   }
 
   const hooksByEvent = raw.hooks;
   if (hooksByEvent === undefined) {
-    return { entries, warnings, errors };
+    return { entries, warnings, errors, broken };
   }
   if (!isRecord(hooksByEvent)) {
+    broken.push({ id: "hooks" });
     warnings.push('hooks.json: "hooks" is not an object — ignored');
-    return { entries, warnings, errors };
+    return { entries, warnings, errors, broken };
   }
 
   for (const [eventKey, group] of Object.entries(hooksByEvent)) {
     const event = Object.hasOwn(EVENT_KEY_TO_TYPE, eventKey) ? EVENT_KEY_TO_TYPE[eventKey] : undefined;
     if (!event) {
+      broken.push({ id: eventKey });
       // Unknown events warn and never activate.
       warnings.push(`hooks.json: unknown event "${eventKey}" — entry ignored`);
       continue;
     }
     if (!Array.isArray(group)) {
+      broken.push({ id: eventKey, event });
       warnings.push(`hooks.json: event "${eventKey}" value is not an array — ignored`);
       continue;
     }
 
     group.forEach((matcherBlock, blockIdx) => {
+      const blockId = `${eventKey}#${blockIdx}`;
       if (!isRecord(matcherBlock)) {
+        broken.push({ id: blockId, event });
         warnings.push(
           `hooks.json: ${eventKey}[${blockIdx}] is not an object — ignored`,
         );
@@ -108,10 +122,12 @@ export function parseHookConfig(raw: unknown, options: { bundled?: boolean } = {
       let matcher: string | undefined;
       let matcherError: string | undefined;
       if (matcherBlock.matcher !== undefined && !hookEventSupportsMatcher(event)) {
+        broken.push({ id: blockId, event });
         warnings.push(`hooks.json: ${eventKey}[${blockIdx}].matcher ${JSON.stringify(matcherBlock.matcher)} ignored: event has no matcher support`);
       } else if (matcherBlock.matcher !== undefined) {
         if (typeof matcherBlock.matcher !== "string") {
           matcherError = `matcher ${JSON.stringify(matcherBlock.matcher)} is not a string`;
+          broken.push({ id: blockId, event });
           errors.push(`hooks.json: ${eventKey}[${blockIdx}].${matcherError}`);
         } else {
           const trimmed = matcherBlock.matcher.trim();
@@ -119,6 +135,7 @@ export function parseHookConfig(raw: unknown, options: { bundled?: boolean } = {
           matcher = trimmed === "" || trimmed === "*" ? undefined : trimmed;
           const invalid = hookMatcherError(matcher);
           if (invalid !== undefined) {
+            broken.push({ id: blockId, event });
             matcherError = invalid;
             errors.push(
               `hooks.json: ${eventKey}[${blockIdx}].matcher ${JSON.stringify(trimmed)} is not a valid regular expression (${invalid}) — rejected`,
@@ -129,6 +146,7 @@ export function parseHookConfig(raw: unknown, options: { bundled?: boolean } = {
 
       const handlers = matcherBlock.hooks;
       if (!Array.isArray(handlers)) {
+        broken.push({ id: blockId, event });
         warnings.push(
           `hooks.json: ${eventKey}[${blockIdx}].hooks is not an array — ignored`,
         );
@@ -138,10 +156,12 @@ export function parseHookConfig(raw: unknown, options: { bundled?: boolean } = {
       handlers.forEach((handler, handlerIdx) => {
         const id = `${eventKey}#${blockIdx}.${handlerIdx}`;
         if (!isRecord(handler)) {
+          broken.push({ id, event });
           errors.push(`hooks.json: ${id} handler is not an object — rejected`);
           return;
         }
         if (handler.type !== "command" && handler.type !== "http") {
+          broken.push({ id, event });
           errors.push(
             `hooks.json: ${id} handler.type must be "command" (got ${JSON.stringify(
               handler.type,
@@ -153,12 +173,14 @@ export function parseHookConfig(raw: unknown, options: { bundled?: boolean } = {
         let http: HttpHookDefinition | undefined;
         if (handler.type === "http") {
           try { http = parseHttpHookDefinition(handler); } catch (error) {
+            broken.push({ id, event });
             errors.push(`hooks.json: ${id} ${(error as Error).message} — rejected`);
             return;
           }
         }
         const command = http ? [] : normalizeCommand(handler.command);
         if (!command) {
+          broken.push({ id, event });
           errors.push(
             `hooks.json: ${id} handler.command must be a non-empty string or string[] — rejected`,
           );
@@ -171,6 +193,7 @@ export function parseHookConfig(raw: unknown, options: { bundled?: boolean } = {
             !/^[A-Za-z_][A-Za-z0-9_]*$/u.test(key) || typeof value !== "string"
             || /[\u0000-\u001f\u007f]/u.test(value)
             || /^(?:AVE_HOOK_|PLUGIN_ROOT$|PLUGIN_DATA$|HOME$|PATH$|SANDBOX_)/u.test(key))) {
+            broken.push({ id, event });
             errors.push(`hooks.json: ${id} handler.env has an invalid or reserved value — rejected`);
             return;
           }
@@ -207,5 +230,5 @@ export function parseHookConfig(raw: unknown, options: { bundled?: boolean } = {
     });
   }
 
-  return { entries, warnings, errors };
+  return { entries, warnings, errors, broken };
 }

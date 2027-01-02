@@ -1155,6 +1155,13 @@ export const ko: Record<MessageCatalogKey, string> = {
   "be_hooks.listDamaged": "{name} 훅이 이 호출을 검사하지만, 수락한 훅 목록이 손상되어 호출을 거부했습니다. 설정 > 권한에서 이 훅을 확인하거나 끄세요.",
   "be_hooks.hookUnreadable": "{name} 훅이 이 호출을 검사할 수 있지만, 지금 훅 파일을 읽을 수 없어 호출을 거부했습니다. 다음 호출 때 다시 읽습니다. 그래도 안 되면 설정 > 권한에서 이 훅을 끄세요.",
   "be_hooks.folderUnreadable": "훅 폴더를 지금 읽을 수 없고 그 안의 훅이 이 호출을 검사할 수 있어 호출을 거부했습니다. 다음 호출 때 다시 읽습니다. 그래도 안 되면 설정 > 권한에서 폴더를 따로 옮겨 두세요.",
+  "be_hooks.hookChanged": "훅 {name}이(가) 이 호출을 검사하는데, 확인하신 뒤 파일이 바뀌어 호출을 거절했습니다. 설정 > 권한에서 확인하거나 끄세요.",
+  "be_hooks.administratorUnreadable": "관리자의 훅이 이 호출을 검사할 수 있는데, {path} 파일을 쓸 수 없어({reason}) 호출을 거절했습니다. 관리자에게 파일 복구를 요청한 뒤 Ave를 다시 시작하세요.",
+  "be_hooks.administratorNoRead": "읽을 수 없음",
+  "be_hooks.administratorNoParse": "내용이 올바르지 않음",
+  "be_hooks.administratorDefinition": "훅 {id}을(를) 쓸 수 없음",
+  "be_hooks.administratorLeftOutTitle": "관리자 훅 일부를 쓰지 않습니다",
+  "be_hooks.administratorUnreadableTitle": "관리자 훅을 읽을 수 없어 도구 호출을 거절합니다",
   "be_hooks.unconfirmedTitle": "확인 안 된 훅: 도구 호출을 거부하고 있습니다",
   "be_hooks.unconfirmedBody": "설정 > 권한에서 훅을 확인하거나 끄세요.",
   "be_hooks.switchedOffTitle": "훅 꺼짐: {name}",
@@ -1464,12 +1471,12 @@ export const ko: Record<MessageCatalogKey, string> = {
   "be_scriptHookRunner.containedTerminationUnverified": "훅의 격리 프로세스 종료를 확인하지 못했습니다. 샌드박스 자원을 유지합니다: {detail}({code})",
 
   // be_sessionGoal
-  "be_sessionGoal.toolDescription": "이 세션이 달성하려는 목표입니다. 한 번의 호출이 두 가지 일을 합니다. 등록된 목표가 없으면 새로 설정하고, 이미 있으면 갱신합니다. 목표가 진행 중이면 세션은 매 턴이 끝날 때마다 스스로 되살아나 계속 작업하며, 응답으로 돌려주는 재개 한도까지 반복합니다. 목표가 실제로 달성된 순간에 status=\"complete\" 로 호출하세요. 재개 루프를 끝내는 것은 이 호출이며, 다른 무엇도 대신 멈춰주지 않습니다. status=\"pause\" 는 루프를 중단하고, status=\"resume\" 은 중단된 회차부터 이어갑니다. 모든 호출은 목표 문구, 상태, 사용한 회차, 한도를 함께 돌려주므로 직접 기억할 필요가 없습니다.",
+  "be_sessionGoal.toolDescription": "이 세션이 달성하려는 목표입니다. 한 번의 호출이 두 가지 일을 합니다. 등록된 목표가 없으면 새로 설정하고, 이미 있으면 갱신합니다. 목표가 진행 중이면 세션은 매 턴이 끝날 때마다 스스로 되살아나 계속 작업하며, 응답으로 돌려주는 재개 한도까지 반복합니다. complete 로 호출하기 전에 목표의 모든 부분을 지금 상태(파일, 명령 출력, 테스트)와 비교하세요. 목표를 줄이지 말고, 확실하지 않은 부분은 달성하지 못한 것으로 보세요. 모든 부분이 달성되면 바로 status=\"complete\" 로 호출하세요. 턴이 오류로 끝나거나 도구 호출 없는 재개가 두 번 이어지면 Ave 가 목표를 일시 중지합니다. status=\"pause\" 는 루프를 중단하고, status=\"resume\" 은 중단된 회차부터 이어갑니다. 모든 호출은 목표 문구, 상태, 사용한 회차, 한도를 함께 돌려주므로 직접 기억할 필요가 없습니다.",
   "be_sessionGoal.goalDesc": "달성하려는 목표를 한두 문장으로 적습니다. 목표가 없으면 새로 설정하고, 있으면 문구를 교체합니다. 이미 사용한 회차는 그대로 유지됩니다.",
   "be_sessionGoal.statusDesc": "complete (목표 달성 — 재개 루프 종료) | pause (중단) | resume (중단된 회차부터 재개).",
 
   // be_sessionGoalRevival
-  "be_sessionGoalRevival.input": "세션 목표가 아직 열려 있어 이 세션이 스스로 깨어나 작업을 이어갑니다. 지금은 {ceiling} 회 중 {round} 번째 재개입니다.\n\n목표: {goal}\n\n목표를 향한 다음 구체적인 단계를 지금 수행하세요. 목표가 실제로 달성된 순간 session_goal 을 status=\"complete\" 로 호출하세요. 재개를 끝내는 것은 그 호출뿐입니다. 사용자 없이는 목표를 진전시킬 수 없으면 session_goal 을 status=\"pause\" 로 호출하고 무엇이 필요한지 밝히세요.",
+  "be_sessionGoalRevival.input": "세션 목표가 아직 열려 있어 이 세션이 스스로 깨어나 작업을 이어갑니다. 지금은 {ceiling} 회 중 {round} 번째 재개입니다.\n\n목표: {goal}\n\n목표를 향한 다음 구체적인 단계를 지금 수행하세요. 먼저 목표의 모든 부분을 지금 상태(파일, 명령 출력, 테스트)와 비교하세요. 목표를 줄이지 말고, 확실하지 않은 부분은 달성하지 못한 것으로 보세요. 모든 부분이 달성되었을 때만 session_goal 을 status=\"complete\" 로 호출하세요. 다른 방법을 모두 시도해도 사용자 없이는 진전시킬 수 없으면 session_goal 을 status=\"pause\" 로 호출하고 무엇이 필요한지 밝히세요.",
   "be_sessionGoalRevival.note": "목표 계속 진행 {round}/{ceiling}",
 
   // be_sessionTasks
@@ -6387,6 +6394,9 @@ export const ko: Record<MessageCatalogKey, string> = {
   "sessionGoalPanel.panelTitle": "세션 목표: {goal} ({state})",
   "sessionGoalPanel.stateRunning": "진행 중",
   "sessionGoalPanel.statePaused": "일시 중지",
+  "sessionGoalPanel.pausedError": "일시 중지: 오류",
+  "sessionGoalPanel.pausedUsageLimit": "일시 중지: 사용 한도",
+  "sessionGoalPanel.pausedNoProgress": "일시 중지: 진전 없음",
   "sessionGoalPanel.stateComplete": "완료",
   "sessionGoalPanel.stateCeiling": "재개 한도 도달 — 계속할까요?",
   "sessionGoalPanel.actionStop": "목표 진행 중지",

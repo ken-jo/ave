@@ -1153,6 +1153,13 @@ export const en = {
   "be_hooks.listDamaged": "The hook {name} judges this call, but the list of accepted hooks was damaged, so the call is refused. Confirm or disable this hook in Settings > Permissions.",
   "be_hooks.hookUnreadable": "The hook {name} may judge this call, but its file cannot be read now, so the call is refused. It is read again with the next call. If that does not help, disable this hook in Settings > Permissions.",
   "be_hooks.folderUnreadable": "The hooks folder cannot be read now and its hooks may judge this call, so the call is refused. It is read again with the next call. If that does not help, set the folder aside in Settings > Permissions.",
+  "be_hooks.hookChanged": "The hook {name} judges this call, but its file changed after you confirmed it, so the call is refused. Confirm or disable it in Settings > Permissions.",
+  "be_hooks.administratorUnreadable": "The hooks of your administrator may judge this call, but {path} cannot be used ({reason}), so the call is refused. Ask your administrator to repair the file, then restart Ave.",
+  "be_hooks.administratorNoRead": "it cannot be read",
+  "be_hooks.administratorNoParse": "its content is not valid",
+  "be_hooks.administratorDefinition": "its hook {id} cannot be used",
+  "be_hooks.administratorLeftOutTitle": "Some administrator hooks are not used",
+  "be_hooks.administratorUnreadableTitle": "Administrator hooks unreadable: tool calls are refused",
   "be_hooks.unconfirmedTitle": "Hooks not confirmed: tool calls are refused",
   "be_hooks.unconfirmedBody": "Confirm or disable them in Settings > Permissions.",
   "be_hooks.switchedOffTitle": "Hook switched off: {name}",
@@ -1462,12 +1469,12 @@ export const en = {
   "be_scriptHookRunner.containedTerminationUnverified": "The hook's contained process termination is unverified; it keeps its sandbox resources: {detail} ({code})",
 
   // be_sessionGoal
-  "be_sessionGoal.toolDescription": "The objective this session is working towards. One call does both jobs: with no goal registered yet it sets one, and with a goal already registered it updates it. While a goal is running the session revives itself after every turn ends and keeps working on it, up to the revival ceiling reported back to you. Call this with status=\"complete\" the moment the goal is actually met — that is what ENDS the revival loop; nothing else stops it on your behalf. status=\"pause\" suspends the loop and status=\"resume\" continues it from the same round count. Every call answers with the goal text, its status, the rounds spent and the ceiling, so you never have to remember them.",
+  "be_sessionGoal.toolDescription": "The objective this session is working towards. One call does both jobs: with no goal registered yet it sets one, and with a goal already registered it updates it. While a goal is running the session revives itself after every turn ends and keeps working on it, up to the revival ceiling reported back to you. Before you call it complete, compare every part of the goal with the present state (files, command output, tests); do not make the goal smaller, and count what is uncertain as not reached. Call this with status=\"complete\" as soon as every part is met. Ave pauses the goal when a turn ends in an error, or when two revivals in a row call no tool. status=\"pause\" suspends the loop and status=\"resume\" continues it from the same round count. Every call answers with the goal text, its status, the rounds spent and the ceiling, so you never have to remember them.",
   "be_sessionGoal.goalDesc": "The objective, in one or two sentences. Sets the goal when there is none, replaces the text when there is. Rounds already spent are kept.",
   "be_sessionGoal.statusDesc": "complete (the goal is met — stops the revival loop) | pause (suspend it) | resume (continue from the round it paused at).",
 
   // be_sessionGoalRevival
-  "be_sessionGoalRevival.input": "The session goal is still open, so this session woke itself to keep working on it. This is revival round {round} of {ceiling}.\n\nGoal: {goal}\n\nTake the next concrete step towards the goal now. The moment the goal is actually met, call session_goal with status=\"complete\" — that is the only thing that ends these revivals. If the goal cannot be advanced without the user, call session_goal with status=\"pause\" and say what you need.",
+  "be_sessionGoalRevival.input": "The session goal is still open, so this session woke itself to keep working on it. This is revival round {round} of {ceiling}.\n\nGoal: {goal}\n\nTake the next concrete step towards the goal now. First compare every part of the goal with the present state (files, command output, tests); do not make the goal smaller, and count what is uncertain as not reached. Call session_goal with status=\"complete\" only when every part is met. If you have tried the other ways and the goal cannot be advanced without the user, call session_goal with status=\"pause\" and say what you need.",
   "be_sessionGoalRevival.note": "Continuing the goal {round}/{ceiling}",
 
   // be_sessionTasks
@@ -6385,6 +6392,9 @@ export const en = {
   "sessionGoalPanel.panelTitle": "Session goal: {goal} ({state})",
   "sessionGoalPanel.stateRunning": "in progress",
   "sessionGoalPanel.statePaused": "paused",
+  "sessionGoalPanel.pausedError": "paused: error",
+  "sessionGoalPanel.pausedUsageLimit": "paused: usage limit",
+  "sessionGoalPanel.pausedNoProgress": "paused: no progress",
   "sessionGoalPanel.stateComplete": "done",
   "sessionGoalPanel.stateCeiling": "revival limit reached — continue?",
   "sessionGoalPanel.actionStop": "Stop working on the goal",
