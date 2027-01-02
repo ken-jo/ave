@@ -62,6 +62,9 @@ export async function wireHookSystem(
   if (notificationService && policy.unreadable) void postNotice(notificationService, {
     kind: "system", sticky: true, bypassFocusGate: true, title: t("be_hooks.administratorUnreadableTitle"), body: policy.unreadable,
   });
+  if (notificationService && policy.leftOut) void postNotice(notificationService, {
+    kind: "system", sticky: true, bypassFocusGate: true, title: t("be_hooks.administratorLeftOutTitle"), body: policy.leftOut.join(", "),
+  });
   const diagnostics = collectHookMatcherDiagnostics(deps.hooksDir, deps.disabledDir);
   const trust = await runHookTrustWorkflow({
     hooksDir: deps.hooksDir,

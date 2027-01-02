@@ -576,6 +576,87 @@ describe("a list of accepted hooks that gives no list", () => {
     });
   });
 
+  it("a confirmed hooks.json beside a changed script: each judges its own calls", async () => {
+    const layout = hookDirLayout(root);
+    mkdirSync(layout.hooksDir, { recursive: true });
+    writeFileSync(join(layout.hooksDir, "hooks.json"), allowing("PreToolUse"));
+    writeExecutableHook(layout.hooksDir, "pre-guard.sh", REFUSING);
+    const { manager } = await wire(layout);
+    for (const name of ["hooks.json", "pre-guard.sh"]) expect((await accept(manager, name)).ok).toBe(true);
+    writeExecutableHook(layout.hooksDir, "pre-guard.sh", "#!/bin/sh\nexit 0\n");
+    const { manager: restarted } = await wire(layout);
+    for (const current of [manager, restarted]) {
+      expect(await current.runPreToolUse(call(), { cwd: root })).toMatchObject({ decision: "deny", reason: expect.stringContaining("pre-guard.sh") });
+      expect(current.hooksOfType("pre").map((hook) => hook.unconfirmed !== undefined).sort()).toEqual([false, true]);
+    }
+    expect((await accept(manager, "pre-guard.sh")).ok).toBe(true);
+    expect((await manager.runPreToolUse(call(), { cwd: root })).decision).toBe("allow");
+  });
+
+  describe("the switch for all hooks in hooks.json", () => {
+    const off = JSON.stringify({ disableAllHooks: true });
+    const guarded = async () => {
+      const { layout, manager } = await enrolled("pre-guard.sh");
+      return { layout, manager, path: join(layout.hooksDir, "hooks.json"), refuses: async (current = manager) => (await current.runPreToolUse(call(), { cwd: root })).decision === "deny" };
+    };
+
+    it("does not count from a new file or a copy in the disabled folder, and one answer makes it count", async () => {
+      const { layout, manager, path, refuses } = await guarded();
+      writeFileSync(path, off);
+      expect(await refuses()).toBe(true);
+      const { manager: restarted } = await wire(layout);
+      expect(existsSync(join(layout.disabledDir, "hooks.json"))).toBe(true);
+      expect(await refuses(restarted)).toBe(true);
+      expect((await accept(restarted, "hooks.json")).ok).toBe(true);
+      expect(await refuses(restarted)).toBe(false);
+      expect(await refuses(manager)).toBe(false);
+    });
+
+    it("does not count from a changed file, whose calls are refused until it is confirmed", async () => {
+      const { manager, path, refuses } = await guarded();
+      writeFileSync(path, allowing("PreToolUse"));
+      expect((await accept(manager, "hooks.json")).ok).toBe(true);
+      writeFileSync(path, off);
+      expect(await refuses()).toBe(true);
+      expect(row(manager, "hooks.json")).toMatchObject({ state: "changed" });
+      expect((await accept(manager, "hooks.json")).ok).toBe(true);
+      expect(await refuses()).toBe(false);
+    });
+
+    it.each([["changed", JSON.stringify({ hooks: {} })], ["damaged", off.slice(0, 8)]])("keeps the confirmed answer while the file is %s", async (_what, text) => {
+      const { layout, manager, path, refuses } = await guarded();
+      writeFileSync(path, off);
+      expect((await accept(manager, "hooks.json")).ok).toBe(true);
+      writeFileSync(path, text);
+      const { manager: restarted } = await wire(layout);
+      expect(await refuses()).toBe(false);
+      expect(await refuses(restarted)).toBe(false);
+      expect(existsSync(path)).toBe(true);
+    });
+
+    it("ends with the answer to a text without it, and with the file", async () => {
+      const { manager, path, refuses } = await guarded();
+      for (const [text, refused] of [[off, false], [JSON.stringify({ hooks: {} }), true], [off, false]] as const) {
+        writeFileSync(path, text);
+        expect((await accept(manager, "hooks.json")).ok).toBe(true);
+        expect(await refuses()).toBe(refused);
+      }
+      rmSync(path);
+      expect(await refuses()).toBe(true);
+    });
+
+    it("is taken over from a list that did not write it down", async () => {
+      const { layout, manager, path, refuses } = await guarded();
+      writeFileSync(path, off);
+      expect((await accept(manager, "hooks.json")).ok).toBe(true);
+      const list = JSON.parse(readFileSync(layout.lockfilePath, "utf8"));
+      for (const entry of list.hooks) { delete entry.judges; delete entry.disablesAll; }
+      writeFileSync(layout.lockfilePath, JSON.stringify(list));
+      const { manager: restarted } = await wire(layout);
+      expect(await refuses(restarted)).toBe(false);
+    });
+  });
+
   it("hooks.json that is no JSON any more: refuses calls and prompts, and is not moved by itself", async () => {
     const layout = hookDirLayout(root);
     const path = join(layout.hooksDir, "hooks.json");
@@ -834,6 +915,7 @@ describe("administrator hook authority", () => {
     await acceptHookTrust("pre-user.sh", { ...layout, manager });
     expect(manager.hooksOfType("pre")).toHaveLength(2);
     writeFileSync(join(layout.hooksDir, "hooks.json"), JSON.stringify({ disableAllHooks: true }));
+    await acceptHookTrust("hooks.json", { ...layout, manager });
     expect(manager.hooksOfType("pre")).toHaveLength(1);
     expect(manager.hooksOfType("pre")).toHaveLength(1);
     expect(manager.hooksOfType("pre")[0].hookSource).toBe("managed");
@@ -873,7 +955,39 @@ describe("administrator hook authority", () => {
     expect(await loadHookRuntimePolicy(admin)).toMatchObject({ ...refusing(admin), allowedHttpHookUrls: [] });
     writeFileSync(admin, JSON.stringify({ version: 1, allowManagedHooksOnly: false,
       hooks: { PreToolUse: [{ hooks: [{ type: "unrecognized", secret: "not-for-diagnostics" }] }] } }));
-    expect(await loadHookRuntimePolicy(admin)).toMatchObject({ ...refusing(admin), allowedHttpHookUrls: [] });
+    const refused = await loadHookRuntimePolicy(admin);
+    expect(refused).toMatchObject({ ...refusing(admin), allowedHttpHookUrls: [] });
+    expect(refused.managedHooks[0].unconfirmed).toContain("PreToolUse#0.0");
+    expect(JSON.stringify(refused)).not.toContain("not-for-diagnostics");
+    for (const hooks of [[], { PreToolUse: {} }, { PermissionRequest: [{ matcher: "(", hooks: [] }] },
+      { PreToolUse: [{ hooks: [{ type: "command", command: [join(root, "no-such-script.sh")] }] }] }]) {
+      writeFileSync(admin, JSON.stringify({ version: 1, hooks }));
+      expect(await loadHookRuntimePolicy(admin), JSON.stringify(hooks)).toMatchObject(refusing(admin));
+    }
+  });
+
+  it("leaves out an administrator definition that judges no tool call, names it, and keeps the others", async () => {
+    injectAdministratorFacts();
+    const admin = join(root, "policy.json");
+    const script = join(root, "managed.sh");
+    writeFileSync(script, "#!/bin/sh\nexit 0\n");
+    const good = { type: "command", command: [script] };
+    writeFileSync(admin, JSON.stringify({ version: 1, allowManagedHooksOnly: true, hooks: {
+      PreToolUse: [{ hooks: [good] }], EventOfANewerAve: [{ hooks: [good] }],
+      Stop: [{ matcher: "bash", hooks: [good] }, { hooks: [good, { type: "unrecognized" }] }],
+      SessionStart: [{ hooks: [{ type: "command", command: [join(root, "no-such-script.sh")] }] }],
+    } }));
+    const policy = await loadHookRuntimePolicy(admin);
+    expect(policy).not.toHaveProperty("unreadable");
+    expect(policy.allowManagedHooksOnly).toBe(true);
+    expect([...policy.leftOut ?? []].sort()).toEqual(["EventOfANewerAve", "SessionStart#0.0", "Stop#0", "Stop#1.1"]);
+    expect(policy.managedHooks.map(({ id }) => id)).toEqual(["PreToolUse#0.0", "Stop#1.0"]);
+    expect(policy.managedHooks.every((entry) => entry.unconfirmed === undefined && entry.validateTrust?.() === true)).toBe(true);
+    const notices: { title: string; body: string }[] = [];
+    await wireHookSystem({ ...hookDirLayout(root), policy, notificationService: { deliver: (notice) => { notices.push(notice); return { accepted: true }; } } });
+    expect(notices).toMatchObject([{ body: expect.stringContaining("EventOfANewerAve") }]);
+    writeFileSync(script, "#!/bin/sh\nexit 1\n");
+    expect(policy.managedHooks[0].validateTrust?.()).toBe(false);
   });
 
   it.runIf(process.platform === "win32")("refuses an administrator policy whose owner or DACL is an ordinary principal's", async () => {

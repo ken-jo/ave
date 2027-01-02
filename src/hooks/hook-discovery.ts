@@ -25,6 +25,8 @@ export interface DiscoveredHook {
   matcher?: string;
   // Only for hooks.json, whose entries are not in this record: what they judge.
   judges?: readonly JudgedCalls[];
+  // Only for hooks.json: it switches off every hook that is not the administrator's.
+  disablesAll?: boolean;
   // Set while nobody can tell whether this hook was accepted: it never runs, and a call it would judge is refused with this text.
   unconfirmed?: string;
 }
@@ -39,6 +41,8 @@ export interface LockfileEntry {
   acceptedAt: string;
   // What the accepted hook judges. Lists from before this was written down do not have it.
   judges?: readonly JudgedCalls[];
+  // The accepted hooks.json switched all hooks off. This answer holds until the person confirms another text.
+  disablesAll?: boolean;
 }
 
 export interface LockfileShape {
@@ -90,7 +94,7 @@ export interface HookDiff {
   previousSha256?: string;
   // Its file, or the folder that holds it, cannot be used.
   unusable?: true;
-  // The accepted hook judged these calls, and its file changed since.
+  // The accepted hook judged these calls, and its file changed since. Empty for a hooks.json that had only switched all hooks off.
   judged?: readonly JudgedCalls[];
 }
 
@@ -412,9 +416,11 @@ export function diffAgainstLockfile(
     } else if (prev.sha256 === hook.sha256) {
       out.push({ hook, state: "trusted" });
     } else {
-      // A damaged file is not a changed hook. A changed one that judged tool calls waits for the person in its place; any other is skipped.
+      // A damaged file is not a changed hook. A changed one that judged tool calls waits for the person in its place,
+      // and so does a hooks.json whose confirmed text switched all hooks off; any other is skipped.
       const judged = damaged.unusable ? [] : callsJudgedBefore(prev);
-      out.push({ hook, state: damaged.unusable || judged.length > 0 ? "unconfirmed" : "changed", previousSha256: prev.sha256, ...damaged, ...(judged.length > 0 ? { judged } : {}) });
+      const waits = judged.length > 0 || !damaged.unusable && prev.disablesAll === true;
+      out.push({ hook, state: damaged.unusable || waits ? "unconfirmed" : "changed", previousSha256: prev.sha256, ...damaged, ...(waits ? { judged } : {}) });
     }
   }
   const seen = new Set(discovered.map((d) => d.fileName));
@@ -465,6 +471,7 @@ export async function changeHookList(
         sha256: hook.sha256,
         acceptedAt: previous.get(hook.fileName)?.acceptedAt ?? now,
         judges: callsJudgedBy(hook),
+        ...(hook.disablesAll ? { disablesAll: true } : {}),
       })),
     ] };
     bindAveHomeFilesSync(lockfilePath).mkdir(dirname(lockfilePath), { recursive: true, mode: 0o700 });
