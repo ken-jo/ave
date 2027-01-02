@@ -984,6 +984,20 @@ describe("work after reading a file", () => {
           if (shell === "powershell") expect(await cards(mode, before, "Get-ChildItem -Recurse | Select-String x", more)).toBe(who === "nobody" ? "refused" : "card");
         });
 
+      it.each(["git -C ../outside status", "cd ../outside; git grep foo", "git grep foo ../outside"])("asks before git reads outside the project: %s", async (command) => {
+        for (const mode of ["strict", "allow"] as const) {
+          expect(await cards(mode, MIXED, command), mode).toBe("card");
+          expect(await cards(mode, MIXED, command, { overrides: { approvalSurface: "unavailable" } }), mode).toBe("refused");
+        }
+        expect(await cards("allow", MIXED, command, { options: { inputOrigin: "user-keyboard", unattendedAuthority: issueUnattendedTurnAuthority({ commandLineAllow: true }) }, overrides: { approvalSurface: "unavailable" } })).toBe("refused");
+      });
+      it("asks before git searches the project, and runs what it names", async () => {
+        for (const mode of ["strict", "allow"] as const) {
+          for (const command of ["git grep x", "git -C . grep --untracked x", "git diff --no-index sub ."]) expect(await cards(mode, MIXED, command), command).toBe("card");
+          for (const command of ["git log -p", "git diff", "git status", "git show HEAD", "jq . notes.md", "git grep x notes.md"]) expect(await cards(mode, MIXED, command), command).toBe("runs");
+          for (const command of ["git grep x", "git log", "git diff"]) expect(await cards(mode, MIXED, command, { overrides: { approvalSurface: "unavailable" } }), command).toBe("refused");
+        }
+      });
       it("asks for the same read in a turn that another agent started", async () => {
         expect(await cards("allow", MIXED, LIST, { options: { inputOrigin: "agent-message" } })).toBe("card");
       });

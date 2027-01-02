@@ -180,6 +180,14 @@ export function gitPathWords(verb: string, rest: readonly string[]): string[] {
   return [...operands.slice(textGiven ? 0 : 1), ...rest.slice(index + 1)];
 }
 
+/** Whether git searches files that the command does not name: `grep`, or a comparison of two folders. */
+export function searchesWithGit(argv: readonly string[], isFile: (word: string) => boolean): boolean {
+  const [program = "", verb = "", ...rest] = stripGlobalOptions(argv) as readonly string[];
+  if (!/(?:^|[\\/])git(?:\.exe)?$/iu.test(program) || verb !== "grep" && !(verb === "diff" && rest.includes("--no-index"))) return false;
+  const places = gitPathWords(verb, rest);
+  return places.length === 0 || !places.every(isFile);
+}
+
 /** Whether the folder of a file pattern that git expands itself is written out. Magic in front counts only when it leaves the pattern as it reads. */
 function hasPlacedPattern(word: string): boolean {
   const [head, names = "", short = ""] = /^:(?:\(([^)]*)\)|([!^/]*))/u.exec(word) ?? [""];

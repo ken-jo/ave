@@ -11,7 +11,8 @@ import { BROWSER_TOOL } from "../shared/browser-tools.js";
 import { inspectShellPermissionPaths } from "./rules/literal-shell-inspection.js";
 import { isCurrentIssuedHostShellExecutionPlan } from "./host-shell-execution-plan-issuance.js";
 import { isPowerShellStartupPinned } from "../shared/powershell-startup-policy.js";
-import { isReadOnlyCommand } from "./reviewer/host-risk-inspector.js";
+import { analyzeShell } from "../shared/shell-analysis.js";
+import { isReadOnlyCommand, searchesWithGit } from "./reviewer/host-risk-inspector.js";
 import { wrapperCommand } from "./rules/shell-prefix-policy.js";
 import { hasVerifiedHostRead, verifiedShellParsed } from "./verified-shell-command.js";
 import { currentHostTerminalTurn } from "../tools/host-terminal-turn.js";
@@ -58,14 +59,14 @@ import { parseShellFloorCommand } from "./rules/shell-exfiltration.js";
 import { inspectShellCommand } from "./rules/literal-shell-inspection.js";
 import { ShellFloorContext, shellFloorInputExceeded, shellFloorParserBudgetExceeded } from "./rules/shell-floor-policy.js";
 import { prepareShellFloorInput, type ShellFloorInput } from "./rules/shell-literal-data.js";
-import { inspectPowerShellCommand, inspectPowerShellPermissionPaths, isLiteralPowerShellPwdOrEcho, mayOpenListedSubfolders, parsePowerShellCommand, POWERSHELL_PROVIDER_VARIABLE_REASON,
+import { inspectPowerShellCommand, inspectPowerShellPermissionPaths, isLiteralPowerShellPwdOrEcho, mayOpenListedSubfolders, parsePowerShellCommand, POWERSHELL_PROVIDER_VARIABLE_REASON, powerShellStartedCommands,
   powerShellProviderVariable, powerShellRuleShape, POWERSHELL_ALIAS_DEFINITION_REASON, POWERSHELL_DRIVE_MAPPING_REASON, POWERSHELL_DRIVE_REMOVAL_REASON, powerShellDriveMutation, isOnePlainSend } from "./rules/powershell-exfiltration.js";
 import { isActiveBrokerGuestSubstrate, type DisposablePathPolicyRelaxation } from "./execution-router.js";
 import { getActiveWorkloadBrokerProjection, isWorkloadBrokerActive } from "../workload/runtime.js";
 import { analyzeShellForRules } from "./rules/shell-rule-matcher.js";
 import { isPlainProjectPath, isPlainTouch, judgeTouches, liesIn, namesProtected, type TouchFindings } from "./touches.js";
 import { readsSecretOfHistory } from "./rules/git-history-secrets.js";
-import { discardsFiles, hasTransfer, isLocalGit, isPlainTransfer, namesKeptFile, onlyRunsAndTransfers, planBashWork, readCommandLineText, readsOnlyNamedFiles, workStaysInProject } from "./rules/project-work.js";
+import { discardsFiles, fileAmong, hasTransfer, isLocalGit, isPlainTransfer, namesKeptFile, onlyRunsAndTransfers, planBashWork, readCommandLineText, readsOnlyNamedFiles, workStaysInProject } from "./rules/project-work.js";
 import { isDestructiveShellArgv, noReusableRuleReason, MAX_LITERAL_COMMAND_LENGTH } from "./rules/shell-prefix-values.js";
 import { isStagedTurnSource } from "../shared/staged-origins.js";
 import { PERMISSION_REVIEWER_FRAMEWORK_VERSION } from "../shared/permission-reviewer-framework.js";
@@ -2414,20 +2415,18 @@ export class PermissionManager {
     const persons = readInPersonsTurn(content), stage = registeredUnattendedStageOf(sessionId) !== undefined;
     // A run without the answers of its chat reads and changes files only as the task of a schedule or as a template stage (owner decision 2027-01-01).
     const fileWork = onlyReadContent(content) && (turnExtensionPolicyContext.getStore()?.withholdSessionAuthority !== true || content?.speaks === "schedule" || stage);
-    // After content from outside a search of the subfolders may read files that nobody saw, as in Bash.
-    const searchesSubfolders = () => !onlyFileReads(content) && context.ruleSubject?.kind === "shell" && context.ruleSubject.dialect === "powershell"
-      && mayOpenListedSubfolders(context.ruleSubject.command);
+    const searches = (request: PermissionDecisionRequest) => !onlyFileReads(content) && this.searchesUnnamedFiles(request, context);
     if (category === "shell") return [
       // Allowed for this conversation.
       [conversationAnswers !== undefined && context.trustOrigin === "file-content", (request) => request.shellConversationGranted === true],
       // Project work.
-      [persons || context.start?.commandLineAllow === true, (request) => request.shell?.projectWork === true && !searchesSubfolders() && this.runsAfterOutsideContent(request, context)],
+      [persons || context.start?.commandLineAllow === true, (request) => request.shell?.projectWork === true && !searches(request) && this.runsAfterOutsideContent(request, context)],
       // Work after reading.
       [onlyFileReads(content), (request) => this.isWorkAfterReading(request, category, context)],
       // Everyday git work that nobody watches: only the run with Allow on the command line (rule "Nobody there").
       [this.isUnattendedCommandLineRun(context), (request) => context.unattendedGit?.line !== undefined && this.runsAfterOutsideContent(request, context)],
       // Reading the project, or only making folders in it.
-      [fileWork, (request) => !searchesSubfolders() && this.isIsolatedProjectRead(request, context)],
+      [fileWork, (request) => !searches(request) && this.isIsolatedProjectRead(request, context)],
     ];
     if (category === "write") return [
       // Work after reading, and a folder or file allowed for this conversation.
@@ -2459,6 +2458,18 @@ export class PermissionManager {
 
   /** The request runs without a card. With a person here it would in Default as well: after content from outside no mode answers more for
    * project work than Default. The owner's run with Allow on the command line has nobody to ask and its own conditions, so its own mode decides. */
+  /** After content from outside a search may open files that nobody named. Who allowed the commands on the command line allowed the searches of git too. */
+  private searchesUnnamedFiles(request: PermissionDecisionRequest, context: PermissionCheckContext): boolean {
+    const subject = context.ruleSubject;
+    if (subject?.kind !== "shell") return false;
+    if (subject.dialect === "powershell" && mayOpenListedSubfolders(subject.command)) return true;
+    if (context.start?.commandLineAllow === true) return false;
+    const text = subject.dialect === "bash" ? analyzeShell(subject.command) : undefined;
+    const commands = text === undefined ? powerShellStartedCommands(parsePowerShellCommand(subject.command)) : text.ok ? readCommandLineText(text.program).commands : [];
+    const isFile = fileAmong(request.paths ?? []);
+    return commands?.some((argv) => searchesWithGit(argv.map((word) => word ?? ""), isFile)) === true;
+  }
+
   private runsAfterOutsideContent(request: PermissionDecisionRequest, context: PermissionCheckContext): boolean {
     return (context.start?.commandLineAllow === true ? [request] : [request, { ...request, mode: "strict" as const }]).every((asked) => ["allow", "sandbox-auto"].includes(decidePermission(asked).outcome));
   }

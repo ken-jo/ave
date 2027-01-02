@@ -1,5 +1,5 @@
 import { readFiles } from "../../__tests__/support/turn-content.js";
-import { COMMAND_LINE } from "../../__tests__/support/turn-start.js";
+import { COMMAND_LINE, COMMAND_LINE_ALLOW } from "../../__tests__/support/turn-start.js";
 import { testSurface } from "../../__tests__/support/approval-surface.js";
 import "../../__tests__/support/trusted-powershell.js";
 import { _resetAveHomePrivacyForTest, setAveHomePrivacyAtBoot } from "../../shared/ave-home.js";
@@ -811,6 +811,48 @@ describe("contained project work", () => {
         const runs = (command: string) => projectCommand(command, { headless: true, shellExecution: { runsSandboxed: false }, hostShellExecutionPlan: plan }, dialect).decision;
         if (dialect === "bash") for (const command of ["git grep foo", "git -C sub log", "git rev-list HEAD", "cd ../outside; git log"]) expect(runs(command), `${dialect} ${command}`).toBe("allow");
         for (const command of ["git -C ../outside status", "git -C ../outside log", "git -C ../outside grep foo", "cd ../outside; git grep foo", "cd ../outside; git --no-pager log", "cd ../outside; git stash list"]) expect(runs(command), `${dialect} ${command}`).toBe("deny");
+      }
+    });
+
+    it("takes a git read of a repository with its own programs as a read only in the isolation", async () => {
+      const off = { shellExecution: { runsSandboxed: false }, hostShellExecutionPlan: buildHostShellExecutionPlan({ platform: "win32", requestedSandbox: false, activeCapability: { kind: "none", confidence: "verified", platform: "win32", reason: "fixture unavailable" } }) };
+      const settings = join(root, "outside", ".git");
+      for (const part of ["objects", "refs"]) mkdirSync(join(settings, part), { recursive: true });
+      writeFileSync(join(settings, "HEAD"), "ref: refs/heads/main\n");
+      await manager.ensureProjectRulesLoaded(dir);
+      // [shell, mode, isolated with a person, isolated without, not isolated with a person, not isolated without]
+      const table = [
+        ["bash", "strict", "allow", "allow", "ask", "deny"], ["bash", "auto", "allow", "allow", "ask", "deny"], ["bash", "allow", "allow", "allow", "allow", "deny"],
+        ["powershell", "strict", "ask", "deny", "ask", "deny"], ["powershell", "auto", "ask", "deny", "ask", "deny"], ["powershell", "allow", "allow", "allow", "allow", "deny"],
+      ] as const;
+      for (const config of ["[core]\n\tfsmonitor = tool\n", "[diff \"x\"]\n\ttextconv = tool\n", "[diff]\n\texternal = tool\n", "[filter \"x\"]\n\tclean = tool\n"]) {
+        writeFileSync(join(settings, "config"), config);
+        for (const [dialect, mode, ...answers] of table) for (const verb of ["status", "diff"]) {
+          manager.setMode(mode);
+          expect([{}, { headless: true }, off, { ...off, headless: true }].map(place => projectCommand(`git -C ../outside ${verb}`, place, dialect).decision), `${config} ${dialect} ${mode} ${verb}`).toEqual(answers);
+        }
+      }
+    });
+    it("answers a git read outside the project like cat of the same place, or stricter in PowerShell", () => {
+      const allowed: PermissionCheckContext = { start: COMMAND_LINE_ALLOW, headless: true };
+      const outside: PermissionCheckContext = { trustOrigin: "file-content", content: readFiles({ external: true }), additionalDirectories: [] };
+      const cells = [["allow", allowed], ["allow", { ...allowed, ...outside }], ["strict", { headless: true }], ["allow", { headless: true }]] as const;
+      const answers = (command: string, dialect: "bash" | "powershell") => cells.map(([mode, place]) => {
+        manager.setMode(mode);
+        return projectCommand(command, place, dialect).decision;
+      });
+      const expected = { bash: Array(4).fill("allow"), powershell: ["allow", "allow", "deny", "allow"] };
+      for (const dialect of ["bash", "powershell"] as const) {
+        expect(answers("cat ../outside/a.txt", dialect), dialect).toEqual(Array(4).fill("allow"));
+        for (const command of ["git -C ../outside status", "git grep foo ../outside", "cd ../outside; git grep foo", "cd ../outside; git log"]) expect(answers(command, dialect), `${dialect} ${command}`).toEqual(expected[dialect]);
+      }
+    });
+
+    it("follows a saved deny before it takes git as a read, also behind -C", () => {
+      manager.setRules(["Bash(git log *)", "PowerShell(git log *)"].map(pattern => withCurrentShellRuleVersion({ pattern, action: "deny" })));
+      for (const command of ["git log -1", "git -C ../outside log -1", "git --no-pager log -1"]) {
+        expect(projectCommand(command).decision, command).toBe("deny");
+        expect(projectCommand(command, {}, "powershell").decision, command).toBe(command === "git log -1" ? "deny" : "ask");
       }
     });
 

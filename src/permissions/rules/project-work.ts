@@ -632,15 +632,20 @@ const PRINTS_NAMES = new Set(["ls", "pwd", "cd", "echo", "printf", "true", "fals
 const READS_FILES = new Set(["cat", "head", "tail", "wc", "nl", "cut", "sort", "uniq", "tr", "sed"]);
 const SEARCHES_TEXT = new Set(["grep", "egrep", "fgrep", "rg"]);
 
+/** Whether a word names a file among `paths`. */
+export function fileAmong(paths: readonly { canonical: string; runtimePath?: string }[]): (word: string) => boolean {
+  return (word) => {
+    const named = paths.map((path) => path.runtimePath ?? path.canonical).filter((path) => basename(path) === basename(word));
+    return word !== "" && named.length > 0 && named.every((path) => { try { return statSync(path).isFile(); } catch { return false; } });
+  };
+}
+
 /**
  * Whether every command surely reads nothing but the files it names: what is not certain is not. A search counts where each place it
  * searches is a file of `paths`, or a pipe; with a folder, or with nothing named, it may read files that nobody saw.
  */
 export function readsOnlyNamedFiles(command: string, paths: readonly { canonical: string; runtimePath?: string }[]): boolean {
-  const isFile = (word: string): boolean => {
-    const named = paths.map((path) => path.runtimePath ?? path.canonical).filter((path) => basename(path) === basename(word));
-    return word !== "" && named.length > 0 && named.every((path) => { try { return statSync(path).isFile(); } catch { return false; } });
-  };
+  const isFile = fileAmong(paths);
   const analysis = analyzeShell(command);
   return analysis.ok && readCommandLineText(analysis.program).commands.every(([name = "", ...args]) => {
     if (PRINTS_NAMES.has(name) || READS_FILES.has(name)) return true;

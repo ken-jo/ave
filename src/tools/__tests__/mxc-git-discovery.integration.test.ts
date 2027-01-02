@@ -1002,7 +1002,7 @@ describe.runIf(process.platform === "win32")("contained git discovery", () => {
     try {
       await osSandbox.initializeOsSandbox({ allowedDomains: [], windows: { externalConfinement: true }, denyRead: [denied] }, async () => false);
       const outputs: Record<string, string> = {};
-      for (const command of ["git status --short", "git log -p -1", "git diff", "git diff -- open.txt", "git grep -h -e - -- denied.txt", "Get-Content denied.txt"]) {
+      for (const command of ["git status --short", "git log -p -1", "git diff", "git diff -- open.txt", "git grep -h -e - -- denied.txt", "git -C . diff", "Get-Content denied.txt"]) {
         outputs[command] = (await run(project, command)).output;
         expect(outputs[command], command).not.toContain(kept);
       }
