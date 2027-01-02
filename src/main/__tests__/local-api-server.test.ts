@@ -518,6 +518,32 @@ describe("local-api-server", () => {
       expect(auth).toHaveBeenLastCalledWith("close", createHash("sha256").update(after.secret).digest("hex"), next.signal);
     });
 
+    it("waits for a third owner if the second is lost before publication", async () => {
+      const { first, next, auth, start, restored } = listener();
+      const last = new AbortController();
+      await start();
+      const before = readInfo(home);
+      const core = windows.windowsQueryCore();
+      if (!core) throw new Error("Missing profile");
+      const resume = restored.getMockImplementation();
+      if (!resume) throw new Error("Missing profile recovery");
+      restored.mockImplementationOnce(resume).mockImplementationOnce(async () => {
+        vi.spyOn(core, "profileSignal", "get").mockReturnValue(last.signal);
+        return true;
+      });
+      auth.mockImplementationOnce(async () => {
+        next.abort();
+        throw new Error("Owner lost during registration");
+      }).mockResolvedValue(true);
+      first.abort();
+      const after = await start();
+      expect(after?.port).toBeGreaterThan(0);
+      expect(readInfo(home).secret === before.secret).toBe(false);
+      expect(restored).toHaveBeenCalledTimes(2);
+      expect(auth.mock.calls.map(([op]) => op)).toEqual(["open", "open", "open"]);
+      expect(auth.mock.calls.at(-1)?.[2]).toBe(last.signal);
+    });
+
     it("cannot restart a listener after shutdown overtakes recovery", async () => {
       const { first, auth, start, restored } = listener();
       const restore = Promise.withResolvers<boolean>();

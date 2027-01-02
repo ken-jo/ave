@@ -437,6 +437,7 @@ function bindLoopbackOwner() {
   let registered: string | undefined;
   return {
     signal,
+    profile,
     async open(token: string) {
       const value = digest(token);
       if (!await core.localApi("open", value, profile)) throw new Error("Local API registration refused");
@@ -475,6 +476,34 @@ async function startLocalApiServerForBoot(
   generation: number,
   cancellation: Promise<void>,
 ): Promise<{ port: number } | null> {
+  bootRouteFamilies ??= resolveLoopbackRouteFamilies(input.services.settingsService);
+  if (!bootRouteFamilies.localApi && !bootRouteFamilies.a2a) return null;
+
+  let owner = bindLoopbackOwner();
+  for (;;) {
+    // A replacement can disappear between registering a key and publishing
+    // the listener. Only the process supervisor can supply another epoch.
+    try {
+      const result = await openLoopback(input, generation, cancellation, bootRouteFamilies, owner);
+      if (result || !owner?.profile.aborted) return result;
+    } catch (error) {
+      if (!owner?.profile.aborted) throw error;
+    }
+    if (stopped || generation !== lifecycleGeneration) return null;
+    if (!await Promise.race([owner.restored(), cancellation.then(() => false)])) return null;
+    if (stopped || generation !== lifecycleGeneration) return null;
+    owner = bindLoopbackOwner();
+    if (!owner) return null;
+  }
+}
+
+async function openLoopback(
+  input: LocalApiStartInput,
+  generation: number,
+  cancellation: Promise<void>,
+  families: Readonly<LoopbackRouteFamilies>,
+  owner: ReturnType<typeof bindLoopbackOwner>,
+): Promise<{ port: number } | null> {
   const {
     services, getMainWindow, getAppWindows,
     conversationSurfaceRuntime: suppliedSurfaceRuntime,
@@ -482,15 +511,10 @@ async function startLocalApiServerForBoot(
   } = input;
   const emit = input.log ?? ((m: string) => log.info(m));
 
-  bootRouteFamilies ??= resolveLoopbackRouteFamilies(services.settingsService);
-  if (!bootRouteFamilies.localApi && !bootRouteFamilies.a2a) {
-    return null;
-  }
   const discovery = openFeatureNamespace(LOCAL_API_FEATURE, undefined, { role: "ordinary" });
   const discoveryPath = join(discovery.dir, LOCAL_API_INFO_FILE);
   const admitListen = process.platform === "win32" ? bindAveHomeAuthority(discoveryPath) : undefined;
   admitListen?.();
-  const owner = bindLoopbackOwner();
   const gate = getBootAgentActionApprover(services.approvalGate, emit);
   const approveAgentAction = gate && owner ? bindLoopbackApproval(gate, owner.signal) : gate;
   const conversationSurfaceRuntime = suppliedSurfaceRuntime ?? createConversationSurfaceRuntime();
@@ -498,7 +522,7 @@ async function startLocalApiServerForBoot(
     () => services.conversationLoop.isSessionTransitioning?.() ?? false,
     (notify) => services.conversationLoop.onSessionTransitionSettled?.(notify) ?? (() => undefined),
   );
-  const a2aRuntime = bootRouteFamilies.a2a
+  const a2aRuntime = families.a2a
     ? await Promise.race([
       initializeA2ARouter(input.createA2ARouter, emit, approveAgentAction),
       cancellation.then((): typeof START_CANCELLED => START_CANCELLED),
@@ -510,7 +534,7 @@ async function startLocalApiServerForBoot(
     return null;
   }
   const activeRouteFamilies = Object.freeze({
-    localApi: bootRouteFamilies.localApi,
+    localApi: families.localApi,
     a2a: a2aRuntime !== null,
   });
   if (!activeRouteFamilies.localApi && !activeRouteFamilies.a2a) {
