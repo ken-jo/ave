@@ -2174,6 +2174,26 @@ describe("builtin shell — Windows MXC containers", () => {
     }
   });
 
+  it.each([
+    { ending: "the launcher's own refusal", child: () => fakeChild("", -1, JSON.stringify({ error: { code: "backend_error", message: "refused (HRESULT = 0x80070005)" } })), checks: 1 },
+    { ending: "an exit without an answer", child: () => fakeChild("", 1), checks: 1 },
+    { ending: "no answer within its time", child: () => hangingChild(), checks: 1, timeout: 1 },
+    { ending: "an answer that the text explains", child: () => fakeChild("{", 1), checks: 0 },
+  ])("checks the parser's own start form $checks times after $ending", async ({ child, checks, timeout }) => {
+    await issuedContainerEvidence();
+    const recheck = vi.spyOn(backendEvidence, "recheckParserStart").mockResolvedValue();
+    try {
+      mxcLaunchMock.prepare.mockResolvedValueOnce({ argv: [WXC_EXEC, "--config-base64", PARSER_REQUEST], proxyPort: 0, activate: mxcLaunchMock.activate, bindChild: mxcLaunchMock.bindChild });
+      childProcessMock.spawn.mockImplementation(child);
+      const ctx = context("ps-mxc-parser-unanswered");
+      const result = await new PowerShellTool().execute({ command: "Write-Output hi", timeoutSeconds: timeout ?? 7 }, ctx);
+      expect(result.isError).toBe(true);
+      expect(recheck).toHaveBeenCalledTimes(checks);
+    } finally {
+      recheck.mockRestore();
+    }
+  });
+
   it("drops a launcher start failure that newer evidence has outlived", async () => {
     const { owner, lossEpoch } = await issuedContainerEvidence();
     const identity = { sessionId: "observed-shell", turnId: "observed-turn", toolUseId: "ps-mxc-stale-start-failure" };

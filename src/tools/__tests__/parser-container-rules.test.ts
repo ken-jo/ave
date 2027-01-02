@@ -35,6 +35,7 @@ describe("the text that may load from its folder while it is parsed", () => {
 describe("the prepared rules of a parser in its own HOME", () => {
   beforeEach(() => {
     vi.unstubAllEnvs();
+    vi.stubEnv("SystemRoot", "C:\\Windows");
     Object.assign(live, initial);
     _resetParserContainerRulesForTest();
   });

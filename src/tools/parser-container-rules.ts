@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { dirname, win32 as winPath } from "node:path";
+import { win32 as winPath } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 
 import { appOwnedSandboxPrivateRoots, getSandboxPolicySettings, runWithSandboxWritePreflight, scopedWindowsDocumentsPath } from "../permissions/os-sandbox.js";
@@ -22,7 +22,7 @@ async function parserRuleInputs(home: string, signal?: AbortSignal): Promise<Par
   const documents = await runWithSandboxWritePreflight(signal, () => scopedWindowsDocumentsPath()?.());
   const settings = getSandboxPolicySettings();
   const facts = JSON.stringify([
-    dirname(home), policyHomeAnchors(), appOwnedSandboxPrivateRoots(), getConfiguredSessionReadPolicy(), documents ?? null,
+    winPath.dirname(home), policyHomeAnchors(), appOwnedSandboxPrivateRoots(), getConfiguredSessionReadPolicy(), documents ?? null,
     settings?.userDataDir ?? null, settings?.denyRead ?? [], settings?.denyWrite ?? [], windowsSystemRoot(), process.cwd(),
     Object.entries(process.env).sort(([a], [b]) => a < b ? -1 : 1),
   ]);
