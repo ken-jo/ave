@@ -47,6 +47,7 @@ import type { ContainedShellLifecycle } from "./contained-shell-lifecycle.js";
 import { openShellEgressAdmission } from "./shell-egress-admission.js";
 import { isolatedFileDenies, type SavedFileDenies } from "../permissions/rules/scoped-rule-matcher.js";
 import { MAX_WINDOWS_CLOSED_FILES } from "../shared/windows-closed-files-limit.js";
+import { newLookUpRound, type LookUpRound } from "../permissions/kept-pattern-look-up.js";
 import { closeWindowsFiles, WindowsClosedFilesRefusal, type ClosedPlace, type WindowsClosedFiles } from "../permissions/windows-closed-files.js";
 import { currentAveHomeBoundarySnapshot } from "../permissions/ave-home-boundary-snapshot.js";
 import { unattendedShellProfileOf } from "../permissions/unattended-lane-registry.js";
@@ -449,7 +450,7 @@ function observeWithClosedFiles(...[input, ...rest]: Parameters<typeof observeMx
  * A parser launch runs no command code and gets nothing.
  */
 export async function withClosedFiles<T extends Omit<MxcShellFilesystemInput, "closedFiles">>(
-  asked: T, { savedFileDenies, secretsClosedIn }: Pick<PrepareMxcShellLaunchInput, "savedFileDenies" | "secretsClosedIn">, signal: AbortSignal,
+  asked: T, { savedFileDenies, secretsClosedIn }: Pick<PrepareMxcShellLaunchInput, "savedFileDenies" | "secretsClosedIn">, signal: AbortSignal, round?: LookUpRound,
 ): Promise<T & Pick<MxcShellFilesystemInput, "closedFiles">> {
   const denies = isolatedFileDenies(savedFileDenies), { filesystem, sandboxHome, enclosingRepository } = asked;
   if (asked.rowScope !== undefined || denies.length === 0 && secretsClosedIn === undefined) return { ...asked, closedFiles: undefined };
@@ -458,6 +459,7 @@ export async function withClosedFiles<T extends Omit<MxcShellFilesystemInput, "c
     allowRead: filesystem.allowRead, allowWrite: filesystem.allowWrite, floorPierces: filesystem.floorPierces ?? [],
     // The repository around the project is granted apart from the lists.
     ...(enclosingRepository === undefined ? {} : { around: { reads: [enclosingRepository.root], writes: enclosingRepository.rows.writableRoots } }), signal,
+    ...(round === undefined ? {} : { round }),
   });
   const { allowRead, allowWrite, floorPierces, foundBeyondLimit } = closedFiles;
   if (foundBeyondLimit !== undefined) log.warn({ found: foundBeyondLimit, limit: MAX_WINDOWS_CLOSED_FILES }, "saved patterns are held in part");
@@ -523,8 +525,10 @@ export async function prepareMxcShellLaunch(input: PrepareMxcShellLaunchInput, l
   const { enclosingRepository: handedOver, ...withoutRepository } = input;
   const overlapped = handedOver !== undefined && input.gitDiscovery !== undefined && input.protectedReadScan === undefined
     && !enclosingRepositoryFitsWrites(handedOver, input.gitDiscovery.project, input.filesystem.allowWrite);
+  // One look at each folder for this start, with the repository around the project or without.
+  const looked = newLookUpRound();
   const baseline = preparedReadPolicy
-    ?? observeWithClosedFiles(await withClosedFiles(overlapped ? withoutRepository : input, input, lifecycle.signal), assertRuntimeRoot, issuedHome);
+    ?? observeWithClosedFiles(await withClosedFiles(overlapped ? withoutRepository : input, input, lifecycle.signal, looked), assertRuntimeRoot, issuedHome);
   // The scan of a protected read covers exactly its prepared policy, so nothing may widen that policy here.
   const accepted = input.gitDiscovery === undefined || input.rowScope !== undefined || input.protectedReadScan !== undefined || held ? undefined
     : input.enclosingRepository ?? await discoverEnclosingRepository(input.gitDiscovery.project, input.cwd, lifecycle.signal);
@@ -558,7 +562,7 @@ export async function prepareMxcShellLaunch(input: PrepareMxcShellLaunchInput, l
     try {
       // A repository that was handed over is in the first policy already: that policy is checked below, not built again.
       const candidate = handedOver !== undefined && !overlapped ? baseline
-        : observeWithClosedFiles(await withClosedFiles({ ...input, enclosingRepository: accepted }, input, lifecycle.signal), assertRuntimeRoot, issuedHome);
+        : observeWithClosedFiles(await withClosedFiles({ ...input, enclosingRepository: accepted }, input, lifecycle.signal, looked), assertRuntimeRoot, issuedHome);
       const candidateRequest = requestFor(candidate, accepted);
       if (selectMxcEnclosingRequest(request, candidateRequest) === candidateRequest) {
         // Each hold pins every named ancestor, including the linked carrier and common directory.

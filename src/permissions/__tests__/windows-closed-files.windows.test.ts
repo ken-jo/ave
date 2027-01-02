@@ -8,6 +8,7 @@ import { configureHostResources } from "../../main/host-resources.js";
 import { type LocalPathVerdict, localFs, withLocalityDecision } from "../../shared/local-path-io.js";
 import { withPowerShellErrorLines } from "../../shared/powershell-error-text.js";
 import { closedPathsBelow, closedPathsListed } from "../closed-file-folders.js";
+import * as readDenyGlob from "../linux-read-deny-glob.js";
 import { newLookUpRound } from "../kept-pattern-look-up.js";
 import { rankMxcFilesystem } from "../mxc-windows.js";
 import { buildPolicyModel, policyGrantRow, requiredWriteDenyRow } from "../policy-model.js";
@@ -131,6 +132,19 @@ describe.runIf(process.platform === "win32")("closed files of an isolated comman
     const judged = savedFileDenies(project, [{ pattern: "Read(out/far/key.txt)", action: "deny" }]);
     expect(ruleClosingFolder(judged, project)).toBeUndefined();
     expect(withLocalityDecision(() => closedByName(judged)?.(`${project.replaceAll("\\", "/")}/out/far/key.txt`))).toBe("Read(out/far/key.txt)");
+  });
+
+  it("looks at each folder once for a start, for patterns and secret files and with the repository around the project", async () => {
+    write("a/one.key", "a/b/c/.env", "d/open.md");
+    const walks = vi.spyOn(readDenyGlob, "expandReadDenyGlobLinuxSteps"), round = newLookUpRound();
+    const over = { round, secretsClosedIn: project, denies: isolatedFileDenies(savedFileDenies(project.replace(/^[A-Z]/u, drive => drive.toLowerCase()), [{ pattern: "Read(**/*.key)", action: "deny" }])) };
+    const first = await close([], over);
+    expect(rowsOf(first)).toEqual(["denied user-deny a\\b\\c\\.env", "denied user-deny a\\one.key"]);
+    expect(rowsOf(await close([], { ...over, around: { reads: [join(project, "..")], writes: [] } }))).toEqual(rowsOf(first));
+    expect(walks).toHaveBeenCalledTimes(1);
+    // The next start sees what is new.
+    write("d/two.key");
+    expect(rowsOf(await close([], { ...over, round: newLookUpRound() }))).toContain("denied user-deny d\\two.key");
   });
 
   /** What the container is given for the command, or why it is given nothing. */

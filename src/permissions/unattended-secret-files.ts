@@ -2,7 +2,7 @@ import { lstatSync, readdirSync } from "node:fs";
 import { posix } from "node:path";
 import { t } from "../i18n/index.js";
 import { atOrUnder, foldersAbove, withoutSharedTemporaryFolders, type LockedFolders } from "./closed-file-folders.js";
-import { lookThrough, newLookUpRound, withSlashes } from "./kept-pattern-look-up.js";
+import { lookThrough, newLookUpRound, withSlashes, type LookUpRound } from "./kept-pattern-look-up.js";
 import { withLocalityDecision } from "../shared/local-path-io.js";
 import { TEST_FOLDER_NAMES } from "../shared/test-folder-names.js";
 import { policyFloorRow, type PolicyFloorRow } from "./policy-model.js";
@@ -53,8 +53,8 @@ function* secretNamesIn(folders: Iterable<readonly [folder: string, names: reado
 }
 
 /** Refuses the start when the files are too many or cannot all be looked at: a guess by name would close certificates too. */
-export async function closedSecretFiles(project: string, writes: readonly string[], signal: AbortSignal): Promise<ClosedSecretFiles> {
-  const roots = new Set([withSlashes(project), ...withoutSharedTemporaryFolders(writes)]), round = newLookUpRound();
+export async function closedSecretFiles(project: string, writes: readonly string[], signal: AbortSignal, round: LookUpRound = newLookUpRound()): Promise<ClosedSecretFiles> {
+  const roots = new Set([withSlashes(project), ...withoutSharedTemporaryFolders(writes)]);
   try {
     const found: [string, string][] = [];
     for (const root of roots) for (const path of await lookThrough(root, "secret names", signal, round, secretNamesIn)) found.push([root, path]);

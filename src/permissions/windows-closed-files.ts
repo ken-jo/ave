@@ -5,7 +5,7 @@ import { admitLocalPath, admitLocalRoute, localFs, withLocalityDecision } from "
 import { windowsOpensAs } from "../shared/shell-native-path.js";
 import { MAX_WINDOWS_CLOSED_FILES } from "../shared/windows-closed-files-limit.js";
 import { atOrUnder, closedPathsBelow, closedPathsListed, type HeldBy } from "./closed-file-folders.js";
-import { LOOK_UP_MS, newLookUpRound, withSlashes } from "./kept-pattern-look-up.js";
+import { LOOK_UP_MS, newLookUpRound, withSlashes, type LookUpRound } from "./kept-pattern-look-up.js";
 import { finishInTurns } from "./linux-read-deny-glob.js";
 import { policyFloorRow, type PolicyFloorRow } from "./policy-model.js";
 import { closedPathKey, denyCovers, denyReaches, type IsolatedFileDeny } from "./rules/scoped-rule-matcher.js";
@@ -101,8 +101,10 @@ export async function closeWindowsFiles(input: {
   /** Folders of a repository around the project, which are granted apart from the lists. */
   readonly around?: { readonly reads: readonly string[]; readonly writes: readonly string[] };
   readonly signal: AbortSignal;
+  /** What the same start has read already: each folder is looked at once for it. */
+  readonly round?: LookUpRound;
 }): Promise<WindowsClosedFiles> {
-  const { signal } = input;
+  const { signal, round: read = newLookUpRound() } = input;
   const known = new Map<string, string>();
   const resolved = (path: string): string => {
     const at = known.get(path) ?? withSlashes(resolvePathForPolicy(path));
@@ -179,7 +181,7 @@ export async function closeWindowsFiles(input: {
   if (unjudged.length > 0) throw WindowsClosedFilesRefusal.ofRules(unjudged);
 
   if (input.secretsClosedIn !== undefined) {
-    const { files } = await closedSecretFiles(resolved(input.secretsClosedIn), writable, signal).catch((error: unknown) => {
+    const { files } = await closedSecretFiles(resolved(input.secretsClosedIn), writable, signal, read).catch((error: unknown) => {
       signal.throwIfAborted();
       throw new WindowsClosedFilesRefusal(error instanceof Error ? error.message : t("sandboxPolicy.tooManySecretFiles"), { cause: error });
     });
@@ -193,8 +195,9 @@ export async function closeWindowsFiles(input: {
   // Where to look: from the last folder that a pattern spells out, so that a rule on a project does not walk what else is granted.
   const starts = new Map<string, { readonly root: string; readonly denies: IsolatedFileDeny[] }>();
   for (const deny of denies.filter(each => each.pattern)) {
-    const fixed = fixedFolder(deny);
-    if (closedPathKey(resolved(native(fixed))).replace(/\/$/u, "") !== closedPathKey(fixed)) continue;
+    // In the spelling of the granted folders, so that every look at a folder is one and the same.
+    const fixed = resolved(native(fixedFolder(deny))).replace(/\/$/u, "");
+    if (closedPathKey(fixed) !== closedPathKey(fixedFolder(deny))) continue;
     const roots = (deny.access === "edit" ? writable : granted).filter(root => denyReaches(deny, root) && !denyCovers(deny, root))
       .map(root => atOrUnder(fixed, root) ? fixed : root);
     for (const root of new Set(roots)) {
@@ -204,7 +207,7 @@ export async function closeWindowsFiles(input: {
       starts.set(closedPathKey(root), start);
     }
   }
-  const round = newLookUpRound(AbortSignal.timeout(LOOK_UP_MS));
+  const round = { ...read, limit: AbortSignal.timeout(LOOK_UP_MS) };
   const places = new Set<string>();
   let complete = true;
   for (const start of starts.values()) {
