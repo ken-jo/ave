@@ -17,10 +17,11 @@ export function createHookTrustValidator(options: {
       if (options.projectRoot && !isHostWorkspaceConsumable(options.projectRoot)) return false;
       const discovered = discoverHookTrustFiles(options.hooksDir);
       const current = discovered.hooks.find((hook) => hook.fileName === options.fileName);
-      // What cannot be used stays where it is for the person to settle.
-      if (!current || discovered.unusable.names.has(options.fileName)) return false;
+      if (!current) return false;
       if (current.sha256 !== options.expectedSha256
         || options.fileName === HOOKS_CONFIG_FILENAME && discovered.config.errors.length > 0) {
+        // What cannot be used stays where it is for the person to settle.
+        if (discovered.unusable.names.has(options.fileName)) return false;
         // Deny immediately, including while the quarantine cause is pending.
         void disableHook(current, options.disabledDir ?? join(options.hooksDir, ".disabled"), "system-quarantine").catch(() => undefined);
         return false;

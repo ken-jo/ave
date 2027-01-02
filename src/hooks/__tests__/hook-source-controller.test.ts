@@ -12,6 +12,7 @@ import { loadHookConfig } from "../hook-config-trust.js";
 import { readLockfile, setHookTrustListener, type HookTrustEvent } from "../hook-discovery.js";
 import { loadHookRuntimePolicy, type HookRuntimePolicy } from "../hook-source-policy.js";
 import { acceptHookTrust } from "../hook-trust-commands.js";
+import { createHookTrustValidator } from "../hook-trust-validator.js";
 import { readWindowsDacls, windowsPolicyDescriptor, windowsPolicyTrustFailure } from "../../shared/windows-path-facts.js";
 import { hookDirLayout, writeExecutableHook } from "./test-helpers.js";
 import * as hostWorkspaceGate from "../../shared/host-workspace-gate.js";
@@ -463,6 +464,46 @@ describe("a list of accepted hooks that gives no list", () => {
     expect((await restarted.runPreToolUse(call(), { cwd: root })).decision).toBe("allow");
     expect((await prompt(restarted)).decision).toBe("allow");
     expect(readdirSync(layout.disabledDir)).toContain(name);
+  });
+
+  describe.each(["an executable", "an operand"])("a script that hooks.json starts as %s", (how) => {
+    const scripted = async () => {
+      const layout = hookDirLayout(root);
+      mkdirSync(layout.hooksDir, { recursive: true });
+      const script = join(root, "scripts", "guard.sh");
+      writeExecutableHook(join(root, "scripts"), "guard.sh", REFUSING);
+      const config = join(layout.hooksDir, "hooks.json");
+      writeFileSync(config, JSON.stringify({ hooks: { PreToolUse: [{ hooks: [{ type: "command", command: how === "an operand" ? ["/bin/sh", script] : [script] }] }] } }));
+      const { manager } = await wire(layout);
+      expect((await accept(manager, "hooks.json")).ok).toBe(true);
+      expect((await manager.runPreToolUse(call(), { cwd: root })).reason).toContain("refused by the hook");
+      return { layout, manager, script, config, good: readFileSync(layout.lockfilePath, "utf8") };
+    };
+
+    it.each(usable.filter(([what]) => how === "an executable" || what !== "a folder in its place"))("%s: refuses, moves nothing, and goes on by itself when it can be read again", async (what, put) => {
+      const { layout, manager, script, config, good } = await scripted();
+      const validate = createHookTrustValidator({ hooksDir: layout.hooksDir, disabledDir: layout.disabledDir, lockfilePath: layout.lockfilePath,
+        fileName: "hooks.json", expectedSha256: readLockfile(layout.lockfilePath)?.hooks[0].sha256 ?? "" });
+      expect(validate()).toBe(true);
+      put(script);
+      expect(validate()).toBe(false);
+      expect(await manager.runPreToolUse(call(), { cwd: root })).toMatchObject({ decision: "deny", reason: expect.stringContaining("hooks.json"), results: [] });
+      const { manager: restarted } = await wire(layout);
+      expect((await restarted.runPreToolUse(call(), { cwd: root })).decision).toBe("deny");
+      expect(row(restarted, "hooks.json")).toMatchObject({ state: "unconfirmed", unusable: true });
+      expect(existsSync(config)).toBe(true);
+      expect(readFileSync(layout.lockfilePath, "utf8")).toBe(good);
+      if (what === "no access") chmodSync(script, 0o700);
+      else { rmSync(script, { recursive: true }); writeExecutableHook(join(root, "scripts"), "guard.sh", REFUSING); }
+      expect((await restarted.runPreToolUse(call(), { cwd: root })).reason).toContain("refused by the hook");
+    });
+
+    it("missing: is a changed hook, as before", async () => {
+      const { layout, manager, script } = await scripted();
+      rmSync(script);
+      manager.hooksOfType("pre");
+      expect(existsSync(join(layout.disabledDir, "hooks.json"))).toBe(true);
+    });
   });
 
   it("hooks.json that is no JSON any more: refuses calls and prompts, and is not moved by itself", async () => {
