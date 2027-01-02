@@ -380,6 +380,24 @@ async function checkWindowsSharing(recovery = false) {
       assert.equal(await index(clear), "ok", operation);
       await assert.rejects(readFile(marker), { code: "ENOENT" });
     }
+    // Use one opaque binding on both connections so a different ticket is
+    // the only distinction when one tries to cancel or finish the other.
+    const binding = randomBytes(32).toString("hex");
+    const otherBinding = randomBytes(32).toString("hex");
+    const remote = await first.core.windowsRemoteTurn(1, "register", binding, 0);
+    const independentTurn = await survivor.core.windowsRemoteTurn(1, "register", binding, 0);
+    assert(remote && independentTurn && remote !== independentTurn);
+    for (const operation of ["cancel", "finish"] as const) {
+      assert.equal(await first.core.windowsRemoteTurn(1, operation, otherBinding, remote), null);
+      assert.equal(await first.core.windowsRemoteTurn(1, operation, binding, independentTurn), null);
+      assert.equal(await survivor.core.windowsRemoteTurn(1, operation, binding, remote), null);
+    }
+    assert.equal(await first.core.windowsRemoteTurn(1, "cancel", binding, remote), remote);
+    assert.equal(await first.core.windowsRemoteTurn(1, "register", otherBinding, 0), null);
+    assert.equal(await first.core.windowsRemoteTurn(1, "finish", binding, remote), remote);
+    const interrupted = await first.core.windowsRemoteTurn(1, "register", binding, 0);
+    assert(interrupted && interrupted !== remote);
+    assert.equal(await first.core.windowsRemoteTurn(1, "cancel", binding, remote), null);
     const pending = await prepare(first, document("interrupted"));
     const independent = document("survivor");
     const commit = await prepare(survivor, independent);
@@ -399,6 +417,15 @@ async function checkWindowsSharing(recovery = false) {
     await intruder.core.shutdown();
     await first.core.windowsProfile(2, "resume");
     await first.core.windowsProfile(2, "confirm");
+    // A new relay cannot inherit an unfinished turn. The surviving relay
+    // still owns its ticket on the same service.
+    await assert.rejects(first.core.windowsRemoteTurn(1, "finish", binding, interrupted), { code: "channel-closed" });
+    assert.equal(await first.core.windowsRemoteTurn(2, "cancel", binding, interrupted), null);
+    const resumed = await first.core.windowsRemoteTurn(2, "register", binding, 0);
+    assert(resumed && resumed !== interrupted);
+    assert.equal(await first.core.windowsRemoteTurn(2, "finish", binding, interrupted), null);
+    assert.equal(await first.core.windowsRemoteTurn(2, "finish", binding, resumed), resumed);
+    assert.equal(await survivor.core.windowsRemoteTurn(1, "finish", binding, independentTurn), independentTurn);
     assert.equal((await grant(first.core, 2, pending)).status, "refused");
     assert.equal((await grant(survivor.core, 1, pending)).status, "refused");
     await assert.rejects(readFile(first.target), { code: "ENOENT" });
