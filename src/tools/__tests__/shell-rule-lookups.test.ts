@@ -59,10 +59,10 @@ describe.runIf(process.platform === "win32")("the rules of one Windows shell con
     writeFileSync(at(".git", "config"), "[core]\n\trepositoryformatversion = 0\n\thooksPath = linked\n");
     symlinkSync(at("one"), at("linked"), "junction");
   });
-  afterEach(() => {
+  afterEach(async () => {
     probe.shared = true;
     probe.beforeOpen = undefined;
-    cleanupTmpDir(base);
+    await cleanupTmpDir(base);
   });
 
   it("are the ones that live lookups give", () => {
