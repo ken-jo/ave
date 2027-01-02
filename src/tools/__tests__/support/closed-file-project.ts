@@ -31,7 +31,9 @@ export function requiredIsolation(): { readonly available: boolean } {
 
 /** A relative rule also holds in a folder with brackets in its name. No absolute rule can spell one. */
 export async function withProject(folder: string, body: (project: string, run: (kind: "Read" | "Edit", rule: string, command: string) => ReturnType<BashTool["execute"]>) => Promise<void>): Promise<void> {
-  const project = realpathSync(mkdtempSync(join(tmpdir(), folder)));
+  // Some rules name the folder above the project. It holds nothing else, so that no other test's project comes and goes in it.
+  const above = realpathSync(mkdtempSync(join(tmpdir(), "ave-above-")));
+  const project = mkdtempSync(join(above, folder));
   try {
     for (const file of FILES) {
       mkdirSync(dirname(join(project, file)), { recursive: true });
@@ -44,6 +46,6 @@ export async function withProject(folder: string, body: (project: string, run: (
       savedFileDenies: savedFileDenies(project, [{ pattern: `${kind}(${rule})`, action: "deny" }]),
     }));
   } finally {
-    try { await resetOsSandbox(); } finally { await cleanupTmpDir(project); }
+    try { await resetOsSandbox(); } finally { await cleanupTmpDir(above); }
   }
 }
