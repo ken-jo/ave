@@ -2,7 +2,9 @@ import { logPermissionEvent } from "../lib/permission-log.js";
 import type { MainWindow } from "./main-window-host.js";
 // Start no listener or discovery write unless an independently opted-in route family has a handler. A fresh per-boot bearer is never logged; discovery
 // uses openFeatureNamespace and the local OS user boundary.
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
+import { retainedWindowsProfileReader } from "../shared/ave-home-configuration-access.js";
+import { windowsQueryCore } from "./windows-paths/query-core.js";
 import { join } from "node:path";
 
 import type { AppServices } from "../boot.js";
@@ -423,6 +425,51 @@ interface LocalApiStartInput {
   mutations?: (ipc: IpcDeps) => AppCommandMutationPort;
 }
 
+function bindLoopbackOwner() {
+  const core = windowsQueryCore();
+  if (!core) return;
+  const profile = core.profileSignal;
+  profile.throwIfAborted();
+  const closed = new AbortController();
+  const reader = retainedWindowsProfileReader();
+  const signal = AbortSignal.any([profile, reader, closed.signal]);
+  const digest = (token: string) => createHash("sha256").update(token, "ascii").digest("hex");
+  let registered: string | undefined;
+  return {
+    signal,
+    async open(token: string) {
+      const value = digest(token);
+      if (!await core.localApi("open", value, profile)) throw new Error("Local API registration refused");
+      registered = value;
+    },
+    authorize: (token: string) => core.localApi("check", digest(token), profile),
+    async close() {
+      closed.abort();
+      const value = registered;
+      registered = undefined;
+      if (value && !profile.aborted) {
+        try {
+          if (!await core.localApi("close", value, profile)) log.warn("Local API retirement not confirmed");
+        } catch { log.warn("Local API owner unavailable during shutdown"); }
+      }
+    },
+    async restored() {
+      return !reader.aborted && await core.profileRestored() && !reader.aborted && reader === retainedWindowsProfileReader()
+        && core === windowsQueryCore()
+        && core.profileSignal !== profile && !core.profileSignal.aborted;
+    },
+  };
+}
+
+function bindLoopbackApproval(approve: AgentActionApprover, signal: AbortSignal): AgentActionApprover {
+  return async (request) => {
+    const abortSignal = request.abortSignal ? AbortSignal.any([request.abortSignal, signal]) : signal;
+    if (abortSignal.aborted) return { approved: false, outcome: "cancelled" };
+    const result = await approve({ ...request, abortSignal });
+    return abortSignal.aborted ? { approved: false, outcome: "cancelled" } : result;
+  };
+}
+
 async function startLocalApiServerForBoot(
   input: LocalApiStartInput,
   generation: number,
@@ -443,7 +490,9 @@ async function startLocalApiServerForBoot(
   const discoveryPath = join(discovery.dir, LOCAL_API_INFO_FILE);
   const admitListen = process.platform === "win32" ? bindAveHomeAuthority(discoveryPath) : undefined;
   admitListen?.();
-  const approveAgentAction = getBootAgentActionApprover(services.approvalGate, emit);
+  const owner = bindLoopbackOwner();
+  const gate = getBootAgentActionApprover(services.approvalGate, emit);
+  const approveAgentAction = gate && owner ? bindLoopbackApproval(gate, owner.signal) : gate;
   const conversationSurfaceRuntime = suppliedSurfaceRuntime ?? createConversationSurfaceRuntime();
   conversationSurfaceRuntime.activity.bindSessionTransitionGuard(
     () => services.conversationLoop.isSessionTransitioning?.() ?? false,
@@ -502,11 +551,21 @@ async function startLocalApiServerForBoot(
 
     // Fresh per-boot bearer secret (64 hex chars). Never logged.
     secret = randomBytes(32).toString("hex");
+    if (owner) {
+      await owner.open(secret);
+      owner.signal.throwIfAborted();
+      if (generation !== lifecycleGeneration) {
+        await owner.close();
+        await invalidateA2ARuntime(a2aRuntime);
+        return null;
+      }
+    }
 
     // Port 0 → OS-assigned ephemeral loopback port; the actual value is read back.
-    server = await startLocalApiHttpServer({
+    const listener = await startLocalApiHttpServer({
       api,
-      secret,
+      secret: owner ? "" : secret,
+      ...(owner && { owner }),
       broadcaster,
       a2aRouter: a2aRuntime?.router,
       routeFamilies: activeRouteFamilies,
@@ -515,7 +574,14 @@ async function startLocalApiServerForBoot(
       // dispatch/routing diagnostics.
       log: (message: string) => emit(`[local-api] ${message}`),
     });
+    server = owner ? {
+      port: listener.port,
+      async close() {
+        try { await listener.close(); } finally { await owner.close(); }
+      },
+    } : listener;
   } catch (error) {
+    if (owner) await owner.close();
     await invalidateA2ARuntime(a2aRuntime);
     throw error;
   }
@@ -548,7 +614,7 @@ async function startLocalApiServerForBoot(
   try {
     if (admitListen) {
       await writeAuthorityFileAtomicAtPathIf(discoveryPath, `${JSON.stringify(info, null, 2)}\n`,
-        () => generation === lifecycleGeneration,
+        () => generation === lifecycleGeneration && !owner?.signal.aborted,
         () => {
           discoveryPublished = true;
           runningServer = server;
@@ -569,7 +635,7 @@ async function startLocalApiServerForBoot(
     throw err;
   }
 
-  if (generation !== lifecycleGeneration) {
+  if (generation !== lifecycleGeneration || owner?.signal.aborted) {
     if (runningServer === server || !discoveryPublished) {
       if (runningServer === server) runningServer = null;
       try {
@@ -583,6 +649,24 @@ async function startLocalApiServerForBoot(
     if (discoveryPublished) await tombstoneDiscoveryFile();
     return null;
   }
+
+  if (owner) owner.signal.addEventListener("abort", () => {
+    if (runningServer !== server || stopped || generation !== lifecycleGeneration) return;
+    runningServer = null;
+    // Retire connections and handlers before publishing a fresh endpoint.
+    // Only the service is restarted. Requests and approvals are never replayed.
+    void startLoopback(input, async (cancel) => {
+      try {
+        await closeAndTombstone(server);
+      } finally {
+        await invalidateA2ARuntime(a2aRuntime);
+      }
+      if (stopped || generation !== lifecycleGeneration) return false;
+      if (!await Promise.race([owner.restored(), cancel.then(() => false)])) return false;
+      admitListen?.();
+      return true;
+    }).catch(() => log.warn("Local API could not resume after profile loss"));
+  }, { once: true });
 
   emit(`[local-api] listening on 127.0.0.1:${server.port}`);
   return { port: server.port };
@@ -599,11 +683,22 @@ export async function maybeStartLocalApiServer(
   if (bootStartPromise) return await bootStartPromise;
   if (runningServer) return { port: runningServer.port };
 
+  return startLoopback(input);
+}
+
+async function startLoopback(
+  input: LocalApiStartInput,
+  resume?: (cancel: Promise<void>) => Promise<boolean>,
+): Promise<{ port: number } | null> {
   let cancel!: () => void;
   const cancellation = new Promise<void>((resolve) => {
     cancel = resolve;
   });
-  const pending = startLocalApiServerForBoot(input, lifecycleGeneration, cancellation);
+  const generation = lifecycleGeneration;
+  const start = () => startLocalApiServerForBoot(input, generation, cancellation);
+  const pending = resume
+    ? resume(cancellation).then(ok => ok && !stopped && generation === lifecycleGeneration ? start() : null)
+    : start();
   bootStartPromise = pending;
   cancelBootStart = cancel;
   try {

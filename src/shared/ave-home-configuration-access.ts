@@ -298,22 +298,27 @@ export function windowsTurnOwnerSignal(): AbortSignal | undefined {
   return AbortSignal.abort(new Error("Profile owner unavailable"));
 }
 
+/** A replacement process may reacquire the profile only while the host
+ * retains its original reader. Changing the host ends this lifetime too. */
+export function retainedWindowsProfileReader(): AbortSignal {
+  if (!ownership.owner?.hasProfileReader?.()) throw new Error("Session owner unavailable");
+  ownership.turnScope ??= new AbortController();
+  return ownership.turnScope.signal;
+}
+
 /** Only an unstarted keyboard send can wait across a writer restart. The
  * original host must have retained the profile reader throughout the gap. */
 export async function restoreWindowsInputOwner(): Promise<AbortSignal> {
   const scope = captureSessionAuthority(aveHome());
   const epoch = scope?.core.profileEpoch;
-  if (!scope || epoch === undefined || !ownership.owner?.hasProfileReader?.()) {
-    throw new Error("Session owner unavailable");
-  }
-  ownership.turnScope ??= new AbortController();
-  const host = ownership.turnScope;
-  if (!await scope.core.profileRestored() || host.signal.aborted || scope.core.profileEpoch === epoch ||
+  if (!scope || epoch === undefined) throw new Error("Session owner unavailable");
+  const host = retainedWindowsProfileReader();
+  if (!await scope.core.profileRestored() || host.aborted || scope.core.profileEpoch === epoch ||
       scope.core.profileEpoch === undefined || !ownership.owner?.hasProfileReader?.()) {
     throw new Error("Session owner unavailable");
   }
   scope.current();
-  return AbortSignal.any([scope.core.profileSignal, host.signal]);
+  return AbortSignal.any([scope.core.profileSignal, host]);
 }
 
 /** Whether the Rust core is the only writer of this home's conversations. */
