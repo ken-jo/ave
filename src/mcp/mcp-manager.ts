@@ -4,7 +4,7 @@ import { MarketplaceError } from "../marketplace/errors.js";
 import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
 import { runWithCeiling } from "../tools/executor-ceiling.js";
 import { contributedMcpAccess } from "./holder-demand.js";
-import { mcpStartFailureText } from "./isolation-start-refusal.js";
+import { findNameInTheWay, mcpStartFailureText } from "./isolation-start-refusal.js";
 import { isHostStartShown, mcpTrustValue, openMcpAccess, prepareMcpAccess, readMcpAccess, trustWithHostStartShown, unavailableMcpFolders, type McpStdioAccess } from "./stdio-access.js";
 import { workerEgressAllowedDomains } from "../permissions/egress-runtime.js";
 import { sha256Hex } from "../lib/hex-digest-equal.js";
@@ -63,7 +63,7 @@ import type { PluginRuntimeGenerationAccess } from "../plugins/plugin-host-gener
 import { runSwitchableCall } from "../plugins/switched-off-call.js";
 import { errorMessage } from "../shared/error-message.js";
 import { boundBundledCredential, bundledConfigId, bundledCredentialDeclaration, bundledCredentialKey, parseBundledConfigId, readBoundBundledCredential, type BundledPackageRef } from "./bundled-credential.js";
-import { MCP_CONFIG_RECOVERY_REQUIRED, MCP_CREDENTIAL_MIGRATION_FAILED, MCP_PACKAGE_START_FAILED } from "../shared/mcp-error-code.js";
+import { MCP_CONFIG_RECOVERY_REQUIRED, MCP_CREDENTIAL_MIGRATION_FAILED, MCP_PACKAGE_START_FAILED, mcpNameInTheWayMessage, type McpNameInTheWay } from "../shared/mcp-error-code.js";
 import { assertServerCurrent, bindConfigRevision, normalizedServers } from "./server-config.js";
 import { assertHostRouteAllowed, requireLocalOwner, reviewedHostImage, stdioRoute } from "./stdio-route.js";
 import { isMcpServerWrapped } from "../permissions/sandbox-capability.js";
@@ -229,6 +229,8 @@ export interface BundledMcpDegradedState {
   readonly generationId: string;
   readonly localId: string;
   readonly code: keyof typeof MCP_DIAGNOSTIC_MESSAGES.connection;
+  /** With `name-in-the-way` only. */
+  readonly blocked?: McpNameInTheWay;
   readonly message: string;
   readonly retryable: boolean;
   readonly lastAttemptAt: string;
@@ -1560,9 +1562,9 @@ export class McpManager {
     const degraded: BundledMcpDegradedState[] = [];
     const pendingStarts: PreparedBundledMcpGeneration["pendingStarts"][number][] = [];
     const portable = owner.pluginId.startsWith("agent-plugin/") || owner.pluginId.startsWith("local-agent-plugin/");
-    const report = (projection: PreparedPluginMcpProjection, code: BundledMcpDegradedState["code"], retryable: boolean, message?: string) => {
+    const report = (projection: PreparedPluginMcpProjection, code: BundledMcpDegradedState["code"], retryable: boolean, message?: string, blocked?: McpNameInTheWay) => {
       const localId = projection.owner.localId;
-      degraded.push(Object.freeze({ pluginId: owner.pluginId, generationId: owner.generationId, localId, code,
+      degraded.push(Object.freeze({ pluginId: owner.pluginId, generationId: owner.generationId, localId, code, ...(blocked ? { blocked } : {}),
         message: message ?? MCP_DIAGNOSTIC_MESSAGES.connection[code], retryable, lastAttemptAt: new Date().toISOString() }));
       if (portable) {
         const subject = projection.owner.diagnosticSubject;
@@ -1827,8 +1829,9 @@ export class McpManager {
           // Shared authority is checked again before isolating an ordinary server failure.
           runMcpAdmittedTurn(() => undefined, admitStart);
           const message = portable ? undefined : scrubSecrets(errorMessage(error));
-          const code = portable && isHostProgramNotFound(error) ? "executable-unavailable" : "connection_failed";
-          report(projection, code, true, message);
+          const blocked = findNameInTheWay(error, [projection.config.transport === "stdio" ? projection.config.pluginDataDir : undefined]);
+          const code = blocked ? "name-in-the-way" : portable && isHostProgramNotFound(error) ? "executable-unavailable" : "connection_failed";
+          report(projection, code, true, message, blocked);
           if (message !== undefined) log.warn(`bundled MCP candidate degraded (${projection.serverId}): %s`, message);
           continue;
         }
@@ -2220,9 +2223,9 @@ export class McpManager {
       }
       else states.push({ id, status: "error", registeredTools: [], lastError });
     }
-    for (const [id, code] of this.bundledStartFailures()) {
+    for (const [id, lastError] of this.bundledStartFailures()) {
       if (!running.has(id) && !states.some((row) => row.id === id)) {
-        states.push({ id, status: "error", registeredTools: [], lastError: `${MCP_PACKAGE_START_FAILED}:${code}` });
+        states.push({ id, status: "error", registeredTools: [], lastError });
       }
     }
     return states;
@@ -2230,10 +2233,10 @@ export class McpManager {
 
   /** Why a published package has no connection for a server, by the id its settings row has. A server that waits for
    * the person, for an approval or a key, is no failure. */
-  private bundledStartFailures(): Map<string, BundledMcpDegradedState["code"]> {
-    return new Map([...this.bundledDegraded.values()].flat().filter(({ code }) => code === "executable-unavailable" || code === "connection_failed").map(({ pluginId, localId, code }) => {
+  private bundledStartFailures(): Map<string, string> {
+    return new Map([...this.bundledDegraded.values()].flat().filter(({ code }) => code === "executable-unavailable" || code === "connection_failed" || code === "name-in-the-way").map(({ pluginId, localId, code, blocked }) => {
       const [kind, name] = pluginId.includes("/") ? pluginId.split("/") as [BundledPackageRef["kind"], string] : ["plugin" as const, pluginId];
-      return [bundledConfigId({ kind, name }, localId), code];
+      return [bundledConfigId({ kind, name }, localId), blocked ? mcpNameInTheWayMessage(blocked) : `${MCP_PACKAGE_START_FAILED}:${code}`];
     }));
   }
 

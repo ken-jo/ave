@@ -40,6 +40,14 @@ export class MxcWritableDenyAncestorError extends MxcProcessContractError {
   }
 }
 
+/** An existing protected name directly in a folder two holders share, which they do not hold the same way. */
+export class MxcSharedNameError extends MxcProcessContractError {
+  constructor(refusal: string, readonly denied: string, readonly grant: string) {
+    super(`${refusal}: ${boundedPathDisplay(denied, DENY_ANCESTOR_DISPLAY_BYTES)}`);
+    this.name = "MxcSharedNameError";
+  }
+}
+
 export type ProtectedNameScope = readonly {
   readonly denied: string;
   readonly grant: string;
