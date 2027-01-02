@@ -92,7 +92,7 @@ try {
 } catch { $tcp = 'failed' } finally { $client.Close() }
 $name = 'resolved'
 try { [void][Net.Dns]::GetHostAddresses('ave-parser-check.invalid') } catch { $name = 'failed' }
-[ordered]@{ errors = @("tcp=$tcp name=$name"); commands = @(); redirections = @(); unsupported = @() } | ConvertTo-Json -Compress
+[ordered]@{ errors = @("tcp=$tcp name=$name"); commands = @(); redirections = @(); members = @(); unsupported = @() } | ConvertTo-Json -Compress
 `;
 }
 
